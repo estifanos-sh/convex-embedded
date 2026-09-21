@@ -6,6 +6,7 @@ use std::{
     },
     time::Duration,
 };
+use storage::FieldAt;
 
 use convex::AuthenticationToken;
 use remote::driver::{RemoteDocPush, RemoteDocPushState};
@@ -487,22 +488,22 @@ impl RemoteStore for MobileRemoteStore {
     fn identity_write(&self, key: &str, json: Option<&str>) -> Result<(), StorageError> {
         let key = key.to_owned();
         let json = json.map(str::to_owned);
-        self.run(move |s| s.identity_write(&key, json.as_deref()))
+        self.run(move |s| s.identity().write(&key, json.as_deref()))
     }
     fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        self.run(EmbeddedStore::replica_id)
+        self.run(|store| store.replica().id())
     }
     fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        self.run(EmbeddedStore::remote_consumed_seq)
+        self.run(|store| store.remote().consumed_seq())
     }
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::upload_has_pending)
+        self.run(|store| store.upload().has_pending())
     }
     fn upload_lease_write(
         &self,
         args: UploadLeaseWrite,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        self.run(move |s| s.upload_lease_write(args))
+        self.run(move |s| s.upload().lease().write(args))
     }
     fn upload_complete(
         &self,
@@ -514,30 +515,30 @@ impl RemoteStore for MobileRemoteStore {
         let local = local.to_owned();
         let owner = owner.to_owned();
         let convex = convex.to_owned();
-        self.run(move |s| s.upload_complete(&local, &owner, &convex, now))
+        self.run(move |s| s.upload().complete(&local, &owner, &convex, now))
     }
     fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         let key = key.to_owned();
-        self.run(move |s| s.blob_read(&key))
+        self.run(move |s| s.blob().read(&key))
     }
     fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
         let key = key.to_owned();
-        self.run(move |s| s.blob_write(&key, bytes))
+        self.run(move |s| s.blob().write(&key, bytes))
     }
     fn id_read(&self, table: &str, id: &str) -> Result<Option<IdMapping>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |s| s.id_read(&table, &id))
+        self.run(move |s| s.id().read(&table, &id))
     }
     fn id_local_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |s| s.id_local_read(&table, &id))
+        self.run(move |s| s.id().local().read(&table, &id))
     }
     fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |s| s.doc_read(&table, &id))
+        self.run(move |s| s.doc().read(&table, &id))
     }
     fn remote_doc_read(
         &self,
@@ -546,7 +547,7 @@ impl RemoteStore for MobileRemoteStore {
     ) -> Result<Option<storage::RowHead>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |s| s.remote_doc_read(&table, &id))
+        self.run(move |s| s.remote().doc().read(&table, &id))
     }
 
     fn remote_projection_read(
@@ -556,23 +557,23 @@ impl RemoteStore for MobileRemoteStore {
     ) -> Result<Option<storage::RowHead>, StorageError> {
         let table = table.to_owned();
         let server_document_id = server_document_id.to_owned();
-        self.run(move |s| s.remote_projection_read(&table, &server_document_id))
+        self.run(move |s| s.remote().projection().read(&table, &server_document_id))
     }
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let value = subscription.to_owned();
-        self.run(move |s| s.remote_cursor_read(&value))
+        self.run(move |s| s.remote().cursor().read(&value))
     }
     fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::remote_progress_has)
+        self.run(|store| store.remote().progress().has())
     }
     fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.run(EmbeddedStore::remote_subscription_read)
+        self.run(|store| store.remote().subscription().list())
     }
     fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.run(EmbeddedStore::remote_pending_read)
+        self.run(|store| store.remote().pending().read())
     }
     fn remote_push_envelope_read(&self, n: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |s| s.remote_push_envelope_read(n))
+        self.run(move |s| s.remote().envelope().list(n))
     }
     fn remote_push_replay_write(
         &self,
@@ -586,7 +587,7 @@ impl RemoteStore for MobileRemoteStore {
         let expected_replay_id = expected_replay_id.to_owned();
         let replay_id = replay_id.to_owned();
         self.run(move |s| {
-            s.remote_push_replay_write(
+            s.remote().replay().write(
                 &mutation_id,
                 expected_commit_seq,
                 &expected_replay_id,
@@ -600,7 +601,7 @@ impl RemoteStore for MobileRemoteStore {
         value: &storage::RemoteSettlementWrite,
     ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
         let value = value.clone();
-        self.run(move |s| s.remote_settlement_write(&value))
+        self.run(move |s| s.remote().settlement().write(&value))
     }
     fn merge_manifest_read(
         &self,
@@ -611,7 +612,11 @@ impl RemoteStore for MobileRemoteStore {
         let table = table.to_owned();
         let id = id.to_owned();
         let field = field.to_owned();
-        self.run(move |s| s.merge_manifest_read(&table, &id, &field))
+        self.run(move |s| {
+            s.merge()
+                .manifest()
+                .read(&FieldAt::new(&table, &id, &field))
+        })
     }
     fn merge_materialize_read(
         &self,
@@ -620,20 +625,20 @@ impl RemoteStore for MobileRemoteStore {
     ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |s| s.merge_materialize_read(&table, &id, &[]))
+        self.run(move |s| s.merge().materialization().read(&table, &id, &[]))
     }
     fn remote_page_write(
         &self,
         pull: storage::RemotePageWrite,
     ) -> remote::RemoteStoreFuture<storage::RemotePageWriteResult> {
-        self.queue(move |s| s.remote_page_write(&pull))
+        self.queue(move |s| s.remote().page().write(&pull))
     }
     fn remote_subscription_delete_queue(
         &self,
         subscription: String,
         now: i64,
     ) -> remote::RemoteStoreFuture<storage::RemotePageWriteResult> {
-        self.queue(move |s| s.remote_subscription_delete(&subscription, now))
+        self.queue(move |s| s.remote().subscription().delete(&subscription, now))
     }
 }
 
@@ -670,7 +675,7 @@ mod tests {
         remote
             .run(|store| {
                 store.setup(&storage::testkit::schema())?;
-                store.remote_push_envelope_write(
+                store.remote().envelope().write(
                     "edit",
                     7,
                     r#"{"mutationId":"edit","replayId":"attempt-1"}"#,
@@ -716,18 +721,21 @@ mod tests {
         remote
             .run(|store| {
                 store.setup(&storage::testkit::schema())?;
-                let _ = store.merge_repository_intent_apply(&storage::MergeRepositoryIntent {
-                    effect_id: "seed".to_owned(),
-                    actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
-                    table: "issues".to_owned(),
-                    row_id: "row-1".to_owned(),
-                    field: "body".to_owned(),
-                    kind: storage::MergeFieldKind::Text,
-                    intent: storage::MergeRepositoryIntentKind::Initializer {
-                        value: serde_json::json!("hello"),
-                    },
-                    created_time: 1,
-                })?;
+                let _ = store
+                    .merge()
+                    .intent()
+                    .apply(&storage::MergeRepositoryIntent {
+                        effect_id: "seed".to_owned(),
+                        actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                        table: "issues".to_owned(),
+                        row_id: "row-1".to_owned(),
+                        field: "body".to_owned(),
+                        kind: storage::MergeFieldKind::Text,
+                        intent: storage::MergeRepositoryIntentKind::Initializer {
+                            value: serde_json::json!("hello"),
+                        },
+                        created_time: 1,
+                    })?;
                 Ok(())
             })
             .expect("test field repository should initialize");

@@ -92,7 +92,7 @@ fn candidate_merge_effect_cursor(effect: &crate::types::MergeEffectRecord) -> Ca
 }
 
 impl Txn<'_> {
-    pub(super) fn candidate_origin_copy_step(
+    pub(crate) fn candidate_origin_copy_step(
         &self,
         source_generation: i64,
         candidate_generation: i64,

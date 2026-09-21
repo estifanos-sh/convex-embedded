@@ -4,8 +4,6 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[cfg(any(test, feature = "testkit"))]
-use super::validate_merge_repository_key;
 use super::{hex, origin_key, EmbeddedStore, Txn, IDENTITY_STATE_META};
 use crate::{CommitOptions, StorageError, WriteBatch};
 
@@ -13,10 +11,10 @@ const LINEAGE_ALIAS_DEPTH_LIMIT: usize = 256;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InsertProvenance {
-    identity_key: [u8; 32],
-    mutation_id: String,
-    insert_ordinal: u32,
+pub(super) struct InsertProvenance {
+    pub(super) identity_key: [u8; 32],
+    pub(super) mutation_id: String,
+    pub(super) insert_ordinal: u32,
 }
 
 struct LineageRecord {
@@ -54,51 +52,6 @@ impl LineageRecord {
 }
 
 impl EmbeddedStore {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn merge_lineage_read(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<Option<CausalScope>, StorageError> {
-        validate_merge_repository_key(table, row_id, field)?;
-        let txn = self.lock();
-        txn.atomic(|| txn.merge_lineage_scope(table, row_id, field))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn merge_lineage_rekey_for_testkit(
-        &self,
-        table: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| txn.merge_lineage_rekey(table, from, to))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn merge_lineage_ensure(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<CausalScope, StorageError> {
-        validate_merge_repository_key(table, row_id, field)?;
-        let txn = self.lock();
-        if !txn
-            .def(table)?
-            .merge_fields
-            .iter()
-            .any(|entry| entry.field == field)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge lineage targets undeclared field".into(),
-            ));
-        }
-        txn.atomic(|| txn.merge_lineage_ensure(table, row_id, field))
-    }
-
     fn lineage_key(&self, prefix: &str, table: &str, row_id: &str, field: &str) -> String {
         let identity = self.identity_key.read();
         let key = origin_key(&[
@@ -108,32 +61,6 @@ impl EmbeddedStore {
             field.as_bytes(),
         ]);
         format!("{prefix}{}", hex(&Sha256::digest(key)))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn install_merge_insert_provenance_for_testkit(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        identity_key: &[u8; 32],
-        mutation_id: &str,
-        insert_ordinal: u32,
-    ) -> Result<(), StorageError> {
-        validate_merge_repository_key(table, row_id, field)?;
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.merge_insert_provenance_write(
-                table,
-                row_id,
-                field,
-                &InsertProvenance {
-                    identity_key: *identity_key,
-                    mutation_id: mutation_id.to_owned(),
-                    insert_ordinal,
-                },
-            )
-        })
     }
 }
 
@@ -464,7 +391,7 @@ impl Txn<'_> {
         Ok(Some(record.scope))
     }
 
-    fn merge_insert_provenance_write(
+    pub(super) fn merge_insert_provenance_write(
         &self,
         table: &str,
         row_id: &str,

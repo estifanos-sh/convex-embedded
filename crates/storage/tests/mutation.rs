@@ -67,7 +67,8 @@ fn duplicate_mutation_id_rolls_back_second_batch() {
     let store = EmbeddedStore::open(tmp_path("rs_mutation_id.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "mutation-1".into(),
             name: "issues:send".into(),
@@ -87,8 +88,8 @@ fn duplicate_mutation_id_rolls_back_second_batch() {
     );
 
     assert!(matches!(duplicate, Err(StorageError::Unsatisfiable(_))));
-    assert!(store.doc_read("issues", "first").unwrap().is_some());
-    assert!(store.doc_read("issues", "second").unwrap().is_none());
+    assert!(store.doc().read("issues", "first").unwrap().is_some());
+    assert!(store.doc().read("issues", "second").unwrap().is_none());
 }
 
 #[test]
@@ -101,7 +102,7 @@ fn mutation_id_commit_requires_accepted_record() {
     );
 
     assert!(matches!(err, Err(StorageError::Unsatisfiable(_))));
-    assert!(store.doc_read("issues", "missing").unwrap().is_none());
+    assert!(store.doc().read("issues", "missing").unwrap().is_none());
 }
 
 #[test]
@@ -126,7 +127,9 @@ fn first_seen_mutation_id_commits_terminal_record() {
         .unwrap();
 
     let record = store
-        .mutation_cache_read(&MutationCall {
+        .mutation()
+        .cache()
+        .read(&MutationCall {
             args: r#"{"body":"first"}"#.into(),
             mutation_id: "mutation-first-seen".into(),
             name: "issues:send".into(),
@@ -135,7 +138,7 @@ fn first_seen_mutation_id_commits_terminal_record() {
     assert_eq!(record.status, MutationStatus::Committed);
     assert_eq!(record.commit_seq, Some(result.commit_seq));
     assert_eq!(record.result.as_deref(), Some(r#""first-seen""#));
-    assert!(store.doc_read("issues", "first-seen").unwrap().is_some());
+    assert!(store.doc().read("issues", "first-seen").unwrap().is_some());
 }
 
 #[test]
@@ -148,7 +151,7 @@ fn mutation_id_replay_returns_committed_result() {
         mutation_id: "mutation-replay".into(),
         name: "issues:send".into(),
     };
-    store.mutation_write(&call).unwrap();
+    store.mutation().write(&call).unwrap();
     let commit = store
         .commit(
             doc_writes(vec![issue(&store, "replayed", "first", "open")]),
@@ -156,14 +159,14 @@ fn mutation_id_replay_returns_committed_result() {
         )
         .unwrap();
 
-    let replay = store.mutation_write(&call).unwrap();
+    let replay = store.mutation().write(&call).unwrap();
     assert_eq!(replay.status, MutationStatus::Committed);
     assert_eq!(replay.commit_seq, Some(commit.commit_seq));
     assert_eq!(
         replay.result.as_deref(),
         Some(r#"{"ok":true,"id":"replayed"}"#)
     );
-    assert!(store.doc_read("issues", "replayed").unwrap().is_some());
+    assert!(store.doc().read("issues", "replayed").unwrap().is_some());
 }
 
 #[test]
@@ -181,7 +184,7 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
         name: "issues:send".into(),
     };
     assert_eq!(
-        store.mutation_cache_read(&call).unwrap().status,
+        store.mutation().cache().read(&call).unwrap().status,
         MutationStatus::Accepted
     );
 
@@ -192,12 +195,13 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
         )
         .unwrap();
 
-    let record = store.mutation_cache_read(&call).unwrap();
+    let record = store.mutation().cache().read(&call).unwrap();
     assert_eq!(record.status, MutationStatus::Committed);
     assert_eq!(record.commit_seq, Some(result.commit_seq));
     assert_eq!(record.result.as_deref(), Some(r#""lookup-first-seen""#));
     assert!(store
-        .doc_read("issues", "lookup-first-seen")
+        .doc()
+        .read("issues", "lookup-first-seen")
         .unwrap()
         .is_some());
 }
@@ -217,15 +221,16 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
         name: "issues:send".into(),
     };
     assert_eq!(
-        store.mutation_cache_read(&call).unwrap().status,
+        store.mutation().cache().read(&call).unwrap().status,
         MutationStatus::Accepted
     );
 
     store
-        .mutation_fail(&call.mutation_id, "handler failed")
+        .mutation()
+        .fail(&call.mutation_id, "handler failed")
         .unwrap();
 
-    let record = store.mutation_cache_read(&call).unwrap();
+    let record = store.mutation().cache().read(&call).unwrap();
     assert_eq!(record.status, MutationStatus::Failed);
     assert_eq!(record.error.as_deref(), Some("handler failed"));
     assert_eq!(record.result, None);
@@ -237,7 +242,11 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
     );
 
     assert!(matches!(err, Err(StorageError::Unsatisfiable(_))));
-    assert!(store.doc_read("issues", "failed-lookup").unwrap().is_none());
+    assert!(store
+        .doc()
+        .read("issues", "failed-lookup")
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -246,13 +255,14 @@ fn failed_mutation_cannot_be_committed() {
         EmbeddedStore::open(tmp_path("rs_failed_mutation_commit.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "m1".into(),
             name: "issues:send".into(),
         })
         .unwrap();
-    store.mutation_fail("m1", "local failed").unwrap();
+    store.mutation().fail("m1", "local failed").unwrap();
 
     let err = store.commit(
         doc_writes(vec![issue(&store, "failed", "failed", "open")]),
@@ -260,7 +270,7 @@ fn failed_mutation_cannot_be_committed() {
     );
 
     assert!(matches!(err, Err(StorageError::Unsatisfiable(_))));
-    assert!(store.doc_read("issues", "failed").unwrap().is_none());
+    assert!(store.doc().read("issues", "failed").unwrap().is_none());
 }
 
 #[test]
@@ -273,7 +283,7 @@ fn commit_timestamp_is_substituted_atomically_and_is_monotonic() {
         id: "timestamped".into(),
         data: r#"{"status":{"$commitTs":null},"title":"timestamped"}"#.into(),
         cols: vec![("status".into(), ColValue::PendingCommitTs)],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     };
     let options = CommitOptions {
         commit_ts: true,
@@ -335,7 +345,9 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     let committed = store.commit(WriteBatch::default(), &options).unwrap();
     let timestamp = committed.commit_ts.expect("timestamp allocated");
     let record = store
-        .mutation_cache_read(&MutationCall {
+        .mutation()
+        .cache()
+        .read(&MutationCall {
             args: "{}".into(),
             mutation_id: mutation_id.into(),
             name: "issues:timestamp".into(),
@@ -348,7 +360,7 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     assert_eq!(result["second"]["$integer"], encoded);
 
     let envelope: serde_json::Value =
-        serde_json::from_str(&store.remote_push_envelope_read(1).unwrap().remove(0)).unwrap();
+        serde_json::from_str(&store.remote().envelope().list(1).unwrap().remove(0)).unwrap();
     assert_eq!(
         envelope["afterImages"][0]["value"]["stamp"]["$integer"],
         encoded

@@ -76,7 +76,7 @@ fn write_candidate_stress_partition(
     identity: &str,
     range: std::ops::Range<usize>,
 ) {
-    store.identity_write(identity, None).unwrap();
+    store.identity().write(identity, None).unwrap();
     let end_limit = range.end;
     for start in range.step_by(1_000) {
         let end = end_limit.min(start + 1_000);
@@ -106,13 +106,15 @@ fn run_candidate_cold_migration(
     target: &StoreSchema,
 ) -> CandidateMigrationTiming {
     let cold_started = Instant::now();
-    let candidate = store.migration_prepare(target).unwrap();
+    let candidate = store.migration().prepare(target).unwrap();
     assert!(candidate.required);
     let mut copy_steps = 0_usize;
     let mut copied_records = 0_usize;
     loop {
         let step = store
-            .migration_copy_step(candidate.candidate_generation)
+            .migration()
+            .copy()
+            .step(candidate.candidate_generation)
             .unwrap();
         copy_steps += 1;
         copied_records += step.records;
@@ -121,22 +123,28 @@ fn run_candidate_cold_migration(
         }
     }
     assert!(store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             candidate.candidate_generation,
             r#"{"collectComplete":true,"thresholds":[]}"#,
         )
         .unwrap());
     store
-        .migration_finalize_prepare(target, candidate.candidate_generation)
+        .migration()
+        .finalize(target, candidate.candidate_generation)
         .unwrap();
     store
-        .migration_bind_prepare(target, candidate.candidate_generation)
+        .migration()
+        .bind(target, candidate.candidate_generation)
         .unwrap();
     let mut materialize_steps = 0_usize;
     let mut materialized_records = 0_usize;
     loop {
         let step = store
-            .migration_materialize_step(candidate.candidate_generation)
+            .migration()
+            .materialize()
+            .step(candidate.candidate_generation)
             .unwrap();
         materialize_steps += 1;
         materialized_records += step.records;
@@ -144,9 +152,10 @@ fn run_candidate_cold_migration(
             break;
         }
     }
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
     store
-        .migration_cutover(target, candidate.candidate_generation)
+        .migration()
+        .cutover(target, candidate.candidate_generation)
         .unwrap();
     CandidateMigrationTiming {
         cold_ms: cold_started.elapsed().as_secs_f64() * 1_000.0,
@@ -210,9 +219,11 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             ("stress:a", second - first),
             ("stress:b", rows - second),
         ] {
-            store.identity_write(identity, None).unwrap();
+            store.identity().write(identity, None).unwrap();
             let count = store
-                .doc_count_read(&CountSpec {
+                .doc()
+                .count()
+                .read(&CountSpec {
                     table: "documents".to_owned(),
                     ..CountSpec::default()
                 })
@@ -295,7 +306,9 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             clock: f64::from(u32::try_from(revision).unwrap()),
         };
         store
-            .remote_page_write(&RemotePageWrite {
+            .remote()
+            .page()
+            .write(&RemotePageWrite {
                 subscription: "issues:result-only".to_owned(),
                 members: (0..rows)
                     .map(|index| RemoteMember {
@@ -316,7 +329,9 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             seed_started.elapsed().as_secs_f64() * 1_000.0
         );
         store
-            .remote_page_write(&RemotePageWrite {
+            .remote()
+            .page()
+            .write(&RemotePageWrite {
                 subscription: "issues:result-only".to_owned(),
                 members: vec![],
                 projections: vec![],
@@ -335,7 +350,9 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
         let started = Instant::now();
         for revision in 1..=3 {
             store
-                .remote_page_write(&RemotePageWrite {
+                .remote()
+                .page()
+                .write(&RemotePageWrite {
                     subscription: "issues:result-only".to_owned(),
                     members: vec![],
                     projections: vec![],

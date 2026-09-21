@@ -1,4 +1,4 @@
-use super::{blob_at, real_at, sql, text_at, text_value, EmbeddedStore, OriginKind, Txn, Value};
+use super::{blob_at, real_at, sql, text_at, text_value, OriginKind, Txn, Value};
 
 use rustc_hash::FxHashSet;
 
@@ -103,63 +103,6 @@ pub(super) fn result_paths_encode(
         index: 0,
         got: error.to_string(),
     })
-}
-
-impl EmbeddedStore {
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn result_write_in_page_for_test(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| txn.result_write(entry))
-    }
-
-    pub fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
-        let txn = self.lock();
-        txn.result_read(key)
-    }
-
-    pub fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| txn.result_write(entry))
-    }
-
-    pub fn result_delete(&self, key: &str) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| txn.result_delete(key))
-    }
-
-    pub fn result_stale_delete(
-        &self,
-        keep: &FxHashSet<String>,
-        schema_hash: &str,
-        module_hash: &str,
-    ) -> Result<usize, StorageError> {
-        let txn = self.lock();
-        let mut stale = Vec::new();
-        txn.driver.run_rows(
-            sql::projections::result_stale_read(),
-            vec![text_value(&txn.identity_key)],
-            |row| {
-                let key = text_at(row, 0)?;
-                let entry_schema = text_at(row, 1)?;
-                let entry_module = text_at(row, 2)?;
-                if !keep.contains(&key)
-                    || entry_schema != schema_hash
-                    || entry_module != module_hash
-                {
-                    stale.push(key);
-                }
-                Ok(())
-            },
-        )?;
-        txn.atomic(|| {
-            for key in &stale {
-                txn.result_delete(key)?;
-            }
-            Ok(())
-        })?;
-        Ok(stale.len())
-    }
 }
 
 impl Txn<'_> {

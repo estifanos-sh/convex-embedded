@@ -67,7 +67,7 @@ impl StoreHost {
                             checkpoint_armed = true;
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            store.wal_write().ok();
+                            store.wal().write().ok();
                             checkpoint_armed = false;
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -90,7 +90,7 @@ impl StoreHost {
     }
 
     pub(crate) fn clock_read(&self) -> BridgeResult<f64> {
-        self.store.clock_read().map_err(BridgeError::from)
+        self.store.clock().read().map_err(BridgeError::from)
     }
 
     pub(crate) fn run<T, F>(&self, work: F) -> BridgeResult<T>
@@ -187,7 +187,7 @@ impl StoreHost {
         let remote_result = self.remote_close();
         if let Some(jobs) = lock(&self.jobs).take() {
             jobs.send(Box::new(|store| {
-                store.wal_write().ok();
+                store.wal().write().ok();
             }))
             .ok();
         }

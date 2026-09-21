@@ -1,6 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use std::{fs, path::PathBuf};
+use storage::FieldAt;
 
 use merge::protocol::{
     CanonicalValue, ContainerKind, MarkBoundaryAffinity, ObjectEntry, TextMarkAffinity,
@@ -150,7 +151,9 @@ fn open_store(path: &str, kind: MergeFieldKind, epoch: i64) -> EmbeddedStore {
     let store = EmbeddedStore::open(path).expect("open test store");
     store.setup(&notes_schema(kind)).expect("setup test store");
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -204,7 +207,9 @@ fn commit_field_author(
     mutation_id: &str,
 ) -> CommittedFieldAuthor {
     let encoded = store
-        .merge_field_author_encode(draft)
+        .merge()
+        .author()
+        .encode(draft)
         .expect("encode field author");
     let group_id = encoded.group_id.clone();
     let committed = store
@@ -251,7 +256,9 @@ fn commit_field_author(
         group_id,
         commit_seq: committed.commit_seq,
         observation: store
-            .merge_observation_read("notes", "note-1", "body")
+            .merge()
+            .observation()
+            .read(&FieldAt::new("notes", "note-1", "body"))
             .expect("read author observation")
             .expect("authored field observation"),
     }
@@ -272,7 +279,9 @@ fn rejected_settlement(mutation_id: &str, commit_seq: i64, now_ms: i64) -> Remot
 
 fn effect_statuses(store: &EmbeddedStore) -> Vec<MergeEffectStatus> {
     store
-        .merge_effect_page_read_after("notes", "note-1", "body", 7, None, 8)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("notes", "note-1", "body"), 7, None, 8)
         .expect("read effects")
         .entries
         .into_iter()
@@ -282,7 +291,9 @@ fn effect_statuses(store: &EmbeddedStore) -> Vec<MergeEffectStatus> {
 
 fn observation(store: &EmbeddedStore) -> Value {
     store
-        .merge_observation_read("notes", "note-1", "body")
+        .merge()
+        .observation()
+        .read(&FieldAt::new("notes", "note-1", "body"))
         .expect("read observation")
         .expect("observed field")
         .observation
@@ -300,7 +311,9 @@ fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
     let mut committed = Vec::new();
     for (index, key) in ["one", "two", "three"].into_iter().enumerate() {
         let mut draft = store
-            .merge_field_author_open(field_author_request())
+            .merge()
+            .author()
+            .open(field_author_request())
             .expect("open author");
         draft
             .map_assign(None, key, MergeAuthorValue::String(key.to_owned()))
@@ -314,7 +327,9 @@ fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
     assert_eq!(effect_statuses(&store), vec![MergeEffectStatus::Pending; 3]);
 
     store
-        .remote_settlement_write(&rejected_settlement(
+        .remote()
+        .settlement()
+        .write(&rejected_settlement(
             "rejected-0",
             committed[0].commit_seq,
             20,
@@ -328,11 +343,15 @@ fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
     assert_eq!(observation(&store), empty);
 
     let queued = store
-        .remote_push_envelope_read(8)
+        .remote()
+        .envelope()
+        .list(8)
         .expect("hydrate causally rejected suffixes");
     assert_eq!(queued.len(), 2);
     store
-        .remote_settlement_write(&rejected_settlement(
+        .remote()
+        .settlement()
+        .write(&rejected_settlement(
             "rejected-1",
             committed[1].commit_seq,
             21,
@@ -359,7 +378,8 @@ fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
 fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
     let store = test_store("merge_author_authorized_push.db", MergeFieldKind::Doc, 7);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "note-1".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -371,18 +391,27 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
         .expect("install durable row provenance");
     let request = field_author_request();
     let mut draft = store
-        .merge_field_author_open(request)
+        .merge()
+        .author()
+        .open(request)
         .expect("reserve authoring group");
     draft
         .map_assign(None, "title", MergeAuthorValue::String("native".to_owned()))
         .expect("stage map assignment");
     let prepared = store
-        .merge_field_author_encode(draft)
+        .merge()
+        .author()
+        .encode(draft)
         .expect("prepare canonical group");
 
-    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
     assert!(store
-        .merge_effect_read("notes", "note-1", "body", "caller-effect-is-not-authority")
+        .merge()
+        .effect()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
+            "caller-effect-is-not-authority"
+        )
         .unwrap()
         .is_none());
 
@@ -429,7 +458,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
     let effect = &committed.merge_ops[0];
     assert_eq!(effect.payload, prepared.update_for_testkit());
 
-    let queued = store.remote_push_envelope_read(1).unwrap();
+    let queued = store.remote().envelope().list(1).unwrap();
     assert_eq!(queued.len(), 1);
     let envelope: Value = serde_json::from_str(&queued[0]).expect("queued envelope");
     assert_eq!(envelope["mutationId"], mutation_id);
@@ -444,13 +473,17 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
 
     assert!(store.commit(batch, &options).is_err());
     let epoch = store
-        .merge_manifest_read("notes", "note-1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "note-1", "body"))
         .unwrap()
         .unwrap()
         .epoch;
     assert_eq!(
         store
-            .merge_effect_page_read_after("notes", "note-1", "body", epoch, None, 8)
+            .merge()
+            .effect()
+            .list_after(&FieldAt::new("notes", "note-1", "body"), epoch, None, 8)
             .unwrap()
             .entries
             .len(),
@@ -458,7 +491,9 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
     );
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: mutation_id.to_owned(),
             expected_commit_seq: committed.commit_seq,
             now_ms: 10,
@@ -478,7 +513,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
             },
         })
         .expect("settle authored group");
-    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
 }
 
 #[test]
@@ -526,7 +561,9 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     let store = test_store("merge-author-visibility.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut ordinary = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open ordinary author");
     ordinary
         .map_assign(
@@ -545,7 +582,9 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     assert!(titled(&store));
 
     let visibility = store
-        .merge_field_visibility_encode(field_author_request(), &ordinary.group_id, false)
+        .merge()
+        .visibility()
+        .encode(field_author_request(), &ordinary.group_id, false)
         .expect("encode visibility control");
     assert_ne!(visibility.group_id, ordinary.group_id);
     assert_ne!(visibility.operation_id, visibility.group_id);
@@ -601,11 +640,15 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     assert_eq!(committed.merge_ops.len(), 1);
     assert!(!titled(&store));
     assert!(store
-        .merge_field_visibility_encode(field_author_request(), &visibility.group_id, true)
+        .merge()
+        .visibility()
+        .encode(field_author_request(), &visibility.group_id, true)
         .is_err());
 
     let restored = store
-        .merge_field_visibility_encode(field_author_request(), &ordinary.group_id, true)
+        .merge()
+        .visibility()
+        .encode(field_author_request(), &ordinary.group_id, true)
         .expect("encode winning visibility control");
     store
         .commit(
@@ -650,7 +693,9 @@ fn copied_capsule_stages_without_storage_and_worker_validates_the_exact_frame() 
     let store = test_store("merge-author-capsule.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let retained = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open retained author");
     let capsule = retained.capsule();
     let copied = capsule.clone();
@@ -665,14 +710,18 @@ fn copied_capsule_stages_without_storage_and_worker_validates_the_exact_frame() 
         .expect("stage without store access");
     let encoded = caller.encode_capsule().expect("encode caller plan");
     let validated = store
-        .merge_field_author_validate(retained, encoded)
+        .merge()
+        .author()
+        .validate(retained, encoded)
         .expect("validate caller frame against retained reservation");
 
     assert_eq!(copied, capsule);
     assert!(!validated.update_for_testkit().is_empty());
-    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
     assert!(store
-        .merge_effect_read("notes", "note-1", "body", "capsule")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "capsule")
         .unwrap()
         .is_none());
 }
@@ -683,7 +732,9 @@ fn capsule_stage_and_encode_do_not_call_storage() {
     let store = test_store("merge-author-capsule-offline.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let draft = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open retained author");
     let capsule = draft.capsule();
     drop(draft);
@@ -712,7 +763,9 @@ fn worker_refuses_forged_capsules_frames_and_mismatched_reservations() {
     install_row_mapping(&store);
 
     let retained = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open retained author");
     let mut forged_capsule = retained.capsule();
     forged_capsule[0] ^= 1;
@@ -727,20 +780,26 @@ fn worker_refuses_forged_capsules_frames_and_mismatched_reservations() {
     let mut frame = encoded.update_for_testkit().to_vec();
     frame[0] ^= 1;
     let forged = storage::testkit::merge_encoded_group(encoded.group_id.clone(), frame);
-    assert!(store.merge_field_author_validate(retained, forged).is_err());
+    assert!(store.merge().author().validate(retained, forged).is_err());
 
     let retained = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open next retained author");
     let mut wrong_scope = retained.capsule();
     wrong_scope[5] ^= 1;
     assert!(storage::MergeFieldDraft::from_capsule(&wrong_scope).is_err());
 
     let retained = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open third retained author");
     let other = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open mismatched reservation");
     let mut caller = storage::MergeFieldDraft::from_capsule(&other.capsule())
         .expect("rehydrate mismatched reservation");
@@ -748,13 +807,16 @@ fn worker_refuses_forged_capsules_frames_and_mismatched_reservations() {
         .map_assign(None, "title", MergeAuthorValue::String("other".to_owned()))
         .expect("stage mismatched frame");
     assert!(store
-        .merge_field_author_validate(retained, caller.encode_capsule().expect("encode mismatch"))
+        .merge()
+        .author()
+        .validate(retained, caller.encode_capsule().expect("encode mismatch"))
         .is_err());
 }
 
 fn install_row_mapping(store: &EmbeddedStore) {
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "note-1".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -819,7 +881,9 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     };
     store.setup(&schema).expect("setup authoring store");
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -922,7 +986,12 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     assert_eq!(published.operation_ids[4], insertion.operation_id);
     assert_eq!(published.operation_ids[5], mark);
     let effect = store
-        .merge_effect_read("notes", "note-1", "body", "editor-transaction")
+        .merge()
+        .effect()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
+            "editor-transaction",
+        )
         .expect("read authored effect")
         .expect("authored effect");
     assert_eq!(
@@ -939,7 +1008,9 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
         .expect("reopen authoring store");
     reopened.setup(&schema).expect("setup reopened store");
     let observed = reopened
-        .merge_observation_read("notes", "note-1", "body")
+        .merge()
+        .observation()
+        .read(&FieldAt::new("notes", "note-1", "body"))
         .expect("read observation")
         .expect("authored field");
     assert_eq!(
@@ -957,7 +1028,8 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
     storage::testkit::set_merge_actor_draws(vec![[0x24; 16]]);
     let store = test_store("merge-field-author-editor.db", MergeFieldKind::Doc, 7);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "note-1".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -968,7 +1040,9 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         })
         .expect("install durable row provenance");
     let abandoned = store
-        .merge_field_author_open(MergeFieldAuthorRequest {
+        .merge()
+        .author()
+        .open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -977,7 +1051,9 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         .expect("reserve abandoned scoped field author");
     drop(abandoned);
     let mut draft = store
-        .merge_field_author_open(MergeFieldAuthorRequest {
+        .merge()
+        .author()
+        .open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -1107,10 +1183,10 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         "args": {"key": "outline"},
     });
     let root = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
             MergeMaterializedReadRequest::from_json(&root.to_string()).expect("root read request"),
         )
         .expect("root materialized read")
@@ -1129,10 +1205,10 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         },
     });
     let tree_list = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
             MergeMaterializedReadRequest::from_json(&tree_list.to_string())
                 .expect("tree list request"),
         )
@@ -1153,10 +1229,10 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         },
     });
     let text_list = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
             MergeMaterializedReadRequest::from_json(&text_list.to_string())
                 .expect("text list request"),
         )
@@ -1174,10 +1250,10 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         },
     });
     let mark_list = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
             MergeMaterializedReadRequest::from_json(&mark_list.to_string())
                 .expect("mark list request"),
         )
@@ -1201,7 +1277,9 @@ fn materialized_text_cache_miss_and_hit_preserve_exact_response_bytes() {
     );
     install_row_mapping(&store);
     let mut draft = store
-        .merge_field_author_open(MergeFieldAuthorRequest {
+        .merge()
+        .author()
+        .open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -1222,10 +1300,10 @@ fn materialized_text_cache_miss_and_hit_preserve_exact_response_bytes() {
     });
     let read = || {
         store
-            .merge_materialized_read(
-                "notes",
-                "note-1",
-                "body",
+            .merge()
+            .materialized()
+            .read(
+                &FieldAt::new("notes", "note-1", "body"),
                 MergeMaterializedReadRequest::from_json(&request.to_string())
                     .expect("text read request"),
             )
@@ -1249,7 +1327,9 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
     let store = test_store("merge-materialized-activity.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open activity author");
     let active = draft
         .create_container(ContainerKind::Text)
@@ -1279,7 +1359,9 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .expect("publish dormant text");
     commit_field_author(&store, draft, "materialized-activity");
     let mut replacement = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open activity replacement");
     let current = replacement
         .create_container(ContainerKind::Text)
@@ -1320,10 +1402,10 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
             "args": {},
         });
         let result = store
-            .merge_materialized_read(
-                "notes",
-                "note-1",
-                "body",
+            .merge()
+            .materialized()
+            .read(
+                &FieldAt::new("notes", "note-1", "body"),
                 MergeMaterializedReadRequest::from_json(&request.to_string())
                     .expect("activity request"),
             )
@@ -1351,7 +1433,9 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     let expected = &token_fixture["expected"];
 
     let mut source = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("begin token source");
     let tree = source
         .create_container(ContainerKind::Tree)
@@ -1415,7 +1499,9 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     ));
 
     let mut unpublished = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("begin unpublished draft");
     let unpublished_tree = unpublished
         .create_container(ContainerKind::Tree)
@@ -1438,7 +1524,9 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     commit_field_author(&store, source, "token-source");
 
     let mut consumer = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("begin token consumer");
     consumer
         .tree_insert(&tree.id, None, None, MergeAuthorValue::Null)
@@ -1462,7 +1550,9 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
     let store = test_store("merge-field-author-positions.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut source = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("begin position source");
     let tree = source
         .create_container(ContainerKind::Tree)
@@ -1495,7 +1585,9 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
         .is_err());
 
     let mut other = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("begin other draft");
     assert!(other
         .tree_insert_at(Some(&tree.id), &position, MergeAuthorValue::Null)
@@ -1538,7 +1630,9 @@ fn malformed_canonical_values_are_refused_without_consuming_an_ordinal() {
     let store = test_store("merge-field-author-values.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("begin value draft");
     for value in [
         MergeAuthorValue::Integer("01".to_owned()),
@@ -1570,7 +1664,9 @@ fn a_draft_cannot_publish_through_another_store() {
 
     assert!(storage::testkit::merge_group_publish(&destination, draft).is_err());
     assert!(destination
-        .merge_effect_read("notes", "note-1", "body", "cross-store")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "cross-store")
         .expect("read destination effect")
         .is_none());
 }
@@ -1912,7 +2008,9 @@ fn failed_publish_rolls_back_and_keeps_the_reserved_gap() {
     storage::testkit::fail_next_merge_publish();
     assert!(storage::testkit::merge_group_publish(&store, failed).is_err());
     assert!(store
-        .merge_effect_read("notes", "note-1", "body", "failed")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "failed")
         .expect("read failed effect")
         .is_none());
 
@@ -1922,7 +2020,9 @@ fn failed_publish_rolls_back_and_keeps_the_reserved_gap() {
     assign_root(&mut next, "next");
     storage::testkit::merge_group_publish(&store, next).expect("publish next draft");
     let effect = store
-        .merge_effect_read("notes", "note-1", "body", "next")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "next")
         .expect("read next effect")
         .expect("next effect");
     assert_eq!(
@@ -1942,7 +2042,9 @@ fn stale_epoch_draft_is_refused_without_an_effect() {
             .expect("begin stale draft");
     assign_root(&mut draft, "stale");
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -1959,7 +2061,9 @@ fn stale_epoch_draft_is_refused_without_an_effect() {
 
     assert!(storage::testkit::merge_group_publish(&store, draft).is_err());
     assert!(store
-        .merge_effect_read("notes", "note-1", "body", "stale")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "stale")
         .expect("read stale effect")
         .is_none());
 }
@@ -1985,7 +2089,9 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
     // published second included, whatever landed in between.
     for effect_id in ["early", "intervening"] {
         let effect = store
-            .merge_effect_read("notes", "note-1", "body", effect_id)
+            .merge()
+            .effect()
+            .read(&FieldAt::new("notes", "note-1", "body"), effect_id)
             .expect("read frozen effect")
             .expect("frozen effect");
         assert_eq!(
@@ -2001,7 +2107,9 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
     assign_root(&mut later, "later");
     storage::testkit::merge_group_publish(&store, later).expect("publish later draft");
     let effect = store
-        .merge_effect_read("notes", "note-1", "body", "later")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "later")
         .expect("read later effect")
         .expect("later effect");
     assert_ne!(
@@ -2042,7 +2150,9 @@ fn migration_cutover_invalidates_a_draft_before_publication() {
     };
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("begin migration");
     assert!(store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             candidate.candidate_generation,
             r#"{"collectComplete":true,"thresholds":[]}"#,
         )
@@ -2052,7 +2162,9 @@ fn migration_cutover_invalidates_a_draft_before_publication() {
 
     assert!(storage::testkit::merge_group_publish(&store, draft).is_err());
     assert!(store
-        .merge_effect_read("notes", "note-1", "body", "pre-cutover")
+        .merge()
+        .effect()
+        .read(&FieldAt::new("notes", "note-1", "body"), "pre-cutover")
         .expect("read pre-cutover effect")
         .is_none());
 }
@@ -2077,7 +2189,9 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
     let store = test_store("merge-author-operations.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .merge_field_author_open(field_author_request())
+        .merge()
+        .author()
+        .open(field_author_request())
         .expect("open field author");
 
     let mut create = |key: &str, kind| {
@@ -2234,7 +2348,9 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .expect("text retract");
 
     let encoded = store
-        .merge_field_author_encode(draft)
+        .merge()
+        .author()
+        .encode(draft)
         .expect("encode authored operations");
     let decoded = merge::decode_group(encoded.update_for_testkit()).expect("decode group");
     let authored_types = decoded
@@ -2263,7 +2379,9 @@ fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
     let store = test_store("merge-author-text-root.db", MergeFieldKind::Text, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .merge_field_author_open(MergeFieldAuthorRequest {
+        .merge()
+        .author()
+        .open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -2292,7 +2410,9 @@ fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
         )
         .expect("mark root text");
     let encoded = store
-        .merge_field_author_encode(draft)
+        .merge()
+        .author()
+        .encode(draft)
         .expect("encode text root author");
     let decoded = merge::decode_group(encoded.update_for_testkit()).expect("decode text root");
     assert_eq!(decoded.operations.len(), 2);

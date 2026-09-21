@@ -128,7 +128,9 @@ fn complete_queue_policy(store: &EmbeddedStore, generation: i64, policy: &str) {
     let mut request = policy.to_owned();
     loop {
         if store
-            .migration_queue_policy_write(generation, &request)
+            .migration()
+            .policy()
+            .write(generation, &request)
             .unwrap()
         {
             return;
@@ -139,7 +141,9 @@ fn complete_queue_policy(store: &EmbeddedStore, generation: i64, policy: &str) {
 
 fn retry_wounded_disposition_write(store: &EmbeddedStore, generation: i64) {
     let device = store
-        .origin_page_read(generation, None, 1_000)
+        .origin()
+        .page()
+        .read(generation, None, 1_000)
         .unwrap()
         .records
         .into_iter()
@@ -147,7 +151,9 @@ fn retry_wounded_disposition_write(store: &EmbeddedStore, generation: i64) {
         .unwrap();
     fail_next_commit();
     assert!(store
-        .migration_record_disposition_write(
+        .migration()
+        .disposition()
+        .write(
             generation,
             &device.identity_key,
             device.kind,
@@ -158,7 +164,9 @@ fn retry_wounded_disposition_write(store: &EmbeddedStore, generation: i64) {
         )
         .is_err());
     store
-        .migration_record_disposition_write(
+        .migration()
+        .disposition()
+        .write(
             generation,
             &device.identity_key,
             device.kind,
@@ -199,12 +207,14 @@ fn commit_candidate(
 }
 
 fn delete_generation(store: &EmbeddedStore, generation: i64) {
-    while !store.migration_delete_step(generation).unwrap().done {}
+    while !store.migration().delete().step(generation).unwrap().done {}
 }
 
 fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, result: &ResultEntry) {
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:list:{}".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -240,7 +250,8 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     let active = schema('0');
     store.setup(&active).unwrap();
     store
-        .identity_write("identity:offline", Some(r#"{"subject":"offline"}"#))
+        .identity()
+        .write("identity:offline", Some(r#"{"subject":"offline"}"#))
         .unwrap();
     let local_id = "issues|11111111111111111111111111111111";
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
@@ -262,7 +273,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     };
     write_remote_view(&store, local_id, server_id, &result);
 
-    let source = store.origin_page_read(1, None, 1_000).unwrap();
+    let source = store.origin().page().read(1, None, 1_000).unwrap();
     for kind in 14..=17 {
         assert!(source.records.iter().any(|record| record.kind == kind));
     }
@@ -270,7 +281,9 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     target.setup_hash = "setup:package-only".to_owned();
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let carried = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap();
     assert!(carried
         .records
@@ -279,42 +292,55 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
         .all(|record| record.flags == 0));
     storage::testkit::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
     store
-        .migration_setup_complete(candidate.candidate_generation)
+        .migration()
+        .complete(candidate.candidate_generation)
         .unwrap();
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
 
     assert_eq!(
         store
-            .remote_cursor_read("issues:list:{}")
+            .remote()
+            .cursor()
+            .read("issues:list:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:remote")
     );
-    assert_eq!(store.remote_member_read("issues:list:{}").unwrap().len(), 1);
+    assert_eq!(
+        store
+            .remote()
+            .member()
+            .list("issues:list:{}")
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(
         read_doc(&store, "issues", local_id).unwrap()["value"],
         "offline"
     );
     assert_eq!(
-        store.result_read(&result.key).unwrap(),
+        store.result().read(&result.key).unwrap(),
         Some(owned(&result, &[server_id]))
     );
-    assert_eq!(store.identity_read().unwrap().0, "identity:offline");
-    assert_eq!(store.origin_page_read(1, None, 1_000).unwrap(), source);
+    assert_eq!(store.identity().read().unwrap().0, "identity:offline");
+    assert_eq!(store.origin().page().read(1, None, 1_000).unwrap(), source);
     drop(store);
 
     let reopened =
         EmbeddedStore::open_with_cached_identity_key(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&target).unwrap();
-    assert_eq!(reopened.identity_read().unwrap().0, "identity:offline");
+    assert_eq!(reopened.identity().read().unwrap().0, "identity:offline");
     assert_eq!(
         read_doc(&reopened, "issues", local_id).unwrap()["value"],
         "offline"
     );
     assert_eq!(
         reopened
-            .remote_cursor_read("issues:list:{}")
+            .remote()
+            .cursor()
+            .read("issues:list:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:remote")
@@ -333,19 +359,20 @@ fn physical_contract_separates_setup_plan_and_publishes_it_with_candidate_cutove
     if candidate.required {
         storage::testkit::bind_migration(&store, &current, candidate.candidate_generation).unwrap();
         store
-            .migration_setup_complete(candidate.candidate_generation)
+            .migration()
+            .complete(candidate.candidate_generation)
             .unwrap();
-        store.migration_unbind().unwrap();
+        store.migration().unbind().unwrap();
         commit_candidate(&store, &current, candidate.candidate_generation).unwrap();
     }
-    let contract = store.active_contract_debug_read().unwrap();
+    let contract = store.probe().contract().read().unwrap();
     assert_eq!(contract.app_schema_hash, current.hash);
     assert_eq!(contract.bootstrap_layout_hash.len(), 64);
     let contract_json = serde_json::to_value(&contract).unwrap();
     assert!(contract_json.get("bootstrapLayoutHash").is_some());
     assert_eq!(contract.generation_layout_hash.len(), 64);
     assert!(contract.setup_hash.is_none());
-    assert_eq!(store.active_setup_hash_debug_read().unwrap(), "setup:one");
+    assert_eq!(store.probe().setup_hash().unwrap(), "setup:one");
 
     let mut next = current.clone();
     next.setup_hash = "setup:two".to_owned();
@@ -354,13 +381,16 @@ fn physical_contract_separates_setup_plan_and_publishes_it_with_candidate_cutove
     assert!(candidate.required);
     storage::testkit::bind_migration(&store, &next, candidate.candidate_generation).unwrap();
     store
-        .migration_setup_complete(candidate.candidate_generation)
+        .migration()
+        .complete(candidate.candidate_generation)
         .unwrap();
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
     commit_candidate(&store, &next, candidate.candidate_generation).unwrap();
-    assert_eq!(store.active_setup_hash_debug_read().unwrap(), "setup:two");
+    assert_eq!(store.probe().setup_hash().unwrap(), "setup:two");
     assert!(store
-        .active_contract_debug_read()
+        .probe()
+        .contract()
+        .read()
         .unwrap()
         .setup_hash
         .is_none());
@@ -371,13 +401,13 @@ fn public_contract_persists_a_monotonic_leader_fence() {
     let path = tmp_path("migration_public_leader_fence.db");
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&schema('0')).unwrap();
-    assert_eq!(store.leader_fence_write().unwrap(), "1");
-    assert_eq!(store.leader_fence_write().unwrap(), "2");
+    assert_eq!(store.fence().write().unwrap(), "1");
+    assert_eq!(store.fence().write().unwrap(), "2");
     drop(store);
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&schema('0')).unwrap();
-    assert_eq!(reopened.leader_fence_write().unwrap(), "3");
+    assert_eq!(reopened.fence().write().unwrap(), "3");
 }
 
 #[test]
@@ -391,20 +421,21 @@ fn public_leader_fence_fails_closed_without_consuming_a_term() {
         b"-1".as_slice(),
         b"not-a-counter".as_slice(),
     ] {
-        store.leader_fence_debug_write(value).unwrap();
-        assert!(store.leader_fence_write().is_err());
+        store.fence().write_raw(value).unwrap();
+        assert!(store.fence().write().is_err());
     }
     store
-        .leader_fence_debug_write(i64::MAX.to_string().as_bytes())
+        .fence()
+        .write_raw(i64::MAX.to_string().as_bytes())
         .unwrap();
-    assert!(store.leader_fence_write().is_err());
-    store.leader_fence_debug_delete().unwrap();
-    assert!(store.leader_fence_write().is_err());
+    assert!(store.fence().write().is_err());
+    store.fence().delete().unwrap();
+    assert!(store.fence().write().is_err());
 
-    store.leader_fence_debug_write(b"0").unwrap();
+    store.fence().write_raw(b"0").unwrap();
     fail_next_commit();
-    assert!(store.leader_fence_write().is_err());
-    assert_eq!(store.leader_fence_write().unwrap(), "1");
+    assert!(store.fence().write().is_err());
+    assert_eq!(store.fence().write().unwrap(), "1");
 }
 
 #[test]
@@ -415,7 +446,9 @@ fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projec
     let local_id = "issues|22222222222222222222222222222222";
     let server_id = "k575pnjjhzf95ze91djp5v26b188xreb";
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:deleted".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -441,9 +474,11 @@ fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projec
         })
         .unwrap();
     store
-        .remote_subscription_delete("issues:deleted", 20)
+        .remote()
+        .subscription()
+        .delete("issues:deleted", 20)
         .unwrap();
-    let records = store.origin_page_read(1, None, 1_000).unwrap().records;
+    let records = store.origin().page().read(1, None, 1_000).unwrap().records;
     assert!(!records
         .iter()
         .any(|record| (14..=17).contains(&record.kind)));
@@ -458,7 +493,9 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
     let local_id = "issues|33333333333333333333333333333333";
     let server_id = "m575pnjjhzf95ze91djp5v26b188xreb";
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:guard".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -486,14 +523,18 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let projection = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap()
         .records
         .into_iter()
         .find(|record| record.kind == 14)
         .unwrap();
     store
-        .migration_record_disposition_write(
+        .migration()
+        .disposition()
+        .write(
             candidate.candidate_generation,
             &projection.identity_key,
             projection.kind,
@@ -506,7 +547,12 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
     let error = commit_candidate(&store, &target, candidate.candidate_generation).unwrap_err();
     assert!(error.to_string().contains("has no carried projection"));
     assert_eq!(
-        store.remote_cursor_read("issues:guard").unwrap().as_deref(),
+        store
+            .remote()
+            .cursor()
+            .read("issues:guard")
+            .unwrap()
+            .as_deref(),
         Some("cursor:guard")
     );
     assert!(read_doc(&store, "issues", local_id).is_some());
@@ -530,7 +576,9 @@ fn carried_cursor_cannot_publish_with_different_retained_result_content() {
         clock: 1.0,
     };
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:result-guard".to_owned(),
             members: vec![],
             projections: vec![],
@@ -545,7 +593,9 @@ fn carried_cursor_cannot_publish_with_different_retained_result_content() {
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let carried_result = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap()
         .records
         .into_iter()
@@ -555,7 +605,9 @@ fn carried_cursor_cannot_publish_with_different_retained_result_content() {
     payload["clock"] = serde_json::json!(99.0);
     let payload = serde_json::to_vec(&payload).unwrap();
     store
-        .origin_payload_debug_write(
+        .origin()
+        .payload()
+        .write(
             candidate.candidate_generation,
             &carried_result.identity_key,
             carried_result.kind,
@@ -570,18 +622,21 @@ fn carried_cursor_cannot_publish_with_different_retained_result_content() {
         .contains("does not match retained result result:guard"));
     assert_eq!(
         store
-            .remote_cursor_read("issues:result-guard")
+            .remote()
+            .cursor()
+            .read("issues:result-guard")
             .unwrap()
             .as_deref(),
         Some("cursor:guard")
     );
     assert_eq!(
-        store.result_read("result:guard").unwrap(),
+        store.result().read("result:guard").unwrap(),
         Some(owned(&result, &[]))
     );
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
     let path = tmp_path("migration_result_projection_guard.db");
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
@@ -618,7 +673,9 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
         received_time: 10,
     };
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:result-projection-guard".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -633,7 +690,9 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
         })
         .unwrap();
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:result-projection-guard".to_owned(),
             members: vec![],
             projections: vec![],
@@ -648,14 +707,18 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let projection = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap()
         .records
         .into_iter()
         .find(|record| record.kind == 14)
         .unwrap();
     store
-        .migration_record_disposition_write(
+        .migration()
+        .disposition()
+        .write(
             candidate.candidate_generation,
             &projection.identity_key,
             projection.kind,
@@ -672,13 +735,15 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
         .contains("references missing projection issues:"));
     assert_eq!(
         store
-            .remote_cursor_read("issues:result-projection-guard")
+            .remote()
+            .cursor()
+            .read("issues:result-projection-guard")
             .unwrap()
             .as_deref(),
         Some("cursor:projection-guard")
     );
     assert_eq!(
-        store.result_read(&result.key).unwrap(),
+        store.result().read(&result.key).unwrap(),
         Some(owned(&result, &[]))
     );
     assert!(read_doc(&store, "issues", local_id).is_some());
@@ -707,7 +772,9 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
         clock: 1.0,
     };
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:cursorless-result".to_owned(),
             members: vec![],
             projections: vec![],
@@ -723,12 +790,14 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
     assert_eq!(
-        store.result_read(&result.key).unwrap(),
+        store.result().read(&result.key).unwrap(),
         Some(owned(&result, &[]))
     );
     assert_eq!(
         store
-            .remote_cursor_read("issues:cursorless-result")
+            .remote()
+            .cursor()
+            .read("issues:cursorless-result")
             .unwrap(),
         None,
         "a cursorless cache entry cannot publish a carried cursor"
@@ -747,7 +816,7 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
                 "preferences",
                 "device-1",
                 "dark",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -798,7 +867,7 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
                 "issues",
                 "server-1",
                 "derived",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &CommitOptions::remote(),
         )
@@ -809,7 +878,9 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     assert!(candidate.required);
     let (queue_identity, queue_seq) = store
-        .origin_page_read(candidate.candidate_generation, None, 100)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 100)
         .unwrap()
         .records
         .into_iter()
@@ -835,7 +906,9 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
     complete_queue_policy(&store, candidate.candidate_generation, &policy);
     // Reapplying after a restart is a no-op over the already quarantined bundle.
     assert!(store
-        .migration_queue_policy_write(candidate.candidate_generation, &policy,)
+        .migration()
+        .policy()
+        .write(candidate.candidate_generation, &policy,)
         .unwrap());
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
 
@@ -843,15 +916,17 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
         read_doc(&store, "preferences", "device-1").unwrap()["value"],
         "dark"
     );
-    assert!(store.doc_read("issues", "server-1").is_err());
-    assert!(store.schedule_read().unwrap().is_empty());
+    assert!(store.doc().read("issues", "server-1").is_err());
+    assert!(store.schedule().list().unwrap().is_empty());
     assert_eq!(
-        store.mutation_cache_read(&queued_call).unwrap().status,
+        store.mutation().cache().read(&queued_call).unwrap().status,
         storage::MutationStatus::Committed
     );
-    assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
+    assert!(store.remote().envelope().list(10).unwrap().is_empty());
     assert!(!store
-        .origin_page_read(candidate.active_generation, None, 100)
+        .origin()
+        .page()
+        .read(candidate.active_generation, None, 100)
         .unwrap()
         .records
         .is_empty());
@@ -869,7 +944,9 @@ fn queue_policy_keeps_the_compatible_prefix_and_quarantines_the_causal_suffix() 
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let records = store
-        .origin_page_read(candidate.candidate_generation, None, 200)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 200)
         .unwrap()
         .records;
     let (identity_key, threshold) = records
@@ -894,7 +971,9 @@ fn queue_policy_keeps_the_compatible_prefix_and_quarantines_the_causal_suffix() 
     // Persist the threshold and stop before the first association page. Reopening must resume from
     // that original boundary even if later pages have already changed flags on another crash.
     assert!(!store
-        .migration_queue_policy_write(candidate.candidate_generation, &policy)
+        .migration()
+        .policy()
+        .write(candidate.candidate_generation, &policy)
         .unwrap());
     assert!(
         storage::testkit::cutover_migration(&store, &target, candidate.candidate_generation)
@@ -913,22 +992,24 @@ fn queue_policy_keeps_the_compatible_prefix_and_quarantines_the_causal_suffix() 
     );
     commit_candidate(&reopened, &target, resumed.candidate_generation).unwrap();
 
-    let queue = reopened.remote_push_envelope_read(10).unwrap();
+    let queue = reopened.remote().envelope().list(10).unwrap();
     assert_eq!(queue.len(), 1);
     assert!(queue[0].contains(&first.mutation_id));
-    assert!(reopened.schedule_read().unwrap().is_empty());
+    assert!(reopened.schedule().list().unwrap().is_empty());
     assert_eq!(
-        reopened.mutation_cache_read(&first).unwrap().status,
+        reopened.mutation().cache().read(&first).unwrap().status,
         storage::MutationStatus::Committed
     );
     for call in [&second, &third] {
         assert_eq!(
-            reopened.mutation_cache_read(call).unwrap().status,
+            reopened.mutation().cache().read(call).unwrap().status,
             storage::MutationStatus::Committed
         );
     }
     let quarantined = reopened
-        .origin_page_read(candidate.candidate_generation, None, 200)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 200)
         .unwrap()
         .records
         .into_iter()
@@ -1009,7 +1090,9 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let envelope = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap()
         .records
         .into_iter()
@@ -1030,17 +1113,23 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
     // Collection only transitions phases. The next call writes exactly one 256-marker subpage,
     // not all 300 derived schedule associations in one transaction.
     assert!(!store
-        .migration_queue_policy_write(candidate.candidate_generation, &policy)
+        .migration()
+        .policy()
+        .write(candidate.candidate_generation, &policy)
         .unwrap());
     assert!(!store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             candidate.candidate_generation,
             r#"{"collectComplete":true,"thresholds":[]}"#,
         )
         .unwrap());
     assert_eq!(
         store
-            .origin_page_read(candidate.candidate_generation, None, 1_000)
+            .origin()
+            .page()
+            .read(candidate.candidate_generation, None, 1_000)
             .unwrap()
             .records
             .into_iter()
@@ -1058,10 +1147,10 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
         r#"{"collectComplete":true,"thresholds":[]}"#,
     );
     commit_candidate(&reopened, &target, resumed.candidate_generation).unwrap();
-    assert!(reopened.schedule_read().unwrap().is_empty());
-    assert!(reopened.remote_push_envelope_read(10).unwrap().is_empty());
+    assert!(reopened.schedule().list().unwrap().is_empty());
+    assert!(reopened.remote().envelope().list(10).unwrap().is_empty());
     assert_eq!(
-        reopened.mutation_cache_read(&call).unwrap().status,
+        reopened.mutation().cache().read(&call).unwrap().status,
         storage::MutationStatus::Committed
     );
 }
@@ -1082,7 +1171,9 @@ fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
         })
         .collect::<Vec<_>>();
     let error = store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             candidate.candidate_generation,
             &serde_json::json!({
                 "collectComplete": false,
@@ -1105,7 +1196,7 @@ fn abandoned_candidate_never_changes_the_active_generation() {
                 "preferences",
                 "device-1",
                 "kept",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1135,7 +1226,7 @@ fn bound_candidate_routes_ordinary_document_commits_until_cutover() {
                 "preferences",
                 "device-1",
                 "old",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1152,15 +1243,16 @@ fn bound_candidate_routes_ordinary_document_commits_until_cutover() {
                 "preferences",
                 "device-1",
                 "new",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
         .unwrap();
     store
-        .migration_setup_complete(candidate.candidate_generation)
+        .migration()
+        .complete(candidate.candidate_generation)
         .unwrap();
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
 
     assert_eq!(
         read_doc(&store, "preferences", "device-1").unwrap()["value"],
@@ -1185,7 +1277,7 @@ fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
                 "preferences",
                 "device-1",
                 "from-skipped-release",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1231,7 +1323,7 @@ fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
                 "issues",
                 "copied-1",
                 "from-skipped-release",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1259,9 +1351,10 @@ fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
         )
         .unwrap();
     store
-        .migration_setup_complete(candidate.candidate_generation)
+        .migration()
+        .complete(candidate.candidate_generation)
         .unwrap();
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
 
     // The active generation still has the legacy data until atomic cutover.
     assert!(read_doc(&store, "issues", "copied-1").is_none());
@@ -1284,7 +1377,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
                 "preferences",
                 "device-1",
                 "legacy",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1317,7 +1410,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
                 "issues",
                 "copied-1",
                 "transformed",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1344,7 +1437,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
             &options(CommitSource::Device),
         )
         .unwrap();
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
     drop(store);
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
@@ -1372,9 +1465,10 @@ fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
     assert!(!candidate.setup_complete);
     storage::testkit::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
     store
-        .migration_setup_complete(candidate.candidate_generation)
+        .migration()
+        .complete(candidate.candidate_generation)
         .unwrap();
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
     drop(store);
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
@@ -1432,20 +1526,22 @@ fn every_candidate_transaction_is_retryable_across_deterministic_commit_wounds()
         .unwrap();
     let mut target = schema('1');
     target.setup_hash = "setup:wound-matrix".to_owned();
-    let candidate = store.migration_prepare(&target).unwrap();
+    let candidate = store.migration().prepare(&target).unwrap();
     let generation = candidate.candidate_generation;
 
     fail_next_commit();
-    assert!(store.migration_copy_step(generation).is_err());
+    assert!(store.migration().copy().step(generation).is_err());
     assert_eq!(
         read_doc(&store, "preferences", "device-1").unwrap()["value"],
         "active"
     );
-    while !store.migration_copy_step(generation).unwrap().done {}
+    while !store.migration().copy().step(generation).unwrap().done {}
 
     fail_next_commit();
     assert!(store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             generation,
             r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
         )
@@ -1458,47 +1554,59 @@ fn every_candidate_transaction_is_retryable_across_deterministic_commit_wounds()
 
     retry_wounded_disposition_write(&store, generation);
 
-    store.migration_bind_prepare(&target, generation).unwrap();
-    while !store.migration_materialize_step(generation).unwrap().done {}
+    store.migration().bind(&target, generation).unwrap();
+    while !store
+        .migration()
+        .materialize()
+        .step(generation)
+        .unwrap()
+        .done
+    {}
     fail_next_commit();
-    assert!(store.migration_setup_complete(generation).is_err());
-    store.migration_setup_complete(generation).unwrap();
-    store.migration_unbind().unwrap();
+    assert!(store.migration().complete(generation).is_err());
+    store.migration().complete(generation).unwrap();
+    store.migration().unbind().unwrap();
 
     fail_next_commit();
-    assert!(store
-        .migration_finalize_prepare(&target, generation)
-        .is_err());
+    assert!(store.migration().finalize(&target, generation).is_err());
     assert_eq!(
         read_doc(&store, "preferences", "device-1").unwrap()["value"],
         "active"
     );
-    store
-        .migration_finalize_prepare(&target, generation)
-        .unwrap();
-    store.migration_bind_prepare(&target, generation).unwrap();
+    store.migration().finalize(&target, generation).unwrap();
+    store.migration().bind(&target, generation).unwrap();
     fail_next_commit();
-    assert!(store.migration_materialize_step(generation).is_err());
-    store.migration_unbind().unwrap();
-    store.migration_bind_prepare(&target, generation).unwrap();
-    while !store.migration_materialize_step(generation).unwrap().done {}
-    store.migration_unbind().unwrap();
+    assert!(store.migration().materialize().step(generation).is_err());
+    store.migration().unbind().unwrap();
+    store.migration().bind(&target, generation).unwrap();
+    while !store
+        .migration()
+        .materialize()
+        .step(generation)
+        .unwrap()
+        .done
+    {}
+    store.migration().unbind().unwrap();
 
     fail_next_commit();
-    assert!(store.migration_cutover(&target, generation).is_err());
+    assert!(store.migration().cutover(&target, generation).is_err());
     assert_eq!(
         read_doc(&store, "preferences", "device-1").unwrap()["value"],
         "active"
     );
-    store.migration_cutover(&target, generation).unwrap();
+    store.migration().cutover(&target, generation).unwrap();
     assert!(read_doc(&store, "preferences", "device-1").is_none());
 
     fail_next_commit();
     assert!(store
-        .migration_delete_step(candidate.active_generation)
+        .migration()
+        .delete()
+        .step(candidate.active_generation)
         .is_err());
     while !store
-        .migration_delete_step(candidate.active_generation)
+        .migration()
+        .delete()
+        .step(candidate.active_generation)
         .unwrap()
         .done
     {}
@@ -1519,7 +1627,7 @@ fn quarantine_retains_the_candidate_record_without_materializing_it() {
                 "preferences",
                 "device-1",
                 "legacy",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1527,14 +1635,18 @@ fn quarantine_retains_the_candidate_record_without_materializing_it() {
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let record = store
-        .origin_page_read(candidate.candidate_generation, None, 100)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 100)
         .unwrap()
         .records
         .into_iter()
         .find(|record| record.kind == 2)
         .unwrap();
     store
-        .migration_record_disposition_write(
+        .migration()
+        .disposition()
+        .write(
             candidate.candidate_generation,
             &record.identity_key,
             record.kind,
@@ -1560,19 +1672,21 @@ fn foreign_layout_contract_is_preserved_and_rejected_without_repair() {
                 "preferences",
                 "device-1",
                 "preserved",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
         .unwrap();
-    let before = store.origin_page_read(1, None, 100).unwrap();
+    let before = store.origin().page().read(1, None, 100).unwrap();
     store
-        .contract_layout_hash_debug_write("sha256:foreign-layout")
+        .probe()
+        .layout_hash()
+        .write("sha256:foreign-layout")
         .unwrap();
 
     let error = storage::testkit::prepare_migration(&store, &schema('1')).unwrap_err();
     assert!(matches!(error, storage::StorageError::IncompatibleStore(_)));
-    assert_eq!(store.origin_page_read(1, None, 100).unwrap(), before);
+    assert_eq!(store.origin().page().read(1, None, 100).unwrap(), before);
     assert_eq!(
         read_doc(&store, "preferences", "device-1").unwrap()["value"],
         "preserved"
@@ -1591,7 +1705,8 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&schema('0')).unwrap();
     store
-        .file_write(&FileStore {
+        .file()
+        .write(&FileStore {
             bytes: vec![1, 2, 3],
             metadata: FileMetadata {
                 storage_id: "quarantine:file".to_owned(),
@@ -1605,7 +1720,8 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
         })
         .unwrap();
     store
-        .rev_write(&RevState {
+        .rev()
+        .write(&RevState {
             key: RevKey {
                 row: RowKey {
                     table: "issues".to_owned(),
@@ -1626,11 +1742,13 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
             updated_time: 1,
         })
         .unwrap();
-    let source = store.origin_page_read(1, None, 1_000).unwrap();
+    let source = store.origin().page().read(1, None, 1_000).unwrap();
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let copied = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap();
     let record = copied
         .records
@@ -1638,7 +1756,9 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
         .find(|record| record.kind == 9)
         .unwrap();
     store
-        .migration_record_disposition_write(
+        .migration()
+        .disposition()
+        .write(
             candidate.candidate_generation,
             &record.identity_key,
             record.kind,
@@ -1649,7 +1769,9 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
         )
         .unwrap();
     let dispositions = store
-        .origin_page_read(candidate.candidate_generation, None, 1_000)
+        .origin()
+        .page()
+        .read(candidate.candidate_generation, None, 1_000)
         .unwrap();
     for record in dispositions
         .records
@@ -1661,7 +1783,7 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
         assert!(wrapper.get("priorPayload").is_some());
     }
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
-    assert_eq!(store.origin_page_read(1, None, 1_000).unwrap(), source);
+    assert_eq!(store.origin().page().read(1, None, 1_000).unwrap(), source);
     delete_generation(&store, candidate.active_generation);
 }
 
@@ -1677,12 +1799,12 @@ fn missing_active_contract_is_not_fabricated_from_target() {
                 "preferences",
                 "device-1",
                 "preserved",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
         .unwrap();
-    store.active_contract_debug_delete().unwrap();
+    store.probe().contract().delete().unwrap();
 
     let error = storage::testkit::prepare_migration(&store, &current).unwrap_err();
     assert!(error.to_string().contains("no active contract"));
@@ -1703,7 +1825,7 @@ fn failed_materialization_page_resumes_without_cutting_over() {
                 "preferences",
                 "device-1",
                 "preserved",
-                store.clock_read().unwrap(),
+                store.clock().read().unwrap(),
             )]),
             &options(CommitSource::Device),
         )
@@ -1713,7 +1835,7 @@ fn failed_materialization_page_resumes_without_cutting_over() {
         mutation_id: "mutation:resume".to_owned(),
         name: "issues:update".to_owned(),
     };
-    store.mutation_write(&pending).unwrap();
+    store.mutation().write(&pending).unwrap();
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     complete_queue_policy(
@@ -1742,10 +1864,10 @@ fn failed_materialization_page_resumes_without_cutting_over() {
         "preserved"
     );
     assert_eq!(
-        reopened.mutation_cache_read(&pending).unwrap().status,
+        reopened.mutation().cache().read(&pending).unwrap().status,
         storage::MutationStatus::Accepted
     );
-    reopened.migration_unbind().unwrap();
+    reopened.migration().unbind().unwrap();
     commit_candidate(&reopened, &target, resumed.candidate_generation).unwrap();
     assert_eq!(
         read_doc(&reopened, "preferences", "device-1").unwrap()["value"],
@@ -1772,7 +1894,9 @@ fn foreign_layout_contract_cannot_rebuild_store() {
     let local_id = "issues|11111111111111111111111111111111";
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "issues:list:{}".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "issues".to_owned(),
@@ -1799,16 +1923,18 @@ fn foreign_layout_contract_cannot_rebuild_store() {
             result: None,
         })
         .unwrap();
-    store.id_delete("issues", local_id).unwrap();
+    store.id().delete("issues", local_id).unwrap();
     store
-        .contract_layout_hash_debug_write("sha256:foreign-layout")
+        .probe()
+        .layout_hash()
+        .write("sha256:foreign-layout")
         .unwrap();
 
     let error = storage::testkit::prepare_migration(&store, &current)
         .err()
         .unwrap();
     assert!(error.to_string().contains("exact physical layout"));
-    assert!(store.id_read("issues", local_id).unwrap().is_none());
+    assert!(store.id().read("issues", local_id).unwrap().is_none());
 }
 
 #[test]
@@ -1818,7 +1944,8 @@ fn deleted_generation_cleanup_keeps_reachable_payloads_and_reclaims_orphans() {
     store.setup(&schema('0')).unwrap();
     for (storage_id, bytes) in [("live", vec![1, 2, 3]), ("orphan", vec![4, 5, 6])] {
         store
-            .file_write(&FileStore {
+            .file()
+            .write(&FileStore {
                 bytes,
                 metadata: FileMetadata {
                     storage_id: storage_id.to_owned(),
@@ -1832,16 +1959,16 @@ fn deleted_generation_cleanup_keeps_reachable_payloads_and_reclaims_orphans() {
             })
             .unwrap();
     }
-    store.file_delete("orphan").unwrap();
-    assert_eq!(store.origin_payload_count_debug_read().unwrap(), 2);
+    store.file().delete("orphan").unwrap();
+    assert_eq!(store.origin().payload().count().unwrap(), 2);
 
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
     delete_generation(&store, candidate.active_generation);
 
-    assert_eq!(store.origin_payload_count_debug_read().unwrap(), 1);
-    assert_eq!(store.blob_read("live").unwrap(), Some(vec![1, 2, 3]));
+    assert_eq!(store.origin().payload().count().unwrap(), 1);
+    assert_eq!(store.blob().read("live").unwrap(), Some(vec![1, 2, 3]));
 }
 
 #[test]
@@ -1857,39 +1984,48 @@ fn stale_candidate_cleanup_is_explicit_bounded_and_reprepared() {
         )
         .unwrap();
 
-    let first = store.migration_prepare(&schema('1')).unwrap();
+    let first = store.migration().prepare(&schema('1')).unwrap();
     assert_eq!(first.candidate_generation, 2);
     assert!(store
-        .migration_delete_step(first.candidate_generation)
+        .migration()
+        .delete()
+        .step(first.candidate_generation)
         .unwrap_err()
         .to_string()
         .contains("live candidate"));
 
     store
-        .migration_bind_prepare(&schema('1'), first.candidate_generation)
+        .migration()
+        .bind(&schema('1'), first.candidate_generation)
         .unwrap();
     assert!(store
-        .migration_delete_step(first.active_generation)
+        .migration()
+        .delete()
+        .step(first.active_generation)
         .unwrap_err()
         .to_string()
         .contains("published active"));
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
 
-    let cleanup = store.migration_prepare(&schema('2')).unwrap();
+    let cleanup = store.migration().prepare(&schema('2')).unwrap();
     assert_eq!(cleanup.cleanup_generation, Some(first.candidate_generation));
     assert!(!cleanup.required);
     assert!(store
-        .migration_copy_step(first.candidate_generation)
+        .migration()
+        .copy()
+        .step(first.candidate_generation)
         .unwrap_err()
         .to_string()
         .contains("authorized only for deletion"));
     while !store
-        .migration_delete_step(cleanup.cleanup_generation.unwrap())
+        .migration()
+        .delete()
+        .step(cleanup.cleanup_generation.unwrap())
         .unwrap()
         .done
     {}
 
-    let second = store.migration_prepare(&schema('2')).unwrap();
+    let second = store.migration().prepare(&schema('2')).unwrap();
     assert_eq!(second.cleanup_generation, None);
     assert_eq!(second.candidate_generation, 3);
     assert!(second.required);
@@ -1906,7 +2042,8 @@ fn payload_cleanup_rewinds_marking_after_process_restart() {
     store.setup(&schema('0')).unwrap();
     for (storage_id, bytes) in [("live", vec![1, 2, 3]), ("orphan", vec![4, 5, 6])] {
         store
-            .file_write(&FileStore {
+            .file()
+            .write(&FileStore {
                 bytes,
                 metadata: FileMetadata {
                     storage_id: storage_id.to_owned(),
@@ -1920,14 +2057,16 @@ fn payload_cleanup_rewinds_marking_after_process_restart() {
             })
             .unwrap();
     }
-    store.file_delete("orphan").unwrap();
+    store.file().delete("orphan").unwrap();
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
 
     loop {
         let step = store
-            .migration_delete_step(candidate.active_generation)
+            .migration()
+            .delete()
+            .step(candidate.active_generation)
             .unwrap();
         assert!(!step.done);
         if step.records == 0 {
@@ -1935,26 +2074,32 @@ fn payload_cleanup_rewinds_marking_after_process_restart() {
         }
     }
     let marked = store
-        .migration_delete_step(candidate.active_generation)
+        .migration()
+        .delete()
+        .step(candidate.active_generation)
         .unwrap();
     assert!(marked.records >= 1);
-    assert_eq!(store.origin_payload_count_debug_read().unwrap(), 2);
+    assert_eq!(store.origin().payload().count().unwrap(), 2);
     drop(store);
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     let rewound = reopened
-        .migration_delete_step(candidate.active_generation)
+        .migration()
+        .delete()
+        .step(candidate.active_generation)
         .unwrap();
     assert!(!rewound.done);
     assert_eq!(rewound.records, 0);
-    assert_eq!(reopened.origin_payload_count_debug_read().unwrap(), 2);
+    assert_eq!(reopened.origin().payload().count().unwrap(), 2);
     while !reopened
-        .migration_delete_step(candidate.active_generation)
+        .migration()
+        .delete()
+        .step(candidate.active_generation)
         .unwrap()
         .done
     {}
-    assert_eq!(reopened.origin_payload_count_debug_read().unwrap(), 1);
-    assert_eq!(reopened.blob_read("live").unwrap(), Some(vec![1, 2, 3]));
+    assert_eq!(reopened.origin().payload().count().unwrap(), 1);
+    assert_eq!(reopened.blob().read("live").unwrap(), Some(vec![1, 2, 3]));
 }
 
 #[test]
@@ -1963,7 +2108,8 @@ fn every_deletion_cleanup_step_is_retryable_after_commit_wounds() {
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&schema('0')).unwrap();
     store
-        .file_write(&FileStore {
+        .file()
+        .write(&FileStore {
             bytes: vec![1, 2, 3],
             metadata: FileMetadata {
                 storage_id: "live".to_owned(),
@@ -1983,18 +2129,22 @@ fn every_deletion_cleanup_step_is_retryable_after_commit_wounds() {
     loop {
         fail_next_commit();
         assert!(store
-            .migration_delete_step(candidate.active_generation)
+            .migration()
+            .delete()
+            .step(candidate.active_generation)
             .is_err());
         if store
-            .migration_delete_step(candidate.active_generation)
+            .migration()
+            .delete()
+            .step(candidate.active_generation)
             .unwrap()
             .done
         {
             break;
         }
     }
-    assert_eq!(store.origin_payload_references_debug_validate().unwrap(), 1);
-    assert_eq!(store.blob_read("live").unwrap(), Some(vec![1, 2, 3]));
+    assert_eq!(store.origin().payload().validate().unwrap(), 1);
+    assert_eq!(store.blob().read("live").unwrap(), Some(vec![1, 2, 3]));
 }
 
 #[test]
@@ -2003,7 +2153,8 @@ fn a_corrupt_content_addressed_payload_cannot_cut_over() {
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&schema('0')).unwrap();
     store
-        .file_write(&FileStore {
+        .file()
+        .write(&FileStore {
             bytes: vec![1, 2, 3],
             metadata: FileMetadata {
                 storage_id: "file".to_owned(),
@@ -2016,7 +2167,7 @@ fn a_corrupt_content_addressed_payload_cannot_cut_over() {
             },
         })
         .unwrap();
-    store.origin_payload_corrupt_debug_write().unwrap();
+    store.origin().payload().corrupt().unwrap();
 
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
@@ -2030,7 +2181,7 @@ fn a_corrupt_content_addressed_payload_cannot_cut_over() {
             .err()
             .unwrap();
     assert!(error.to_string().contains("payload checksum mismatch"));
-    assert_eq!(store.blob_read("file").unwrap(), Some(vec![1, 2, 3]));
+    assert_eq!(store.blob().read("file").unwrap(), Some(vec![1, 2, 3]));
 }
 
 fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {

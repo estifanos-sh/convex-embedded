@@ -184,7 +184,7 @@
     "unwrap": 1
   },
   "crates/storage/src/store/author.rs": {
-    "clone": 39
+    "clone": 30
   },
   "crates/storage/src/store/change.rs": {
     "clone": 16
@@ -204,10 +204,10 @@
     "waiver": 2
   },
   "crates/storage/src/store/effects.rs": {
-    "clone": 8
+    "clone": 5
   },
   "crates/storage/src/store/file.rs": {
-    "clone": 7
+    "clone": 2
   },
   "crates/storage/src/store/helpers.rs": {
     "clone": 13,
@@ -224,34 +224,33 @@
     "clone": 6
   },
   "crates/storage/src/store/migration/phases.rs": {
-    "clone": 11
+    "clone": 4
   },
   "crates/storage/src/store/migration/policy.rs": {
     "clone": 6,
-    "waiver": 1,
-    "cast": 6
+    "cast": 5
   },
   "crates/storage/src/store/mod.rs": {
     "cast": 1
   },
   "crates/storage/src/store/mutation.rs": {
-    "clone": 5
+    "clone": 2
   },
   "crates/storage/src/store/origin.rs": {
-    "clone": 6,
+    "clone": 2,
     "cast": 6
   },
   "crates/storage/src/store/remote.rs": {
     "clone": 74
   },
   "crates/storage/src/store/repository.rs": {
-    "clone": 12
+    "clone": 10
   },
   "crates/storage/src/store/result.rs": {
     "clone": 2
   },
   "crates/storage/src/store/revision.rs": {
-    "clone": 12
+    "clone": 10
   },
   "crates/storage/src/store/schedule.rs": {
     "clone": 2
@@ -261,6 +260,26 @@
   },
   "crates/storage/src/store/validate.rs": {
     "clone": 1
+  },
+  "crates/storage/src/store/views/file.rs": {
+    "clone": 5
+  },
+  "crates/storage/src/store/views/merge.rs": {
+    "clone": 14
+  },
+  "crates/storage/src/store/views/migration.rs": {
+    "clone": 7,
+    "waiver": 1,
+    "cast": 1
+  },
+  "crates/storage/src/store/views/mutation.rs": {
+    "clone": 3
+  },
+  "crates/storage/src/store/views/origin.rs": {
+    "clone": 4
+  },
+  "crates/storage/src/store/views/rev.rs": {
+    "clone": 2
   },
   "crates/storage/src/store/writer.rs": {
     "clone": 3

@@ -1,6 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use serde_json::{json, Value};
+use storage::FieldAt;
 use storage::{
     CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorExecution,
     MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
@@ -32,7 +33,9 @@ fn store(name: &str, kind: MergeFieldKind) -> EmbeddedStore {
         })
         .expect("setup plan test store");
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -47,7 +50,8 @@ fn store(name: &str, kind: MergeFieldKind) -> EmbeddedStore {
         })
         .expect("install plan manifest");
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "note-1".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -78,7 +82,9 @@ fn plan(mut value: Value) -> MergeAuthorPlan {
 
 fn execute(store: &EmbeddedStore, kind: MergeFieldKind, value: Value) -> MergeAuthorExecution {
     store
-        .merge_field_author_execute(request(kind), plan(value))
+        .merge()
+        .author()
+        .execute(request(kind), plan(value))
         .expect("execute author plan")
 }
 
@@ -131,10 +137,10 @@ fn commit_update(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
 )]
 fn materialized(store: &EmbeddedStore, request: Value) -> Value {
     let result = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("notes", "note-1", "body"),
             MergeMaterializedReadRequest::from_json(&request.to_string())
                 .expect("materialized request"),
         )
@@ -239,12 +245,16 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
 
     assert_eq!(root_map_value(&store, "title"), Value::Null);
     assert!(store
-        .merge_effect_page_read_after("notes", "note-1", "body", 7, None, 64)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("notes", "note-1", "body"), 7, None, 64)
         .expect("read authored effects")
         .entries
         .is_empty());
     assert!(store
-        .remote_push_envelope_read(1)
+        .remote()
+        .envelope()
+        .list(1)
         .expect("read authored queue")
         .is_empty());
 
@@ -285,17 +295,26 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
 
     assert_eq!(root_map_value(&store, "title")["value"], "durable");
     let effects = store
-        .merge_effect_page_read_after("notes", "note-1", "body", 7, None, 64)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("notes", "note-1", "body"), 7, None, 64)
         .expect("read committed effects")
         .entries;
     assert_eq!(effects.len(), 1);
     assert_eq!(effects[0].payload, execution.update);
     assert_eq!(
-        store.remote_pending_read().expect("read pending").mutations,
+        store
+            .remote()
+            .pending()
+            .read()
+            .expect("read pending")
+            .mutations,
         1
     );
     let queued = store
-        .remote_push_envelope_read(1)
+        .remote()
+        .envelope()
+        .list(1)
         .expect("read committed queue");
     assert_eq!(queued.len(), 1);
     assert!(queued[0].contains(mutation_id));
@@ -483,7 +502,9 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
 
     let text = store("merge-author-plan-wrong-root.db", MergeFieldKind::Text);
     assert!(text
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(MergeFieldKind::Text),
             plan(json!({"commands": [{
                 "type": "mapAssign",
@@ -497,7 +518,9 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
 
     let container = store("merge-author-plan-wrong-container.db", MergeFieldKind::Doc);
     assert!(container
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(MergeFieldKind::Doc),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -515,7 +538,9 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
 
     let parent = store("merge-author-plan-wrong-parent.db", MergeFieldKind::Doc);
     assert!(parent
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(MergeFieldKind::Doc),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "tree"},
@@ -541,12 +566,14 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
 
     let forward = store("merge-author-plan-forward-symbol.db", MergeFieldKind::Doc);
     let unused = forward
-        .merge_field_author_open(request(MergeFieldKind::Doc))
+        .merge()
+        .author()
+        .open(request(MergeFieldKind::Doc))
         .expect("open lineage");
     drop(unused);
     let before = root_map_value(&forward, "title");
     assert!(forward
-        .merge_field_author_execute(
+        .merge().author().execute(
             request(MergeFieldKind::Doc),
             plan(json!({"commands": [
                 {
@@ -573,7 +600,9 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     let store = store("merge-author-plan-retracted-anchor.db", MergeFieldKind::Doc);
 
     let mut seed = store
-        .merge_field_author_open(request(MergeFieldKind::Doc))
+        .merge()
+        .author()
+        .open(request(MergeFieldKind::Doc))
         .expect("open seed author");
     let text = seed
         .create_container(merge::protocol::ContainerKind::Text)
@@ -588,17 +617,21 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     )
     .expect("publish text");
     let inserted = seed.text_insert(&text.id, None, "x").expect("insert text");
-    let encoded = store.merge_field_author_encode(seed).expect("encode seed");
+    let encoded = store.merge().author().encode(seed).expect("encode seed");
     commit_update(&store, encoded.into_update(), "seed-text");
 
     let mut retract = store
-        .merge_field_author_open(request(MergeFieldKind::Doc))
+        .merge()
+        .author()
+        .open(request(MergeFieldKind::Doc))
         .expect("open retraction author");
     retract
         .text_retract(Some(&text.id), &inserted.scalars)
         .expect("retract text scalar");
     let encoded = store
-        .merge_field_author_encode(retract)
+        .merge()
+        .author()
+        .encode(retract)
         .expect("encode scalar retraction");
     commit_update(&store, encoded.into_update(), "retract-text");
 
@@ -650,7 +683,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
 
     let mut unknown = inserted.scalars[0].clone();
     unknown.scalar_offset = 1;
-    let unknown_result = store.merge_field_author_execute(
+    let unknown_result = store.merge().author().execute(
         request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "textInsert",
@@ -679,7 +712,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
         },
         scalar_offset: 0,
     };
-    let foreign_result = store.merge_field_author_execute(
+    let foreign_result = store.merge().author().execute(
         request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "textInsert",
@@ -708,7 +741,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
         },
         scalar_offset: 0,
     };
-    let stale_result = store.merge_field_author_execute(
+    let stale_result = store.merge().author().execute(
         request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "textInsert",
@@ -788,7 +821,7 @@ fn stateless_plan_rolls_back_reservation_when_frame_finalization_fails() {
         "merge-author-plan-atomic-finalization.db",
         MergeFieldKind::Doc,
     );
-    let failed = store.merge_field_author_execute(
+    let failed = store.merge().author().execute(
         request(MergeFieldKind::Doc),
         plan(json!({"commands": [
             {"type":"containerCreate","slot":0,"kind":"text"}
@@ -823,7 +856,9 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     );
 
     let mut seed = store
-        .merge_field_author_open(request(MergeFieldKind::Doc))
+        .merge()
+        .author()
+        .open(request(MergeFieldKind::Doc))
         .expect("open seed author");
     let sequence = seed
         .create_container(merge::protocol::ContainerKind::Sequence)
@@ -880,12 +915,14 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
             storage::MergeAuthorValue::String("sibling".to_owned()),
         )
         .expect("insert tree sibling");
-    let seed = store.merge_field_author_encode(seed).expect("encode seed");
+    let seed = store.merge().author().encode(seed).expect("encode seed");
     let seed_group = seed.group_id.clone();
     commit_update(&store, seed.into_update(), "retained-placement-seed");
 
     let mut retract = store
-        .merge_field_author_open(request(MergeFieldKind::Doc))
+        .merge()
+        .author()
+        .open(request(MergeFieldKind::Doc))
         .expect("open retraction author");
     retract
         .sequence_retract(Some(&sequence.id), &element.id)
@@ -894,12 +931,16 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
         .tree_retract(Some(&tree.id), &node.id)
         .expect("retract tree node");
     let retract = store
-        .merge_field_author_encode(retract)
+        .merge()
+        .author()
+        .encode(retract)
         .expect("encode retractions");
     commit_update(&store, retract.into_update(), "retained-placement-retract");
 
     let hidden = store
-        .merge_field_visibility_encode(request(MergeFieldKind::Doc), &seed_group, false)
+        .merge()
+        .visibility()
+        .encode(request(MergeFieldKind::Doc), &seed_group, false)
         .expect("hide seed group");
     commit_update(&store, hidden.into_update(), "retained-placement-hide");
 
@@ -957,7 +998,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     );
     assert_eq!(operation_types(&tree_before), ["treeInsert"]);
 
-    let wrong_parent = store.merge_field_author_execute(
+    let wrong_parent = store.merge().author().execute(
         request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "treeInsert",

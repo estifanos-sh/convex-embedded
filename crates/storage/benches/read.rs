@@ -46,7 +46,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
             id: format!("r{i:08}"),
             data: r#"{"v":0}"#.into(),
             cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         })
         .collect();
     store
@@ -86,11 +86,11 @@ fn read_benches(c: &mut Criterion) {
     };
 
     c.bench_function("read/point", |b| {
-        b.iter(|| black_box(store.doc_read("vals", "r00002500").unwrap()));
+        b.iter(|| black_box(store.doc().read("vals", "r00002500").unwrap()));
     });
 
     c.bench_function("read/first_page_256", |b| {
-        b.iter(|| black_box(store.doc_page_read(&spec).unwrap()));
+        b.iter(|| black_box(store.doc().page().read(&spec).unwrap()));
     });
 
     c.bench_function("read/paginate_all_page256", |b| {
@@ -98,7 +98,9 @@ fn read_benches(c: &mut Criterion) {
             let mut cursor: Option<String> = None;
             loop {
                 let page = store
-                    .doc_page_read(&ReadSpec {
+                    .doc()
+                    .page()
+                    .read(&ReadSpec {
                         cursor: cursor.clone(),
                         ..spec.clone()
                     })
@@ -117,7 +119,7 @@ fn read_benches(c: &mut Criterion) {
         bounds: None,
     };
     c.bench_function("read/count_all", |b| {
-        b.iter(|| black_box(store.doc_count_read(&count).unwrap()));
+        b.iter(|| black_box(store.doc().count().read(&count).unwrap()));
     });
 
     let selective_count = CountSpec {
@@ -131,7 +133,7 @@ fn read_benches(c: &mut Criterion) {
         }]),
     };
     c.bench_function("read/count_by_v_selective", |b| {
-        b.iter(|| black_box(store.doc_count_read(&selective_count).unwrap()));
+        b.iter(|| black_box(store.doc().count().read(&selective_count).unwrap()));
     });
 }
 

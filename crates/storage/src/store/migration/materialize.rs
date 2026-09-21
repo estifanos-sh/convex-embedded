@@ -3,7 +3,7 @@
 use crate::store::*;
 
 impl Txn<'_> {
-    pub(super) fn materialize_candidate_step(
+    pub(crate) fn materialize_candidate_step(
         &self,
         generation: i64,
     ) -> Result<MigrationStep, StorageError> {

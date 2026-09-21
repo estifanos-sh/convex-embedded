@@ -2,13 +2,12 @@ use std::collections::hash_map::Entry;
 
 use super::{
     append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
-    combine_rollback, compile_count, compile_page_read, decode_cursor, durable_doc_data,
-    encode_cursor, hex, int_at, is_data_only_id, is_valid_ident, key_positions, lock,
-    materialized_row, millis, order_col_value_at, origin_key, read_count_key, read_count_params,
-    read_page_key, read_page_params, read_page_shape, real_at, resolve_pending_commit_ts,
-    row_changes, sql, text_at, text_ref_at, text_value, validate_ident,
+    combine_rollback, compile_page_read, decode_cursor, durable_doc_data, encode_cursor, hex,
+    int_at, is_data_only_id, key_positions, lock, materialized_row, millis, order_col_value_at,
+    origin_key, read_page_key, read_page_params, read_page_shape, real_at,
+    resolve_pending_commit_ts, row_changes, sql, text_at, text_ref_at, text_value,
     validate_table_commit_source, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    CountSpec, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, MergeField, OriginKind, Page,
+    DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident, MergeField, OriginKind, Page,
     Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256, StorageError, TableDef,
     TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
@@ -76,71 +75,6 @@ pub(super) struct EncodedWrite<'a> {
 }
 
 impl EmbeddedStore {
-    pub fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        self.doc_read_fields(table, id, None)
-    }
-
-    /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
-    /// every declared field). Undisclosed fields are still hidden from results by the read guard.
-    pub fn doc_read_fields(
-        &self,
-        table: &str,
-        id: &str,
-        fields: Option<&[String]>,
-    ) -> Result<Option<String>, StorageError> {
-        let txn = self.lock();
-        txn.doc_read_fields(table, id, fields)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn doc_data_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        let txn = self.lock();
-        txn.doc_data_read(table, id)
-    }
-
-    pub fn doc_version_read(&self, table: &str, id: &str) -> Result<Option<i64>, StorageError> {
-        validate_ident(table)?;
-        let txn = self.lock();
-        Ok(txn.remote_doc_read(table, id)?.and_then(|state| {
-            state
-                .logical_clock
-                .is_finite()
-                .then_some(millis(state.logical_clock))
-        }))
-    }
-
-    pub fn doc_page_read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
-        self.lock().read_page(spec, Projection::Docs)
-    }
-
-    pub fn key_page_read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
-        self.lock().read_page(spec, Projection::Keys)
-    }
-
-    pub fn doc_count_read(&self, spec: &CountSpec) -> Result<Option<i64>, StorageError> {
-        let table = self.def(&spec.table)?;
-        let plan = self.plan(read_count_key(spec), || compile_count(spec, &table))?;
-        if !plan.exact {
-            return Ok(None);
-        }
-        let mut params = vec![text_value(&self.identity_key)];
-        params.extend(read_count_params(spec, &table)?);
-        let txn = self.lock();
-        let n = txn
-            .driver
-            .run_row(&plan.sql, params, |row| int_at(row, 0))?;
-        Ok(Some(n.unwrap_or(0)))
-    }
-
-    pub fn local_fields_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
-        let txn = self.lock();
-        txn.local_fields_read(table, id)
-    }
-
     #[allow(
         clippy::needless_pass_by_value,
         reason = "FFI callers transfer the decoded batch into this transaction boundary"
@@ -598,7 +532,7 @@ impl Txn<'_> {
         local_ids: &[String],
     ) -> Result<std::collections::BTreeMap<String, i64>, StorageError> {
         let mut versions = std::collections::BTreeMap::new();
-        validate_ident(table)?;
+        Ident::decode(table)?;
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
             let mut params = vec![text_value(&self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
@@ -642,7 +576,7 @@ impl Txn<'_> {
         fields: Option<&[String]>,
     ) -> Result<Option<String>, StorageError> {
         let table = self.runtime(table)?;
-        debug_assert!(is_valid_ident(&table.def.name));
+        debug_assert!(Ident::decode(&table.def.name).is_ok());
         let params = vec![text_value(&self.identity_key), text_value(id)];
         let stored = self.driver.run_row(&table.read_sql, params, |row| {
             let mut text = String::new();
@@ -661,7 +595,7 @@ impl Txn<'_> {
         table: &str,
         id: &str,
     ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
-        validate_ident(table)?;
+        Ident::decode(table)?;
         let definition = self.def(table)?;
         if definition.placement != TablePlacement::Replicated {
             return Ok(serde_json::Map::new());
@@ -1065,7 +999,7 @@ impl Txn<'_> {
             Vec::new()
         };
         for mapping in &batch.id_mappings {
-            validate_ident(&mapping.table)?;
+            Ident::decode(&mapping.table)?;
         }
 
         let merge_seeds = if options.is_local() && !batch.merge_ops.is_empty() {
@@ -1238,7 +1172,7 @@ impl Txn<'_> {
         delete: &DeleteIn,
         table: &TableRuntime,
     ) -> Result<(), StorageError> {
-        debug_assert!(is_valid_ident(&delete.table));
+        debug_assert!(Ident::decode(&delete.table).is_ok());
         self.driver.execute(
             &table.delete_sql,
             [text_value(&self.identity_key), text_value(&delete.id)],

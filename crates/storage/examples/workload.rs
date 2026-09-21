@@ -61,7 +61,7 @@ fn message(store: &EmbeddedStore, id: &str, channel: &str, sequence: i64) -> Doc
             ("channel".into(), ColValue::Text(channel.into())),
             ("sequence".into(), ColValue::Integer(sequence)),
         ],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     }
 }
 
@@ -127,9 +127,10 @@ fn main() {
     let store = EmbeddedStore::open(&path).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .identity_write("user:workload", Some(r#"{"subject":"user:workload"}"#))
+        .identity()
+        .write("user:workload", Some(r#"{"subject":"user:workload"}"#))
         .unwrap();
-    let (identity, _) = store.identity_read().unwrap();
+    let (identity, _) = store.identity().read().unwrap();
     assert_eq!(identity, "user:workload");
 
     // Seed mutation: one commit carrying many inserts, as a bulk seed mutation would.
@@ -154,11 +155,13 @@ fn main() {
     }
 
     // Read-your-writes: point reads and the mutation ledger cache.
-    assert!(store.doc_read(TABLE, "local00000007").unwrap().is_some());
-    assert!(store.doc_read(TABLE, "side00000003").unwrap().is_some());
-    let _ = store.doc_version_read(TABLE, "local00000007").unwrap();
+    assert!(store.doc().read(TABLE, "local00000007").unwrap().is_some());
+    assert!(store.doc().read(TABLE, "side00000003").unwrap().is_some());
+    let _ = store.doc().version().read(TABLE, "local00000007").unwrap();
     let cached = store
-        .mutation_cache_read(&MutationCall {
+        .mutation()
+        .cache()
+        .read(&MutationCall {
             args: r#"{"channel":"general"}"#.into(),
             mutation_id: "mut-ins-3".into(),
             name: "messages:send".into(),
@@ -174,7 +177,9 @@ fn main() {
     let mut pages = 0;
     loop {
         let page = store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 table: TABLE.into(),
                 index: Some("by_channel".into()),
                 bounds: eq_bounds.clone(),
@@ -193,7 +198,9 @@ fn main() {
     }
     assert!(pages >= 6);
     let range = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: TABLE.into(),
             index: Some("by_channel_and_sequence".into()),
             bounds: Some(vec![
@@ -216,7 +223,9 @@ fn main() {
         .unwrap();
     assert!(range.text.contains("m-10"));
     let keys = store
-        .key_page_read(&ReadSpec {
+        .doc()
+        .keys()
+        .read(&ReadSpec {
             table: TABLE.into(),
             index: Some("by_channel".into()),
             bounds: eq_bounds.clone(),
@@ -229,7 +238,9 @@ fn main() {
         .unwrap();
     assert!(!keys.text.is_empty());
     let count = store
-        .doc_count_read(&CountSpec {
+        .doc()
+        .count()
+        .read(&CountSpec {
             table: TABLE.into(),
             index: Some("by_channel".into()),
             bounds: eq_bounds,
@@ -260,7 +271,7 @@ fn main() {
             &mutation_options("mut-del", 61),
         )
         .unwrap();
-    assert!(store.doc_read(TABLE, "side00000002").unwrap().is_none());
+    assert!(store.doc().read(TABLE, "side00000002").unwrap().is_none());
 
     // Result cache write + readback, as the query pipeline retains authored results.
     let entry = ResultEntry {
@@ -272,21 +283,24 @@ fn main() {
         skeleton: vec![1, 2, 3, 4],
         paths: vec![5, 6],
         skeleton_hash: "3".repeat(64),
-        clock: store.clock_read().unwrap(),
+        clock: store.clock().read().unwrap(),
     };
-    assert!(store.result_write(&entry).unwrap());
+    assert!(store.result().write(&entry).unwrap());
     assert!(store
-        .result_read("resultkey:messages:list")
+        .result()
+        .read("resultkey:messages:list")
         .unwrap()
         .is_some());
 
     // Replication tick, push side: pending work, envelope drain, settlements, receipts, trim.
-    let pending = store.remote_pending_read().unwrap();
+    let pending = store.remote().pending().read().unwrap();
     assert!(pending.mutations >= 50);
-    let envelopes = store.remote_push_envelope_read(4).unwrap();
+    let envelopes = store.remote().envelope().list(4).unwrap();
     assert!(!envelopes.is_empty());
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "mut-seed".into(),
             expected_commit_seq: seed.commit_seq,
             now_ms: 70,
@@ -303,7 +317,9 @@ fn main() {
         })
         .unwrap();
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "mut-ins-0".into(),
             expected_commit_seq: insert_seqs[0],
             now_ms: 71,
@@ -319,7 +335,7 @@ fn main() {
             },
         })
         .unwrap();
-    store.ledger_delete(seed.commit_seq).unwrap();
+    store.ledger().delete(seed.commit_seq).unwrap();
 
     // Replication tick, pull side: authoritative pages, membership, cursor progress.
     let subscription = "messages:list:{\"channel\":\"general\"}";
@@ -337,7 +353,9 @@ fn main() {
         })
         .collect();
     store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: subscription.into(),
             members,
             projections: page_rows,
@@ -349,29 +367,45 @@ fn main() {
         })
         .unwrap();
     assert_eq!(
-        store.remote_cursor_read(subscription).unwrap().as_deref(),
+        store
+            .remote()
+            .cursor()
+            .read(subscription)
+            .unwrap()
+            .as_deref(),
         Some("c:1:20")
     );
-    let subscriptions = store.remote_subscription_read().unwrap();
+    let subscriptions = store.remote().subscription().list().unwrap();
     assert!(!subscriptions.is_empty());
-    assert!(store.remote_progress_has().unwrap());
+    assert!(store.remote().progress().has().unwrap());
 
     // File payload blobs.
-    store.blob_write("file:avatar", vec![7u8; 4096]).unwrap();
-    assert_eq!(store.blob_read("file:avatar").unwrap().unwrap().len(), 4096);
-    store.blob_delete("file:avatar").unwrap();
+    store.blob().write("file:avatar", vec![7u8; 4096]).unwrap();
+    assert_eq!(
+        store.blob().read("file:avatar").unwrap().unwrap().len(),
+        4096
+    );
+    store.blob().delete("file:avatar").unwrap();
 
     drop(store);
 
     // App restart: reopen, idempotent setup, and the first reads of a new session.
     let reopened = EmbeddedStore::open_with_identity_key(&path, "user:workload").unwrap();
     reopened.setup(&schema()).unwrap();
-    assert!(reopened.doc_read(TABLE, "local00000007").unwrap().is_some());
-    assert!(reopened.remote_progress_has().unwrap());
+    assert!(reopened
+        .doc()
+        .read(TABLE, "local00000007")
+        .unwrap()
+        .is_some());
+    assert!(reopened.remote().progress().has().unwrap());
 
     // Sign-out.
     reopened.clear().unwrap();
-    assert!(reopened.doc_read(TABLE, "local00000007").unwrap().is_none());
+    assert!(reopened
+        .doc()
+        .read(TABLE, "local00000007")
+        .unwrap()
+        .is_none());
 
     println!("workload: ok ({pages} pages)");
 }

@@ -85,7 +85,7 @@ impl Txn<'_> {
             .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
     }
 
-    pub(super) fn origin_payload_cleanup_step(
+    pub(crate) fn origin_payload_cleanup_step(
         &self,
         generation: i64,
     ) -> Result<MigrationStep, StorageError> {

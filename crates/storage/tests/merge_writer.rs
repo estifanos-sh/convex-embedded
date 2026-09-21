@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
+use storage::FieldAt;
 
 use merge::AuthoredOperation;
 use serde::Deserialize;
@@ -372,11 +373,15 @@ fn authored_group_uses_the_field_manifest_epoch() {
     let path = storage::testkit::tmp_path("merge-writer-epoch.db");
     let store = store_at(&path, &fixture.field);
     store
-        .merge_manifest_write(&manifest(&fixture.field, epoch, 1))
+        .merge()
+        .manifest()
+        .write(&manifest(&fixture.field, epoch, 1))
         .expect("install manifest");
 
     let effect = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "epoch",
             &fixture.entropy.concurrent_actor,
@@ -408,11 +413,15 @@ fn aborted_publish_leaves_a_permanent_counter_gap() {
 
     storage::testkit::fail_next_merge_publish();
     assert!(store
-        .merge_repository_intent_apply(&request(&fixture.field, "aborted", actor, 1))
+        .merge()
+        .intent()
+        .apply(&request(&fixture.field, "aborted", actor, 1))
         .is_err());
 
     let effect = store
-        .merge_repository_intent_apply(&request(&fixture.field, "after-abort", actor, 2))
+        .merge()
+        .intent()
+        .apply(&request(&fixture.field, "after-abort", actor, 2))
         .expect("apply after abort")
         .expect("authored effect");
     let group = merge::decode_group(&effect.payload).expect("decode authored group");
@@ -434,10 +443,12 @@ fn counter_reservation_is_durable_before_operation_encoding() {
     invalid.intent =
         MergeRepositoryIntentKind::Operation(MergeOperation::CountAdd { delta: f64::NAN });
 
-    assert!(store.merge_repository_intent_apply(&invalid).is_err());
+    assert!(store.merge().intent().apply(&invalid).is_err());
 
     let effect = store
-        .merge_repository_intent_apply(&request(&fixture.field, "after-invalid", actor, 2))
+        .merge()
+        .intent()
+        .apply(&request(&fixture.field, "after-invalid", actor, 2))
         .expect("apply after invalid operation")
         .expect("authored effect");
     let group = merge::decode_group(&effect.payload).expect("decode authored group");
@@ -453,7 +464,9 @@ fn reopen_continues_the_same_actor_and_counter() {
     let store = store_at(&path, &fixture.field);
     let actor = &fixture.entropy.concurrent_actor;
     let first = store
-        .merge_repository_intent_apply(&request(&fixture.field, "before-reopen", actor, 1))
+        .merge()
+        .intent()
+        .apply(&request(&fixture.field, "before-reopen", actor, 1))
         .expect("apply before reopen")
         .expect("authored effect");
     assert_eq!(
@@ -466,7 +479,9 @@ fn reopen_continues_the_same_actor_and_counter() {
 
     let reopened = store_at(&path, &fixture.field);
     let second = reopened
-        .merge_repository_intent_apply(&request(&fixture.field, "after-reopen", actor, 2))
+        .merge()
+        .intent()
+        .apply(&request(&fixture.field, "after-reopen", actor, 2))
         .expect("apply after reopen")
         .expect("authored effect");
     assert_eq!(
@@ -478,6 +493,7 @@ fn reopen_continues_the_same_actor_and_counter() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn restore_rotates_the_actor_and_resets_the_counter() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
@@ -501,11 +517,15 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
     )
     .expect("install insert provenance");
     store
-        .merge_manifest_write(&manifest(&fixture.field, epoch, 1))
+        .merge()
+        .manifest()
+        .write(&manifest(&fixture.field, epoch, 1))
         .expect("install manifest");
     let pre_restore_actor = &fixture.entropy.concurrent_actor;
     let first = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "before-restore",
             pre_restore_actor,
@@ -537,7 +557,9 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
         )
         .expect("restore field");
     let second = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "after-restore",
             pre_restore_actor,
@@ -596,7 +618,9 @@ fn a_group_authored_after_a_nonempty_restore_carries_the_restored_epoch() {
     )
     .expect("install insert provenance");
     store
-        .merge_manifest_write(&manifest(&fixture.field, 3, 1))
+        .merge()
+        .manifest()
+        .write(&manifest(&fixture.field, 3, 1))
         .expect("install manifest");
 
     let mut restored = MergeField::default();
@@ -633,7 +657,9 @@ fn a_group_authored_after_a_nonempty_restore_carries_the_restored_epoch() {
         .expect("restore field");
 
     let effect = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "after-nonempty-restore",
             &fixture.entropy.concurrent_actor,
@@ -646,12 +672,16 @@ fn a_group_authored_after_a_nonempty_restore_carries_the_restored_epoch() {
     assert_eq!(effect.epoch, 4);
     assert_eq!(group.epoch, "4");
     let installed = store
-        .merge_manifest_read("issues", "row-1", &fixture.field)
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", &fixture.field))
         .expect("read manifest")
         .expect("manifest");
     assert_eq!(installed.epoch, 4);
     let carried = store
-        .merge_checkpoint_read("issues", "row-1", &fixture.field, 4)
+        .merge()
+        .checkpoint()
+        .read(&FieldAt::new("issues", "row-1", &fixture.field), 4)
         .expect("read checkpoint")
         .expect("restored checkpoint");
     let mut at = 0;
@@ -704,7 +734,9 @@ fn writer_actor_survives_changes_to_the_transport_peer() {
     let store = store_at(&path, &fixture.field);
 
     let first = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "first-transport",
             &fixture.entropy.concurrent_actor,
@@ -713,7 +745,9 @@ fn writer_actor_survives_changes_to_the_transport_peer() {
         .expect("first intent")
         .expect("first effect");
     let second = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "second-transport",
             &fixture.entropy.restored_actor,
@@ -749,7 +783,9 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
     let path = storage::testkit::tmp_path("merge-writer-exhausted.db");
     let store = store_at(&path, &fixture.field);
     store
-        .merge_manifest_write(&manifest(&fixture.field, epoch, 1))
+        .merge()
+        .manifest()
+        .write(&manifest(&fixture.field, epoch, 1))
         .expect("install manifest");
     storage::testkit::merge_writer_record_write(
         &store,
@@ -763,7 +799,9 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
     .expect("install maximum counter");
 
     let effect = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "maximum",
             &fixture.entropy.concurrent_actor,
@@ -791,7 +829,9 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
     );
 
     let error = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "past-maximum",
             &fixture.entropy.concurrent_actor,
@@ -812,7 +852,9 @@ fn actor_entropy_exhaustion_does_not_create_a_writer() {
     let store = store_at(&path, &fixture.field);
 
     let error = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "entropy",
             &fixture.entropy.concurrent_actor,
@@ -838,7 +880,9 @@ fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
     let path = storage::testkit::tmp_path("merge-writer-corrupt.db");
     let store = store_at(&path, &fixture.field);
     store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "before-corruption",
             &fixture.entropy.concurrent_actor,
@@ -867,7 +911,9 @@ fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
     .expect("corrupt writer checksum");
 
     let error = store
-        .merge_repository_intent_apply(&request(
+        .merge()
+        .intent()
+        .apply(&request(
             &fixture.field,
             "after-corruption",
             &fixture.entropy.concurrent_actor,

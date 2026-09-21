@@ -55,7 +55,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
     let store = EmbeddedStore::open(tmp_path("envelope_order.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
 
-    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
     let mut commit_seqs = Vec::new();
     for (ordinal, op_id) in ["op-a", "op-b"].into_iter().enumerate() {
         let committed = store
@@ -86,7 +86,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
         commit_seqs.push(committed.commit_seq);
     }
     assert_eq!(
-        store.remote_pending_read().unwrap(),
+        store.remote().pending().read().unwrap(),
         RemotePending {
             mutations: 2,
             settlements: 0,
@@ -94,11 +94,13 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
         }
     );
 
-    let first = store.remote_push_envelope_read(1).unwrap().remove(0);
+    let first = store.remote().envelope().list(1).unwrap().remove(0);
     assert!(first.contains(r#""mutationId":"op-a""#));
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "op-a".to_owned(),
             expected_commit_seq: commit_seqs[0],
             now_ms: 6,
@@ -110,12 +112,14 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
             },
         })
         .unwrap();
-    assert_eq!(store.remote_pending_read().unwrap().mutations, 1);
-    let second = store.remote_push_envelope_read(1).unwrap().remove(0);
+    assert_eq!(store.remote().pending().read().unwrap().mutations, 1);
+    let second = store.remote().envelope().list(1).unwrap().remove(0);
     assert!(second.contains(r#""mutationId":"op-b""#));
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "op-b".to_owned(),
             expected_commit_seq: commit_seqs[1],
             now_ms: 7,
@@ -127,9 +131,9 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
             },
         })
         .unwrap();
-    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
     assert_eq!(
-        store.remote_pending_read().unwrap(),
+        store.remote().pending().read().unwrap(),
         RemotePending::default()
     );
 }
@@ -141,7 +145,9 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&schema()).unwrap();
         store
-            .remote_push_envelope_write(
+            .remote()
+            .envelope()
+            .write(
                 "retained",
                 50,
                 r#"{"mutationId":"retained","commitSeq":50,"merge":[]}"#,
@@ -174,7 +180,7 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
         .unwrap();
 
     assert_eq!(committed.commit_seq, 51);
-    let queued = reopened.remote_push_envelope_read(10).unwrap();
+    let queued = reopened.remote().envelope().list(10).unwrap();
     assert_eq!(queued.len(), 2);
     assert!(queued[0].contains(r#""mutationId":"retained""#));
     assert!(queued[1].contains(r#""mutationId":"after-reopen""#));
@@ -187,15 +193,19 @@ fn replay_id_rotation_rolls_back_on_commit_failure() {
     store.setup(&schema()).unwrap();
     let original = r#"{"mutationId":"rotate","commitSeq":7,"replayId":"attempt-1","merge":[]}"#;
     store
-        .remote_push_envelope_write("rotate", 7, original, 1)
+        .remote()
+        .envelope()
+        .write("rotate", 7, original, 1)
         .unwrap();
-    let before = store.remote_push_envelope_read(1).unwrap();
+    let before = store.remote().envelope().list(1).unwrap();
 
     fail_next_commit();
     assert!(store
-        .remote_push_replay_write("rotate", 7, "attempt-1", "attempt-2", 2)
+        .remote()
+        .replay()
+        .write("rotate", 7, "attempt-1", "attempt-2", 2)
         .is_err());
-    assert_eq!(store.remote_push_envelope_read(1).unwrap(), before);
+    assert_eq!(store.remote().envelope().list(1).unwrap(), before);
 }
 
 #[test]
@@ -204,7 +214,9 @@ fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
         EmbeddedStore::open(tmp_path("envelope_consumed_watermark.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             "gap",
             7,
             r#"{"mutationId":"gap","commitSeq":7,"merge":[]}"#,
@@ -212,10 +224,12 @@ fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
         )
         .unwrap();
 
-    assert_eq!(store.remote_consumed_seq().unwrap(), 6);
+    assert_eq!(store.remote().consumed_seq().unwrap(), 6);
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "gap".to_owned(),
             expected_commit_seq: 7,
             now_ms: 2,
@@ -228,7 +242,7 @@ fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
         })
         .unwrap();
 
-    assert_eq!(store.remote_consumed_seq().unwrap(), 7);
+    assert_eq!(store.remote().consumed_seq().unwrap(), 7);
 }
 
 #[test]
@@ -258,9 +272,9 @@ fn local_commit_writes_its_push_envelope_atomically() {
         )
         .unwrap();
     let envelope: serde_json::Value =
-        serde_json::from_str(&store.remote_push_envelope_read(1).unwrap().remove(0)).unwrap();
+        serde_json::from_str(&store.remote().envelope().list(1).unwrap().remove(0)).unwrap();
     assert_eq!(envelope["commitSeq"], committed.commit_seq);
-    assert!(store.doc_read("issues", "first").unwrap().is_some());
+    assert!(store.doc().read("issues", "first").unwrap().is_some());
 
     let rejected = store.commit(
         doc_writes(vec![issue(&store, "second", "second", "open")]),
@@ -281,7 +295,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
         ),
     );
     assert!(rejected.is_err());
-    assert!(store.doc_read("issues", "second").unwrap().is_none());
+    assert!(store.doc().read("issues", "second").unwrap().is_none());
 }
 
 #[test]
@@ -308,11 +322,12 @@ fn push_only_commit_does_not_create_a_local_retry_record() {
         )
         .unwrap();
 
-    assert!(store.doc_read("issues", "push-only").unwrap().is_some());
-    assert_eq!(store.remote_push_envelope_read(1).unwrap().len(), 1);
+    assert!(store.doc().read("issues", "push-only").unwrap().is_some());
+    assert_eq!(store.remote().envelope().list(1).unwrap().len(), 1);
     assert_eq!(
         store
-            .mutation_write(&MutationCall {
+            .mutation()
+            .write(&MutationCall {
                 args: "{}".into(),
                 mutation_id: "mutation-push-only".into(),
                 name: "issues:write".into(),
@@ -329,7 +344,9 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
     store.setup(&schema()).unwrap();
 
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "open", 41.0)],
             Some("c:1:41"),
             5,
@@ -337,7 +354,9 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
         .unwrap();
 
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             ..ReadSpec::default()
         })
@@ -351,7 +370,8 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
     );
     assert_eq!(
         store
-            .id_read("issues", local_id)
+            .id()
+            .read("issues", local_id)
             .unwrap()
             .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
         Some(SERVER_ID.to_owned()),
@@ -370,14 +390,18 @@ fn a_higher_seq_pull_change_wins_over_a_lower_one() {
     store.setup(&schema()).unwrap();
 
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "old", 10.0)],
             Some("c:1:10"),
             5,
         ))
         .unwrap();
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "new", 20.0)],
             Some("c:1:20"),
             6,
@@ -385,7 +409,9 @@ fn a_higher_seq_pull_change_wins_over_a_lower_one() {
         .unwrap();
 
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             ..ReadSpec::default()
         })
@@ -401,14 +427,18 @@ fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edi
     let store = EmbeddedStore::open(tmp_path("envelope_chain.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "seed", 1.0)],
             None,
             1,
         ))
         .unwrap();
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             ..ReadSpec::default()
         })
@@ -423,7 +453,9 @@ fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edi
         doc_writes(vec![issue(&store, &local_id, "second", "second")]),
     );
     let original_projection_hash = store
-        .remote_doc_read("issues", &local_id)
+        .remote()
+        .doc()
+        .read("issues", &local_id)
         .unwrap()
         .unwrap()
         .projection_hash;
@@ -432,11 +464,15 @@ fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edi
     confirmed.plain_hash = "plain:first".into();
     confirmed.projection_hash = "wire:first".into();
     store
-        .remote_push_envelope_write("older-write", first.commit_seq, "{}", 5)
+        .remote()
+        .envelope()
+        .write("older-write", first.commit_seq, "{}", 5)
         .unwrap();
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "older-write".to_owned(),
             expected_commit_seq: first.commit_seq,
             now_ms: 6,
@@ -453,7 +489,12 @@ fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edi
         read_doc(&store, "issues", &local_id).unwrap()["title"],
         "second"
     );
-    let projection = store.remote_doc_read("issues", &local_id).unwrap().unwrap();
+    let projection = store
+        .remote()
+        .doc()
+        .read("issues", &local_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(projection.server_base.as_deref(), Some("plain:first"));
     assert!((projection.logical_clock - 2.0).abs() < f64::EPSILON);
     assert_eq!(projection.projection_hash, original_projection_hash);
@@ -465,7 +506,9 @@ fn a_complete_membership_exit_removes_the_row() {
     store.setup(&schema()).unwrap();
 
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "open", 10.0)],
             Some("c:1:10"),
             5,
@@ -473,11 +516,15 @@ fn a_complete_membership_exit_removes_the_row() {
         .unwrap();
 
     store
-        .remote_page_write(&pull(Vec::new(), Some("c:1:20"), 6))
+        .remote()
+        .page()
+        .write(&pull(Vec::new(), Some("c:1:20"), 6))
         .unwrap();
 
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             ..ReadSpec::default()
         })
@@ -488,7 +535,9 @@ fn a_complete_membership_exit_removes_the_row() {
 fn seed_dirty_row(store: &EmbeddedStore) -> (String, CommitResult) {
     store.setup(&schema()).unwrap();
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "seed", 1.0)],
             Some("c:1:1"),
             1,
@@ -496,7 +545,9 @@ fn seed_dirty_row(store: &EmbeddedStore) -> (String, CommitResult) {
         .unwrap();
     let local_id = parse_docs(
         &store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 table: "issues".into(),
                 ..ReadSpec::default()
             })
@@ -510,7 +561,9 @@ fn seed_dirty_row(store: &EmbeddedStore) -> (String, CommitResult) {
         doc_writes(vec![issue(store, &local_id, "local-dirty", "dirty")]),
     );
     store
-        .remote_push_envelope_write("dirty-edit", edit.commit_seq, "{}", 2)
+        .remote()
+        .envelope()
+        .write("dirty-edit", edit.commit_seq, "{}", 2)
         .unwrap();
     (local_id, edit)
 }
@@ -532,7 +585,9 @@ fn a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly
         "j575pnjjhzf95ze91djp5v26b188xred",
     ];
     store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             server_ids
                 .iter()
                 .map(|id| pull_projection(id, "seed", 1.0))
@@ -544,7 +599,9 @@ fn a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly
 
     let local_ids: Vec<String> = parse_docs(
         &store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 table: "issues".into(),
                 ..ReadSpec::default()
             })
@@ -566,14 +623,12 @@ fn a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly
             )]),
         );
     }
-    assert_eq!(
-        store.dirty_heads_debug_read().unwrap().len(),
-        local_ids.len()
-    );
+    assert_eq!(store.probe().dirty_heads().unwrap().len(), local_ids.len());
 
     for (n, local_id) in local_ids.iter().enumerate() {
         let revs = store
-            .rev_read(&RowKey {
+            .rev()
+            .read(&RowKey {
                 table: "issues".into(),
                 document_id: local_id.clone(),
             })
@@ -594,7 +649,8 @@ fn a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly
 
 fn archived_revs(store: &EmbeddedStore, local_id: &str) -> usize {
     store
-        .rev_read(&RowKey {
+        .rev()
+        .read(&RowKey {
             table: "issues".into(),
             document_id: local_id.into(),
         })
@@ -616,7 +672,9 @@ fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
     ));
 
     let result = store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "dirty-edit".into(),
             expected_commit_seq: edit.commit_seq,
             now_ms: 3,
@@ -639,7 +697,7 @@ fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
         read_doc(&store, "issues", &local_id).unwrap()["title"],
         "local-dirty"
     );
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
 }
 
 #[test]
@@ -649,7 +707,9 @@ fn pull_over_a_dirty_row_retains_the_displaced_edit_and_adopts_the_authoritative
     let (local_id, _edit) = seed_dirty_row(&store);
 
     let result = store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "hosted", 2.0)],
             Some("c:1:2"),
             3,
@@ -662,9 +722,9 @@ fn pull_over_a_dirty_row_retains_the_displaced_edit_and_adopts_the_authoritative
         "hosted"
     );
     assert_eq!(archived_revs(&store, &local_id), 1);
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
     assert_eq!(
-        store.remote_push_envelope_read(10).unwrap().len(),
+        store.remote().envelope().list(10).unwrap().len(),
         1,
         "the displaced operation's push envelope stays durable to settle later"
     );
@@ -679,7 +739,7 @@ fn a_fault_while_adopting_over_a_dirty_row_leaves_no_mixed_state() {
         (local_id, _) = seed_dirty_row(&store);
         fail_next_commit();
         assert!(matches!(
-            store.remote_page_write(&pull(
+            store.remote().page().write(&pull(
                 vec![pull_projection(SERVER_ID, "hosted", 2.0)],
                 Some("c:1:2"),
                 3,
@@ -691,7 +751,7 @@ fn a_fault_while_adopting_over_a_dirty_row_leaves_no_mixed_state() {
             "local-dirty"
         );
         assert_eq!(archived_revs(&store, &local_id), 0);
-        assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
+        assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
     }
 
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
@@ -701,7 +761,7 @@ fn a_fault_while_adopting_over_a_dirty_row_leaves_no_mixed_state() {
         "local-dirty"
     );
     assert_eq!(archived_revs(&reopened, &local_id), 0);
-    assert_eq!(reopened.dirty_heads_debug_read().unwrap().len(), 1);
+    assert_eq!(reopened.probe().dirty_heads().unwrap().len(), 1);
 }
 
 #[test]
@@ -710,7 +770,9 @@ fn a_pull_echoing_the_accepted_base_leaves_a_newer_dirty_edit_current() {
     let (local_id, _edit) = seed_dirty_row(&store);
 
     let result = store
-        .remote_page_write(&pull(
+        .remote()
+        .page()
+        .write(&pull(
             vec![pull_projection(SERVER_ID, "seed", 1.0)],
             Some("c:1:1b"),
             4,
@@ -723,8 +785,8 @@ fn a_pull_echoing_the_accepted_base_leaves_a_newer_dirty_edit_current() {
         "local-dirty"
     );
     assert_eq!(archived_revs(&store, &local_id), 0);
-    assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
-    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
+    assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
+    assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
 }
 
 #[test]
@@ -737,7 +799,9 @@ fn a_higher_clock_echo_of_the_dirty_base_still_leaves_the_dirty_edit_current() {
     echo.plain_hash = format!("plain:{SERVER_ID}:1");
 
     let result = store
-        .remote_page_write(&pull(vec![echo], Some("c:1:3echo"), 5))
+        .remote()
+        .page()
+        .write(&pull(vec![echo], Some("c:1:3echo"), 5))
         .unwrap();
 
     assert!(
@@ -754,9 +818,9 @@ fn a_higher_clock_echo_of_the_dirty_base_still_leaves_the_dirty_edit_current() {
         0,
         "the dirty edit must not be archived by an echo of its own accepted base"
     );
-    assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
+    assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
     assert_eq!(
-        store.remote_push_envelope_read(10).unwrap().len(),
+        store.remote().envelope().list(10).unwrap().len(),
         1,
         "the displaced operation's push envelope stays durable to settle later"
     );

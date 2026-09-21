@@ -16,7 +16,8 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
         EmbeddedStore::open(tmp_path("embedded_upload_complete.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .upload_write(&PendingUpload {
+        .upload()
+        .write(&PendingUpload {
             local_storage_id: "_storage|local".into(),
             sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
             size: 3,
@@ -26,9 +27,10 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
             updated_time: 40,
         })
         .unwrap();
-    assert_eq!(store.remote_pending_read().unwrap().uploads, 1);
+    assert_eq!(store.remote().pending().read().unwrap().uploads, 1);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "_storage".into(),
             local_id: "_storage|local".into(),
             mapping: IdMappingContent::Local,
@@ -37,7 +39,9 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
         })
         .unwrap();
     store
-        .upload_lease_write(UploadLeaseWrite::Claimed {
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed {
             local_storage_id: None,
             owner: "worker".into(),
             now_ms: 50,
@@ -46,23 +50,27 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
         .unwrap()
         .unwrap();
     assert!(!store
-        .upload_complete("_storage|local", "other", "_storage|server", 60)
+        .upload()
+        .complete("_storage|local", "other", "_storage|server", 60)
         .unwrap());
     assert_eq!(
         store
-            .id_read("_storage", "_storage|local")
+            .id()
+            .read("_storage", "_storage|local")
             .unwrap()
             .unwrap()
             .mapping,
         IdMappingContent::Local
     );
     assert!(store
-        .upload_complete("_storage|local", "worker", "_storage|server", 70)
+        .upload()
+        .complete("_storage|local", "worker", "_storage|server", 70)
         .unwrap());
-    assert!(store.upload_read().unwrap().is_empty());
-    assert_eq!(store.remote_pending_read().unwrap().uploads, 0);
+    assert!(store.upload().list().unwrap().is_empty());
+    assert_eq!(store.remote().pending().read().unwrap().uploads, 0);
     let uploaded = store
-        .id_read("_storage", "_storage|local")
+        .id()
+        .read("_storage", "_storage|local")
         .unwrap()
         .unwrap();
     assert_eq!(uploaded.convex_id(), Some("_storage|server"));
@@ -80,7 +88,8 @@ fn upload_lease_write_reclaims_expired_claimed_upload() {
     .unwrap();
     store.setup(&schema()).unwrap();
     store
-        .upload_write(&PendingUpload {
+        .upload()
+        .write(&PendingUpload {
             local_storage_id: "_storage|local".into(),
             sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
             size: 3,
@@ -95,7 +104,9 @@ fn upload_lease_write_reclaims_expired_claimed_upload() {
         .unwrap();
 
     let claimed = store
-        .upload_lease_write(UploadLeaseWrite::Claimed {
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed {
             local_storage_id: None,
             owner: "worker".into(),
             now_ms: 50,

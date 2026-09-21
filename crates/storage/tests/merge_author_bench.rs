@@ -1,6 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use std::time::Instant;
+use storage::FieldAt;
 
 use serde_json::{json, Value};
 use storage::{
@@ -40,7 +41,9 @@ fn open_schema(path: &std::path::Path) -> EmbeddedStore {
 fn store_at(path: &std::path::Path) -> EmbeddedStore {
     let store = open_schema(path);
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -55,7 +58,8 @@ fn store_at(path: &std::path::Path) -> EmbeddedStore {
         })
         .expect("manifest");
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "note-1".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -127,7 +131,7 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     storage::testkit::set_merge_actor_draws(vec![[0x75; 16]]);
     let store = store("merge-author-bench.db");
     let created = store
-        .merge_field_author_execute(
+        .merge().author().execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -139,7 +143,9 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     let text = created.result.clone();
     commit(&store, created.update, "create");
     store
-        .merge_change_page_read("notes", "note-1", "body", 64, None)
+        .merge()
+        .change()
+        .list(&FieldAt::new("notes", "note-1", "body"), 64, None)
         .expect("open a change baseline, as an editor binding does");
 
     let mut author_us = Vec::new();
@@ -147,7 +153,9 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     for index in 0..400 {
         let started = Instant::now();
         let executed = store
-            .merge_field_author_execute(
+            .merge()
+            .author()
+            .execute(
                 request(),
                 plan(json!({"commands": [{
                     "type": "textInsert",
@@ -188,7 +196,7 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
     storage::testkit::set_merge_actor_draws(vec![[0x76; 16]]);
     let store = store("merge-author-cache-container.db");
     let first = store
-        .merge_field_author_execute(
+        .merge().author().execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -200,7 +208,7 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
         .expect("create first text");
     commit(&store, first.update, "first");
     let second = store
-        .merge_field_author_execute(
+        .merge().author().execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -212,7 +220,9 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
     let second_text = second.result.clone();
     commit(&store, second.update, "second");
     let third = store
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(),
             plan(json!({"commands": [{
                 "type": "textInsert",
@@ -225,7 +235,9 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
         .expect("insert into the second text");
     commit(&store, third.update, "third");
     let value = store
-        .merge_field_value("notes", "note-1", "body", MergeFieldKind::Doc)
+        .merge()
+        .field(FieldAt::new("notes", "note-1", "body"))
+        .value(MergeFieldKind::Doc)
         .expect("value")
         .expect("present");
     let rendered = value.as_json().to_string();
@@ -242,7 +254,7 @@ fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
     storage::testkit::set_merge_actor_draws(vec![[0x77; 16]]);
     let store = store("crdt-cold-open-bench.db");
     let created = store
-        .merge_field_author_execute(
+        .merge().author().execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -255,7 +267,9 @@ fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
     commit(&store, created.update, "create");
     for index in 0..1500 {
         let executed = store
-            .merge_field_author_execute(
+            .merge()
+            .author()
+            .execute(
                 request(),
                 plan(json!({"commands": [{
                     "type": "textInsert",
@@ -272,7 +286,9 @@ fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
         storage::testkit::merge_hydrated_cache_clear(&store);
         let started = Instant::now();
         store
-            .merge_field_author_execute(
+            .merge()
+            .author()
+            .execute(
                 request(),
                 plan(json!({"commands": [{
                     "type": "textInsert",
@@ -306,7 +322,9 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
             .expect("read writer record")
     };
     let created = store
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(),
             plan(json!({"commands": [
                 {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
@@ -330,7 +348,9 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
     );
 
     let uncommitted = store
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(),
             plan(json!({"commands": [
                 {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
@@ -348,7 +368,9 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
 
     let reopened = open_schema(&path);
     let next = reopened
-        .merge_field_author_execute(
+        .merge()
+        .author()
+        .execute(
             request(),
             plan(json!({"commands": [
                 {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",

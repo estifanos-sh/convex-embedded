@@ -1,6 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use std::{fs, path::Path};
+use storage::FieldAt;
 
 use merge::checkpoint::{CausalScope, FieldLineage};
 use merge::token::decode_group_token;
@@ -217,14 +218,15 @@ fn committed_inserts_derive_lineage_from_persisted_identity_and_preserve_retry_i
                 .to_string()
         });
         store
-            .identity_write(namespace, snapshot.as_deref())
+            .identity()
+            .write(namespace, snapshot.as_deref())
             .unwrap();
         let call = storage::MutationCall {
             args: "{}".into(),
             mutation_id: vector.mutation_id.clone(),
             name: "notes:insert".into(),
         };
-        store.mutation_write(&call).unwrap();
+        store.mutation().write(&call).unwrap();
         let batch = WriteBatch {
             fresh_ids: vec![RowKey {
                 table: "notes".into(),
@@ -270,7 +272,7 @@ fn committed_inserts_derive_lineage_from_persisted_identity_and_preserve_retry_i
         let original = read(&store, "inserted");
         assert_eq!(original.lineage_key, expected.key());
         assert_eq!(
-            store.mutation_cache_read(&call).unwrap().mutation_id,
+            store.mutation().cache().read(&call).unwrap().mutation_id,
             call.mutation_id
         );
         drop(store);
@@ -300,7 +302,8 @@ fn final_lineage_uses_hosted_identity_and_distinguishes_fields() {
     let schema = schema();
     let store = open(&path, &schema);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "local-row".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -410,10 +413,14 @@ fn remote_merge_import_rebuilds_final_lineage_for_each_receiver_local_id() {
     for (local_id, path) in receivers {
         let store = open(&path, &schema);
         store
-            .remote_page_write(&remote_doc_page(local_id, 0, Some(checkpoint.clone())))
+            .remote()
+            .page()
+            .write(&remote_doc_page(local_id, 0, Some(checkpoint.clone())))
             .unwrap();
         let materialized = store
-            .merge_materialized_read("notes", local_id, "body", request.clone())
+            .merge()
+            .materialized()
+            .read(&FieldAt::new("notes", local_id, "body"), request.clone())
             .expect("remote merge import must retain durable lineage")
             .expect("remote merge import must retain the field");
         let materialized: Value = serde_json::from_str(&materialized.into_json()).unwrap();
@@ -433,10 +440,12 @@ fn remote_merge_import_rebuilds_final_lineage_for_each_receiver_local_id() {
         );
         assert_eq!(scope.epoch, 0);
         store
-            .remote_page_write(&remote_doc_page(local_id, 2, Some(checkpoint.clone())))
+            .remote()
+            .page()
+            .write(&remote_doc_page(local_id, 2, Some(checkpoint.clone())))
             .unwrap();
         let execution = store
-            .merge_field_author_execute(
+            .merge().author().execute(
                 storage::MergeFieldAuthorRequest {
                     table: "notes".to_owned(),
                     row_id: local_id.to_owned(),
@@ -454,7 +463,9 @@ fn remote_merge_import_rebuilds_final_lineage_for_each_receiver_local_id() {
             2
         );
         let materialized = store
-            .merge_materialized_read("notes", local_id, "body", request.clone())
+            .merge()
+            .materialized()
+            .read(&FieldAt::new("notes", local_id, "body"), request.clone())
             .expect("remote merge epoch change must retain durable lineage")
             .expect("remote merge epoch change must retain the field");
         let materialized: Value = serde_json::from_str(&materialized.into_json()).unwrap();
@@ -464,11 +475,15 @@ fn remote_merge_import_rebuilds_final_lineage_for_each_receiver_local_id() {
         );
         assert_eq!(read(&store, local_id).epoch, 2);
         store
-            .remote_page_write(&remote_doc_page(local_id, 2, Some(checkpoint.clone())))
+            .remote()
+            .page()
+            .write(&remote_doc_page(local_id, 2, Some(checkpoint.clone())))
             .unwrap();
         assert_eq!(read(&store, local_id).epoch, 2);
         store
-            .remote_page_write(&remote_doc_page(local_id, 1, Some(checkpoint.clone())))
+            .remote()
+            .page()
+            .write(&remote_doc_page(local_id, 1, Some(checkpoint.clone())))
             .unwrap();
         assert_eq!(read(&store, local_id).epoch, 2);
     }
@@ -482,7 +497,9 @@ fn remote_merge_epoch_change_rejects_an_existing_manifest_without_lineage() {
         &schema(),
     );
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: local_id.to_owned(),
             field: "body".to_owned(),
@@ -497,7 +514,7 @@ fn remote_merge_epoch_change_rejects_an_existing_manifest_without_lineage() {
         })
         .unwrap();
     assert!(matches!(
-        store.remote_page_write(&remote_doc_page(local_id, 1, Some(remote_doc_checkpoint()))),
+        store.remote().page().write(&remote_doc_page(local_id, 1, Some(remote_doc_checkpoint()))),
         Err(storage::StorageError::Unsatisfiable(message))
             if message == "remote merge epoch change requires durable lineage"
     ));
@@ -516,7 +533,8 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
     let schema = schema();
     let store = open(&path, &schema);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "offline-row".to_owned(),
             mapping: IdMappingContent::Local,
@@ -541,7 +559,8 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
     let scope = merge_lineage_ensure(&store, "notes", "offline-row", "body").unwrap();
     assert_eq!(scope.lineage_key, provisional.key());
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "offline-row".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -552,7 +571,9 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
         })
         .unwrap();
     store
-        .remote_page_write(&storage::RemotePageWrite {
+        .remote()
+        .page()
+        .write(&storage::RemotePageWrite {
             subscription: "lineage-reconciliation".to_owned(),
             members: vec![storage::RemoteMember {
                 table: "notes".to_owned(),
@@ -578,7 +599,9 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
         })
         .unwrap();
     let resolved = store
-        .remote_projection_read("notes", "hosted-row")
+        .remote()
+        .projection()
+        .read("notes", "hosted-row")
         .unwrap()
         .unwrap();
     assert_eq!(read(&store, &resolved.local_document_id), scope);
@@ -594,7 +617,8 @@ fn restore_clear_and_generation_migration_never_revive_an_old_scope() {
     let mut target = schema();
     let store = open(&path, &target);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "local-row".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -619,19 +643,25 @@ fn restore_clear_and_generation_migration_never_revive_an_old_scope() {
     let generation = candidate.candidate_generation;
     assert_ne!(generation, candidate.active_generation);
     store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             generation,
             r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
         )
         .unwrap();
-    store
-        .migration_finalize_prepare(&target, generation)
-        .unwrap();
-    store.migration_bind_prepare(&target, generation).unwrap();
-    while !store.migration_materialize_step(generation).unwrap().done {}
-    store.migration_unbind().unwrap();
-    store.migration_cutover(&target, generation).unwrap();
-    let current = store.migration_prepare(&target).unwrap();
+    store.migration().finalize(&target, generation).unwrap();
+    store.migration().bind(&target, generation).unwrap();
+    while !store
+        .migration()
+        .materialize()
+        .step(generation)
+        .unwrap()
+        .done
+    {}
+    store.migration().unbind().unwrap();
+    store.migration().cutover(&target, generation).unwrap();
+    let current = store.migration().prepare(&target).unwrap();
     assert!(!current.required);
     assert_eq!(current.active_generation, generation);
     let recreated = merge_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
@@ -648,7 +678,8 @@ fn clearing_manifest_before_lineage_is_initialized_preserves_its_epoch_floor() {
     let schema = schema();
     let store = open(&path, &schema);
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".to_owned(),
             local_id: "manifest-first-row".to_owned(),
             mapping: IdMappingContent::Mapped {
@@ -659,7 +690,9 @@ fn clearing_manifest_before_lineage_is_initialized_preserves_its_epoch_floor() {
         })
         .unwrap();
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "manifest-first-row".to_owned(),
             field: "body".to_owned(),

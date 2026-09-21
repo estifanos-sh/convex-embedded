@@ -68,7 +68,7 @@ fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {
             id: format!("r{i:08}"),
             data: r#"{"v":0}"#.into(),
             cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         })
         .collect();
     store
@@ -151,7 +151,7 @@ fn plan(io: &Arc<dyn IO>, conn: &Arc<Connection>, sql: &str) -> String {
 fn point_read_seeks_by_id_index() {
     let path = db_path("point");
     let store = seeded(&path, 5_000);
-    assert!(store.doc_read("vals", "r00002500").unwrap().is_some());
+    assert!(store.doc().read("vals", "r00002500").unwrap().is_some());
 
     let (io, _db, conn) = raw_conn(&path);
 
@@ -188,7 +188,9 @@ fn count_plans_stay_index_backed() {
     let store = seeded(&path, 5_000);
     assert_eq!(
         store
-            .doc_count_read(&CountSpec {
+            .doc()
+            .count()
+            .read(&CountSpec {
                 table: "vals".into(),
                 index: Some("by_v".into()),
                 bounds: None,
@@ -471,7 +473,7 @@ fn seeded_schedules(path: &std::path::Path, terminal: usize) -> EmbeddedStore {
 fn scheduler_wake_queries_seek_the_state_partition() {
     let path = db_path("schedule_wake");
     let store = seeded_schedules(&path, 5_000);
-    assert_eq!(store.schedule_wake_read().unwrap(), Some(8_500_001));
+    assert_eq!(store.schedule().wake().unwrap(), Some(8_500_001));
 
     let (io, _db, conn) = raw_conn(&path);
     let schedules_table = testkit::generation_sql("__embedded_schedules");
@@ -553,7 +555,7 @@ fn the_devtools_schedule_read_still_returns_every_row() {
     // scheduler view renders, so this walk is the cost of showing them, not a defect to index away.
     let path = db_path("schedule_read_all");
     let store = seeded_schedules(&path, 1_000);
-    let jobs = store.schedule_read().unwrap();
+    let jobs = store.schedule().list().unwrap();
     assert_eq!(jobs.len(), 1_002);
     assert_eq!(
         jobs.iter()

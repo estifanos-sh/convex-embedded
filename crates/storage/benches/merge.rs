@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
+use storage::FieldAt;
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use storage::{
@@ -83,7 +84,8 @@ fn plan_store(label: &str, kind: MergeFieldKind) -> EmbeddedStore {
         .setup(&schema_for(kind))
         .expect("set up benchmark store");
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".into(),
             local_id: "note-1".into(),
             mapping: IdMappingContent::Mapped {
@@ -169,7 +171,8 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
     let store = EmbeddedStore::open(&fresh_path(scalars, shape)).expect("open benchmark store");
     store.setup(&schema()).expect("set up benchmark store");
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".into(),
             local_id: "note-1".into(),
             mapping: IdMappingContent::Mapped {
@@ -180,7 +183,9 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
         })
         .expect("install benchmark row provenance");
     let mut draft = store
-        .merge_field_author_open(MergeFieldAuthorRequest {
+        .merge()
+        .author()
+        .open(MergeFieldAuthorRequest {
             table: "notes".into(),
             row_id: "note-1".into(),
             field: "body".into(),
@@ -212,7 +217,9 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
         MarkShape::Overlapping => add_overlapping_marks(&mut draft, &insertion.scalars),
     }
     let encoded = store
-        .merge_field_author_encode(draft)
+        .merge()
+        .author()
+        .encode(draft)
         .expect("encode benchmark text");
     store
         .commit(
@@ -364,7 +371,9 @@ fn materialized_json(store: &EmbeddedStore, request: &serde_json::Value) -> Stri
     let request = MergeMaterializedReadRequest::from_json(&request.to_string())
         .expect("benchmark request is valid");
     store
-        .merge_materialized_read("notes", "note-1", "body", request)
+        .merge()
+        .materialized()
+        .read(&FieldAt::new("notes", "note-1", "body"), request)
         .expect("benchmark read succeeds")
         .expect("benchmark text exists")
         .into_json()
@@ -427,7 +436,9 @@ fn hydration_breakdown(c: &mut Criterion) {
     let hydrate = || {
         fixture
             .store
-            .merge_field_hydrate("notes", "note-1", "body", 128, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("notes", "note-1", "body"))
+            .hydrate(128, 1024 * 1024)
             .expect("hydration succeeds")
             .expect("hydrated text exists")
     };
@@ -635,7 +646,9 @@ fn ordered_text_author_and_materialize(c: &mut Criterion) {
                 |store| {
                     for index in 0..32 {
                         let execution = store
-                            .merge_field_author_execute(
+                            .merge()
+                            .author()
+                            .execute(
                                 author_request(MergeFieldKind::Text),
                                 author_plan(black_box(&plan)),
                             )
@@ -701,10 +714,9 @@ fn text_authoring(c: &mut Criterion) {
                         black_box(
                             fixture
                                 .store
-                                .merge_field_author_execute(
-                                    author_request(MergeFieldKind::Text),
-                                    plan,
-                                )
+                                .merge()
+                                .author()
+                                .execute(author_request(MergeFieldKind::Text), plan)
                                 .expect("author text edit"),
                         );
                     },
@@ -719,7 +731,9 @@ fn text_authoring(c: &mut Criterion) {
                 b.iter(|| {
                     let mut draft = fixture
                         .store
-                        .merge_field_author_open(author_request(MergeFieldKind::Text))
+                        .merge()
+                        .author()
+                        .open(author_request(MergeFieldKind::Text))
                         .expect("open transferable text author");
                     let end = draft
                         .position_capture(
@@ -735,7 +749,9 @@ fn text_authoring(c: &mut Criterion) {
                     black_box(
                         fixture
                             .store
-                            .merge_field_author_encode(draft)
+                            .merge()
+                            .author()
+                            .encode(draft)
                             .expect("encode transferable text author"),
                     );
                 });
@@ -832,7 +848,9 @@ fn nested_doc_author_and_materialize(c: &mut Criterion) {
             || plan_store("nested_doc", MergeFieldKind::Doc),
             |store| {
                 let execution = store
-                    .merge_field_author_execute(
+                    .merge()
+                    .author()
+                    .execute(
                         author_request(MergeFieldKind::Doc),
                         author_plan(black_box(&plan)),
                     )

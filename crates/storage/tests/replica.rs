@@ -29,7 +29,7 @@ fn commit_candidate(
 ) -> Result<(), storage::StorageError> {
     let mut policy = String::new();
     r#"{"collectComplete":true,"thresholds":[]}"#.clone_into(&mut policy);
-    while !store.migration_queue_policy_write(generation, &policy)? {
+    while !store.migration().policy().write(generation, &policy)? {
         r#"{"collectComplete":true,"thresholds":[]}"#.clone_into(&mut policy);
     }
     storage::testkit::cutover_migration(store, schema, generation)
@@ -45,12 +45,12 @@ fn replica_exists_eagerly_reopens_and_partitions_by_identity() {
     assert_eq!(a.len(), 16);
     assert_ne!(a, vec![0; 16]);
 
-    store.identity_write("identity:b", None).unwrap();
+    store.identity().write("identity:b", None).unwrap();
     let b = replica_raw_read(&store).unwrap().unwrap();
     assert_eq!(b.len(), 16);
     assert_ne!(a, b);
 
-    store.identity_write("identity:a", None).unwrap();
+    store.identity().write("identity:a", None).unwrap();
     assert_eq!(replica_raw_read(&store).unwrap(), Some(a.clone()));
     drop(store);
 
@@ -108,17 +108,17 @@ fn candidate_copy_preserves_every_identity_replica() {
     let active = schema('0');
     store.setup(&active).unwrap();
     let a = replica_raw_read(&store).unwrap().unwrap();
-    store.identity_write("identity:b", None).unwrap();
+    store.identity().write("identity:b", None).unwrap();
     let b = replica_raw_read(&store).unwrap().unwrap();
-    store.identity_write("identity:a", None).unwrap();
+    store.identity().write("identity:a", None).unwrap();
 
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     commit_candidate(&store, &target, candidate.candidate_generation).unwrap();
     assert_eq!(replica_raw_read(&store).unwrap(), Some(a.clone()));
-    store.identity_write("identity:b", None).unwrap();
+    store.identity().write("identity:b", None).unwrap();
     assert_eq!(replica_raw_read(&store).unwrap(), Some(b));
-    store.identity_write("identity:a", None).unwrap();
+    store.identity().write("identity:a", None).unwrap();
     assert_eq!(replica_raw_read(&store).unwrap(), Some(a));
 }
 
@@ -130,20 +130,24 @@ fn failed_candidate_replica_copy_leaves_the_active_replica_intact() {
     store.setup(&active).unwrap();
     let replica = replica_raw_read(&store).unwrap().unwrap();
     let target = schema('1');
-    let candidate = store.migration_prepare(&target).unwrap();
+    let candidate = store.migration().prepare(&target).unwrap();
 
     for _ in 0..3 {
         store
-            .migration_copy_step(candidate.candidate_generation)
+            .migration()
+            .copy()
+            .step(candidate.candidate_generation)
             .unwrap();
     }
     fail_next_commit();
     assert!(store
-        .migration_copy_step(candidate.candidate_generation)
+        .migration()
+        .copy()
+        .step(candidate.candidate_generation)
         .is_err());
     assert_eq!(replica_raw_read(&store).unwrap(), Some(replica.clone()));
 
-    let resumed = store.migration_prepare(&target).unwrap();
+    let resumed = store.migration().prepare(&target).unwrap();
     assert!(resumed.resumed);
     assert_eq!(resumed.candidate_generation, candidate.candidate_generation);
     assert_eq!(replica_raw_read(&store).unwrap(), Some(replica));

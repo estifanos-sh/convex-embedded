@@ -17,14 +17,16 @@ pub fn prepare_migration(
     store: &EmbeddedStore,
     schema: &StoreSchema,
 ) -> Result<MigrationCandidate, StorageError> {
-    let mut candidate = store.migration_prepare(schema)?;
+    let mut candidate = store.migration().prepare(schema)?;
     while let Some(generation) = candidate.cleanup_generation {
-        while !store.migration_delete_step(generation)?.done {}
-        candidate = store.migration_prepare(schema)?;
+        while !store.migration().delete().step(generation)?.done {}
+        candidate = store.migration().prepare(schema)?;
     }
     if candidate.required {
         while !store
-            .migration_copy_step(candidate.candidate_generation)?
+            .migration()
+            .copy()
+            .step(candidate.candidate_generation)?
             .done
         {}
     }
@@ -36,8 +38,8 @@ pub fn bind_migration(
     schema: &StoreSchema,
     generation: i64,
 ) -> Result<(), StorageError> {
-    store.migration_bind_prepare(schema, generation)?;
-    while !store.migration_materialize_step(generation)?.done {}
+    store.migration().bind(schema, generation)?;
+    while !store.migration().materialize().step(generation)?.done {}
     Ok(())
 }
 
@@ -46,16 +48,16 @@ pub fn cutover_migration(
     schema: &StoreSchema,
     generation: i64,
 ) -> Result<(), StorageError> {
-    store.migration_finalize_prepare(schema, generation)?;
-    store.migration_bind_prepare(schema, generation)?;
+    store.migration().finalize(schema, generation)?;
+    store.migration().bind(schema, generation)?;
     let materialization: Result<(), StorageError> = (|| {
-        while !store.migration_materialize_step(generation)?.done {}
+        while !store.migration().materialize().step(generation)?.done {}
         Ok(())
     })();
-    let unbind = store.migration_unbind();
+    let unbind = store.migration().unbind();
     materialization?;
     unbind?;
-    store.migration_cutover(schema, generation)
+    store.migration().cutover(schema, generation)
 }
 
 pub fn merge_lineage_ensure(
@@ -64,7 +66,10 @@ pub fn merge_lineage_ensure(
     row_id: &str,
     field: &str,
 ) -> Result<merge::checkpoint::CausalScope, StorageError> {
-    store.merge_lineage_ensure(table, row_id, field)
+    store
+        .merge()
+        .lineage()
+        .ensure(&crate::FieldAt::new(table, row_id, field))
 }
 
 pub fn merge_lineage_read(
@@ -73,7 +78,10 @@ pub fn merge_lineage_read(
     row_id: &str,
     field: &str,
 ) -> Result<Option<merge::checkpoint::CausalScope>, StorageError> {
-    store.merge_lineage_read(table, row_id, field)
+    store
+        .merge()
+        .lineage()
+        .read(&crate::FieldAt::new(table, row_id, field))
 }
 
 pub fn merge_lineage_rekey(
@@ -82,45 +90,45 @@ pub fn merge_lineage_rekey(
     from: &str,
     to: &str,
 ) -> Result<(), StorageError> {
-    store.merge_lineage_rekey_for_testkit(table, from, to)
+    store.merge().lineage().rekey(table, from, to)
 }
 
 pub fn merge_hydrated_cache_clear(store: &EmbeddedStore) {
-    store.merge_hydrated_cache_clear_for_testkit();
+    store.merge().cache().clear();
 }
 
 pub fn merge_hydrated_cache_len(store: &EmbeddedStore) -> usize {
-    store.merge_hydrated_cache_len_for_testkit()
+    store.merge().cache().len()
 }
 
 /// Full hydrations the store has performed since it opened.
 #[must_use]
 pub fn merge_hydrations(store: &EmbeddedStore) -> usize {
-    store.merge_hydrations_for_testkit()
+    store.merge().hydrations()
 }
 
 pub fn replica_id_read(store: &EmbeddedStore) -> Result<[u8; 16], StorageError> {
-    store.replica_id()
+    store.replica().id()
 }
 
 pub fn replica_raw_read(store: &EmbeddedStore) -> Result<Option<Vec<u8>>, StorageError> {
-    store.replica_raw_read_for_testkit()
+    store.replica().read_raw()
 }
 
 pub fn replica_raw_write(store: &EmbeddedStore, bytes: &[u8]) -> Result<(), StorageError> {
-    store.replica_raw_write_for_testkit(bytes)
+    store.replica().write_raw(bytes)
 }
 
 pub fn replica_raw_delete(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.replica_raw_delete_for_testkit()
+    store.replica().delete_raw()
 }
 
 pub fn merge_read_transaction(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.merge_read_transaction_for_testkit()
+    store.merge().probe().transaction()
 }
 
 pub fn merge_read_metadata(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.merge_read_metadata_for_testkit()
+    store.merge().probe().metadata()
 }
 
 pub fn merge_forked_field(
@@ -129,7 +137,10 @@ pub fn merge_forked_field(
     row_id: &str,
     field: &str,
 ) -> Result<Option<MergeField>, StorageError> {
-    store.merge_forked_field_for_testkit(table, row_id, field)
+    store
+        .merge()
+        .field(crate::FieldAt::new(table, row_id, field))
+        .forked()
 }
 
 pub struct MergeMaterializedReaderFixture {
@@ -161,13 +172,21 @@ pub fn merge_materialized_reader_fixture(
     row_id: &str,
     field: &str,
 ) -> Result<Option<MergeMaterializedReaderFixture>, StorageError> {
-    let Some(manifest) = store.merge_manifest_read(table, row_id, field)? else {
+    let Some(manifest) = store
+        .merge()
+        .manifest()
+        .read(&crate::FieldAt::new(table, row_id, field))?
+    else {
         return Ok(None);
     };
     let Some(scope) = merge_lineage_read(store, table, row_id, field)? else {
         return Ok(None);
     };
-    let Some(field) = store.merge_field_hydrate(table, row_id, field, 128, 1024 * 1024)? else {
+    let Some(field) = store
+        .merge()
+        .field(crate::FieldAt::new(table, row_id, field))
+        .hydrate(128, 1024 * 1024)?
+    else {
         return Ok(None);
     };
     Ok(Some(MergeMaterializedReaderFixture {
@@ -187,10 +206,8 @@ pub fn install_merge_insert_provenance(
     mutation_id: &str,
     insert_ordinal: u32,
 ) -> Result<(), StorageError> {
-    store.install_merge_insert_provenance_for_testkit(
-        table,
-        row_id,
-        field,
+    store.merge().lineage().provenance_write(
+        &crate::FieldAt::new(table, row_id, field),
         identity_key,
         mutation_id,
         insert_ordinal,
@@ -379,7 +396,8 @@ pub fn doc_ids(page: &Page) -> Vec<String> {
 /// Read a single document as JSON.
 pub fn read_doc(store: &EmbeddedStore, table: &str, id: &str) -> Option<serde_json::Value> {
     store
-        .doc_read(table, id)
+        .doc()
+        .read(table, id)
         .unwrap()
         .map(|text| serde_json::from_str(&text).expect("doc text is valid JSON"))
 }
@@ -396,7 +414,7 @@ pub fn user(store: &EmbeddedStore, id: &str, email: &str) -> DocWrite {
         id: id.into(),
         data: format!(r#"{{"profile":{{"email":"{email}"}}}}"#),
         cols: vec![("idx_profile_email".into(), ColValue::Text(email.into()))],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     }
 }
 
@@ -407,7 +425,7 @@ pub fn user_without_email(store: &EmbeddedStore, id: &str) -> DocWrite {
         id: id.into(),
         data: r#"{"profile":{}}"#.into(),
         cols: vec![],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     }
 }
 
@@ -418,7 +436,7 @@ pub fn issue(store: &EmbeddedStore, id: &str, title: &str, status: &str) -> DocW
         id: id.into(),
         data: format!(r#"{{"title":"{title}"}}"#),
         cols: vec![("status".into(), ColValue::Text(status.into()))],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     }
 }
 
@@ -429,7 +447,7 @@ pub fn flag(store: &EmbeddedStore, id: &str, active: ColValue) -> DocWrite {
         id: id.into(),
         data: r#"{"active":true}"#.into(),
         cols: vec![("active".into(), active)],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     }
 }
 
@@ -458,7 +476,9 @@ pub fn paged_ids(store: &EmbeddedStore, spec: &ReadSpec, page_size: usize) -> Ve
     let mut cursor: Option<String> = None;
     loop {
         let page = store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 page_size: Some(page_size),
                 cursor: cursor.clone(),
                 ..spec.clone()
@@ -568,7 +588,9 @@ pub fn merge_group_begin(
     request: MergeGroupRequest,
 ) -> Result<MergeGroupDraft, StorageError> {
     store
-        .merge_group_begin(crate::store::MergeGroupRequest {
+        .merge()
+        .group()
+        .begin(crate::store::MergeGroupRequest {
             effect_id: request.effect_id,
             actor_id: request.actor_id,
             table: request.table,
@@ -585,7 +607,9 @@ pub fn merge_group_publish(
     draft: MergeGroupDraft,
 ) -> Result<MergePublishedGroup, StorageError> {
     store
-        .merge_group_publish(draft.0)
+        .merge()
+        .group()
+        .publish(draft.0)
         .map(|published| MergePublishedGroup {
             group_id: published.group_id,
             operation_ids: published.operation_ids,
@@ -614,7 +638,10 @@ pub fn merge_writer_record_read(
     field: &str,
     epoch: i64,
 ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
-    store.merge_writer_record_read_for_testkit(table, row_id, field, epoch)
+    store
+        .merge()
+        .writer()
+        .read(&crate::FieldAt::new(table, row_id, field), epoch)
 }
 
 pub fn merge_writer_record_write(
@@ -626,7 +653,12 @@ pub fn merge_writer_record_write(
     actor: [u8; 16],
     next_counter: Option<u64>,
 ) -> Result<(), StorageError> {
-    store.merge_writer_record_write_for_testkit(table, row_id, field, epoch, actor, next_counter)
+    store.merge().writer().write(
+        &crate::FieldAt::new(table, row_id, field),
+        epoch,
+        actor,
+        next_counter,
+    )
 }
 
 pub fn merge_writer_record_raw_read(
@@ -636,7 +668,10 @@ pub fn merge_writer_record_raw_read(
     field: &str,
     epoch: i64,
 ) -> Result<Option<Vec<u8>>, StorageError> {
-    store.merge_writer_record_raw_read_for_testkit(table, row_id, field, epoch)
+    store
+        .merge()
+        .writer()
+        .read_raw(&crate::FieldAt::new(table, row_id, field), epoch)
 }
 
 pub fn merge_writer_record_raw_write(
@@ -647,7 +682,10 @@ pub fn merge_writer_record_raw_write(
     epoch: i64,
     encoded: &[u8],
 ) -> Result<(), StorageError> {
-    store.merge_writer_record_raw_write_for_testkit(table, row_id, field, epoch, encoded)
+    store
+        .merge()
+        .writer()
+        .write_raw(&crate::FieldAt::new(table, row_id, field), epoch, encoded)
 }
 
 /// Materialize the document a rev projects to, or `None` for a tombstone (merge internals).

@@ -53,7 +53,7 @@ pub use field::{
 /// typing the host checkpoints every few seconds as its own store job instead of inside a commit.
 pub const WAL_CHECKPOINT_FRAMES: u64 = 2_048;
 pub use sql::{DEFAULT_READ_PAGE, READ_CAP};
-pub use store::EmbeddedStore;
+pub use store::{EmbeddedStore, FieldAt, Txn};
 pub use types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeChange, AuthoritativeRow, BaseVersion,
     Bound, ColValue, ColumnDef, CommitChanges, CommitMutation, CommitOptions, CommitPush,

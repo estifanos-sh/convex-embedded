@@ -167,22 +167,22 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         identity_key: &str,
         identity_json: Option<&str>,
     ) -> Result<(), StorageError> {
-        storage::EmbeddedStore::identity_write(self, identity_key, identity_json)
+        self.identity().write(identity_key, identity_json)
     }
     fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        storage::EmbeddedStore::replica_id(self)
+        self.replica().id()
     }
     fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        storage::EmbeddedStore::remote_consumed_seq(self)
+        self.remote().consumed_seq()
     }
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        storage::EmbeddedStore::upload_has_pending(self)
+        self.upload().has_pending()
     }
     fn upload_lease_write(
         &self,
         args: UploadLeaseWrite,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        storage::EmbeddedStore::upload_lease_write(self, args)
+        self.upload().lease().write(args)
     }
     fn upload_complete(
         &self,
@@ -191,55 +191,56 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         convex_id: &str,
         now_ms: i64,
     ) -> Result<bool, StorageError> {
-        storage::EmbeddedStore::upload_complete(self, local_storage_id, owner, convex_id, now_ms)
+        self.upload()
+            .complete(local_storage_id, owner, convex_id, now_ms)
     }
     fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        storage::EmbeddedStore::blob_read(self, key)
+        self.blob().read(key)
     }
     fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        storage::EmbeddedStore::blob_write(self, key, bytes)
+        self.blob().write(key, bytes)
     }
     fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        storage::EmbeddedStore::id_read(self, table, local_id)
+        self.id().read(table, local_id)
     }
     fn id_local_read(
         &self,
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
-        storage::EmbeddedStore::id_local_read(self, table, server_document_id)
+        self.id().local().read(table, server_document_id)
     }
     fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
-        storage::EmbeddedStore::doc_read(self, table, local_id)
+        self.doc().read(table, local_id)
     }
     fn remote_doc_read(
         &self,
         table: &str,
         local_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        storage::EmbeddedStore::remote_doc_read(self, table, local_id)
+        self.remote().doc().read(table, local_id)
     }
     fn remote_projection_read(
         &self,
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        storage::EmbeddedStore::remote_projection_read(self, table, server_document_id)
+        self.remote().projection().read(table, server_document_id)
     }
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        storage::EmbeddedStore::remote_cursor_read(self, subscription)
+        self.remote().cursor().read(subscription)
     }
     fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        storage::EmbeddedStore::remote_progress_has(self)
+        self.remote().progress().has()
     }
     fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        storage::EmbeddedStore::remote_subscription_read(self)
+        self.remote().subscription().list()
     }
     fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        storage::EmbeddedStore::remote_pending_read(self)
+        self.remote().pending().read()
     }
     fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        storage::EmbeddedStore::remote_push_envelope_read(self, num_items)
+        self.remote().envelope().list(num_items)
     }
     fn remote_push_replay_write(
         &self,
@@ -249,8 +250,7 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         replay_id: &str,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        storage::EmbeddedStore::remote_push_replay_write(
-            self,
+        self.remote().replay().write(
             mutation_id,
             expected_commit_seq,
             expected_replay_id,
@@ -262,7 +262,7 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
-        storage::EmbeddedStore::remote_settlement_write(self, settlement)
+        self.remote().settlement().write(settlement)
     }
     fn merge_manifest_read(
         &self,
@@ -270,26 +270,28 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         id: &str,
         field: &str,
     ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
-        storage::EmbeddedStore::merge_manifest_read(self, table, id, field)
+        self.merge()
+            .manifest()
+            .read(&storage::FieldAt::new(table, id, field))
     }
     fn merge_materialize_read(
         &self,
         table: &str,
         id: &str,
     ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
-        storage::EmbeddedStore::merge_materialize_read(self, table, id, &[])
+        self.merge().materialization().read(table, id, &[])
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
         let store = std::sync::Arc::clone(self);
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                storage::EmbeddedStore::remote_page_write(&store, &pull)
-            })
-            .await
-            .map_err(|error| {
-                StorageError::Unsatisfiable(format!("projection storage task terminated: {error}"))
-            })?
+            tokio::task::spawn_blocking(move || store.remote().page().write(&pull))
+                .await
+                .map_err(|error| {
+                    StorageError::Unsatisfiable(format!(
+                        "projection storage task terminated: {error}"
+                    ))
+                })?
         })
     }
     fn remote_subscription_delete_queue(
@@ -300,7 +302,7 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
         let store = std::sync::Arc::clone(self);
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                store.remote_subscription_delete(&subscription, now_ms)
+                store.remote().subscription().delete(&subscription, now_ms)
             })
             .await
             .map_err(|error| {
@@ -747,7 +749,9 @@ mod tests {
 
     fn seed_text_field(store: &storage::EmbeddedStore) {
         let _ = store
-            .merge_repository_intent_apply(&storage::MergeRepositoryIntent {
+            .merge()
+            .intent()
+            .apply(&storage::MergeRepositoryIntent {
                 effect_id: "seed".to_owned(),
                 actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
                 table: "issues".to_owned(),

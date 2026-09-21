@@ -9,6 +9,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fmt::Write;
+use storage::FieldAt;
 
 use sha2::{Digest, Sha256};
 use storage::testkit::*;
@@ -95,7 +96,7 @@ fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
             id: format!("doc{i:05}"),
             data: r#"{"body":"","title":"t"}"#.into(),
             cols: vec![("status".into(), ColValue::Text("open".into()))],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         })
         .collect();
     let merge_ops = (0..count)
@@ -132,7 +133,7 @@ fn seed_plain_rows(store: &EmbeddedStore, count: usize) {
             id: format!("r{i:06}"),
             data: r#"{"v":0}"#.into(),
             cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         })
         .collect();
     store
@@ -158,7 +159,9 @@ fn full_scan(store: &EmbeddedStore) -> usize {
     let mut seen = 0;
     loop {
         let page = store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 cursor: cursor.clone(),
                 ..spec.clone()
             })
@@ -179,7 +182,7 @@ fn scenario_boot_reopen_existing_store() {
         let store = EmbeddedStore::open(path_str).unwrap();
         store.setup(&merge_schema()).unwrap();
         seed_merge_docs(&store, 100);
-        store.wal_write().unwrap();
+        store.wal().write().unwrap();
     }
     let (net, peak, store) = measure(|| {
         let store = EmbeddedStore::open(path_str).unwrap();
@@ -223,7 +226,9 @@ fn merge_values_materialize_at_read_without_a_durable_document_projection() {
 
         let durable: serde_json::Value = serde_json::from_str(
             &store
-                .doc_data_read("issues", "doc00000")
+                .doc()
+                .data()
+                .read("issues", "doc00000")
                 .expect("read durable ordinary row")
                 .expect("ordinary row exists"),
         )
@@ -262,7 +267,7 @@ fn fresh_insert_turns_a_declared_merge_value_into_one_causal_effect() {
                     id: "initial".into(),
                     data: r#"{"body":"authored","title":"t"}"#.into(),
                     cols: vec![("status".into(), ColValue::Text("open".into()))],
-                    creation_time: store.clock_read().unwrap(),
+                    creation_time: store.clock().read().unwrap(),
                 }],
                 fresh_ids: vec![RowKey {
                     table: "issues".into(),
@@ -281,7 +286,12 @@ fn fresh_insert_turns_a_declared_merge_value_into_one_causal_effect() {
         "authored"
     );
     assert!(!serde_json::from_str::<serde_json::Value>(
-        &store.doc_data_read("issues", "initial").unwrap().unwrap()
+        &store
+            .doc()
+            .data()
+            .read("issues", "initial")
+            .unwrap()
+            .unwrap()
     )
     .unwrap()
     .as_object()
@@ -297,7 +307,8 @@ fn revision_row_state_omits_the_materialized_merge_projection() {
     seed_merge_docs(&store, 1);
 
     let revisions = store
-        .rev_read(&RowKey {
+        .rev()
+        .read(&RowKey {
             table: "issues".into(),
             document_id: "doc00000".into(),
         })
@@ -387,7 +398,7 @@ fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
     seed_plain_rows(&store, 10_000);
 
     assert_eq!(
-        store.pragma_read("PRAGMA cache_size").unwrap(),
+        store.probe().pragma("PRAGMA cache_size").unwrap(),
         Some(-16_384),
         "the tuned cache_size bound is not applied to the connection"
     );
@@ -395,7 +406,7 @@ fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
     let wide = EmbeddedStore::open(tmp_path("mem_cache_wide.db").to_str().unwrap()).unwrap();
     wide.setup(&vals_schema()).unwrap();
     seed_plain_rows(&wide, 10_000);
-    wide.pragma_read("PRAGMA cache_size = 100000").unwrap();
+    wide.probe().pragma("PRAGMA cache_size = 100000").unwrap();
     let (_, wide_peak, _) = measure(|| full_scan(&wide));
     record("scan_cache_100000pages", 0, wide_peak);
 
@@ -420,7 +431,9 @@ fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
         write!(hash, "{byte:02x}").unwrap();
     }
     store
-        .merge_manifest_write(&MergeFieldManifest {
+        .merge()
+        .manifest()
+        .write(&MergeFieldManifest {
             table: "issues".into(),
             row_id: "row-1".into(),
             field: "body".into(),
@@ -449,9 +462,11 @@ fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
         append_cursor: None,
         created_time: 1,
     };
-    store.merge_effect_append(&effect).unwrap();
+    store.merge().effect().push(&effect).unwrap();
     let page = store
-        .merge_effect_page_read("issues", "row-1", "body", 1)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 1)
         .unwrap();
     assert_eq!(page, vec![effect]);
 }

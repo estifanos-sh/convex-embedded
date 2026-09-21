@@ -1,32 +1,7 @@
 use super::{
     require_terminal_mutation_call, sql, text_value, CommitOptions, CommitResult, CommitSource,
-    DeleteResult, EmbeddedStore, MutationStatus, RowChange, StorageError, Txn, Value,
+    MutationStatus, RowChange, StorageError, Txn, Value,
 };
-
-impl EmbeddedStore {
-    pub fn ledger_delete(&self, up_to_seq: i64) -> Result<DeleteResult, StorageError> {
-        let txn = self.lock();
-        let max_seq = txn.max_commit_seq()?;
-        let bound = up_to_seq.min(max_seq - 1);
-        if bound < 1 {
-            return Ok(DeleteResult::default());
-        }
-        txn.driver.execute(
-            sql::ledger::delete_commits(),
-            vec![text_value(&txn.identity_key), Value::from_i64(bound)],
-        )?;
-        let commits_deleted = txn.driver.changes();
-        txn.driver.execute(
-            sql::ledger::delete_mutations(),
-            vec![text_value(&txn.identity_key), Value::from_i64(bound)],
-        )?;
-        let mutations_deleted = txn.driver.changes();
-        Ok(DeleteResult {
-            commits_deleted,
-            mutations_deleted,
-        })
-    }
-}
 
 impl Txn<'_> {
     pub(super) fn write_commit(

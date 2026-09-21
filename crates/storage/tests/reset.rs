@@ -43,7 +43,9 @@ fn open_preserves_a_readable_store_with_data() {
     let store = EmbeddedStore::open(p).expect("a readable store reopens");
     store.setup(&schema()).unwrap();
     let page = store
-        .doc_page_read(&storage::ReadSpec {
+        .doc()
+        .page()
+        .read(&storage::ReadSpec {
             table: "issues".into(),
             ..Default::default()
         })

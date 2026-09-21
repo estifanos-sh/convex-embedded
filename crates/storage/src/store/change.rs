@@ -1287,6 +1287,7 @@ mod tests {
     use super::*;
     use crate::field::MergeField;
     use crate::store::EmbeddedStore;
+    use crate::store::FieldAt;
     use crate::types::{
         MergeFieldDef, MergeFieldKind, MergeRepositoryIntent, MergeRepositoryIntentKind,
         StoreSchema, TableDef, TablePlacement,
@@ -1426,7 +1427,9 @@ mod tests {
     fn change_page_starts_from_a_versioned_baseline() {
         let store = store();
         store
-            .merge_repository_intent_apply(&MergeRepositoryIntent {
+            .merge()
+            .intent()
+            .apply(&MergeRepositoryIntent {
                 effect_id: "baseline".to_owned(),
                 actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
                 table: "issues".to_owned(),
@@ -1440,21 +1443,25 @@ mod tests {
             })
             .expect("write field state");
         store
-            .install_merge_insert_provenance_for_testkit(
-                "issues",
-                "one",
-                "body",
+            .merge()
+            .lineage()
+            .provenance_write(
+                &FieldAt::new("issues", "one", "body"),
                 &[0x55; 32],
                 "mutation",
                 0,
             )
             .expect("install provenance");
         store
-            .merge_lineage_ensure("issues", "one", "body")
+            .merge()
+            .lineage()
+            .ensure(&FieldAt::new("issues", "one", "body"))
             .expect("ensure lineage");
 
         let first = store
-            .merge_change_page_read("issues", "one", "body", 1, None)
+            .merge()
+            .change()
+            .list(&FieldAt::new("issues", "one", "body"), 1, None)
             .expect("read first baseline page");
         assert_eq!(first.page.len(), 1);
         assert!(!first.continue_cursor.is_empty());
@@ -1464,7 +1471,9 @@ mod tests {
         assert_eq!(item.version, "2");
         assert!(matches!(item.origin, ChangeOrigin::Baseline(_)));
         store
-            .merge_repository_intent_apply(&MergeRepositoryIntent {
+            .merge()
+            .intent()
+            .apply(&MergeRepositoryIntent {
                 effect_id: "later".to_owned(),
                 actor_id: "00000000000000000000000000000007".to_owned(),
                 table: "issues".to_owned(),
@@ -1480,7 +1489,13 @@ mod tests {
             })
             .expect("append concurrent change");
         let second = store
-            .merge_change_page_read("issues", "one", "body", 1, Some(&first.continue_cursor))
+            .merge()
+            .change()
+            .list(
+                &FieldAt::new("issues", "one", "body"),
+                1,
+                Some(&first.continue_cursor),
+            )
             .expect("read pinned baseline page");
         assert_eq!(second.page.len(), 1);
         let merge::change::ChangeItem::Map(item) = &second.page[0] else {
@@ -1491,6 +1506,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn imported_groups_get_distinct_versions_and_losing_groups_leave_a_gap() {
         let store = store();
         let mut manifest = crate::types::MergeFieldManifest {
@@ -1507,7 +1523,9 @@ mod tests {
             held: true,
         };
         store
-            .merge_manifest_write(&manifest)
+            .merge()
+            .manifest()
+            .write(&manifest)
             .expect("write manifest");
         let mut materialized = MergeField::default();
         let pending = std::collections::HashSet::new();
@@ -1753,20 +1771,24 @@ mod tests {
             held: true,
         };
         store
-            .merge_manifest_write(&manifest)
+            .merge()
+            .manifest()
+            .write(&manifest)
             .expect("write manifest");
         store
-            .install_merge_insert_provenance_for_testkit(
-                "issues",
-                "one",
-                "body",
+            .merge()
+            .lineage()
+            .provenance_write(
+                &FieldAt::new("issues", "one", "body"),
                 &[0x55; 32],
                 "mutation",
                 0,
             )
             .expect("install provenance");
         let scope = store
-            .merge_lineage_ensure("issues", "one", "body")
+            .merge()
+            .lineage()
+            .ensure(&FieldAt::new("issues", "one", "body"))
             .expect("ensure lineage");
         let lineage = merge::bytes::hex(&scope.lineage_key);
         let identity_hash = Sha256::digest(store.identity_key.read().as_bytes());
@@ -1789,7 +1811,9 @@ mod tests {
         .expect("encode steady cursor");
 
         let page = store
-            .merge_tokenized_change_page_read("issues", "one", "body", 2, Some(&cursor))
+            .merge()
+            .change()
+            .list_tokenized(&FieldAt::new("issues", "one", "body"), 2, Some(&cursor))
             .expect("read bounded tokenized page");
         assert_eq!(page.page.len(), 1);
         assert!(!page.is_done);

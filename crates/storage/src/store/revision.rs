@@ -1,55 +1,8 @@
 use super::{
-    blob_at, int_at, origin_key, rev_lifecycle_at, row_to_rev_state, sql, text_at, text_value,
-    ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource, EmbeddedStore,
-    FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError, Txn, Value,
-    WriteBatch,
+    origin_key, row_to_rev_state, sql, text_value, ArchivedRev, AuthoritativeRow, CommitOptions,
+    CommitResult, CommitSource, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
+    StorageError, Txn, Value, WriteBatch,
 };
-
-impl EmbeddedStore {
-    pub fn rev_write(&self, state: &RevState) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.rev_checkpoint_write(state, state.updated_time)?;
-            txn.origin_revision_write(state)
-        })
-    }
-
-    pub fn rev_read(&self, row: &RowKey) -> Result<Vec<RevState>, StorageError> {
-        let mut out = Vec::new();
-        let txn = self.lock();
-        txn.materialize_dirty_heads()?;
-        txn.driver.run_rows(
-            sql::revisions::read_document_revs(),
-            vec![
-                text_value(&txn.identity_key),
-                text_value(&row.table),
-                text_value(&row.document_id),
-            ],
-            |data| {
-                out.push(RevState {
-                    key: RevKey {
-                        rev_id: text_at(data, 0)?,
-                        row: row.clone(),
-                    },
-                    snapshot: blob_at(data, 1)?,
-                    frontier: blob_at(data, 2)?,
-                    lifecycle: rev_lifecycle_at(data, 3)?,
-                    updated_time: int_at(data, 10)?,
-                });
-                Ok(())
-            },
-        )?;
-        if !out.iter().any(|state| state.key.rev_id == "main") {
-            if let Some(current) = txn.read_rev(&RevKey {
-                rev_id: "main".to_owned(),
-                row: row.clone(),
-            })? {
-                out.push(current);
-            }
-        }
-        Ok(out)
-    }
-}
 
 impl Txn<'_> {
     pub(super) fn rev_checkpoint_write(

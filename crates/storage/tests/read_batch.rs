@@ -105,7 +105,9 @@ fn doc(id: &str, data: Value, creation_time: f64) -> DocWrite {
 
 fn page(store: &EmbeddedStore) -> (Vec<String>, Vec<Value>) {
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "notes".into(),
             page_size: Some(64),
             ..ReadSpec::default()
@@ -129,7 +131,9 @@ fn batched_page_sidecars_match_every_per_row_read() {
 
     // Two pulled rows adopt distinct clocks; the third is a local document with no projection.
     store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: "notes:list".into(),
             members: vec![
                 RemoteMember {
@@ -186,7 +190,9 @@ fn batched_page_sidecars_match_every_per_row_read() {
     let (ids, docs) = page(&store);
     assert_eq!(ids, discovered, "the batched page preserves scan order");
     let keys = store
-        .key_page_read(&ReadSpec {
+        .doc()
+        .keys()
+        .read(&ReadSpec {
             table: "notes".into(),
             page_size: Some(64),
             ..ReadSpec::default()
@@ -204,24 +210,26 @@ fn batched_page_sidecars_match_every_per_row_read() {
     );
 
     let batched = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "notes".into(),
             page_size: Some(64),
             ..ReadSpec::default()
         })
         .unwrap();
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value = serde_json::from_str(&store.doc_read("notes", id).unwrap().unwrap())
+        let per_row: Value = serde_json::from_str(&store.doc().read("notes", id).unwrap().unwrap())
             .expect("a per-row document is JSON");
         assert_eq!(doc, &per_row, "materialized document for {id}");
 
         assert_eq!(
             batched.versions.get(id).copied(),
-            store.doc_version_read("notes", id).unwrap(),
+            store.doc().version().read("notes", id).unwrap(),
             "adoption version for {id}"
         );
 
-        let overlay = store.local_fields_read("notes", id).unwrap();
+        let overlay = store.doc().local_fields().read("notes", id).unwrap();
         assert_eq!(
             batched.local_fields.get(id),
             (!overlay.is_empty()).then_some(&overlay),
@@ -276,7 +284,9 @@ fn batched_page_materialization_matches_per_row_with_merge_manifests() {
         ("label", MergeFieldKind::Text, 4, 9),
     ] {
         store
-            .merge_manifest_write(&MergeFieldManifest {
+            .merge()
+            .manifest()
+            .write(&MergeFieldManifest {
                 table: "notes".into(),
                 row_id: "d2".into(),
                 field: field.into(),
@@ -295,7 +305,7 @@ fn batched_page_materialization_matches_per_row_with_merge_manifests() {
     let (ids, docs) = page(&store);
     assert_eq!(ids, ["d0", "d1", "d2"]);
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value = serde_json::from_str(&store.doc_read("notes", id).unwrap().unwrap())
+        let per_row: Value = serde_json::from_str(&store.doc().read("notes", id).unwrap().unwrap())
             .expect("a per-row document is JSON");
         assert_eq!(doc, &per_row, "materialized document for {id}");
     }
@@ -330,7 +340,9 @@ fn batched_page_stays_exact_across_chunk_boundaries() {
         .unwrap();
 
     let batched = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "notes".into(),
             page_size: Some(300),
             ..ReadSpec::default()
@@ -347,7 +359,7 @@ fn batched_page_stays_exact_across_chunk_boundaries() {
         "ids arrive in stable ascending order"
     );
     for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value = serde_json::from_str(&store.doc_read("notes", id).unwrap().unwrap())
+        let per_row: Value = serde_json::from_str(&store.doc().read("notes", id).unwrap().unwrap())
             .expect("a per-row document is JSON");
         assert_eq!(doc, &per_row, "materialized document for {id}");
     }

@@ -3,177 +3,24 @@
 use crate::store::*;
 
 #[derive(Default)]
-struct QueuePolicyCursor {
-    origin: OriginCursor,
-    association_offset: Option<usize>,
+pub(crate) struct QueuePolicyCursor {
+    pub(crate) origin: OriginCursor,
+    pub(crate) association_offset: Option<usize>,
 }
 
-const QUEUE_POLICY_PAGE_SIZE: usize = 256;
-const QUEUE_POLICY_MAX_REQUEST_BYTES: usize = 256 * 1024;
+pub(crate) const QUEUE_POLICY_PAGE_SIZE: usize = 256;
+pub(crate) const QUEUE_POLICY_MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 /// Why a migration set one originated record aside, and whether its payload is discarded.
 #[derive(Clone, Copy)]
-struct Disposition<'a> {
-    migration_id: &'a str,
-    reason: &'a str,
-    discard: bool,
-}
-
-impl EmbeddedStore {
-    #[allow(clippy::too_many_arguments)]
-    pub fn migration_record_disposition_write(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        migration_id: &str,
-        reason: &str,
-        discard: bool,
-    ) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.ensure_candidate(generation)?;
-        let disposition = Disposition {
-            migration_id,
-            reason,
-            discard,
-        };
-        txn.atomic(|| {
-            txn.migration_record_disposition_write(
-                generation,
-                identity_key,
-                kind,
-                record_key,
-                disposition,
-            )
-        })
-    }
-
-    pub fn migration_queue_policy_write(
-        &self,
-        generation: i64,
-        policy_json: &str,
-    ) -> Result<bool, StorageError> {
-        let txn = self.lock();
-        txn.ensure_candidate(generation)?;
-        if policy_json.len() > QUEUE_POLICY_MAX_REQUEST_BYTES {
-            return Err(StorageError::Unsatisfiable(
-                "candidate queue policy request exceeds the bounded input size".to_owned(),
-            ));
-        }
-        let policy: serde_json::Value =
-            serde_json::from_str(policy_json).map_err(|error| StorageError::Decode {
-                expected: "candidate queue policy JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        let threshold_values = policy
-            .get("thresholds")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| json_decode("candidate queue policy thresholds"))?;
-        if threshold_values.len() > QUEUE_POLICY_PAGE_SIZE {
-            return Err(StorageError::Unsatisfiable(format!(
-                "candidate queue policy accepts at most {QUEUE_POLICY_PAGE_SIZE} thresholds per call"
-            )));
-        }
-        let thresholds = threshold_values
-            .iter()
-            .map(|entry| {
-                Ok((
-                    json_str(entry, "identityKey")?.to_owned(),
-                    json_i64(entry, "commitSeq")?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>, StorageError>>()?;
-        let collect_complete = policy
-            .get("collectComplete")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| json_decode("candidate queue policy collection state"))?;
-        let collection_cursor = policy
-            .get("cursor")
-            .filter(|cursor| !cursor.is_null())
-            .map(|cursor| -> Result<OriginCursor, StorageError> {
-                Ok(OriginCursor {
-                    identity_key: json_str(cursor, "identityKey")?.to_owned(),
-                    kind: json_i64(cursor, "kind")?,
-                    record_key: decode_base64_field(cursor, "recordKey")?,
-                })
-            })
-            .transpose()?;
-        let state = txn
-            .bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-            .and_then(|value| String::from_utf8(value).ok())
-            .unwrap_or_else(|| "collecting".to_owned());
-        if state == "complete" {
-            return Ok(true);
-        }
-        if state == "collecting" {
-            return txn.atomic(|| {
-                for (identity, commit_seq) in &thresholds {
-                    txn.queue_policy_threshold_write(generation, identity, *commit_seq)?;
-                }
-                if let Some(cursor) = &collection_cursor {
-                    txn.queue_policy_cursor_write(cursor, None)?;
-                }
-                if !collect_complete {
-                    return Ok(false);
-                }
-                let has_threshold = txn.driver.run_row(
-                    sql::bootstrap::HAS_ORIGIN_KIND,
-                    vec![
-                        Value::from_i64(generation),
-                        Value::from_i64(OriginKind::CandidatePolicy as i64),
-                    ],
-                    |_| Ok(()),
-                )?;
-                let complete = has_threshold.is_none();
-                txn.write_bootstrap(
-                    sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
-                    if complete { b"complete" } else { b"associate" },
-                )?;
-                Ok(complete)
-            });
-        }
-        if !thresholds.is_empty() || collection_cursor.is_some() {
-            return Err(StorageError::IncompatibleStore(
-                "candidate queue policy received collection data after collection completed"
-                    .to_owned(),
-            ));
-        }
-
-        match state.as_str() {
-            "associate" => txn.queue_policy_association_page(generation),
-            "apply" => txn.queue_policy_apply_page(generation),
-            "cleanup" => txn.queue_policy_cleanup_page(generation),
-            other => Err(StorageError::IncompatibleStore(format!(
-                "candidate queue policy phase is invalid: {other}"
-            ))),
-        }
-    }
-
-    pub fn migration_queue_policy_state_read(
-        &self,
-        generation: i64,
-    ) -> Result<String, StorageError> {
-        let txn = self.lock();
-        txn.ensure_candidate(generation)?;
-        let state = txn
-            .bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
-            .and_then(|value| String::from_utf8(value).ok())
-            .unwrap_or_else(|| "collecting".to_owned());
-        let cursor = txn.queue_policy_cursor_read()?;
-        serde_json::to_string(&serde_json::json!({
-            "done": state == "complete",
-            "state": state,
-            "cursor": (cursor.origin != OriginCursor::default())
-                .then(|| origin_cursor_json(&cursor.origin)),
-        }))
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-    }
+pub(crate) struct Disposition<'a> {
+    pub(crate) migration_id: &'a str,
+    pub(crate) reason: &'a str,
+    pub(crate) discard: bool,
 }
 
 impl Txn<'_> {
-    fn migration_record_disposition_write(
+    pub(crate) fn migration_record_disposition_write(
         &self,
         generation: i64,
         identity_key: &str,
@@ -230,7 +77,7 @@ impl Txn<'_> {
         )
     }
 
-    fn queue_policy_threshold_write(
+    pub(crate) fn queue_policy_threshold_write(
         &self,
         generation: i64,
         identity: &str,
@@ -312,7 +159,7 @@ impl Txn<'_> {
             .is_some())
     }
 
-    fn queue_policy_cursor_read(&self) -> Result<QueuePolicyCursor, StorageError> {
+    pub(crate) fn queue_policy_cursor_read(&self) -> Result<QueuePolicyCursor, StorageError> {
         self.bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
             .map(|bytes| {
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
@@ -339,7 +186,7 @@ impl Txn<'_> {
             .map(Option::unwrap_or_default)
     }
 
-    fn queue_policy_cursor_write(
+    pub(crate) fn queue_policy_cursor_write(
         &self,
         cursor: &OriginCursor,
         association_offset: Option<usize>,
@@ -368,7 +215,10 @@ impl Txn<'_> {
         })
     }
 
-    fn queue_policy_association_page(&self, generation: i64) -> Result<bool, StorageError> {
+    pub(crate) fn queue_policy_association_page(
+        &self,
+        generation: i64,
+    ) -> Result<bool, StorageError> {
         let cursor = self.queue_policy_cursor_read()?;
         if let Some(offset) = cursor.association_offset {
             let record = self
@@ -470,7 +320,7 @@ impl Txn<'_> {
         Ok(false)
     }
 
-    fn queue_policy_apply_page(&self, generation: i64) -> Result<bool, StorageError> {
+    pub(crate) fn queue_policy_apply_page(&self, generation: i64) -> Result<bool, StorageError> {
         let cursor = self.queue_policy_cursor_read()?;
         let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
         let Some(next) = page.last().map(|record| OriginCursor {
@@ -559,7 +409,7 @@ impl Txn<'_> {
         Ok(false)
     }
 
-    fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
+    pub(crate) fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
         let deleted = self.atomic(|| {
             self.driver.execute(
                 sql::bootstrap::DELETE_ORIGIN_KIND_PAGE,
@@ -577,7 +427,7 @@ impl Txn<'_> {
         Ok(true)
     }
 
-    pub(super) fn ensure_candidate(&self, generation: i64) -> Result<(), StorageError> {
+    pub(crate) fn ensure_candidate(&self, generation: i64) -> Result<(), StorageError> {
         let active_generation = self
             .bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {

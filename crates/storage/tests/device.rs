@@ -45,7 +45,9 @@ fn schema() -> StoreSchema {
 
 fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
     assert!(store
-        .migration_queue_policy_write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
+        .migration()
+        .policy()
+        .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
         .unwrap());
 }
 
@@ -75,20 +77,23 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
         )
         .unwrap();
     assert_eq!(result.changed_tables, ["issues"]);
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
     assert!(store
-        .doc_read("issues", "i1")
+        .doc()
+        .read("issues", "i1")
         .unwrap()
         .unwrap()
         .find("expanded")
         .is_none());
     assert_eq!(
-        store.local_fields_read("issues", "i1").unwrap()["expanded"],
+        store.doc().local_fields().read("issues", "i1").unwrap()["expanded"],
         true
     );
 
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             ..ReadSpec::default()
         })
@@ -96,14 +101,20 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
     assert_eq!(parse_docs(&page).len(), 1);
     assert_eq!(page.local_fields["i1"]["expanded"], true);
 
-    let original_identity = store.identity_read().unwrap().0;
-    store.identity_write("other", Some("null")).unwrap();
-    assert!(store.local_fields_read("issues", "i1").unwrap().is_empty());
+    let original_identity = store.identity().read().unwrap().0;
+    store.identity().write("other", Some("null")).unwrap();
+    assert!(store
+        .doc()
+        .local_fields()
+        .read("issues", "i1")
+        .unwrap()
+        .is_empty());
     store
-        .identity_write(&original_identity, Some("null"))
+        .identity()
+        .write(&original_identity, Some("null"))
         .unwrap();
     assert_eq!(
-        store.local_fields_read("issues", "i1").unwrap()["expanded"],
+        store.doc().local_fields().read("issues", "i1").unwrap()["expanded"],
         true
     );
 }
@@ -138,7 +149,7 @@ fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
         .expect("timestamp allocated");
 
     assert_eq!(
-        store.local_fields_read("issues", "i1").unwrap()["expanded"]["at"]["$integer"],
+        store.doc().local_fields().read("issues", "i1").unwrap()["expanded"]["at"]["$integer"],
         base64::encode(timestamp.to_le_bytes())
     );
 }
@@ -152,7 +163,7 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
         id: "p1".into(),
         data: serde_json::json!({ "compact": true }).to_string(),
         cols: vec![],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     };
     assert!(store
         .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
@@ -160,8 +171,8 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
     store
         .commit(doc_writes(vec![row]), &device_options())
         .unwrap();
-    assert!(store.doc_read("preferences", "p1").unwrap().is_some());
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+    assert!(store.doc().read("preferences", "p1").unwrap().is_some());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
 }
 
 #[test]
@@ -183,7 +194,7 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
             &device_options(),
         )
         .unwrap();
-    store.identity_write("other", Some("null")).unwrap();
+    store.identity().write("other", Some("null")).unwrap();
     store
         .commit(
             WriteBatch {
@@ -205,12 +216,24 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
     let candidate = storage::testkit::prepare_migration(&store, &next).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
     storage::testkit::cutover_migration(&store, &next, candidate.candidate_generation).unwrap();
-    assert!(store.local_fields_read("issues", "i1").unwrap().is_empty());
-    store.identity_write("", Some("null")).unwrap();
-    assert!(store.local_fields_read("issues", "i1").unwrap().is_empty());
+    assert!(store
+        .doc()
+        .local_fields()
+        .read("issues", "i1")
+        .unwrap()
+        .is_empty());
+    store.identity().write("", Some("null")).unwrap();
+    assert!(store
+        .doc()
+        .local_fields()
+        .read("issues", "i1")
+        .unwrap()
+        .is_empty());
     assert_eq!(
         store
-            .origin_page_read(candidate.candidate_generation, None, 100)
+            .origin()
+            .page()
+            .read(candidate.candidate_generation, None, 100)
             .unwrap()
             .records
             .into_iter()
@@ -257,9 +280,9 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
             &CommitOptions::remote(),
         )
         .unwrap();
-    assert!(store.doc_read("issues", "i1").unwrap().is_none());
+    assert!(store.doc().read("issues", "i1").unwrap().is_none());
     assert_eq!(
-        store.local_fields_read("issues", "i1").unwrap()["expanded"],
+        store.doc().local_fields().read("issues", "i1").unwrap()["expanded"],
         true
     );
 
@@ -276,7 +299,12 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
             &device_options(),
         )
         .unwrap();
-    assert!(store.local_fields_read("issues", "i1").unwrap().is_empty());
+    assert!(store
+        .doc()
+        .local_fields()
+        .read("issues", "i1")
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -317,7 +345,9 @@ fn placement_is_enforced_at_the_transaction_boundary() {
         )
         .is_err());
     assert!(store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: "preferences:list".into(),
             members: vec![RemoteMember {
                 table: "preferences".into(),
@@ -348,7 +378,7 @@ fn replicated_base_rows_reject_declared_device_fields() {
     assert!(store
         .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
         .is_err());
-    assert!(store.doc_read("issues", "i1").unwrap().is_none());
+    assert!(store.doc().read("issues", "i1").unwrap().is_none());
 
     assert!(store
         .commit_one_doc_write_encoded(
@@ -361,13 +391,13 @@ fn replicated_base_rows_reject_declared_device_fields() {
             })
             .to_string(),
             vec![],
-            store.clock_read().unwrap(),
+            store.clock().read().unwrap(),
             &CommitOptions::remote(),
             false,
             false,
         )
         .is_err());
-    assert!(store.doc_read("issues", "i3").unwrap().is_none());
+    assert!(store.doc().read("issues", "i3").unwrap().is_none());
 }
 
 #[test]
@@ -408,13 +438,18 @@ fn device_tables_reject_id_mapping_replication_metadata() {
         updated_time: 1,
     };
 
-    assert!(store.id_write(&mapping).is_err());
-    assert!(store.id_read("preferences", "preferences|local").is_err());
+    assert!(store.id().write(&mapping).is_err());
+    assert!(store.id().read("preferences", "preferences|local").is_err());
     assert!(store
-        .id_local_read("preferences", "preferences|server")
+        .id()
+        .local()
+        .read("preferences", "preferences|server")
         .is_err());
-    assert!(store.id_page_read("preferences").is_err());
-    assert!(store.id_delete("preferences", "preferences|local").is_err());
+    assert!(store.id().list("preferences").is_err());
+    assert!(store
+        .id()
+        .delete("preferences", "preferences|local")
+        .is_err());
     assert!(store
         .commit(
             WriteBatch {
@@ -432,9 +467,10 @@ fn device_tables_reject_id_mapping_replication_metadata() {
         created_time: 1,
         updated_time: 1,
     };
-    store.id_write(&storage_mapping).unwrap();
+    store.id().write(&storage_mapping).unwrap();
     assert!(store
-        .id_read("_storage", "_storage|local")
+        .id()
+        .read("_storage", "_storage|local")
         .unwrap()
         .is_some());
 
@@ -445,9 +481,10 @@ fn device_tables_reject_id_mapping_replication_metadata() {
         created_time: 1,
         updated_time: 1,
     };
-    store.id_write(&schedule_mapping).unwrap();
+    store.id().write(&schedule_mapping).unwrap();
     assert!(store
-        .id_read("_scheduled_functions", "job:local")
+        .id()
+        .read("_scheduled_functions", "job:local")
         .unwrap()
         .is_some());
 }
@@ -474,7 +511,9 @@ fn pull_id_adoption_rekeys_the_overlay_in_the_same_transaction() {
         .unwrap();
 
     store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: "issues:list".into(),
             members: vec![RemoteMember {
                 table: "issues".into(),
@@ -503,11 +542,13 @@ fn pull_id_adoption_rekeys_the_overlay_in_the_same_transaction() {
         .unwrap();
 
     assert!(store
-        .local_fields_read("issues", SERVER_ID)
+        .doc()
+        .local_fields()
+        .read("issues", SERVER_ID)
         .unwrap()
         .is_empty());
     assert_eq!(
-        store.local_fields_read("issues", LOCAL_ID).unwrap()["expanded"],
+        store.doc().local_fields().read("issues", LOCAL_ID).unwrap()["expanded"],
         true
     );
 }
@@ -540,7 +581,7 @@ fn adding_a_device_field_uses_a_new_generation() {
     complete_empty_queue_policy(&store, candidate.candidate_generation);
     storage::testkit::cutover_migration(&store, &after, candidate.candidate_generation).unwrap();
 
-    assert!(store.doc_read("issues", "i1").unwrap().is_none());
+    assert!(store.doc().read("issues", "i1").unwrap().is_none());
     store
         .commit(
             WriteBatch {
@@ -556,7 +597,7 @@ fn adding_a_device_field_uses_a_new_generation() {
         )
         .unwrap();
     assert_eq!(
-        store.local_fields_read("issues", "i1").unwrap()["expanded"],
+        store.doc().local_fields().read("issues", "i1").unwrap()["expanded"],
         serde_json::json!(true)
     );
 }

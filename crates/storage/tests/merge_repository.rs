@@ -3,6 +3,7 @@
 use std::fmt::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+use storage::FieldAt;
 
 use sha2::{Digest, Sha256};
 use storage::field::MergeField;
@@ -300,7 +301,9 @@ fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitO
     let materialized = document_body(&store, "read materialized row");
     let durable_row_omits_value = serde_json::from_str::<serde_json::Value>(
         &store
-            .doc_data_read("issues", "row-1")
+            .doc()
+            .data()
+            .read("issues", "row-1")
             .expect("read durable row")
             .expect("inserted durable row"),
     )
@@ -308,12 +311,16 @@ fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitO
     .get("body")
     .is_none();
     let repository_effect_count = store
-        .merge_effect_page_read("issues", "row-1", "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 8)
         .expect("read immutable effect")
         .len();
     let effect = committed.merge_ops.first().expect("one merge effect");
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             "local",
             committed.commit_seq,
             &serde_json::json!({
@@ -335,7 +342,9 @@ fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitO
         )
         .expect("queue effect reference");
     let outbox_payload_matches = store
-        .remote_push_envelope_read(1)
+        .remote()
+        .envelope()
+        .list(1)
         .expect("hydrate effect reference")
         .first()
         .and_then(|envelope| serde_json::from_str::<serde_json::Value>(envelope).ok())
@@ -363,7 +372,8 @@ fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitO
 fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(
         &store
-            .doc_read("issues", "row-1")
+            .doc()
+            .read("issues", "row-1")
             .expect(context)
             .expect(context),
     )
@@ -378,7 +388,9 @@ fn queue_merge_reference(
     effect: &MergeWireOp,
 ) {
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             mutation_id,
             commit_seq,
             &serde_json::json!({
@@ -420,7 +432,7 @@ fn repository_intent_rejects_noncanonical_actor_ids() {
         );
         request.actor_id = actor_id.to_owned();
         assert!(matches!(
-            store().merge_repository_intent_apply(&request),
+            store().merge().intent().apply(&request),
             Err(StorageError::Unsatisfiable(_))
         ));
     }
@@ -557,7 +569,9 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
         queue_merge_reference(&store, &format!("effect-{index}"), *commit_seq, effect);
     }
     let hydrated = store
-        .remote_push_envelope_read(2)
+        .remote()
+        .envelope()
+        .list(2)
         .expect("hydrate exact references");
     assert_eq!(hydrated.len(), 2);
     for ((_, effect), envelope) in effects.iter().zip(hydrated) {
@@ -578,7 +592,9 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
     );
     assert_eq!(
         reopened
-            .remote_push_envelope_read(2)
+            .remote()
+            .envelope()
+            .list(2)
             .expect("rehydrate after restart")
             .len(),
         2
@@ -597,12 +613,16 @@ fn queued_effect_references_reject_mismatched_metadata() {
     ));
     let store = document_store(&path, MergeFieldKind::Text);
     let effect = store
-        .merge_effect_page_read("issues", "row-1", "body", 1)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 1)
         .expect("read effect")
         .pop()
         .expect("one effect");
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             "wrong-hash",
             effect.created_time,
             &serde_json::json!({
@@ -624,7 +644,7 @@ fn queued_effect_references_reject_mismatched_metadata() {
         )
         .expect("write malformed queue reference");
     assert!(matches!(
-        store.remote_push_envelope_read(4),
+        store.remote().envelope().list(4),
         Err(StorageError::Unsatisfiable(_))
     ));
 }
@@ -641,12 +661,16 @@ fn queued_effect_references_reject_embedded_payloads() {
     ));
     let store = document_store(&path, MergeFieldKind::Text);
     let effect = store
-        .merge_effect_page_read("issues", "row-1", "body", 1)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 1)
         .expect("read effect")
         .pop()
         .expect("one effect");
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             "embedded-bytes",
             effect.created_time,
             &serde_json::json!({
@@ -669,7 +693,7 @@ fn queued_effect_references_reject_embedded_payloads() {
         )
         .expect("write malformed queue reference");
     assert!(matches!(
-        store.remote_push_envelope_read(4),
+        store.remote().envelope().list(4),
         Err(StorageError::Unsatisfiable(_))
     ));
 }
@@ -735,22 +759,29 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
     };
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
     store
-        .migration_bind_prepare(&target, candidate.candidate_generation)
+        .migration()
+        .bind(&target, candidate.candidate_generation)
         .expect("bind candidate");
     while !store
-        .migration_materialize_step(candidate.candidate_generation)
+        .migration()
+        .materialize()
+        .step(candidate.candidate_generation)
         .expect("materialize candidate")
         .done
     {}
     let copied = store
-        .merge_effect_page_read("issues", "row-1", "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 8)
         .expect("read copied effect");
     assert_eq!(copied.len(), 1);
     assert_eq!(copied[0].effect_id, effect.effect_id);
     assert_eq!(copied[0].hash, effect.hash);
     assert_eq!(copied[0].payload, effect.payload);
     let hydrated = store
-        .remote_push_envelope_read(1)
+        .remote()
+        .envelope()
+        .list(1)
         .expect("hydrate copied queue reference");
     assert_eq!(hydrated.len(), 1);
     let payload = serde_json::from_str::<serde_json::Value>(&hydrated[0])
@@ -762,7 +793,7 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
         base64::decode(payload).expect("decode payload"),
         effect.payload
     );
-    store.migration_unbind().expect("unbind candidate");
+    store.migration().unbind().expect("unbind candidate");
 }
 
 #[test]
@@ -774,16 +805,20 @@ fn a_checkpoint_of_a_field_that_held_nothing_installs_and_a_wrong_hash_does_not(
     // is a checkpoint of a field that held nothing, not a malformed one — the hash is what decides.
     let installable = checkpoint(MergeFieldKind::Text, empty.checkpoint_bytes(), "applied:1");
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("install empty manifest");
     store
-        .merge_checkpoint_write(&installable)
+        .merge()
+        .checkpoint()
+        .write(&installable)
         .expect("install the checkpoint of an empty field");
 
     let mut corrupt = installable;
     corrupt.hash = hash(b"not the bytes this checkpoint carries");
     assert!(
-        store.merge_checkpoint_write(&corrupt).is_err(),
+        store.merge().checkpoint().write(&corrupt).is_err(),
         "an empty checkpoint whose hash does not match its bytes must still be refused"
     );
 }
@@ -795,13 +830,19 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
     let bytes = next_update(&mut doc, MergeFieldKind::Text, 0);
     let initial_checkpoint = checkpoint(MergeFieldKind::Text, doc.checkpoint_bytes(), "applied:1");
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("install empty manifest");
     store
-        .merge_checkpoint_write(&initial_checkpoint)
+        .merge()
+        .checkpoint()
+        .write(&initial_checkpoint)
         .expect("install checkpoint after empty manifest");
     store
-        .merge_checkpoint_write(&initial_checkpoint)
+        .merge()
+        .checkpoint()
+        .write(&initial_checkpoint)
         .expect("idempotent checkpoint install");
     assert!(!bytes.is_empty());
 
@@ -810,11 +851,15 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
         through_cursor: initial_checkpoint.through_cursor.clone(),
     };
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 2, Some(reference)))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 2, Some(reference)))
         .expect("advance manifest to checkpoint reference");
     assert_eq!(
         store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read manifest"),
         Some(manifest(
             MergeFieldKind::Text,
@@ -827,7 +872,9 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
     );
     assert_eq!(
         store
-            .merge_checkpoint_read("issues", "row-1", "body", 0)
+            .merge()
+            .checkpoint()
+            .read(&FieldAt::new("issues", "row-1", "body"), 0)
             .expect("read checkpoint"),
         Some(initial_checkpoint.clone())
     );
@@ -840,7 +887,7 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
         "applied:1",
     );
     assert!(matches!(
-        store.merge_checkpoint_write(&replacement),
+        store.merge().checkpoint().write(&replacement),
         Err(StorageError::Unsatisfiable(_))
     ));
 }
@@ -856,13 +903,19 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
         "applied:0000001",
     );
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("install empty manifest");
     store
-        .merge_checkpoint_write(&first)
+        .merge()
+        .checkpoint()
+        .write(&first)
         .expect("install the first fold");
     store
-        .merge_manifest_write(&manifest(
+        .merge()
+        .manifest()
+        .write(&manifest(
             MergeFieldKind::Text,
             2,
             Some(MergeCheckpointRef {
@@ -882,10 +935,14 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
     );
     assert_ne!(second.hash, first.hash);
     store
-        .merge_checkpoint_write(&second)
+        .merge()
+        .checkpoint()
+        .write(&second)
         .expect("an advancing fold replaces the stored checkpoint");
     store
-        .merge_manifest_write(&manifest(
+        .merge()
+        .manifest()
+        .write(&manifest(
             MergeFieldKind::Text,
             3,
             Some(MergeCheckpointRef {
@@ -896,7 +953,9 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
         .expect("reference the second fold");
     assert_eq!(
         store
-            .merge_checkpoint_read("issues", "row-1", "body", 0)
+            .merge()
+            .checkpoint()
+            .read(&FieldAt::new("issues", "row-1", "body"), 0)
             .expect("read the folded checkpoint"),
         Some(second.clone())
     );
@@ -905,7 +964,9 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
     let mut reinstalled = second.clone();
     reinstalled.created_time = second.created_time + 5_000;
     store
-        .merge_checkpoint_write(&reinstalled)
+        .merge()
+        .checkpoint()
+        .write(&reinstalled)
         .expect("re-installing the same fold is idempotent");
 
     let regressed = checkpoint(
@@ -914,18 +975,20 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
         "applied:0000001",
     );
     assert!(matches!(
-        store.merge_checkpoint_write(&regressed),
+        store.merge().checkpoint().write(&regressed),
         Err(StorageError::Unsatisfiable(_))
     ));
     let mut cursorless = second.clone();
     cursorless.through_cursor = None;
     assert!(matches!(
-        store.merge_checkpoint_write(&cursorless),
+        store.merge().checkpoint().write(&cursorless),
         Err(StorageError::Unsatisfiable(_))
     ));
     assert_eq!(
         store
-            .merge_checkpoint_read("issues", "row-1", "body", 0)
+            .merge()
+            .checkpoint()
+            .read(&FieldAt::new("issues", "row-1", "body"), 0)
             .expect("read after refused writes"),
         Some(second)
     );
@@ -935,7 +998,9 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
 fn manifest_effect_pages_round_trip_and_reject_corruption() {
     let store = store();
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write manifest");
     let first = effect(
         "effect-a",
@@ -954,19 +1019,32 @@ fn manifest_effect_pages_round_trip_and_reject_corruption() {
         2,
     );
     store
-        .merge_effect_append(&first)
+        .merge()
+        .effect()
+        .push(&first)
         .expect("append first effect");
-    assert!(store.merge_effect_append(&first).is_err());
+    assert!(store.merge().effect().push(&first).is_err());
     store
-        .merge_effect_append(&second)
+        .merge()
+        .effect()
+        .push(&second)
         .expect("append second effect");
     let first_page = store
-        .merge_effect_page_read_after("issues", "row-1", "body", 0, None, 1)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 1)
         .expect("read first page");
     assert_eq!(first_page.entries, vec![first]);
     assert!(!first_page.is_done);
     let second_page = store
-        .merge_effect_page_read_after("issues", "row-1", "body", 0, first_page.cursor.as_ref(), 1)
+        .merge()
+        .effect()
+        .list_after(
+            &FieldAt::new("issues", "row-1", "body"),
+            0,
+            first_page.cursor.as_ref(),
+            1,
+        )
         .expect("read second page");
     assert_eq!(second_page.entries, vec![second]);
     assert!(second_page.is_done);
@@ -984,11 +1062,11 @@ fn manifest_effect_pages_round_trip_and_reject_corruption() {
         )
     };
     assert!(matches!(
-        store.merge_effect_append(&corrupt),
+        store.merge().effect().push(&corrupt),
         Err(StorageError::Unsatisfiable(_))
     ));
     assert!(matches!(
-        store.merge_effect_append(&effect(
+        store.merge().effect().push(&effect(
             "effect-bad-cursor",
             MergeFieldKind::Text,
             vec![4],
@@ -1006,7 +1084,9 @@ fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
     let mut expected = MergeField::default();
     let first = next_update(&mut expected, MergeFieldKind::Text, 0);
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write manifest");
     let first = effect(
         "effect-cache-first",
@@ -1017,23 +1097,29 @@ fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
         1,
     );
     store
-        .merge_effect_append(&first)
+        .merge()
+        .effect()
+        .push(&first)
         .expect("append first effect");
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate first field")
             .expect("first field exists")
             .deep_value(),
         expected.deep_value()
     );
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
-    assert!(store.merge_effect_append(&first).is_err());
+    assert!(store.merge().effect().push(&first).is_err());
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 
     let second = next_update(&mut expected, MergeFieldKind::Text, 1);
     store
-        .merge_effect_append(&effect(
+        .merge()
+        .effect()
+        .push(&effect(
             "effect-cache-second",
             MergeFieldKind::Text,
             second,
@@ -1045,7 +1131,9 @@ fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate appended field")
             .expect("appended field exists")
             .deep_value(),
@@ -1059,10 +1147,14 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
     let mut expected = MergeField::default();
     let update = next_update(&mut expected, MergeFieldKind::Text, 0);
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write initial manifest");
     store
-        .merge_effect_append(&effect(
+        .merge()
+        .effect()
+        .push(&effect(
             "effect-manifest-cache",
             MergeFieldKind::Text,
             update,
@@ -1073,7 +1165,9 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
         .expect("append effect");
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate cached field")
             .expect("cached field exists")
             .deep_value(),
@@ -1081,11 +1175,15 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
     );
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
     assert!(store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .is_ok());
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
     assert!(store
-        .merge_manifest_write(&manifest(
+        .merge()
+        .manifest()
+        .write(&manifest(
             MergeFieldKind::Text,
             1,
             Some(MergeCheckpointRef {
@@ -1097,12 +1195,16 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 2, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 2, None))
         .expect("advance manifest");
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate advanced field")
             .expect("advanced field exists")
             .deep_value(),
@@ -1121,10 +1223,14 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         "applied:0000001",
     );
     store
-        .merge_checkpoint_write(&first)
+        .merge()
+        .checkpoint()
+        .write(&first)
         .expect("write first checkpoint");
     store
-        .merge_manifest_write(&manifest(
+        .merge()
+        .manifest()
+        .write(&manifest(
             MergeFieldKind::Text,
             1,
             Some(MergeCheckpointRef {
@@ -1135,7 +1241,9 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         .expect("reference first checkpoint");
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate first checkpoint")
             .expect("first checkpoint exists")
             .deep_value(),
@@ -1150,15 +1258,21 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         "applied:0000002",
     );
     store
-        .merge_checkpoint_write(&second)
+        .merge()
+        .checkpoint()
+        .write(&second)
         .expect("advance checkpoint");
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     assert!(store
-        .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+        .merge()
+        .field(FieldAt::new("issues", "row-1", "body"))
+        .hydrate(8, 1024 * 1024)
         .is_err());
 
     store
-        .merge_manifest_write(&manifest(
+        .merge()
+        .manifest()
+        .write(&manifest(
             MergeFieldKind::Text,
             2,
             Some(MergeCheckpointRef {
@@ -1169,14 +1283,16 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         .expect("reference second checkpoint");
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate second checkpoint")
             .expect("second checkpoint exists")
             .deep_value(),
         expected.deep_value()
     );
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
-    assert!(store.merge_checkpoint_write(&first).is_err());
+    assert!(store.merge().checkpoint().write(&first).is_err());
     assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 }
 
@@ -1184,7 +1300,9 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
 fn imported_applied_effects_omit_outbound_metadata() {
     let store = store();
     store
-        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
+        .merge()
+        .manifest()
+        .write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write manifest");
     let imported = MergeEffectRecord {
         actor_id: None,
@@ -1199,11 +1317,15 @@ fn imported_applied_effects_omit_outbound_metadata() {
         )
     };
     store
-        .merge_effect_append(&imported)
+        .merge()
+        .effect()
+        .push(&imported)
         .expect("append imported effect without local metadata");
     assert_eq!(
         store
-            .merge_effect_page_read("issues", "row-1", "body", 8)
+            .merge()
+            .effect()
+            .list(&FieldAt::new("issues", "row-1", "body"), 8)
             .expect("read imported effect"),
         vec![imported]
     );
@@ -1221,7 +1343,10 @@ fn imported_applied_effects_omit_outbound_metadata() {
         )
     };
     assert!(matches!(
-        store.merge_effect_append(&pending_without_outbound_metadata),
+        store
+            .merge()
+            .effect()
+            .push(&pending_without_outbound_metadata),
         Err(StorageError::Unsatisfiable(_))
     ));
 
@@ -1238,7 +1363,7 @@ fn imported_applied_effects_omit_outbound_metadata() {
         )
     };
     assert!(matches!(
-        store.merge_effect_append(&applied_with_partial_metadata),
+        store.merge().effect().push(&applied_with_partial_metadata),
         Err(StorageError::Unsatisfiable(_))
     ));
 }
@@ -1256,10 +1381,14 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
         let covered = next_update(&mut doc, kind, 0);
         let checkpoint = checkpoint(kind, doc.checkpoint_bytes(), "applied:1");
         store
-            .merge_checkpoint_write(&checkpoint)
+            .merge()
+            .checkpoint()
+            .write(&checkpoint)
             .expect("write checkpoint");
         store
-            .merge_manifest_write(&manifest(
+            .merge()
+            .manifest()
+            .write(&manifest(
                 kind,
                 1,
                 Some(MergeCheckpointRef {
@@ -1308,10 +1437,12 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
                 1,
             ),
         ] {
-            store.merge_effect_append(&entry).expect("append effect");
+            store.merge().effect().push(&entry).expect("append effect");
         }
         let hydrated = store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate repository field")
             .expect("manifest exists");
         assert_eq!(hydrated.deep_value(), doc.deep_value(), "kind {kind:?}");
@@ -1378,7 +1509,9 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
         let store = store();
         assert!(
             store
-                .merge_repository_intent_apply(&repository_intent(
+                .merge()
+                .intent()
+                .apply(&repository_intent(
                     "initialize",
                     kind,
                     MergeRepositoryIntentKind::Initializer { value: empty },
@@ -1389,7 +1522,9 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
             "kind {kind:?} authored an effect for an empty seed"
         );
         let manifest = store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read manifest")
             .expect("an empty seed still declares the field collaborative");
         assert_eq!(manifest.kind, kind);
@@ -1399,7 +1534,9 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
         assert!(manifest.frontier.is_empty(), "kind {kind:?}");
         assert_eq!(
             store
-                .merge_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
+                .merge()
+                .effect()
+                .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
                 .expect("read effects")
                 .entries
                 .len(),
@@ -1420,13 +1557,17 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
             _ => operation(kind),
         };
         let effect = store
-            .merge_repository_intent_apply(&repository_intent("next", kind, intent, 2))
+            .merge()
+            .intent()
+            .apply(&repository_intent("next", kind, intent, 2))
             .expect("apply an operation onto the empty seed")
             .expect("an operation authors an effect");
         assert_eq!(effect.epoch, 0);
         assert_eq!(
             store
-                .merge_manifest_read("issues", "row-1", "body")
+                .merge()
+                .manifest()
+                .read(&FieldAt::new("issues", "row-1", "body"))
                 .expect("read manifest after the edit")
                 .expect("manifest exists")
                 .version,
@@ -1452,7 +1593,9 @@ fn many_front_splices_keep_their_order_across_a_restart() {
     ));
     let store = store_at(&path);
     store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "initialize",
             MergeFieldKind::Text,
             MergeRepositoryIntentKind::Initializer {
@@ -1464,7 +1607,9 @@ fn many_front_splices_keep_their_order_across_a_restart() {
         .expect("a non-empty seed authors an effect");
     for index in 0..64u32 {
         store
-            .merge_repository_intent_apply(&repository_intent(
+            .merge()
+            .intent()
+            .apply(&repository_intent(
                 &format!("edit-{index}"),
                 MergeFieldKind::Text,
                 MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
@@ -1479,7 +1624,9 @@ fn many_front_splices_keep_their_order_across_a_restart() {
     }
     let expected = serde_json::json!(format!("{}history", "x".repeat(64)));
     let before = store
-        .merge_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
+        .merge()
+        .field(FieldAt::new("issues", "row-1", "body"))
+        .hydrate(128, 1024 * 1024)
         .expect("hydrate before restart")
         .expect("field exists")
         .value(MergeFieldKind::Text)
@@ -1492,7 +1639,9 @@ fn many_front_splices_keep_their_order_across_a_restart() {
 
     let reopened = store_at(&path);
     let after = reopened
-        .merge_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
+        .merge()
+        .field(FieldAt::new("issues", "row-1", "body"))
+        .hydrate(128, 1024 * 1024)
         .expect("hydrate after restart")
         .expect("field exists")
         .value(MergeFieldKind::Text)
@@ -1516,28 +1665,31 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
         ));
         let store = store_at(&path);
         let first = store
-            .merge_repository_intent_apply(&repository_intent(
-                "initialize",
-                kind,
-                initializer(kind),
-                1,
-            ))
+            .merge()
+            .intent()
+            .apply(&repository_intent("initialize", kind, initializer(kind), 1))
             .expect("apply initializer")
             .expect("a non-empty seed authors an effect");
         let second = store
-            .merge_repository_intent_apply(&repository_intent("next", kind, operation(kind), 2))
+            .merge()
+            .intent()
+            .apply(&repository_intent("next", kind, operation(kind), 2))
             .expect("apply sequential operation")
             .expect("an operation authors an effect");
         assert_eq!(first.epoch, 0);
         assert_eq!(second.epoch, 0);
         let before_restart = store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate sequential repository")
             .expect("repository document exists")
             .deep_value();
         assert_eq!(
             store
-                .merge_manifest_read("issues", "row-1", "body")
+                .merge()
+                .manifest()
+                .read(&FieldAt::new("issues", "row-1", "body"))
                 .expect("read manifest")
                 .expect("manifest exists")
                 .version,
@@ -1548,7 +1700,9 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
         let reopened = store_at(&path);
         assert_eq!(
             reopened
-                .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+                .merge()
+                .field(FieldAt::new("issues", "row-1", "body"))
+                .hydrate(8, 1024 * 1024)
                 .expect("hydrate after restart")
                 .expect("repository document exists")
                 .deep_value(),
@@ -1562,7 +1716,9 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
 fn repository_intent_failures_roll_back_effect_and_manifest() {
     let store = store();
     store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "once",
             MergeFieldKind::Text,
             initializer(MergeFieldKind::Text),
@@ -1571,11 +1727,15 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
         .expect("apply initializer")
         .expect("a non-empty seed authors an effect");
     let manifest = store
-        .merge_manifest_read("issues", "row-1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "body"))
         .expect("read manifest")
         .expect("manifest exists");
     assert!(store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "once",
             MergeFieldKind::Text,
             operation(MergeFieldKind::Text),
@@ -1584,22 +1744,30 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
         .is_err());
     assert_eq!(
         store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read manifest after duplicate"),
         Some(manifest.clone())
     );
     let hydrated_before_failure = store
-        .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+        .merge()
+        .field(FieldAt::new("issues", "row-1", "body"))
+        .hydrate(8, 1024 * 1024)
         .expect("hydrate before failed transaction")
         .expect("manifest exists");
 
     let mut overflow = manifest;
     overflow.version = i64::MAX;
     store
-        .merge_manifest_write(&overflow)
+        .merge()
+        .manifest()
+        .write(&overflow)
         .expect("install overflowing manifest version");
     assert!(store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "overflow",
             MergeFieldKind::Text,
             operation(MergeFieldKind::Text),
@@ -1607,12 +1775,16 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
         ))
         .is_err());
     let page = store
-        .merge_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
         .expect("read effects after failed transaction");
     assert_eq!(page.entries.len(), 1);
     assert_eq!(
         store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read manifest after overflow")
             .expect("manifest exists")
             .version,
@@ -1620,7 +1792,9 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
     );
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate after failed transaction")
             .expect("manifest exists")
             .deep_value(),
@@ -1650,7 +1824,9 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
     for phase in 0..2 {
         let update = next_update(&mut authored, MergeFieldKind::Doc, phase);
         let effect = store
-            .merge_repository_intent_apply(&repository_intent(
+            .merge()
+            .intent()
+            .apply(&repository_intent(
                 &format!("effect-{phase}"),
                 MergeFieldKind::Doc,
                 MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
@@ -1662,7 +1838,9 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
     }
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate the structural field")
             .expect("repository document exists")
             .deep_value(),
@@ -1698,7 +1876,9 @@ fn structural_doc_update_refuses_a_text_root_without_persisting() {
         .expect("author a text-root update");
 
     let error = store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "wrong-root",
             MergeFieldKind::Doc,
             MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
@@ -1707,11 +1887,15 @@ fn structural_doc_update_refuses_a_text_root_without_persisting() {
         .expect_err("a document field must reject a text-root structural update");
     assert!(error.to_string().contains("root does not match"), "{error}");
     assert!(store
-        .merge_manifest_read("issues", "row-1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "body"))
         .expect("read manifest")
         .is_none());
     assert!(store
-        .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+        .merge()
+        .field(FieldAt::new("issues", "row-1", "body"))
+        .hydrate(8, 1024 * 1024)
         .expect("hydrate rejected field")
         .is_none());
 }
@@ -1736,7 +1920,9 @@ fn structural_updates_refuse_every_mismatched_declared_root_without_persisting()
             .expect("author a mismatched-root update");
 
         let error = store
-            .merge_repository_intent_apply(&repository_intent(
+            .merge()
+            .intent()
+            .apply(&repository_intent(
                 "wrong-root-matrix",
                 declared,
                 MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
@@ -1745,11 +1931,15 @@ fn structural_updates_refuse_every_mismatched_declared_root_without_persisting()
             .expect_err("a mismatched structural root must be refused");
         assert!(error.to_string().contains("root does not match"), "{error}");
         assert!(store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read manifest")
             .is_none());
         assert!(store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate rejected field")
             .is_none());
     }
@@ -1773,7 +1963,9 @@ fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
         .expect("author a text-root update");
 
     let effect = store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "text-root",
             MergeFieldKind::Text,
             MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge {
@@ -1787,7 +1979,9 @@ fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
     assert_eq!(effect.payload, update);
     assert_eq!(
         store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate text field")
             .expect("text field exists")
             .value(MergeFieldKind::Text)
@@ -1811,7 +2005,9 @@ fn structural_updates_preserve_bytes_for_every_declared_root() {
             .expect("author a declared-root update");
 
         let effect = store
-            .merge_repository_intent_apply(&repository_intent(
+            .merge()
+            .intent()
+            .apply(&repository_intent(
                 "declared-root",
                 kind,
                 MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge {
@@ -1824,21 +2020,28 @@ fn structural_updates_preserve_bytes_for_every_declared_root() {
         assert_eq!(effect.kind, kind);
         assert_eq!(effect.payload, update);
         assert!(store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read manifest")
             .is_some());
         assert!(store
-            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge()
+            .field(FieldAt::new("issues", "row-1", "body"))
+            .hydrate(8, 1024 * 1024)
             .expect("hydrate declared-root field")
             .is_some());
     }
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     let store = store();
     let _ = store
-        .merge_repository_intent_apply(&repository_intent(
+        .merge()
+        .intent()
+        .apply(&repository_intent(
             "initialize",
             MergeFieldKind::Text,
             initializer(MergeFieldKind::Text),
@@ -1846,7 +2049,9 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         ))
         .expect("apply initializer");
     let initial = store
-        .merge_manifest_read("issues", "row-1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "body"))
         .expect("read initial manifest")
         .expect("manifest exists");
     let initial_bytes = initial.frontier.len()
@@ -1868,7 +2073,9 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         let quarter = usize::try_from(index / 2_500).expect("quarter fits");
         let edit_started = Instant::now();
         let _ = store
-            .merge_repository_intent_apply(&repository_intent(
+            .merge()
+            .intent()
+            .apply(&repository_intent(
                 &format!("edit-{index}"),
                 MergeFieldKind::Text,
                 MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
@@ -1886,7 +2093,9 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
             // from here on. That step is the actor count, not the edit count, and what this test is
             // for is that the next 9,999 edits add nothing at all.
             let seeded = store
-                .merge_manifest_read("issues", "row-1", "body")
+                .merge()
+                .manifest()
+                .read(&FieldAt::new("issues", "row-1", "body"))
                 .expect("read manifest after first edit")
                 .expect("manifest exists");
             settled_bytes = seeded.frontier.len()
@@ -1914,7 +2123,9 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         elapsed.as_secs()
     );
     let final_manifest = store
-        .merge_manifest_read("issues", "row-1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "body"))
         .expect("read final manifest")
         .expect("manifest exists");
     let final_bytes = final_manifest.frontier.len()
@@ -2150,46 +2361,70 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
-        .merge_effect_page_read("issues", "row-1", "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 8)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let target = document_target('2', MergeFieldKind::Text);
-    let candidate = store.migration_prepare(&target).expect("prepare candidate");
+    let candidate = store
+        .migration()
+        .prepare(&target)
+        .expect("prepare candidate");
     let generation = candidate.candidate_generation;
-    while !store.migration_copy_step(generation).expect("copy").done {}
+    while !store
+        .migration()
+        .copy()
+        .step(generation)
+        .expect("copy")
+        .done
+    {}
     store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             generation,
             r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
         )
         .expect("queue policy");
     store
-        .migration_finalize_prepare(&target, generation)
+        .migration()
+        .finalize(&target, generation)
         .expect("finalize prepare");
 
     // A process that dies between finalization and cutover reopens here: the resume path resets the
     // candidate projection again and the driver replays every copy phase from the start.
-    let resumed = store.migration_prepare(&target).expect("resume candidate");
+    let resumed = store
+        .migration()
+        .prepare(&target)
+        .expect("resume candidate");
     assert!(resumed.resumed);
     assert_eq!(resumed.candidate_generation, generation);
     while !store
-        .migration_copy_step(generation)
+        .migration()
+        .copy()
+        .step(generation)
         .expect("replayed copy")
         .done
     {}
 
     store
-        .migration_bind_prepare(&target, generation)
+        .migration()
+        .bind(&target, generation)
         .expect("bind candidate");
     while !store
-        .migration_materialize_step(generation)
+        .migration()
+        .materialize()
+        .step(generation)
         .expect("materialize")
         .done
     {}
     let copied = store
-        .merge_effect_page_read("issues", "row-1", "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 8)
         .expect("read replayed effects");
-    store.migration_unbind().expect("unbind candidate");
+    store.migration().unbind().expect("unbind candidate");
     assert_eq!(copied, source_effects);
 }
 
@@ -2207,10 +2442,13 @@ fn a_merge_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let target = document_target('3', MergeFieldKind::Doc);
-    let candidate = store.migration_prepare(&target).expect("prepare candidate");
+    let candidate = store
+        .migration()
+        .prepare(&target)
+        .expect("prepare candidate");
     let generation = candidate.candidate_generation;
     let error = loop {
-        match store.migration_copy_step(generation) {
+        match store.migration().copy().step(generation) {
             Ok(step) => assert!(!step.done, "the copy accepted a merge field kind change"),
             Err(error) => break error.to_string(),
         }
@@ -2242,7 +2480,9 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
-        .merge_effect_page_read("issues", "row-1", "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 8)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let mut target = document_target('4', MergeFieldKind::Text);
@@ -2254,37 +2494,48 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;
     store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             generation,
             r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
         )
         .expect("queue policy");
     store
-        .migration_finalize_prepare(&target, generation)
+        .migration()
+        .finalize(&target, generation)
         .expect("finalize prepare");
     store
-        .migration_bind_prepare(&target, generation)
+        .migration()
+        .bind(&target, generation)
         .expect("bind candidate");
     while !store
-        .migration_materialize_step(generation)
+        .migration()
+        .materialize()
+        .step(generation)
         .expect("materialize")
         .done
     {}
-    store.migration_unbind().expect("unbind candidate");
+    store.migration().unbind().expect("unbind candidate");
     store
-        .migration_cutover(&target, generation)
+        .migration()
+        .cutover(&target, generation)
         .expect("cut over");
 
     // The field that kept its kind kept its history; the field that gained merge status starts with
     // none, which is what lets its first edit seed from the row's stored plain value.
     assert_eq!(
         store
-            .merge_effect_page_read("issues", "row-1", "body", 8)
+            .merge()
+            .effect()
+            .list(&FieldAt::new("issues", "row-1", "body"), 8)
             .expect("read migrated effects"),
         source_effects
     );
     assert!(store
-        .merge_manifest_read("issues", "row-1", "title")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "title"))
         .expect("read title manifest")
         .is_none());
 }
@@ -2303,11 +2554,15 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
-        .merge_effect_page_read("issues", "row-1", "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", "row-1", "body"), 8)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let source_manifest = store
-        .merge_manifest_read("issues", "row-1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", "row-1", "body"))
         .expect("read source manifest")
         .expect("source manifest is present");
 
@@ -2322,36 +2577,47 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;
     store
-        .migration_queue_policy_write(
+        .migration()
+        .policy()
+        .write(
             generation,
             r#"{"collectComplete":true,"thresholds":[],"cursor":null}"#,
         )
         .expect("queue policy");
     store
-        .migration_finalize_prepare(&target, generation)
+        .migration()
+        .finalize(&target, generation)
         .expect("finalize prepare");
     store
-        .migration_bind_prepare(&target, generation)
+        .migration()
+        .bind(&target, generation)
         .expect("bind candidate");
     while !store
-        .migration_materialize_step(generation)
+        .migration()
+        .materialize()
+        .step(generation)
         .expect("materialize")
         .done
     {}
-    store.migration_unbind().expect("unbind candidate");
+    store.migration().unbind().expect("unbind candidate");
     store
-        .migration_cutover(&target, generation)
+        .migration()
+        .cutover(&target, generation)
         .expect("cut over");
 
     assert_eq!(
         store
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("read dormant manifest"),
         Some(source_manifest)
     );
     assert_eq!(
         store
-            .merge_effect_page_read("issues", "row-1", "body", 8)
+            .merge()
+            .effect()
+            .list(&FieldAt::new("issues", "row-1", "body"), 8)
             .expect("read dormant effects"),
         source_effects
     );
@@ -2399,7 +2665,9 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
         .collect::<Vec<_>>();
 
     store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: "issues:list".to_owned(),
             members,
             projections,
@@ -2411,14 +2679,15 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
         })
         .expect("cold pull seed");
 
-    let mappings = store.id_page_read("issues").expect("read id mappings");
+    let mappings = store.id().list("issues").expect("read id mappings");
     let local_id = mappings
         .iter()
         .find(|mapping| mapping.convex_id() == Some("srv-0"))
         .map(|mapping| mapping.local_id.clone())
         .expect("seeded row has a local id");
     let row = store
-        .doc_read("issues", &local_id)
+        .doc()
+        .read("issues", &local_id)
         .expect("read seeded row")
         .expect("seeded row is present");
     let value = serde_json::from_str::<serde_json::Value>(&row).expect("decode seeded row");
@@ -2442,7 +2711,14 @@ fn effect_totals(store: &EmbeddedStore) -> (usize, usize) {
     let mut cursor = None;
     loop {
         let page = store
-            .merge_effect_page_read_after("issues", "row-1", "body", 0, cursor.as_ref(), 256)
+            .merge()
+            .effect()
+            .list_after(
+                &FieldAt::new("issues", "row-1", "body"),
+                0,
+                cursor.as_ref(),
+                256,
+            )
             .expect("read effect page");
         payload_bytes += page
             .entries

@@ -17,6 +17,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use storage::FieldAt;
 
 use convex::AuthenticationToken;
 #[cfg(target_arch = "wasm32")]
@@ -919,7 +920,7 @@ macro_rules! store_shared_impl {
         impl Store {
             #[napi]
             pub $($asyncness)* fn leader_fence_write(&self) -> napi::Result<String> {
-                self.run(storage::EmbeddedStore::leader_fence_write)$($awaiting)*
+                self.run(|store| store.fence().write())$($awaiting)*
             }
 
             #[napi]
@@ -932,7 +933,7 @@ macro_rules! store_shared_impl {
             pub $($asyncness)* fn migration_prepare(&self, schema: JsSchema) -> napi::Result<String> {
                 let schema = to_schema(schema)?;
                 self.run($($capture)* |store| {
-                    let candidate = store.migration_prepare(&schema)?;
+                    let candidate = store.migration().prepare(&schema)?;
                     migration_candidate_json(&candidate)
                 })
                 $($awaiting)*
@@ -940,26 +941,26 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn migration_copy_step(&self, generation: i64) -> napi::Result<String> {
-                self.run($($capture)* |store| migration_step_json(store.migration_copy_step(generation)?))
+                self.run($($capture)* |store| migration_step_json(store.migration().copy().step(generation)?))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn migration_bind_prepare(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
                 let schema = to_schema(schema)?;
-                self.run($($capture)* |store| store.migration_bind_prepare(&schema, generation))
+                self.run($($capture)* |store| store.migration().bind(&schema, generation))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn migration_materialize_step(&self, generation: i64) -> napi::Result<String> {
-                self.run($($capture)* |store| migration_step_json(store.migration_materialize_step(generation)?))
+                self.run($($capture)* |store| migration_step_json(store.migration().materialize().step(generation)?))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn migration_setup_complete(&self, generation: i64) -> napi::Result<()> {
-                self.run($($capture)* |store| store.migration_setup_complete(generation))
+                self.run($($capture)* |store| store.migration().complete(generation))
                     $($awaiting)*
             }
 
@@ -975,7 +976,7 @@ macro_rules! store_shared_impl {
                     .map(origin_cursor_from_json)
                     .transpose()?;
                 self.run($($capture)* |store| {
-                    let page = store.origin_page_read(generation, cursor.as_ref(), page_size as usize)?;
+                    let page = store.origin().page().read(generation, cursor.as_ref(), page_size as usize)?;
                     origin_page_json(&page)
                 })
                 $($awaiting)*
@@ -994,7 +995,7 @@ macro_rules! store_shared_impl {
                 discard: bool,
             ) -> napi::Result<()> {
                 self.run($($capture)* |store| {
-                    store.migration_record_disposition_write(
+                    store.migration().disposition().write(
                         generation,
                         &identity_key,
                         kind,
@@ -1009,7 +1010,7 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn migration_queue_policy_state_read(&self, generation: i64) -> napi::Result<String> {
-                self.run($($capture)* |store| store.migration_queue_policy_state_read(generation))
+                self.run($($capture)* |store| store.migration().policy().read(generation))
                     $($awaiting)*
             }
 
@@ -1019,7 +1020,7 @@ macro_rules! store_shared_impl {
                 generation: i64,
                 policy_json: String,
             ) -> napi::Result<bool> {
-                self.run($($capture)* |store| store.migration_queue_policy_write(generation, &policy_json))
+                self.run($($capture)* |store| store.migration().policy().write(generation, &policy_json))
                     $($awaiting)*
             }
 
@@ -1030,27 +1031,27 @@ macro_rules! store_shared_impl {
                 generation: i64,
             ) -> napi::Result<()> {
                 let schema = to_schema(schema)?;
-                self.run($($capture)* |store| store.migration_finalize_prepare(&schema, generation))
+                self.run($($capture)* |store| store.migration().finalize(&schema, generation))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn migration_cutover(&self, schema: JsSchema, generation: i64) -> napi::Result<()> {
                 let schema = to_schema(schema)?;
-                self.run($($capture)* |store| store.migration_cutover(&schema, generation))
+                self.run($($capture)* |store| store.migration().cutover(&schema, generation))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn migration_delete_step(&self, generation: i64) -> napi::Result<String> {
-                self.run($($capture)* |store| migration_step_json(store.migration_delete_step(generation)?))
+                self.run($($capture)* |store| migration_step_json(store.migration().delete().step(generation)?))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn identity_read(&self) -> napi::Result<String> {
                 self.run(|store| {
-                    let (identity_key, identity) = store.identity_read()?;
+                    let (identity_key, identity) = store.identity().read()?;
                     serde_json::to_string(&serde_json::json!({
                         "identity": identity
                             .as_deref()
@@ -1071,7 +1072,7 @@ macro_rules! store_shared_impl {
                 identity_key: String,
                 identity_json: Option<String>,
             ) -> napi::Result<()> {
-                self.run($($capture)* |store| store.identity_write(&identity_key, identity_json.as_deref()))
+                self.run($($capture)* |store| store.identity().write(&identity_key, identity_json.as_deref()))
                     $($awaiting)*
             }
 
@@ -1081,7 +1082,7 @@ macro_rules! store_shared_impl {
                 call: JsMutationCall,
             ) -> napi::Result<JsMutationRecord> {
                 let call = to_mutation_call(call);
-                self.run($($capture)* |store| store.mutation_cache_read(&call).map(js_mutation_record))
+                self.run($($capture)* |store| store.mutation().cache().read(&call).map(js_mutation_record))
                     $($awaiting)*
             }
 
@@ -1091,13 +1092,13 @@ macro_rules! store_shared_impl {
                 call: JsMutationCall,
             ) -> napi::Result<JsMutationRecord> {
                 let call = to_mutation_call(call);
-                self.run($($capture)* |store| store.mutation_cache_write(&call).map(js_mutation_record))
+                self.run($($capture)* |store| store.mutation().cache().write(&call).map(js_mutation_record))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn mutation_fail(&self, mutation_id: String, error: String) -> napi::Result<()> {
-                self.run($($capture)* |store| store.mutation_fail(&mutation_id, &error))
+                self.run($($capture)* |store| store.mutation().fail(&mutation_id, &error))
                     $($awaiting)*
             }
 
@@ -1120,13 +1121,13 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn doc_read(&self, table: String, id: String, merge: Option<Vec<String>>) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.doc_read_fields(&table, &id, merge.as_deref()))$($awaiting)*
+                self.run($($capture)* |store| store.doc().read_fields(&table, &id, merge.as_deref()))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn local_fields_read(&self, table: String, id: String) -> napi::Result<String> {
                 self.run($($capture)* |store| {
-                    serde_json::to_string(&store.local_fields_read(&table, &id)?).map_err(|error| {
+                    serde_json::to_string(&store.doc().local_fields().read(&table, &id)?).map_err(|error| {
                         StorageError::Decode {
                             expected: "device fields JSON",
                             index: 0,
@@ -1139,7 +1140,7 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn doc_version_read(&self, table: String, id: String) -> napi::Result<Option<i64>> {
-                self.run($($capture)* |store| store.doc_version_read(&table, &id))
+                self.run($($capture)* |store| store.doc().version().read(&table, &id))
                     $($awaiting)*
             }
 
@@ -1149,7 +1150,7 @@ macro_rules! store_shared_impl {
                 field: JsMergeFieldRef,
             ) -> napi::Result<bool> {
                 self.run($($capture)* |store| {
-                    store.merge_field_has_pending(&field.table, &field.row_id, &field.field)
+                    store.merge().field(FieldAt::new(&field.table, &field.row_id, &field.field)).has_pending()
                 })
                 $($awaiting)*
             }
@@ -1161,7 +1162,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsMergeManifest>> {
                 self.run($($capture)* |store| {
                     store
-                        .merge_manifest_read(&field.table, &field.row_id, &field.field)
+                        .merge().manifest().read(&FieldAt::new(&field.table, &field.row_id, &field.field))
                         .map(|value| value.map(js_merge_manifest))
                 })
                 $($awaiting)*
@@ -1174,7 +1175,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsMergeCheckpoint>> {
                 self.run($($capture)* |store| {
                     store
-                        .merge_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
+                        .merge().checkpoint().read(&FieldAt::new(&field.table, &field.row_id, &field.field), field.epoch)
                         .map(|value| value.map(js_merge_checkpoint))
                 })
                 $($awaiting)*
@@ -1187,7 +1188,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsMergeEffect>> {
                 self.run($($capture)* |store| {
                     store
-                        .merge_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
+                        .merge().effect().read(&FieldAt::new(&field.table, &field.row_id, &field.field), &field.effect_id)
                         .map(|value| value.map(js_merge_effect))
                 })
                 $($awaiting)*
@@ -1203,14 +1204,7 @@ macro_rules! store_shared_impl {
                 let cursor = request.cursor.map(js_merge_effect_cursor_into);
                 self.run($($capture)* |store| {
                     store
-                        .merge_effect_page_read_after(
-                            &request.table,
-                            &request.row_id,
-                            &request.field,
-                            request.epoch,
-                            cursor.as_ref(),
-                            limit,
-                        )
+                        .merge().effect().list_after(&FieldAt::new(&request.table, &request.row_id, &request.field), request.epoch, cursor.as_ref(), limit)
                         .map(js_merge_effect_page)
                 })
                 $($awaiting)*
@@ -1222,7 +1216,7 @@ macro_rules! store_shared_impl {
                 field: JsMergeFieldRef,
             ) -> napi::Result<String> {
                 self.run($($capture)* |store| {
-                    store.merge_change_cursor_read(&field.table, &field.row_id, &field.field)
+                    store.merge().change().cursor(&FieldAt::new(&field.table, &field.row_id, &field.field))
                 })
                 $($awaiting)*
             }
@@ -1237,13 +1231,7 @@ macro_rules! store_shared_impl {
                 })?;
                 self.run($($capture)* |store| {
                     store
-                        .merge_tokenized_change_page_read(
-                            &request.table,
-                            &request.row_id,
-                            &request.field,
-                            limit,
-                            request.cursor.as_deref(),
-                        )
+                        .merge().change().list_tokenized(&FieldAt::new(&request.table, &request.row_id, &request.field), limit, request.cursor.as_deref())
                         .and_then(js_merge_change_page)
                 })
                 $($awaiting)*
@@ -1261,7 +1249,7 @@ macro_rules! store_shared_impl {
                     .into_iter()
                     .map(to_merge_op)
                     .collect::<napi::Result<Vec<_>>>()?;
-                self.run($($capture)* |store| store.merge_materialize_read(&table, &row_id, &ops))
+                self.run($($capture)* |store| store.merge().materialization().read(&table, &row_id, &ops))
                     $($awaiting)*
                     .map(|values| values.into_iter().map(js_merge_materialization).collect())
             }
@@ -1279,7 +1267,7 @@ macro_rules! store_shared_impl {
                     .into_iter()
                     .map(to_merge_op)
                     .collect::<napi::Result<Vec<_>>>()?;
-                self.run($($capture)* |store| store.merge_value_read(&table, &row_id, &field, &ops))
+                self.run($($capture)* |store| store.merge().value().read(&FieldAt::new(&table, &row_id, &field), &ops))
                     $($awaiting)*
                     .and_then(merge_value_json)
             }
@@ -1291,7 +1279,7 @@ macro_rules! store_shared_impl {
                 row_id: String,
                 field: String,
             ) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.merge_observation_read(&table, &row_id, &field))
+                self.run($($capture)* |store| store.merge().observation().read(&FieldAt::new(&table, &row_id, &field)))
                     $($awaiting)*
                     .and_then(merge_observation_json)
             }
@@ -1307,7 +1295,7 @@ macro_rules! store_shared_impl {
                 let request = MergeMaterializedReadRequest::from_json(&request_json).map_err(map_err)?;
                 self.run($($capture)* |store| {
                     store
-                        .merge_materialized_read(&table, &row_id, &field, request)
+                        .merge().materialized().read(&FieldAt::new(&table, &row_id, &field), request)
                         .map(|result| result.map(storage::MergeMaterializedReadResult::into_json))
                 })
                 $($awaiting)*
@@ -1323,7 +1311,7 @@ macro_rules! store_shared_impl {
                 let request = merge_field_author_request(request)?;
                 let target_group = merge_token(target_group);
                 self.run($($capture)* |store| {
-                    store.merge_field_visibility_encode(request, &target_group, visible)
+                    store.merge().visibility().encode(request, &target_group, visible)
                 })
                 $($awaiting)*
                 .map(js_merge_visibility_group)
@@ -1337,7 +1325,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<JsMergeAuthorExecution> {
                 let request = merge_field_author_request(request)?;
                 let plan = storage::MergeAuthorPlan::from_json(&plan).map_err(map_err)?;
-                self.run($($capture)* |store| store.merge_field_author_execute(request, plan))
+                self.run($($capture)* |store| store.merge().author().execute(request, plan))
                     $($awaiting)*
                     .map(js_merge_author_execution)
             }
@@ -1345,51 +1333,51 @@ macro_rules! store_shared_impl {
             #[napi]
             pub $($asyncness)* fn doc_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
                 let spec = to_read_spec(spec)?;
-                self.run($($capture)* |store| store.doc_page_read(&spec).map(js_page))
+                self.run($($capture)* |store| store.doc().page().read(&spec).map(js_page))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn key_page_read(&self, spec: JsReadSpec) -> napi::Result<JsPage> {
                 let spec = to_read_spec(spec)?;
-                self.run($($capture)* |store| store.key_page_read(&spec).map(js_page))
+                self.run($($capture)* |store| store.doc().keys().read(&spec).map(js_page))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn doc_count_read(&self, spec: JsCountSpec) -> napi::Result<Option<i64>> {
                 let spec = to_count_spec(spec)?;
-                self.run($($capture)* |store| store.doc_count_read(&spec))$($awaiting)*
+                self.run($($capture)* |store| store.doc().count().read(&spec))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn ledger_delete(&self, up_to_seq: i64) -> napi::Result<JsDeleteResult> {
-                self.run($($capture)* |store| store.ledger_delete(up_to_seq).map(js_delete_result))
+                self.run($($capture)* |store| store.ledger().delete(up_to_seq).map(js_delete_result))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn blob_read(&self, key: String) -> napi::Result<Option<Uint8Array>> {
-                let bytes = self.run($($capture)* |store| store.blob_read(&key))$($awaiting)*?;
+                let bytes = self.run($($capture)* |store| store.blob().read(&key))$($awaiting)*?;
                 Ok(bytes.map(Uint8Array::from))
             }
 
             #[napi]
             pub $($asyncness)* fn blob_write(&self, key: String, bytes: Uint8Array) -> napi::Result<()> {
                 let bytes = bytes.to_vec();
-                self.run($($capture)* |store| store.blob_write(&key, bytes))$($awaiting)*
+                self.run($($capture)* |store| store.blob().write(&key, bytes))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn blob_delete(&self, key: String) -> napi::Result<()> {
-                self.run($($capture)* |store| store.blob_delete(&key))$($awaiting)*
+                self.run($($capture)* |store| store.blob().delete(&key))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn result_read(&self, key: String) -> napi::Result<Option<JsResultEntry>> {
                 self.run($($capture)* |store| {
                     store
-                        .result_read(&key)
+                        .result().read(&key)
                         .map(|entry| entry.map(js_result_entry))
                 })
                 $($awaiting)*
@@ -1398,24 +1386,24 @@ macro_rules! store_shared_impl {
             #[napi]
             pub $($asyncness)* fn result_write(&self, entry: JsResultEntry) -> napi::Result<bool> {
                 let entry = to_result_entry(entry);
-                self.run($($capture)* |store| store.result_write(&entry))$($awaiting)*
+                self.run($($capture)* |store| store.result().write(&entry))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn result_delete(&self, key: String) -> napi::Result<()> {
-                self.run($($capture)* |store| store.result_delete(&key))$($awaiting)*
+                self.run($($capture)* |store| store.result().delete(&key))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn doc_base_read(&self, table: String, id: String) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.remote_doc_read(&table, &id).map(base_row_of))
+                self.run($($capture)* |store| store.remote().doc().read(&table, &id).map(base_row_of))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn id_write(&self, mapping: JsIdMapping) -> napi::Result<()> {
                 let mapping = to_id_mapping(mapping)?;
-                self.run($($capture)* |store| store.id_write(&mapping))$($awaiting)*
+                self.run($($capture)* |store| store.id().write(&mapping))$($awaiting)*
             }
 
             #[napi]
@@ -1426,7 +1414,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsIdMapping>> {
                 self.run($($capture)* |store| {
                     store
-                        .id_read(&table, &local_id)
+                        .id().read(&table, &local_id)
                         .map(|m| m.map(js_id_mapping))
                 })
                 $($awaiting)*
@@ -1436,7 +1424,7 @@ macro_rules! store_shared_impl {
             pub $($asyncness)* fn id_page_read(&self, table: String) -> napi::Result<Vec<JsIdMapping>> {
                 self.run($($capture)* |store| {
                     store
-                        .id_page_read(&table)
+                        .id().list(&table)
                         .map(|rows| rows.into_iter().map(js_id_mapping).collect())
                 })
                 $($awaiting)*
@@ -1446,7 +1434,7 @@ macro_rules! store_shared_impl {
             pub $($asyncness)* fn dirty_heads_debug_read(&self) -> napi::Result<Vec<JsDirtyHeadDebug>> {
                 self.run($($capture)* |store| {
                     store
-                        .dirty_heads_debug_read()
+                        .probe().dirty_heads()
                         .map(|rows| rows.into_iter().map(js_dirty_head_debug).collect())
                 })
                 $($awaiting)*
@@ -1460,7 +1448,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsRemoteDocDebug>> {
                 self.run($($capture)* |store| {
                     store
-                        .remote_doc_read(&table, &local_id)
+                        .remote().doc().read(&table, &local_id)
                         .map(|row| row.map(js_remote_doc_debug))
                 })
                 $($awaiting)*
@@ -1471,14 +1459,14 @@ macro_rules! store_shared_impl {
                 &self,
                 subscription: String,
             ) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.remote_cursor_read(&subscription))
+                self.run($($capture)* |store| store.remote().cursor().read(&subscription))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn remote_member_debug_read(&self, subscription: String) -> napi::Result<String> {
                 self.run($($capture)* |store| {
-                    let members = store.remote_member_read(&subscription)?;
+                    let members = store.remote().member().list(&subscription)?;
                     serde_json::to_string(
                         &members
                             .iter()
@@ -1497,14 +1485,14 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn id_delete(&self, table: String, local_id: String) -> napi::Result<()> {
-                self.run($($capture)* |store| store.id_delete(&table, &local_id))
+                self.run($($capture)* |store| store.id().delete(&table, &local_id))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn file_meta_write(&self, metadata: JsFileMetadata) -> napi::Result<()> {
                 let metadata = to_file_metadata(metadata);
-                self.run($($capture)* |store| store.file_meta_write(&metadata))
+                self.run($($capture)* |store| store.file().meta().write(&metadata))
                     $($awaiting)*
             }
 
@@ -1512,7 +1500,7 @@ macro_rules! store_shared_impl {
             pub $($asyncness)* fn file_read(&self, storage_id: String) -> napi::Result<Option<JsFileMetadata>> {
                 self.run($($capture)* |store| {
                     store
-                        .file_read(&storage_id)
+                        .file().read(&storage_id)
                         .map(|m| m.map(js_file_metadata))
                 })
                 $($awaiting)*
@@ -1520,26 +1508,26 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn file_delete(&self, storage_id: String) -> napi::Result<()> {
-                self.run($($capture)* |store| store.file_delete(&storage_id))$($awaiting)*
+                self.run($($capture)* |store| store.file().delete(&storage_id))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn file_write(&self, input: JsFileStore) -> napi::Result<()> {
                 let input = to_file_store(input);
-                self.run($($capture)* |store| store.file_write(&input))$($awaiting)*
+                self.run($($capture)* |store| store.file().write(&input))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn upload_write(&self, upload: JsPendingUpload) -> napi::Result<()> {
                 let upload = to_pending_upload(upload)?;
-                self.run($($capture)* |store| store.upload_write(&upload))$($awaiting)*
+                self.run($($capture)* |store| store.upload().write(&upload))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn upload_read(&self) -> napi::Result<Vec<JsPendingUpload>> {
                 self.run($($capture)* |store| {
                     store
-                        .upload_read()
+                        .upload().list()
                         .map(|rows| rows.into_iter().map(js_pending_upload).collect())
                 })
                 $($awaiting)*
@@ -1553,7 +1541,7 @@ macro_rules! store_shared_impl {
                 let args = to_upload_lease_write(args)?;
                 self.run($($capture)* |store| {
                     store
-                        .upload_lease_write(args)
+                        .upload().lease().write(args)
                         .map(|row| row.map(js_pending_upload))
                 })
                 $($awaiting)*
@@ -1567,27 +1555,27 @@ macro_rules! store_shared_impl {
                 convex_id: String,
                 now_ms: i64,
             ) -> napi::Result<bool> {
-                self.run($($capture)* |store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))
+                self.run($($capture)* |store| store.upload().complete(&local_storage_id, &owner, &convex_id, now_ms))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn upload_delete(&self, local_storage_id: String) -> napi::Result<()> {
-                self.run($($capture)* |store| store.upload_delete(&local_storage_id))
+                self.run($($capture)* |store| store.upload().delete(&local_storage_id))
                     $($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn schedule_write(&self, job: JsScheduledJob) -> napi::Result<()> {
                 let job = to_scheduled_job(job)?;
-                self.run($($capture)* |store| store.schedule_write(&job))$($awaiting)*
+                self.run($($capture)* |store| store.schedule().write(&job))$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn schedule_read(&self) -> napi::Result<Vec<JsScheduledJob>> {
                 self.run($($capture)* |store| {
                     store
-                        .schedule_read()
+                        .schedule().list()
                         .map(|rows| rows.into_iter().map(js_scheduled_job).collect())
                 })
                 $($awaiting)*
@@ -1595,14 +1583,14 @@ macro_rules! store_shared_impl {
 
             #[napi]
             pub $($asyncness)* fn schedule_wake_read(&self) -> napi::Result<Option<i64>> {
-                self.run(storage::EmbeddedStore::schedule_wake_read)$($awaiting)*
+                self.run(|store| store.schedule().wake())$($awaiting)*
             }
 
             #[napi]
             pub $($asyncness)* fn schedule_lease_write(&self, now_ms: i64) -> napi::Result<Option<JsScheduledJob>> {
                 self.run($($capture)* |store| {
                     store
-                        .schedule_lease_write(now_ms)
+                        .schedule().lease().write(now_ms)
                         .map(|row| row.map(js_scheduled_job))
                 })
                 $($awaiting)*
@@ -1616,7 +1604,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsScheduledJob>> {
                 self.run($($capture)* |store| {
                     store
-                        .schedule_complete(&job_id, now_ms)
+                        .schedule().complete(&job_id, now_ms)
                         .map(|row| row.map(js_scheduled_job))
                 })
                 $($awaiting)*
@@ -1630,7 +1618,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsScheduledJob>> {
                 self.run($($capture)* |store| {
                     store
-                        .schedule_fail(&job_id, now_ms)
+                        .schedule().fail(&job_id, now_ms)
                         .map(|row| row.map(js_scheduled_job))
                 })
                 $($awaiting)*
@@ -1644,7 +1632,7 @@ macro_rules! store_shared_impl {
             ) -> napi::Result<Option<JsScheduledJob>> {
                 self.run($($capture)* |store| {
                     store
-                        .schedule_cancel(&job_id, now_ms)
+                        .schedule().cancel(&job_id, now_ms)
                         .map(|row| row.map(js_scheduled_job))
                 })
                 $($awaiting)*
@@ -1697,19 +1685,19 @@ impl Store {
     /// clock, never the database.
     #[napi]
     pub fn clock_read(&self) -> napi::Result<f64> {
-        self.store()?.clock_read().map_err(map_err)
+        self.store()?.clock().read().map_err(map_err)
     }
 
     /// Whether the last commit left the WAL past the store's checkpoint bound. Synchronous: it
     /// reads one in-memory flag, never the database.
     #[napi]
     pub fn wal_checkpoint_due(&self) -> napi::Result<bool> {
-        Ok(self.store()?.wal_checkpoint_due())
+        Ok(self.store()?.wal().checkpoint_due())
     }
 
     #[napi]
     pub async fn migration_unbind(&self) -> napi::Result<()> {
-        self.run(storage::EmbeddedStore::migration_unbind).await
+        self.run(|store| store.migration().unbind()).await
     }
 
     #[napi]
@@ -1774,7 +1762,7 @@ impl Store {
 
     #[napi]
     pub async fn wal_write(&self) -> napi::Result<()> {
-        self.run(storage::EmbeddedStore::wal_write).await
+        self.run(|store| store.wal().write()).await
     }
 
     #[napi]
@@ -1942,24 +1930,24 @@ impl Store {
     /// The next monotonic creation time. It touches only the in-memory clock, never the database.
     #[napi]
     pub fn clock_read(&self) -> napi::Result<f64> {
-        self.store()?.clock_read().map_err(map_err)
+        self.store()?.clock().read().map_err(map_err)
     }
 
     /// Whether the last commit left the WAL past the store's checkpoint bound. It reads one
     /// in-memory flag, never the database.
     #[napi]
     pub fn wal_checkpoint_due(&self) -> napi::Result<bool> {
-        Ok(self.store()?.wal_checkpoint_due())
+        Ok(self.store()?.wal().checkpoint_due())
     }
 
     #[napi]
     pub fn migration_unbind(&self) -> napi::Result<()> {
-        self.run(|store| store.migration_unbind())
+        self.run(|store| store.migration().unbind())
     }
 
     #[napi]
     pub fn wal_write(&self) -> napi::Result<()> {
-        self.run(|store| store.wal_write())
+        self.run(|store| store.wal().write())
     }
 
     #[napi]
@@ -2226,7 +2214,7 @@ impl Store {
     #[napi]
     pub fn close(&self, env: Env) -> napi::Result<JsObject> {
         if lock(&self.inner).is_some() {
-            let _ = self.run(|store| store.wal_write());
+            let _ = self.run(|store| store.wal().write());
         }
         let inner = lock(&self.inner).take();
         execute_boxed_future(
@@ -2486,24 +2474,28 @@ impl RemoteStore for NapiRemoteStore {
     ) -> Result<(), StorageError> {
         let identity_key = identity_key.to_owned();
         let identity_json = identity_json.map(str::to_owned);
-        self.run_write(move |store| store.identity_write(&identity_key, identity_json.as_deref()))
+        self.run_write(move |store| {
+            store
+                .identity()
+                .write(&identity_key, identity_json.as_deref())
+        })
     }
     fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        self.run(EmbeddedStore::replica_id)
+        self.run(|store| store.replica().id())
     }
     fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        self.run(EmbeddedStore::remote_consumed_seq)
+        self.run(|store| store.remote().consumed_seq())
     }
 
     fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::upload_has_pending)
+        self.run(|store| store.upload().has_pending())
     }
 
     fn upload_lease_write(
         &self,
         args: UploadLeaseWrite,
     ) -> Result<Option<PendingUpload>, StorageError> {
-        self.run_write(move |store| store.upload_lease_write(args))
+        self.run_write(move |store| store.upload().lease().write(args))
     }
 
     fn upload_complete(
@@ -2517,24 +2509,26 @@ impl RemoteStore for NapiRemoteStore {
         let owner = owner.to_owned();
         let convex_id = convex_id.to_owned();
         self.run_write(move |store| {
-            store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms)
+            store
+                .upload()
+                .complete(&local_storage_id, &owner, &convex_id, now_ms)
         })
     }
 
     fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
         let key = key.to_owned();
-        self.run(move |store| store.blob_read(&key))
+        self.run(move |store| store.blob().read(&key))
     }
 
     fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
         let key = key.to_owned();
-        self.run_write(move |store| store.blob_write(&key, bytes))
+        self.run_write(move |store| store.blob().write(&key, bytes))
     }
 
     fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
         let table = table.to_owned();
         let local_id = local_id.to_owned();
-        self.run(move |store| store.id_read(&table, &local_id))
+        self.run(move |store| store.id().read(&table, &local_id))
     }
 
     fn id_local_read(
@@ -2544,13 +2538,13 @@ impl RemoteStore for NapiRemoteStore {
     ) -> Result<Option<String>, StorageError> {
         let table = table.to_owned();
         let server_document_id = server_document_id.to_owned();
-        self.run(move |store| store.id_local_read(&table, &server_document_id))
+        self.run(move |store| store.id().local().read(&table, &server_document_id))
     }
 
     fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
         let table = table.to_owned();
         let local_id = local_id.to_owned();
-        self.run(move |store| store.doc_read(&table, &local_id))
+        self.run(move |store| store.doc().read(&table, &local_id))
     }
 
     fn remote_doc_read(
@@ -2560,7 +2554,7 @@ impl RemoteStore for NapiRemoteStore {
     ) -> Result<Option<storage::RowHead>, StorageError> {
         let table = table.to_owned();
         let local_id = local_id.to_owned();
-        self.run(move |store| store.remote_doc_read(&table, &local_id))
+        self.run(move |store| store.remote().doc().read(&table, &local_id))
     }
 
     fn remote_projection_read(
@@ -2570,28 +2564,33 @@ impl RemoteStore for NapiRemoteStore {
     ) -> Result<Option<storage::RowHead>, StorageError> {
         let table = table.to_owned();
         let server_document_id = server_document_id.to_owned();
-        self.run(move |store| store.remote_projection_read(&table, &server_document_id))
+        self.run(move |store| {
+            store
+                .remote()
+                .projection()
+                .read(&table, &server_document_id)
+        })
     }
 
     fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
         let subscription = subscription.to_owned();
-        self.run(move |store| store.remote_cursor_read(&subscription))
+        self.run(move |store| store.remote().cursor().read(&subscription))
     }
 
     fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.run(EmbeddedStore::remote_progress_has)
+        self.run(|store| store.remote().progress().has())
     }
 
     fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.run(EmbeddedStore::remote_subscription_read)
+        self.run(|store| store.remote().subscription().list())
     }
 
     fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.run(EmbeddedStore::remote_pending_read)
+        self.run(|store| store.remote().pending().read())
     }
 
     fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |store| store.remote_push_envelope_read(num_items))
+        self.run(move |store| store.remote().envelope().list(num_items))
     }
 
     fn remote_push_replay_write(
@@ -2606,7 +2605,7 @@ impl RemoteStore for NapiRemoteStore {
         let expected_replay_id = expected_replay_id.to_owned();
         let replay_id = replay_id.to_owned();
         self.run_write(move |store| {
-            store.remote_push_replay_write(
+            store.remote().replay().write(
                 &mutation_id,
                 expected_commit_seq,
                 &expected_replay_id,
@@ -2621,7 +2620,7 @@ impl RemoteStore for NapiRemoteStore {
         settlement: &storage::RemoteSettlementWrite,
     ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
         let settlement = settlement.clone();
-        self.run_write(move |store| store.remote_settlement_write(&settlement))
+        self.run_write(move |store| store.remote().settlement().write(&settlement))
     }
 
     fn merge_manifest_read(
@@ -2633,7 +2632,12 @@ impl RemoteStore for NapiRemoteStore {
         let table = table.to_owned();
         let id = id.to_owned();
         let field = field.to_owned();
-        self.run(move |store| store.merge_manifest_read(&table, &id, &field))
+        self.run(move |store| {
+            store
+                .merge()
+                .manifest()
+                .read(&FieldAt::new(&table, &id, &field))
+        })
     }
 
     fn merge_materialize_read(
@@ -2643,14 +2647,14 @@ impl RemoteStore for NapiRemoteStore {
     ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |store| store.merge_materialize_read(&table, &id, &[]))
+        self.run(move |store| store.merge().materialization().read(&table, &id, &[]))
     }
 
     fn remote_page_write(
         &self,
         pull: storage::RemotePageWrite,
     ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue_write(move |store| store.remote_page_write(&pull))
+        self.queue_write(move |store| store.remote().page().write(&pull))
     }
 
     fn remote_subscription_delete_queue(
@@ -2658,7 +2662,7 @@ impl RemoteStore for NapiRemoteStore {
         subscription: String,
         now_ms: i64,
     ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue_write(move |store| store.remote_subscription_delete(&subscription, now_ms))
+        self.queue_write(move |store| store.remote().subscription().delete(&subscription, now_ms))
     }
 }
 
@@ -4363,18 +4367,21 @@ mod tests {
         remote
             .run(|store| {
                 store.setup(&storage::testkit::schema())?;
-                let _ = store.merge_repository_intent_apply(&storage::MergeRepositoryIntent {
-                    effect_id: "seed".to_owned(),
-                    actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
-                    table: "issues".to_owned(),
-                    row_id: "row-1".to_owned(),
-                    field: "body".to_owned(),
-                    kind: storage::MergeFieldKind::Text,
-                    intent: storage::MergeRepositoryIntentKind::Initializer {
-                        value: serde_json::json!("hello"),
-                    },
-                    created_time: 1,
-                })?;
+                let _ = store
+                    .merge()
+                    .intent()
+                    .apply(&storage::MergeRepositoryIntent {
+                        effect_id: "seed".to_owned(),
+                        actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                        table: "issues".to_owned(),
+                        row_id: "row-1".to_owned(),
+                        field: "body".to_owned(),
+                        kind: storage::MergeFieldKind::Text,
+                        intent: storage::MergeRepositoryIntentKind::Initializer {
+                            value: serde_json::json!("hello"),
+                        },
+                        created_time: 1,
+                    })?;
                 Ok(())
             })
             .expect("test field repository should initialize");
@@ -4456,7 +4463,7 @@ mod tests {
         let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
 
         store
-            .remote_page_write(&pull(
+            .remote().page().write(&pull(
                 vec![AuthoritativeRow {
                     current_node_id: Some("node:server-current".into()),
                     current_root_id: Some("root:server-current".into()),
@@ -4476,7 +4483,9 @@ mod tests {
             .unwrap();
         let docs = parse_docs(
             &store
-                .doc_page_read(&ReadSpec {
+                .doc()
+                .page()
+                .read(&ReadSpec {
                     table: "issues".into(),
                     order: Order::Asc,
                     ..Default::default()
@@ -4491,7 +4500,7 @@ mod tests {
                 WriteBatch {
                     doc_writes: vec![DocWrite {
                         cols: vec![("status".into(), ColValue::Text("local".into()))],
-                        creation_time: store.clock_read().unwrap(),
+                        creation_time: store.clock().read().unwrap(),
                         data: r#"{"title":"local dirty"}"#.into(),
                         id: local_id.clone(),
                         table: "issues".into(),
@@ -4503,10 +4512,12 @@ mod tests {
             .unwrap();
 
         store
-            .remote_push_envelope_write("rejected-dirty", local_commit.commit_seq, "{}", 10)
+            .remote()
+            .envelope()
+            .write("rejected-dirty", local_commit.commit_seq, "{}", 10)
             .unwrap();
         let produced = store
-            .remote_settlement_write(&storage::RemoteSettlementWrite {
+            .remote().settlement().write(&storage::RemoteSettlementWrite {
                 mutation_id: "rejected-dirty".to_owned(),
                 expected_commit_seq: local_commit.commit_seq,
                 now_ms: 10,
@@ -4541,7 +4552,8 @@ mod tests {
             .next()
             .expect("a rejected dirty edit must retain one revision");
         let revs = store
-            .rev_read(&RowKey {
+            .rev()
+            .read(&RowKey {
                 table: "issues".into(),
                 document_id: local_id.clone(),
             })

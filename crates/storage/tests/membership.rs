@@ -2,6 +2,7 @@
 #![cfg(feature = "testkit")]
 
 use storage::testkit::*;
+use storage::FieldAt;
 use storage::*;
 
 #[test]
@@ -101,7 +102,9 @@ fn retained_result(key: &str, server_id: Option<&str>, revision: usize) -> Resul
 fn rows(store: &EmbeddedStore) -> Vec<serde_json::Value> {
     parse_docs(
         &store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 table: "issues".into(),
                 ..ReadSpec::default()
             })
@@ -132,7 +135,9 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
         ));
     }
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:large",
             members,
             projections,
@@ -143,7 +148,9 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
 
     let cursor_started = std::time::Instant::now();
     store
-        .remote_cursor_write("issues:large", Some("cursor:next"), 2)
+        .remote()
+        .cursor()
+        .write("issues:large", Some("cursor:next"), 2)
         .unwrap();
     let cursor_elapsed = cursor_started.elapsed();
     assert!(
@@ -161,7 +168,9 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     let mut policy = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
     while !store
-        .migration_queue_policy_write(candidate.candidate_generation, &policy)
+        .migration()
+        .policy()
+        .write(candidate.candidate_generation, &policy)
         .unwrap()
     {
         policy = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
@@ -173,11 +182,16 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
         "upgrading a {MEMBER_COUNT}-member subscription took {upgrade_elapsed:?}, budget {UPGRADE_BUDGET:?}"
     );
     assert_eq!(
-        store.remote_member_read("issues:large").unwrap().len(),
+        store.remote().member().list("issues:large").unwrap().len(),
         MEMBER_COUNT
     );
     assert_eq!(
-        store.remote_cursor_read("issues:large").unwrap().as_deref(),
+        store
+            .remote()
+            .cursor()
+            .read("issues:large")
+            .unwrap()
+            .as_deref(),
         Some("cursor:next")
     );
 }
@@ -221,7 +235,7 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
                     id: "source".into(),
                     data: r#"{"title":"source"}"#.into(),
                     cols: vec![("status".into(), ColValue::Text("open".into()))],
-                    creation_time: source.clock_read().unwrap(),
+                    creation_time: source.clock().read().unwrap(),
                 }],
                 merge_ops: vec![MergeOp {
                     row: RowKey {
@@ -244,7 +258,9 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
     // A checkpoint is the whole field, not one effect: the store's own materialization is what a
     // server would have folded, and it is the only thing `admit_checkpoint` reads.
     let materialized = source
-        .merge_materialize_read("issues", "source", &[])
+        .merge()
+        .materialization()
+        .read("issues", "source", &[])
         .unwrap()
         .into_iter()
         .find(|value| value.field == "body")
@@ -301,7 +317,9 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
     .unwrap();
     source.setup(&merge_schema()).unwrap();
     source
-        .remote_page_write(&merge_pull(SERVER_ID, checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let committed = source
@@ -344,7 +362,9 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
     .unwrap();
     source.setup(&merge_schema()).unwrap();
     source
-        .remote_page_write(&merge_pull(SERVER_ID, checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let commit = |index, insert| {
@@ -394,7 +414,9 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
 
     let [mut first, mut second] = text_increment_pair(&checkpoint);
@@ -406,11 +428,13 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     page.merge[0].checkpoint = None;
     page.merge[0].effects = vec![first, second];
     page.merge[0].accepted_cursor = Some("cursor:incremental:2".to_owned());
-    store.remote_page_write(&page).unwrap();
+    store.remote().page().write(&page).unwrap();
 
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let manifest = store
-        .merge_manifest_read("issues", &local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .unwrap();
     assert_eq!(manifest.version, 3);
@@ -425,7 +449,9 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&merge_schema()).unwrap();
         store
-            .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+            .remote()
+            .page()
+            .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
             .unwrap();
         let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         let first = store
@@ -473,7 +499,9 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
         for (mutation_id, committed) in [("effect-a", &first), ("effect-b", &second)] {
             let effect = &committed.merge_ops[0];
             store
-                .remote_push_envelope_write(
+                .remote()
+                .envelope()
+                .write(
                     mutation_id,
                     committed.commit_seq,
                     &serde_json::json!({
@@ -508,7 +536,9 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
     reopened.setup(&merge_schema()).unwrap();
     assert_eq!(rows(&reopened)[0]["body"], "remoteAB");
     let raw: Vec<serde_json::Value> = reopened
-        .remote_push_envelope_raw_read(10)
+        .remote()
+        .envelope()
+        .list_raw(10)
         .unwrap()
         .into_iter()
         .map(|json| serde_json::from_str(&json).unwrap())
@@ -518,7 +548,9 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
         .iter()
         .all(|envelope| envelope["merge"][0].get("payload").is_none()));
     let hydrated: Vec<serde_json::Value> = reopened
-        .remote_push_envelope_read(10)
+        .remote()
+        .envelope()
+        .list(10)
         .unwrap()
         .into_iter()
         .map(|json| serde_json::from_str(&json).unwrap())
@@ -530,7 +562,9 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
         assert_eq!(envelope["merge"][0]["effectId"], effect.effect_id);
     }
     let value = reopened
-        .merge_field_value("issues", &local_id, "body", MergeFieldKind::Text)
+        .merge()
+        .field(FieldAt::new("issues", &local_id, "body"))
+        .value(MergeFieldKind::Text)
         .unwrap()
         .expect("field value");
     assert_eq!(value.as_json(), &serde_json::json!("remoteAB"));
@@ -577,7 +611,9 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
     store.setup(&dropped_merge_schema()).unwrap();
 
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
 
     let rows = rows(&store);
@@ -585,7 +621,9 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
     assert_eq!(rows[0]["title"], "remote");
     let local_id = rows[0]["_id"].as_str().unwrap();
     assert!(store
-        .merge_manifest_read("issues", local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", local_id, "body"))
         .unwrap()
         .is_none());
 }
@@ -596,7 +634,9 @@ fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
     store.setup(&schema()).unwrap();
 
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "shared", 1.0, 1)],
@@ -605,11 +645,13 @@ fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
         ))
         .unwrap();
     assert_eq!(
-        store.subscription_membership_read("issues:all:{}").unwrap(),
+        store.remote().membership().read("issues:all:{}").unwrap(),
         vec![member(SERVER_ID)]
     );
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:open:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "shared", 1.0, 2)],
@@ -618,14 +660,14 @@ fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
         ))
         .unwrap();
     assert_eq!(
-        store
-            .subscription_membership_read("issues:open:{}")
-            .unwrap(),
+        store.remote().membership().read("issues:open:{}").unwrap(),
         vec![member(SERVER_ID)]
     );
 
     let first_exit = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             Vec::new(),
             Vec::new(),
@@ -637,21 +679,27 @@ fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
     assert_eq!(rows(&store).len(), 1);
     assert_eq!(
         store
-            .remote_cursor_read("issues:all:{}")
+            .remote()
+            .cursor()
+            .read("issues:all:{}")
             .unwrap()
             .as_deref(),
         Some("all:2")
     );
     assert_eq!(
         store
-            .remote_cursor_read("issues:open:{}")
+            .remote()
+            .cursor()
+            .read("issues:open:{}")
             .unwrap()
             .as_deref(),
         Some("open:1")
     );
 
     let final_exit = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:open:{}",
             Vec::new(),
             Vec::new(),
@@ -677,7 +725,7 @@ fn a_projection_is_deleted_only_after_membership_and_retained_result_edges_exit(
         1,
     );
     list.result = Some(Box::new(retained_result("result:list", Some(SERVER_ID), 1)));
-    store.remote_page_write(&list).unwrap();
+    store.remote().page().write(&list).unwrap();
 
     let mut point = snapshot("issues:point:{}", Vec::new(), Vec::new(), "point:1", 2);
     point.result = Some(Box::new(retained_result(
@@ -685,21 +733,21 @@ fn a_projection_is_deleted_only_after_membership_and_retained_result_edges_exit(
         Some(SERVER_ID),
         1,
     )));
-    store.remote_page_write(&point).unwrap();
+    store.remote().page().write(&point).unwrap();
 
     let mut list_exit = snapshot("issues:list:{}", Vec::new(), Vec::new(), "list:2", 3);
     list_exit.result = Some(Box::new(retained_result("result:list", None, 2)));
-    let first_exit = store.remote_page_write(&list_exit).unwrap();
+    let first_exit = store.remote().page().write(&list_exit).unwrap();
     assert_eq!(first_exit.projection_deleted, 0);
     assert_eq!(rows(&store).len(), 1, "the point result still owns the row");
 
     let mut point_exit = snapshot("issues:point:{}", Vec::new(), Vec::new(), "point:2", 4);
     point_exit.result = Some(Box::new(retained_result("result:point", None, 2)));
-    let final_exit = store.remote_page_write(&point_exit).unwrap();
+    let final_exit = store.remote().page().write(&point_exit).unwrap();
     assert_eq!(final_exit.projection_deleted, 1);
     assert!(rows(&store).is_empty());
     assert_eq!(
-        store.result_read("result:point").unwrap().unwrap().paths,
+        store.result().read("result:point").unwrap().unwrap().paths,
         br#"{"rows":[],"members":[]}"#
     );
 }
@@ -711,7 +759,9 @@ fn an_unchanged_projection_is_materialized_when_membership_reenters() {
     let authoritative = projection(SERVER_ID, "returned", 1.0, 1);
 
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             vec![member(SERVER_ID)],
             vec![authoritative.clone()],
@@ -720,7 +770,9 @@ fn an_unchanged_projection_is_materialized_when_membership_reenters() {
         ))
         .unwrap();
     let exit = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             Vec::new(),
             Vec::new(),
@@ -732,7 +784,9 @@ fn an_unchanged_projection_is_materialized_when_membership_reenters() {
     assert!(rows(&store).is_empty());
 
     let reentry = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             vec![member(SERVER_ID)],
             vec![authoritative],
@@ -745,7 +799,7 @@ fn an_unchanged_projection_is_materialized_when_membership_reenters() {
     assert_eq!(rows(&store).len(), 1);
     assert_eq!(rows(&store)[0]["title"], "returned");
     assert_eq!(
-        store.subscription_membership_read("issues:all:{}").unwrap(),
+        store.remote().membership().read("issues:all:{}").unwrap(),
         vec![member(SERVER_ID)]
     );
 }
@@ -757,7 +811,9 @@ fn an_unchanged_membership_accepts_only_changed_projections() {
     let members = vec![member(SERVER_ID), member(STALE_SERVER_ID)];
 
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             members.clone(),
             vec![
@@ -770,7 +826,9 @@ fn an_unchanged_membership_accepts_only_changed_projections() {
         .unwrap();
 
     let delta = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             members.clone(),
             vec![projection(SERVER_ID, "after", 2.0, 2)],
@@ -781,7 +839,7 @@ fn an_unchanged_membership_accepts_only_changed_projections() {
 
     assert_eq!(delta.projection.committed.len(), 1);
     assert_eq!(
-        store.subscription_membership_read("issues:all:{}").unwrap(),
+        store.remote().membership().read("issues:all:{}").unwrap(),
         members
     );
     let current = rows(&store);
@@ -790,7 +848,9 @@ fn an_unchanged_membership_accepts_only_changed_projections() {
     assert!(current.iter().any(|row| row["title"] == "stable"));
 
     let unchanged = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             vec![member(SERVER_ID), member(STALE_SERVER_ID)],
             Vec::new(),
@@ -807,7 +867,9 @@ fn an_invalid_snapshot_rolls_back_projection_membership_and_cursor_together() {
     let store = EmbeddedStore::open(tmp_path("membership_atomic.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "before", 1.0, 1)],
@@ -817,7 +879,7 @@ fn an_invalid_snapshot_rolls_back_projection_membership_and_cursor_together() {
         .unwrap();
 
     let missing_id = "jx77missingauthoritativeprojection";
-    let rejected = store.remote_page_write(&snapshot(
+    let rejected = store.remote().page().write(&snapshot(
         "issues:all:{}",
         vec![member(missing_id)],
         vec![projection(SERVER_ID, "must roll back", 2.0, 2)],
@@ -828,14 +890,18 @@ fn an_invalid_snapshot_rolls_back_projection_membership_and_cursor_together() {
     assert_eq!(rows(&store)[0]["title"], "before");
     assert_eq!(
         store
-            .remote_cursor_read("issues:all:{}")
+            .remote()
+            .cursor()
+            .read("issues:all:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:1")
     );
 
     let exit = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             Vec::new(),
             Vec::new(),
@@ -854,7 +920,9 @@ fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
     let store = EmbeddedStore::open(tmp_path("membership_dirty.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "server", 1.0, 1)],
@@ -871,7 +939,9 @@ fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
         .unwrap();
 
     let exit = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:all:{}",
             Vec::new(),
             Vec::new(),
@@ -883,7 +953,8 @@ fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
     assert_eq!(exit.projection.reroots.len(), 1);
     assert!(rows(&store).is_empty());
     let revisions = store
-        .rev_read(&RowKey {
+        .rev()
+        .read(&RowKey {
             table: "issues".into(),
             document_id: local_id,
         })
@@ -903,17 +974,19 @@ fn warm_and_fresh_stores_converge_after_the_same_complete_snapshot() {
     warm.setup(&schema()).unwrap();
     fresh.setup(&schema()).unwrap();
 
-    warm.remote_page_write(&snapshot(
-        "issues:all:{}",
-        vec![member(SERVER_ID), member(STALE_SERVER_ID)],
-        vec![
-            projection(SERVER_ID, "old current", 1.0, 1),
-            projection(STALE_SERVER_ID, "stale", 1.0, 1),
-        ],
-        "cursor:old",
-        1,
-    ))
-    .unwrap();
+    warm.remote()
+        .page()
+        .write(&snapshot(
+            "issues:all:{}",
+            vec![member(SERVER_ID), member(STALE_SERVER_ID)],
+            vec![
+                projection(SERVER_ID, "old current", 1.0, 1),
+                projection(STALE_SERVER_ID, "stale", 1.0, 1),
+            ],
+            "cursor:old",
+            1,
+        ))
+        .unwrap();
     let current = snapshot(
         "issues:all:{}",
         vec![member(SERVER_ID)],
@@ -921,19 +994,19 @@ fn warm_and_fresh_stores_converge_after_the_same_complete_snapshot() {
         "cursor:current",
         2,
     );
-    warm.remote_page_write(&current).unwrap();
-    fresh.remote_page_write(&current).unwrap();
+    warm.remote().page().write(&current).unwrap();
+    fresh.remote().page().write(&current).unwrap();
 
     assert_eq!(rows(&warm), rows(&fresh));
     assert_eq!(rows(&warm).len(), 1);
     assert_eq!(rows(&warm)[0]["title"], "current");
     assert_eq!(
-        warm.subscription_membership_read("issues:all:{}").unwrap(),
-        fresh.subscription_membership_read("issues:all:{}").unwrap()
+        warm.remote().membership().read("issues:all:{}").unwrap(),
+        fresh.remote().membership().read("issues:all:{}").unwrap()
     );
     assert_eq!(
-        warm.remote_cursor_read("issues:all:{}").unwrap(),
-        fresh.remote_cursor_read("issues:all:{}").unwrap()
+        warm.remote().cursor().read("issues:all:{}").unwrap(),
+        fresh.remote().cursor().read("issues:all:{}").unwrap()
     );
 }
 
@@ -945,7 +1018,9 @@ fn mixed_projection_membership_merge_and_invalidation_commit_together() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&merge_schema()).unwrap();
         let applied = store
-            .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 20.0))
+            .remote()
+            .page()
+            .write(&merge_pull(SERVER_ID, &checkpoint, 20.0))
             .unwrap();
         assert_eq!(applied.projection.committed.len(), 1);
         assert_eq!(applied.projection.committed[0].changed_tables, ["issues"]);
@@ -956,7 +1031,9 @@ fn mixed_projection_membership_merge_and_invalidation_commit_together() {
         assert_eq!(documents[0]["body"], "remote");
         let local_id = documents[0]["_id"].as_str().unwrap();
         let manifest = store
-            .merge_manifest_read("issues", local_id, "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", local_id, "body"))
             .unwrap()
             .unwrap();
         assert_eq!(manifest.epoch, 1);
@@ -971,13 +1048,17 @@ fn mixed_projection_membership_merge_and_invalidation_commit_together() {
     assert_eq!(rows(&reopened)[0]["body"], "remote");
     assert_eq!(
         reopened
-            .subscription_membership_read("issues:merge:{}")
+            .remote()
+            .membership()
+            .read("issues:merge:{}")
             .unwrap(),
         vec![member(SERVER_ID)]
     );
     assert_eq!(
         reopened
-            .remote_cursor_read("issues:merge:{}")
+            .remote()
+            .cursor()
+            .read("issues:merge:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:merge")
@@ -995,7 +1076,9 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
@@ -1013,14 +1096,14 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         .unwrap();
     assert!(rows(&store).is_empty());
     assert_eq!(
-        store.id_local_read("issues", SERVER_ID).unwrap(),
+        store.id().local().read("issues", SERVER_ID).unwrap(),
         Some(local_id.clone()),
         "the optimistic delete keeps its remote id mapping until settlement",
     );
 
     let mut repeated = merge_pull(SERVER_ID, &checkpoint, 2.0);
     repeated.cursor = Some("cursor:while-delete-pending".into());
-    store.remote_page_write(&repeated).unwrap();
+    store.remote().page().write(&repeated).unwrap();
 
     assert!(
         rows(&store).is_empty(),
@@ -1028,14 +1111,18 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     );
     assert_eq!(
         store
-            .remote_cursor_read("issues:merge:{}")
+            .remote()
+            .cursor()
+            .read("issues:merge:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:while-delete-pending"),
         "the merge pull completes instead of wedging later membership exits",
     );
     assert!(store
-        .merge_manifest_read("issues", &local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .is_some());
 }
@@ -1063,10 +1150,12 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         accepted_cursor: None,
         lazy: true,
     }];
-    store.remote_page_write(&lazy).unwrap();
+    store.remote().page().write(&lazy).unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let manifest = store
-        .merge_manifest_read("issues", &local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .expect("the lazy manifest is held");
     assert_eq!(manifest.epoch, 1);
@@ -1075,7 +1164,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         !manifest.held,
         "a lazy manifest holds none of the field's history"
     );
-    let Err(refused) = store.merge_field_author_execute(
+    let Err(refused) = store.merge().author().execute(
         MergeFieldAuthorRequest {
             table: "issues".to_owned(),
             row_id: local_id.clone(),
@@ -1108,11 +1197,13 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         accepted_cursor: Some("cursor:incremental".to_owned()),
         lazy: false,
     }];
-    store.remote_page_write(&disclosed).unwrap();
+    store.remote().page().write(&disclosed).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
     assert!(
         store
-            .merge_manifest_read("issues", &local_id, "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", &local_id, "body"))
             .unwrap()
             .expect("the disclosed manifest")
             .held,
@@ -1122,7 +1213,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     let mut again = lazy.clone();
     again.cursor = Some("cursor:lazy-again".into());
     again.received_time = 30;
-    store.remote_page_write(&again).unwrap();
+    store.remote().page().write(&again).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
 }
 
@@ -1135,7 +1226,9 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
         EmbeddedStore::open(tmp_path("membership_merge_idempotent.db").to_str().unwrap()).unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
@@ -1153,14 +1246,18 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
         accepted_cursor: Some("cursor:incremental".to_owned()),
         lazy: false,
     }];
-    store.remote_page_write(&incremental).unwrap();
+    store.remote().page().write(&incremental).unwrap();
     let effects = store
-        .merge_effect_page_read_after("issues", &local_id, "body", 1, None, 8)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("issues", &local_id, "body"), 1, None, 8)
         .unwrap();
     assert_eq!(effects.entries.len(), 1);
     assert_eq!(effects.entries[0].epoch, 1);
     let hydrated = store
-        .merge_field_hydrate("issues", &local_id, "body", 8, 1024 * 1024)
+        .merge()
+        .field(FieldAt::new("issues", &local_id, "body"))
+        .hydrate(8, 1024 * 1024)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -1170,7 +1267,9 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
     assert_eq!(rows(&store)[0]["body"], "remoteA");
     assert_eq!(
         store
-            .merge_manifest_read("issues", &local_id, "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", &local_id, "body"))
             .unwrap()
             .unwrap()
             .accepted_cursor
@@ -1181,13 +1280,13 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
     let mut duplicate = incremental.clone();
     duplicate.cursor = Some("cursor:duplicate".into());
     duplicate.received_time = 21;
-    store.remote_page_write(&duplicate).unwrap();
+    store.remote().page().write(&duplicate).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
 
     let mut stale = incremental.clone();
     stale.cursor = Some("cursor:stale".into());
     stale.received_time = 22;
-    store.remote_page_write(&stale).unwrap();
+    store.remote().page().write(&stale).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
 
     let mut divergent = duplicate;
@@ -1195,13 +1294,15 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
     divergent.received_time = 23;
     divergent.merge[0].effects[0].hash = "0".repeat(64);
     assert!(matches!(
-        store.remote_page_write(&divergent),
+        store.remote().page().write(&divergent),
         Err(StorageError::Unsatisfiable(_))
     ));
     assert_eq!(rows(&store)[0]["body"], "remoteA");
     assert_eq!(
         store
-            .remote_cursor_read("issues:merge:{}")
+            .remote()
+            .cursor()
+            .read("issues:merge:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:stale")
@@ -1221,11 +1322,13 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
     let mut pull = merge_pull(SERVER_ID, &checkpoint, 1.0);
     pull.merge[0].checkpoint = None;
     pull.merge[0].accepted_cursor = Some("cursor:accepted".into());
-    store.remote_page_write(&pull).unwrap();
+    store.remote().page().write(&pull).unwrap();
 
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let manifest = store
-        .merge_manifest_read("issues", &local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .unwrap();
     assert_eq!(manifest.version, 1);
@@ -1243,12 +1346,21 @@ fn merge_pull_materializes_only_at_the_read_boundary() {
     .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
 
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
-    let durable: serde_json::Value =
-        serde_json::from_str(&store.doc_data_read("issues", &local_id).unwrap().unwrap()).unwrap();
+    let durable: serde_json::Value = serde_json::from_str(
+        &store
+            .doc()
+            .data()
+            .read("issues", &local_id)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert!(durable.get("body").is_none());
     assert_eq!(rows(&store)[0]["body"], "remote");
 }
@@ -1262,23 +1374,30 @@ fn corrupt_merge_rolls_back_projection_mapping_membership_cursor_and_clock() {
         store.setup(&merge_schema()).unwrap();
         let mut rejected = merge_pull(SERVER_ID, &checkpoint, DOMINATING_CLOCK);
         rejected.merge[0].checkpoint.as_mut().unwrap().hash = "0".repeat(64);
-        let rejected = store.remote_page_write(&rejected);
+        let rejected = store.remote().page().write(&rejected);
         assert!(matches!(rejected, Err(StorageError::Unsatisfiable(_))));
         assert!(rows(&store).is_empty());
-        assert!(store.id_page_read("issues").unwrap().is_empty());
+        assert!(store.id().list("issues").unwrap().is_empty());
         assert!(store
-            .subscription_membership_read("issues:merge:{}")
+            .remote()
+            .membership()
+            .read("issues:merge:{}")
             .unwrap()
             .is_empty());
-        assert_eq!(store.remote_cursor_read("issues:merge:{}").unwrap(), None);
-        assert!(store.clock_read().unwrap() < DOMINATING_CLOCK);
+        assert_eq!(
+            store.remote().cursor().read("issues:merge:{}").unwrap(),
+            None
+        );
+        assert!(store.clock().read().unwrap() < DOMINATING_CLOCK);
     }
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert!(rows(&reopened).is_empty());
-    assert!(reopened.id_page_read("issues").unwrap().is_empty());
+    assert!(reopened.id().list("issues").unwrap().is_empty());
     assert!(reopened
-        .subscription_membership_read("issues:merge:{}")
+        .remote()
+        .membership()
+        .read("issues:merge:{}")
         .unwrap()
         .is_empty());
 }
@@ -1290,7 +1409,9 @@ fn failed_pull_restores_dirty_projection_and_discards_displacement_archive() {
         EmbeddedStore::open(tmp_path("membership_dirty_rollback.db").to_str().unwrap()).unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     store
@@ -1314,22 +1435,25 @@ fn failed_pull_restores_dirty_projection_and_discards_displacement_archive() {
         r#"{{"_id":"{SERVER_ID}","_creationTime":1,"status":"open","title":"server winner","body":""}}"#
     ));
     assert!(matches!(
-        store.remote_page_write(&rejected),
+        store.remote().page().write(&rejected),
         Err(StorageError::Unsatisfiable(_))
     ));
 
     let documents = rows(&store);
     assert_eq!(documents[0]["title"], "local dirty");
-    assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
+    assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
     assert_eq!(
         store
-            .remote_cursor_read("issues:merge:{}")
+            .remote()
+            .cursor()
+            .read("issues:merge:{}")
             .unwrap()
             .as_deref(),
         Some("cursor:merge")
     );
     let revisions = store
-        .rev_read(&RowKey {
+        .rev()
+        .read(&RowKey {
             table: "issues".into(),
             document_id: local_id,
         })
@@ -1353,26 +1477,32 @@ fn commit_fault_rolls_back_the_complete_mixed_pull_page() {
             bytes: checkpoint.bytes.clone(),
         });
         fail_next_commit();
-        let rejected = store.remote_page_write(&pull);
+        let rejected = store.remote().page().write(&pull);
         assert!(matches!(rejected, Err(StorageError::Turso(_))));
         assert!(rows(&store).is_empty());
-        assert!(store.id_page_read("issues").unwrap().is_empty());
+        assert!(store.id().list("issues").unwrap().is_empty());
         assert!(store
-            .subscription_membership_read("issues:merge:{}")
+            .remote()
+            .membership()
+            .read("issues:merge:{}")
             .unwrap()
             .is_empty());
-        assert_eq!(store.remote_cursor_read("issues:merge:{}").unwrap(), None);
-        assert_eq!(store.blob_read(&blob_key).unwrap(), None);
-        assert!(store.clock_read().unwrap() < DOMINATING_CLOCK);
+        assert_eq!(
+            store.remote().cursor().read("issues:merge:{}").unwrap(),
+            None
+        );
+        assert_eq!(store.blob().read(&blob_key).unwrap(), None);
+        assert!(store.clock().read().unwrap() < DOMINATING_CLOCK);
     }
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert!(rows(&reopened).is_empty());
-    assert!(reopened.id_page_read("issues").unwrap().is_empty());
-    assert_eq!(reopened.blob_read(&blob_key).unwrap(), None);
+    assert!(reopened.id().list("issues").unwrap().is_empty());
+    assert_eq!(reopened.blob().read(&blob_key).unwrap(), None);
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn applied_push_settlement_is_one_crash_atomic_state() {
     let path = tmp_path("push_applied_atomic.db");
     let mutation_id = "push-applied-atomic";
@@ -1382,7 +1512,8 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&merge_schema()).unwrap();
         store
-            .schedule_write(&ScheduledJob {
+            .schedule()
+            .write(&ScheduledJob {
                 job_id: "schedule:applied".into(),
                 kind: ScheduledFunctionKind::Mutation,
                 name: "issues:scheduled".into(),
@@ -1422,7 +1553,9 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
             )
             .unwrap();
         store
-            .remote_push_envelope_write(
+            .remote()
+            .envelope()
+            .write(
                 mutation_id,
                 committed.commit_seq,
                 &serde_json::json!({
@@ -1445,7 +1578,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
             .unwrap();
 
         fail_next_commit();
-        let failed = store.remote_settlement_write(&applied_settlement(
+        let failed = store.remote().settlement().write(&applied_settlement(
             mutation_id,
             committed.commit_seq,
             local_id,
@@ -1463,7 +1596,9 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
         store.setup(&merge_schema()).unwrap();
         assert_applied_settlement_before(&store, mutation_id, local_id);
         store
-            .remote_settlement_write(&applied_settlement(
+            .remote()
+            .settlement()
+            .write(&applied_settlement(
                 mutation_id,
                 committed.commit_seq,
                 local_id,
@@ -1527,17 +1662,21 @@ fn applied_settlement(
 
 fn assert_applied_settlement_before(store: &EmbeddedStore, mutation_id: &str, local_id: &str) {
     assert_eq!(
-        store.schedule_read().unwrap()[0].state,
+        store.schedule().list().unwrap()[0].state,
         ScheduledState::Pending
     );
-    assert!(store.id_read("issues", local_id).unwrap().is_none());
+    assert!(store.id().read("issues", local_id).unwrap().is_none());
     let epoch = store
-        .merge_manifest_read("issues", local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", local_id, "body"))
         .unwrap()
         .unwrap()
         .epoch;
     let effect = store
-        .merge_effect_page_read_after("issues", local_id, "body", epoch, None, 8)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("issues", local_id, "body"), epoch, None, 8)
         .unwrap()
         .entries
         .pop()
@@ -1546,7 +1685,9 @@ fn assert_applied_settlement_before(store: &EmbeddedStore, mutation_id: &str, lo
     assert!(effect.append_cursor.is_none());
     assert_eq!(
         store
-            .origin_page_read(1, None, 1_000)
+            .origin()
+            .page()
+            .read(1, None, 1_000)
             .unwrap()
             .records
             .iter()
@@ -1555,19 +1696,20 @@ fn assert_applied_settlement_before(store: &EmbeddedStore, mutation_id: &str, lo
         1,
         "the pending effect has one causal origin before settlement"
     );
-    assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
-    assert_eq!(store.remote_push_envelope_read(10).unwrap().len(), 1);
-    assert!(store.remote_push_envelope_read(10).unwrap()[0].contains(mutation_id));
+    assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
+    assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
+    assert!(store.remote().envelope().list(10).unwrap()[0].contains(mutation_id));
 }
 
 fn assert_applied_settlement_after(store: &EmbeddedStore, local_id: &str) {
     assert_eq!(
-        store.schedule_read().unwrap()[0].state,
+        store.schedule().list().unwrap()[0].state,
         ScheduledState::Complete
     );
     assert_eq!(
         store
-            .id_read("issues", local_id)
+            .id()
+            .read("issues", local_id)
             .unwrap()
             .unwrap()
             .convex_id(),
@@ -1575,7 +1717,9 @@ fn assert_applied_settlement_after(store: &EmbeddedStore, local_id: &str) {
     );
     assert_eq!(rows(store)[0]["title"], "accepted");
     let effect = store
-        .merge_effect_page_read("issues", local_id, "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", local_id, "body"), 8)
         .unwrap()
         .pop()
         .unwrap();
@@ -1583,15 +1727,17 @@ fn assert_applied_settlement_after(store: &EmbeddedStore, local_id: &str) {
     assert!(effect.append_cursor.is_none());
     assert!(
         !store
-            .origin_page_read(1, None, 1_000)
+            .origin()
+            .page()
+            .read(1, None, 1_000)
             .unwrap()
             .records
             .iter()
             .any(|record| record.kind == OriginKind::MergeEffect as i64),
         "successful settlement retires the exact causal effect origin"
     );
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
-    assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
+    assert!(store.remote().envelope().list(10).unwrap().is_empty());
 }
 
 fn batched_splice_settlement(
@@ -1668,7 +1814,9 @@ fn batched_splice_store(
         "one mutation batching three splices into one field produces three distinct effects"
     );
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             mutation_id,
             committed.commit_seq,
             &serde_json::json!({
@@ -1703,7 +1851,9 @@ fn settlement_accepts_an_effect_batch_on_one_field_without_placing_it() {
     let local_id = "issues|22222222222222222222222222222222";
     let (store, effects, commit_seq) = batched_splice_store(&path, "push-batched", local_id);
     store
-        .remote_settlement_write(&batched_splice_settlement(
+        .remote()
+        .settlement()
+        .write(&batched_splice_settlement(
             "push-batched",
             commit_seq,
             local_id,
@@ -1711,7 +1861,9 @@ fn settlement_accepts_an_effect_batch_on_one_field_without_placing_it() {
         ))
         .unwrap();
     let held = store
-        .merge_effect_page_read("issues", local_id, "body", 8)
+        .merge()
+        .effect()
+        .list(&FieldAt::new("issues", local_id, "body"), 8)
         .unwrap();
     assert_eq!(
         held.iter()
@@ -1722,7 +1874,9 @@ fn settlement_accepts_an_effect_batch_on_one_field_without_placing_it() {
     );
     assert!(
         !store
-            .merge_field_has_pending("issues", local_id, "body")
+            .merge()
+            .field(FieldAt::new("issues", local_id, "body"))
+            .has_pending()
             .unwrap(),
         "accepted effects no longer hold the push lane"
     );
@@ -1734,12 +1888,15 @@ fn settlement_rejects_a_repeated_effect_id_on_one_field() {
     let local_id = "issues|33333333333333333333333333333333";
     let (store, effects, commit_seq) = batched_splice_store(&path, "push-repeated", local_id);
     let repeated = vec![effects[0].clone(), effects[1].clone(), effects[0].clone()];
-    let rejected = store.remote_settlement_write(&batched_splice_settlement(
-        "push-repeated",
-        commit_seq,
-        local_id,
-        &repeated,
-    ));
+    let rejected = store
+        .remote()
+        .settlement()
+        .write(&batched_splice_settlement(
+            "push-repeated",
+            commit_seq,
+            local_id,
+            &repeated,
+        ));
     assert!(
         matches!(rejected, Err(StorageError::Unsatisfiable(ref message))
             if message.contains("invalid or duplicate merge effect")),
@@ -1757,7 +1914,9 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&schema()).unwrap();
         store
-            .remote_page_write(&snapshot(
+            .remote()
+            .page()
+            .write(&snapshot(
                 "issues:rejected:{}",
                 vec![member(SERVER_ID)],
                 vec![projection(SERVER_ID, "server base", 1.0, 1)],
@@ -1767,7 +1926,8 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
             .unwrap();
         local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         store
-            .schedule_write(&ScheduledJob {
+            .schedule()
+            .write(&ScheduledJob {
                 job_id: "schedule:rejected".into(),
                 kind: ScheduledFunctionKind::Mutation,
                 name: "issues:scheduled".into(),
@@ -1792,7 +1952,9 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
             .unwrap()
             .commit_seq;
         store
-            .remote_push_envelope_write(
+            .remote()
+            .envelope()
+            .write(
                 mutation_id,
                 commit_seq,
                 &serde_json::json!({
@@ -1806,8 +1968,11 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
             .unwrap();
 
         fail_next_commit();
-        let failed =
-            store.remote_settlement_write(&rejected_settlement(mutation_id, commit_seq, &local_id));
+        let failed = store.remote().settlement().write(&rejected_settlement(
+            mutation_id,
+            commit_seq,
+            &local_id,
+        ));
         assert!(
             matches!(failed, Err(StorageError::Turso(_))),
             "unexpected settlement result: {failed:?}"
@@ -1820,7 +1985,9 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
         store.setup(&schema()).unwrap();
         assert_rejected_settlement_before(&store, mutation_id, &local_id);
         let result = store
-            .remote_settlement_write(&rejected_settlement(mutation_id, commit_seq, &local_id))
+            .remote()
+            .settlement()
+            .write(&rejected_settlement(mutation_id, commit_seq, &local_id))
             .unwrap();
         assert_eq!(result.projection.reroots.len(), 1);
         assert_rejected_settlement_after(&store, &local_id);
@@ -1832,12 +1999,15 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
     let store =
         EmbeddedStore::open(tmp_path("push_rejected_resurrection.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:resurrection:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "present", 1.0, 1)],
@@ -1860,13 +2030,17 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
         .unwrap()
         .commit_seq;
     store
-        .remote_push_envelope_write("settle-tombstone", delete_seq, "{}", 2)
+        .remote()
+        .envelope()
+        .write("settle-tombstone", delete_seq, "{}", 2)
         .unwrap();
     let mut tombstone = projection(SERVER_ID, "gone", 2.0, 2);
     tombstone.local_document_id = Some(local_id.clone());
     tombstone.row = None;
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "settle-tombstone".into(),
             expected_commit_seq: delete_seq,
             now_ms: 2,
@@ -1879,7 +2053,9 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
         })
         .unwrap();
     assert!(store
-        .origin_page_read(1, None, 1_000)
+        .origin()
+        .page()
+        .read(1, None, 1_000)
         .unwrap()
         .records
         .iter()
@@ -1899,10 +2075,14 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
         .unwrap()
         .commit_seq;
     store
-        .remote_push_envelope_write("reject-resurrection", commit_seq, "{}", 2)
+        .remote()
+        .envelope()
+        .write("reject-resurrection", commit_seq, "{}", 2)
         .unwrap();
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "reject-resurrection".into(),
             expected_commit_seq: commit_seq,
             now_ms: 3,
@@ -1921,7 +2101,9 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
 
     assert!(rows(&store).is_empty());
     assert!(!store
-        .origin_page_read(1, None, 1_000)
+        .origin()
+        .page()
+        .read(1, None, 1_000)
         .unwrap()
         .records
         .iter()
@@ -1952,31 +2134,33 @@ fn rejected_settlement(
 
 fn assert_rejected_settlement_before(store: &EmbeddedStore, mutation_id: &str, local_id: &str) {
     assert_eq!(rows(store)[0]["title"], "local rejected");
-    assert_eq!(store.dirty_heads_debug_read().unwrap().len(), 1);
+    assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
     assert_eq!(
-        store.schedule_read().unwrap()[0].state,
+        store.schedule().list().unwrap()[0].state,
         ScheduledState::Pending
     );
     assert!(store
-        .rev_read(&RowKey {
+        .rev()
+        .read(&RowKey {
             table: "issues".into(),
             document_id: local_id.into(),
         })
         .unwrap()
         .iter()
         .all(|revision| !matches!(revision.lifecycle, RevLifecycle::Archived(_))));
-    assert!(store.remote_push_envelope_read(10).unwrap()[0].contains(mutation_id));
+    assert!(store.remote().envelope().list(10).unwrap()[0].contains(mutation_id));
 }
 
 fn assert_rejected_settlement_after(store: &EmbeddedStore, local_id: &str) {
     assert_eq!(rows(store)[0]["title"], "server base");
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
     assert_eq!(
-        store.schedule_read().unwrap()[0].state,
+        store.schedule().list().unwrap()[0].state,
         ScheduledState::Failed
     );
     let revisions = store
-        .rev_read(&RowKey {
+        .rev()
+        .read(&RowKey {
             table: "issues".into(),
             document_id: local_id.into(),
         })
@@ -1993,7 +2177,7 @@ fn assert_rejected_settlement_after(store: &EmbeddedStore, local_id: &str) {
         RevLifecycle::Archived(metadata)
             if metadata.server_rev_id.as_deref() == Some("rev:rejected")
     )));
-    assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
+    assert!(store.remote().envelope().list(10).unwrap().is_empty());
 }
 
 #[test]
@@ -2003,7 +2187,9 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:rejected-older:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "server base", 1.0, 1)],
@@ -2025,7 +2211,9 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
         )
         .unwrap();
     store
-        .remote_push_envelope_write(mutation_id, older.commit_seq, "{}", 2)
+        .remote()
+        .envelope()
+        .write(mutation_id, older.commit_seq, "{}", 2)
         .unwrap();
     let newer = store
         .commit(
@@ -2043,7 +2231,9 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
     authoritative.local_document_id = Some(local_id.clone());
 
     let result = store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: mutation_id.into(),
             expected_commit_seq: older.commit_seq,
             now_ms: 3,
@@ -2062,15 +2252,20 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
 
     assert!(result.projection.reroots.is_empty());
     assert_eq!(rows(&store)[0]["title"], "newer local");
-    let dirty = store.dirty_heads_debug_read().unwrap();
+    let dirty = store.probe().dirty_heads().unwrap();
     assert_eq!(dirty.len(), 1);
     assert_eq!(dirty[0].updated_commit_seq, newer.commit_seq);
-    let projection = store.remote_doc_read("issues", &local_id).unwrap().unwrap();
+    let projection = store
+        .remote()
+        .doc()
+        .read("issues", &local_id)
+        .unwrap()
+        .unwrap();
     assert!(projection
         .server_row
         .as_deref()
         .is_some_and(|row| row.contains("new server base")));
-    assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
+    assert!(store.remote().envelope().list(10).unwrap().is_empty());
 }
 
 #[test]
@@ -2083,7 +2278,9 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&merge_schema()).unwrap();
         store
-            .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+            .remote()
+            .page()
+            .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
             .unwrap();
         local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         let committed = store
@@ -2117,7 +2314,9 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
         let commit_seq = committed.commit_seq;
         assert_eq!(rows(&store)[0]["body"], "remote-local");
         store
-            .remote_push_envelope_write(
+            .remote()
+            .envelope()
+            .write(
                 mutation_id,
                 commit_seq,
                 &serde_json::json!({
@@ -2139,7 +2338,9 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
             )
             .unwrap();
         let result = store
-            .remote_settlement_write(&RemoteSettlementWrite {
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
                 mutation_id: mutation_id.into(),
                 expected_commit_seq: commit_seq,
                 now_ms: 3,
@@ -2167,23 +2368,29 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
 fn assert_rejected_merge_base(store: &EmbeddedStore, local_id: &str) {
     assert_eq!(rows(store)[0]["body"], "remote");
     let value = store
-        .merge_field_value("issues", local_id, "body", MergeFieldKind::Text)
+        .merge()
+        .field(FieldAt::new("issues", local_id, "body"))
+        .value(MergeFieldKind::Text)
         .unwrap()
         .expect("field value");
     assert_eq!(value.as_json(), &serde_json::json!("remote"));
     let epoch = store
-        .merge_manifest_read("issues", local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", local_id, "body"))
         .unwrap()
         .unwrap()
         .epoch;
     let effect = store
-        .merge_effect_page_read_after("issues", local_id, "body", epoch, None, 8)
+        .merge()
+        .effect()
+        .list_after(&FieldAt::new("issues", local_id, "body"), epoch, None, 8)
         .unwrap()
         .entries
         .pop()
         .unwrap();
     assert_eq!(effect.status, MergeEffectStatus::Rejected);
-    assert!(store.dirty_heads_debug_read().unwrap().is_empty());
+    assert!(store.probe().dirty_heads().unwrap().is_empty());
 }
 
 const PROJECTED_SERVER_ID: &str = "m575pnjjhzf95ze91djp5v26b188xred";
@@ -2238,11 +2445,13 @@ fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
         PROJECTED_SERVER_ID,
         1,
     )));
-    store.remote_page_write(&page).unwrap();
+    store.remote().page().write(&page).unwrap();
     assert_eq!(rows(&store).len(), 2);
 
     let narrowing = store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:list:{}",
             vec![member(SERVER_ID)],
             Vec::new(),
@@ -2251,7 +2460,7 @@ fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
         ))
         .unwrap();
 
-    let entry = store.result_read("result:list").unwrap().unwrap();
+    let entry = store.result().read("result:list").unwrap().unwrap();
     let inlined = String::from_utf8(entry.skeleton).unwrap();
     assert!(
         inlined.contains(PROJECTED_SERVER_ID),
@@ -2259,7 +2468,9 @@ fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
     );
     assert!(
         store
-            .id_local_read("issues", PROJECTED_SERVER_ID)
+            .id()
+            .local()
+            .read("issues", PROJECTED_SERVER_ID)
             .unwrap()
             .is_some(),
         "the hosted id the retained skeleton carries still has a local twin"
@@ -2277,7 +2488,9 @@ fn clear_removes_durable_subscription_memberships() {
     store.setup(&schema()).unwrap();
 
     store
-        .remote_page_write(&snapshot(
+        .remote()
+        .page()
+        .write(&snapshot(
             "issues:list:{}",
             vec![member(SERVER_ID)],
             vec![projection(SERVER_ID, "kept", 1.0, 1)],
@@ -2285,7 +2498,15 @@ fn clear_removes_durable_subscription_memberships() {
             1,
         ))
         .unwrap();
-    assert_eq!(store.remote_member_read("issues:list:{}").unwrap().len(), 1);
+    assert_eq!(
+        store
+            .remote()
+            .member()
+            .list("issues:list:{}")
+            .unwrap()
+            .len(),
+        1
+    );
     assert_eq!(rows(&store).len(), 1);
 
     store.clear().unwrap();
@@ -2293,13 +2514,15 @@ fn clear_removes_durable_subscription_memberships() {
     assert!(rows(&store).is_empty(), "clear removed the document rows");
     assert!(
         store
-            .remote_member_read("issues:list:{}")
+            .remote()
+            .member()
+            .list("issues:list:{}")
             .unwrap()
             .is_empty(),
         "clear left durable membership edges behind"
     );
     assert!(
-        store.remote_subscription_read().unwrap().is_empty(),
+        store.remote().subscription().list().unwrap().is_empty(),
         "clear left the subscription reachable through its surviving memberships"
     );
 }
@@ -2320,7 +2543,9 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
     .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
@@ -2347,7 +2572,9 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
         .unwrap();
     let own = &committed.merge_ops[0];
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             "mutation:own",
             committed.commit_seq,
             &serde_json::json!({ "mutationId": "mutation:own", "merge": [{
@@ -2361,7 +2588,9 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
         .unwrap();
     // The peer's effect landed at cursor 1 before this replica's push was accepted at cursor 2.
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "mutation:own".into(),
             expected_commit_seq: committed.commit_seq,
             now_ms: 3,
@@ -2382,7 +2611,9 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
         })
         .unwrap();
     let manifest = store
-        .merge_manifest_read("issues", &local_id, "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2398,7 +2629,7 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
         ..peer
     }];
     page.merge[0].accepted_cursor = Some("cursor:tail:1".to_owned());
-    store.remote_page_write(&page).unwrap();
+    store.remote().page().write(&page).unwrap();
     assert_peer_effect_imported(&store, &local_id);
 }
 
@@ -2410,7 +2641,9 @@ fn assert_peer_effect_imported(store: &EmbeddedStore, local_id: &str) {
     );
     assert_eq!(
         store
-            .merge_manifest_read("issues", local_id, "body")
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", local_id, "body"))
             .unwrap()
             .unwrap()
             .accepted_cursor
@@ -2423,6 +2656,7 @@ fn assert_peer_effect_imported(store: &EmbeddedStore, local_id: &str) {
 /// only the effects it carries, so neither may hydrate when the field is already held: both work
 /// from the cached field and hand the result back to the cache.
 #[test]
+#[allow(clippy::too_many_lines)]
 fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
     let checkpoint = text_checkpoint("remote");
     let peer = text_increment(&checkpoint);
@@ -2434,7 +2668,9 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
     .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
-        .remote_page_write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     // Read once so the field is held; every write below must build on it.
@@ -2469,7 +2705,9 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
         "a local commit extends the held field instead of hydrating it"
     );
     store
-        .remote_push_envelope_write(
+        .remote()
+        .envelope()
+        .write(
             "mutation:own",
             committed.commit_seq,
             &serde_json::json!({ "mutationId": "mutation:own", "merge": [{
@@ -2482,7 +2720,9 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
         )
         .unwrap();
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "mutation:own".into(),
             expected_commit_seq: committed.commit_seq,
             now_ms: 3,
@@ -2516,7 +2756,7 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
         ..peer
     }];
     page.merge[0].accepted_cursor = Some("cursor:tail:2".to_owned());
-    store.remote_page_write(&page).unwrap();
+    store.remote().page().write(&page).unwrap();
     assert_eq!(
         merge_hydrations(&store),
         warm,

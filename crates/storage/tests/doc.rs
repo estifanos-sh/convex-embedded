@@ -8,11 +8,14 @@
 )]
 
 use storage::testkit::*;
+use storage::FieldAt;
 use storage::*;
 
 fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
     assert!(store
-        .migration_queue_policy_write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
+        .migration()
+        .policy()
+        .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
         .unwrap());
 }
 
@@ -85,7 +88,7 @@ fn round_trips_and_persists() {
         assert_eq!(got["_id"], "i1");
         assert!(got["_creationTime"].as_f64().expect("real").is_finite());
         assert_eq!(got["title"], "hello");
-        assert!(store.doc_read("issues", "missing").unwrap().is_none());
+        assert!(store.doc().read("issues", "missing").unwrap().is_none());
     }
 
     let store = EmbeddedStore::open(p).unwrap();
@@ -101,7 +104,9 @@ fn round_trips_and_persists() {
     assert!(second_ct > first_ct);
 
     let all = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             order: Order::Asc,
             ..Default::default()
@@ -202,7 +207,9 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
     let got = read_doc(&store, "issues", "i1").expect("row");
     assert_eq!(got["title"], "after");
     let indexed = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             index: Some("by_status".into()),
             bounds: Some(vec![Bound::Eq {
@@ -247,21 +254,23 @@ fn supports_camel_case_indexed_fields() {
                 id: "documents|old".into(),
                 data: r#"{"title":"Old","updatedAt":10}"#.into(),
                 cols: vec![("idx_updatedat".into(), ColValue::Integer(10))],
-                creation_time: store.clock_read().unwrap(),
+                creation_time: store.clock().read().unwrap(),
             },
             DocWrite {
                 table: "documents".into(),
                 id: "documents|new".into(),
                 data: r#"{"title":"New","updatedAt":20}"#.into(),
                 cols: vec![("idx_updatedat".into(), ColValue::Integer(20))],
-                creation_time: store.clock_read().unwrap(),
+                creation_time: store.clock().read().unwrap(),
             },
         ]),
     );
     store.setup(&schema).unwrap();
 
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "documents".into(),
             index: Some("by_updatedAt".into()),
             bounds: Some(vec![Bound::Range {
@@ -288,7 +297,9 @@ fn setup_preserves_nonempty_store_when_layout_identity_changes() {
     assert!(read_doc(&store, "issues", "i1").is_some());
 
     store
-        .contract_layout_hash_debug_write("sha256:foreign-layout")
+        .probe()
+        .layout_hash()
+        .write("sha256:foreign-layout")
         .unwrap();
     assert!(matches!(
         store.setup(&schema()),
@@ -347,7 +358,7 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
             id: "n1".into(),
             data: r#"{"text":"kept"}"#.into(),
             cols: vec![],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         }]),
     );
     assert_eq!(read_doc(&store, "notes", "n1").unwrap()["text"], "kept");
@@ -368,7 +379,7 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
                     ("idx_slug".into(), ColValue::Text("indexed".into())),
                     ("idx_updatedat".into(), ColValue::Integer(36)),
                 ],
-                creation_time: store.clock_read().unwrap(),
+                creation_time: store.clock().read().unwrap(),
             }]),
             &CommitOptions {
                 source: CommitSource::Device,
@@ -386,7 +397,9 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
     complete_empty_queue_policy(&store, candidate.candidate_generation);
     storage::testkit::cutover_migration(&store, &current, candidate.candidate_generation).unwrap();
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "documents".into(),
             index: Some("by_title".into()),
             bounds: Some(vec![Bound::Eq {
@@ -430,12 +443,13 @@ fn setup_detects_missing_index_columns_without_mutating_the_store() {
             id: "documents|field-notes".into(),
             data: r#"{"slug":"field-notes"}"#.into(),
             cols: vec![("idx_slug".into(), ColValue::Text("field-notes".into()))],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         }]),
     );
 
     store
-        .execute_sql_for_test("ALTER TABLE doc__documents RENAME COLUMN idx_slug TO idx_wrong")
+        .probe()
+        .execute("ALTER TABLE doc__documents RENAME COLUMN idx_slug TO idx_wrong")
         .unwrap();
 
     assert!(matches!(
@@ -454,9 +468,7 @@ fn setup_detects_a_missing_physical_doc_table_without_recreating_it() {
         EmbeddedStore::open(tmp_path("rs_schema_missing_table.db").to_str().unwrap()).unwrap();
     let schema = current_document_schema();
     store.setup(&schema).unwrap();
-    store
-        .execute_sql_for_test("DROP TABLE doc__documents")
-        .unwrap();
+    store.probe().execute("DROP TABLE doc__documents").unwrap();
 
     assert!(matches!(
         store.setup(&schema),
@@ -471,7 +483,7 @@ fn identity_keys_are_isolated() {
     let store = EmbeddedStore::open_with_identity_key(p, "a").unwrap();
     store.setup(&schema()).unwrap();
     commit(&store, doc_writes(vec![issue(&store, "same", "A", "open")]));
-    store.identity_write("b", None).unwrap();
+    store.identity().write("b", None).unwrap();
     commit(
         &store,
         doc_writes(vec![issue(&store, "same", "B", "closed")]),
@@ -480,7 +492,7 @@ fn identity_keys_are_isolated() {
         read_doc(&store, "issues", "same").expect("b row")["title"],
         "B"
     );
-    store.identity_write("a", None).unwrap();
+    store.identity().write("a", None).unwrap();
     assert_eq!(
         read_doc(&store, "issues", "same").expect("a row")["title"],
         "A"
@@ -588,8 +600,8 @@ fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
             schedules: vec![],
         },
     );
-    assert!(store.doc_read("flags", "new").unwrap().is_some());
-    assert!(store.doc_read("flags", "remove").unwrap().is_none());
+    assert!(store.doc().read("flags", "new").unwrap().is_some());
+    assert!(store.doc().read("flags", "remove").unwrap().is_none());
 
     commit(
         &store,
@@ -599,7 +611,7 @@ fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
             ColValue::Text("not-an-integer".into()),
         )]),
     );
-    assert!(store.doc_read("flags", "mixed").unwrap().is_some());
+    assert!(store.doc().read("flags", "mixed").unwrap().is_some());
 }
 
 #[test]
@@ -613,13 +625,13 @@ fn commit_failure_rolls_back_before_checking_commit_existence() {
         &CommitOptions::default(),
     );
     assert!(matches!(failed, Err(StorageError::Turso(_))));
-    assert!(store.doc_read("issues", "phantom").unwrap().is_none());
+    assert!(store.doc().read("issues", "phantom").unwrap().is_none());
 
     commit(
         &store,
         doc_writes(vec![issue(&store, "after", "after", "open")]),
     );
-    assert!(store.doc_read("issues", "after").unwrap().is_some());
+    assert!(store.doc().read("issues", "after").unwrap().is_some());
 }
 
 #[test]
@@ -633,7 +645,7 @@ fn splices_empty_documents_without_a_trailing_comma() {
             id: "empty".into(),
             data: "{}".into(),
             cols: vec![],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         }]),
     );
 
@@ -642,7 +654,9 @@ fn splices_empty_documents_without_a_trailing_comma() {
     assert_eq!(doc.as_object().unwrap().len(), 2);
 
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "t".into(),
             order: Order::Asc,
             ..Default::default()
@@ -663,14 +677,16 @@ fn splices_ids_that_need_json_escaping() {
             id: id.into(),
             data: r#"{"v":1}"#.into(),
             cols: vec![],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         }]),
     );
 
     let doc = read_doc(&store, "t", id).expect("row");
     assert_eq!(doc["_id"], id);
     let page = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "t".into(),
             order: Order::Asc,
             ..Default::default()
@@ -718,13 +734,13 @@ fn rejects_corrupt_non_object_data_when_splicing() {
             id: "bad".into(),
             data: "[1]".into(),
             cols: vec![],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         }]),
         &CommitOptions::default(),
     );
 
     assert!(matches!(result, Err(StorageError::Decode { .. })));
-    assert!(store.doc_read("t", "bad").unwrap().is_none());
+    assert!(store.doc().read("t", "bad").unwrap().is_none());
 }
 
 /// The WAL folds into the main file and truncates on checkpoint, and the data survives a reopen.
@@ -754,7 +770,7 @@ fn wal_write_truncates_and_preserves_data() {
     let before = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
     assert!(before > 0, "commits should have grown the WAL");
 
-    store.wal_write().unwrap();
+    store.wal().write().unwrap();
 
     let after = std::fs::metadata(&wal).map_or(0, |meta| meta.len());
     assert!(
@@ -765,7 +781,9 @@ fn wal_write_truncates_and_preserves_data() {
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&schema()).unwrap();
     let page = reopened
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             ..ReadSpec::default()
         })
@@ -811,7 +829,7 @@ fn commits_only_append_to_the_wal() {
         read_doc(&reopened, "issues", "i199").is_some(),
         "a store that closed without checkpointing must recover every row from the WAL alone"
     );
-    reopened.wal_write().unwrap();
+    reopened.wal().write().unwrap();
     assert!(
         std::fs::metadata(&wal).map_or(0, |meta| meta.len()) < previous_wal
             && std::fs::metadata(&path).map_or(0, |meta| meta.len()) > database_bytes,
@@ -832,7 +850,7 @@ fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
             &store,
             doc_writes(vec![issue(&store, &format!("i{index:04}"), "row", "open")]),
         );
-        let frames = store.wal_frames().unwrap();
+        let frames = store.wal().frames().unwrap();
         assert_eq!(
             result.wal_checkpoint_due,
             frames >= storage::WAL_CHECKPOINT_FRAMES,
@@ -848,8 +866,8 @@ fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
         first_due > 0,
         "a fresh store must not demand a checkpoint on its first commit"
     );
-    store.wal_write().unwrap();
-    assert!(store.wal_frames().unwrap() < storage::WAL_CHECKPOINT_FRAMES);
+    store.wal().write().unwrap();
+    assert!(store.wal().frames().unwrap() < storage::WAL_CHECKPOINT_FRAMES);
     let result = commit(
         &store,
         doc_writes(vec![issue(&store, "after", "row", "open")]),
@@ -892,7 +910,7 @@ fn note_write(store: &EmbeddedStore, data: &str) -> WriteBatch {
         id: "n1".into(),
         data: data.into(),
         cols: vec![],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     }])
 }
 
@@ -922,7 +940,8 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
         .unwrap();
     commit(&store, note_write(&store, r#"{"title":"draft"}"#));
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "notes".into(),
             local_id: "n1".into(),
             mapping: IdMappingContent::Mapped {
@@ -933,7 +952,9 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
         })
         .unwrap();
     assert!(store
-        .merge_manifest_read("notes", "n1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "n1", "body"))
         .unwrap()
         .is_none());
 
@@ -942,11 +963,15 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
     )
     .unwrap();
     assert!(store
-        .merge_materialized_read("notes", "n1", "body", request)
+        .merge()
+        .materialized()
+        .read(&FieldAt::new("notes", "n1", "body"), request)
         .unwrap()
         .is_some());
     let manifest = store
-        .merge_manifest_read("notes", "n1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "n1", "body"))
         .unwrap()
         .expect("required empty field lineage");
     assert_eq!(manifest.kind, MergeFieldKind::Doc);
@@ -964,7 +989,9 @@ fn an_optional_merge_field_without_causal_state_stays_absent() {
     let row = read_doc(&store, "notes", "n1").expect("row");
     assert!(row.get("body").is_none(), "optional field materialized");
     assert!(store
-        .merge_manifest_read("notes", "n1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "n1", "body"))
         .unwrap()
         .is_none());
 }
@@ -1025,7 +1052,9 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
     let row = read_doc(&store, "notes", "n1").expect("row survives the conversion");
     assert_eq!(row["body"], "seed");
     assert!(store
-        .merge_manifest_read("notes", "n1", "body")
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "n1", "body"))
         .unwrap()
         .is_none());
 }

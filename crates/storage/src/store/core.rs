@@ -3,13 +3,13 @@ use super::documents::TableRuntime;
 use super::owner_lease;
 use super::{
     blob_at, bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
-    create_replica_id, expected_doc_indexes, int_at, is_built_in_index, is_valid_ident, lock,
-    lock_key, max_commit_seq_params, path_lock, physical_index_columns, real_at,
-    require_doc_base_columns, sql, text_at, text_ref_at, text_value, validate_store_schema,
-    wall_ms, Arc, Clock, CommitResult, EmbeddedStore, FxHashMap, FxHashSet, Mutex, Ordering,
-    OriginKind, ReadPlan, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement,
-    TursoDriver, Txn, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE,
-    SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    create_replica_id, expected_doc_indexes, int_at, is_built_in_index, lock, lock_key,
+    max_commit_seq_params, path_lock, physical_index_columns, real_at, require_doc_base_columns,
+    sql, text_at, text_ref_at, text_value, validate_store_schema, Arc, Clock, CommitResult,
+    EmbeddedStore, FxHashMap, FxHashSet, Ident, Mutex, Ordering, ReadPlan, StorageError,
+    StoreContract, StoreSchema, TableDef, TablePlacement, TursoDriver, Txn, Value,
+    COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
+    SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 
 pub(super) struct MutableKey(Mutex<String>);
@@ -155,78 +155,12 @@ impl EmbeddedStore {
                             "the cached identity state is corrupt: {error}"
                         ))
                     })?;
-                store.identity_write(&identity_key, identity_json.as_deref())?;
+                store
+                    .identity()
+                    .write(&identity_key, identity_json.as_deref())?;
             }
         }
         Ok(store)
-    }
-
-    pub fn identity_read(&self) -> Result<(String, Option<String>), StorageError> {
-        let txn = self.lock();
-        let identity_key = txn.identity_key.read();
-        let state = txn
-            .read_meta_for_identity(&txn.selector_key, IDENTITY_STATE_META)?
-            .map(|state| {
-                serde_json::from_str::<(String, Option<String>)>(&state).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "the cached identity state is corrupt: {error}"
-                    ))
-                })
-            })
-            .transpose()?;
-        let identity_json = match state {
-            Some((stored_key, identity)) if stored_key == identity_key => identity,
-            Some(_) => {
-                return Err(StorageError::IncompatibleStore(
-                    "the cached identity key does not match the active partition".to_owned(),
-                ));
-            }
-            None => None,
-        };
-        Ok((identity_key, identity_json))
-    }
-
-    pub fn identity_write(
-        &self,
-        identity_key: &str,
-        identity_json: Option<&str>,
-    ) -> Result<(), StorageError> {
-        let txn = self.lock();
-        let state = serde_json::to_string(&(identity_key, identity_json))
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let has_origin = txn
-            .read_tables()?
-            .iter()
-            .any(|table| table == sql::bootstrap::ORIGIN);
-        let replica_id = txn.atomic(|| {
-            txn.write_meta_for_identity(&txn.selector_key, IDENTITY_STATE_META, &state)?;
-            if has_origin {
-                txn.origin_write_for_identity(
-                    identity_key,
-                    OriginKind::Identity,
-                    txn.selector_key.as_bytes(),
-                    state.as_bytes(),
-                )?;
-                return txn.ensure_replica_for_identity(identity_key).map(Some);
-            }
-            Ok(None)
-        })?;
-        if txn.identity_key.read() == identity_key {
-            if let Some(replica_id) = replica_id {
-                *lock(&txn.replica_id) = Some(replica_id);
-            }
-            return Ok(());
-        }
-        txn.identity_key.write(identity_key.to_owned());
-        txn.commit_seq_key
-            .write(commit_seq_key(&txn.path_key, identity_key));
-        *lock(&txn.replica_id) = replica_id;
-        lock(&txn.absent_mutations).clear();
-        *lock(&txn.clock) = Clock::new();
-        txn.reset_commit_seq_cache(txn.commit_seq_high()?);
-        let high = txn.creation_time_high()?;
-        lock(&txn.clock).observe(high);
-        Ok(())
     }
 
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {
@@ -324,54 +258,6 @@ impl EmbeddedStore {
         }
     }
 
-    pub fn clock_read(&self) -> Result<f64, StorageError> {
-        let wall = wall_ms()?;
-        Ok(lock(&self.clock).now(wall))
-    }
-
-    pub fn leader_fence_write(&self) -> Result<String, StorageError> {
-        let txn = self.lock();
-        let active = txn
-            .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "active contract is missing; the store was preserved".to_owned(),
-                )
-            })?;
-        if !contract_matches_current_layout(&active) {
-            return Err(StorageError::IncompatibleStore(
-                "leader fence requires the public store contract; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        txn.leader_fence_validate_for_contract(&active)?;
-        txn.driver
-            .execute("PRAGMA synchronous = FULL", Vec::new())?;
-        let advanced = txn.atomic(|| {
-            let next = txn.leader_fence_read()?.checked_add(1).ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "leader fence overflow; the store was preserved".to_owned(),
-                )
-            })?;
-            let encoded = next.to_string();
-            txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
-            Ok(encoded)
-        });
-        let restored = txn
-            .driver
-            .execute("PRAGMA synchronous = NORMAL", Vec::new());
-        match advanced {
-            Ok(value) => {
-                drop(restored);
-                Ok(value)
-            }
-            Err(error) => {
-                drop(restored);
-                Err(error)
-            }
-        }
-    }
-
     pub(super) fn read_tables(&self) -> Result<Vec<String>, StorageError> {
         let mut names = Vec::new();
         self.driver
@@ -382,34 +268,7 @@ impl EmbeddedStore {
         Ok(names)
     }
 
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn execute_sql_for_test(&self, sql: &str) -> Result<(), StorageError> {
-        self.driver.execute(sql, Vec::new())?;
-        self.driver.clear_statements();
-        Ok(())
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn leader_fence_debug_write(&self, value: &[u8]) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, value))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn leader_fence_debug_delete(&self) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(sql::bootstrap::LEADER_FENCE_KEY.to_owned())],
-            )
-        })
-    }
-
-    fn creation_time_floor_key(&self) -> String {
+    pub(super) fn creation_time_floor_key(&self) -> String {
         format!(
             "{}{}",
             sql::bootstrap::CREATION_TIME_FLOOR_PREFIX,
@@ -417,7 +276,7 @@ impl EmbeddedStore {
         )
     }
 
-    fn commit_seq_high_key(&self) -> String {
+    pub(super) fn commit_seq_high_key(&self) -> String {
         format!(
             "{}{}",
             sql::bootstrap::COMMIT_SEQ_HIGH_PREFIX,
@@ -441,7 +300,7 @@ impl EmbeddedStore {
         txn.atomic(|| {
             let names: Vec<String> = lock(&txn.tables).keys().cloned().collect();
             for name in names {
-                debug_assert!(is_valid_ident(&name));
+                debug_assert!(Ident::decode(&name).is_ok());
                 txn.driver.execute(
                     &sql::documents::clear_docs(&name),
                     vec![text_value(&txn.identity_key)],
@@ -483,120 +342,6 @@ impl EmbeddedStore {
         *lock(&txn.replica_id) = Some(replica_id);
         txn.reset_commit_seq_cache(0);
         Ok(())
-    }
-
-    pub fn wal_write(&self) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.driver.wal_write()?;
-        txn.wal_checkpoint_due.store(false, Ordering::Release);
-        Ok(())
-    }
-
-    /// Frames appended to the WAL since its last reset.
-    pub fn wal_frames(&self) -> Result<u64, StorageError> {
-        let txn = self.lock();
-        txn.driver.wal_frames()
-    }
-
-    /// Whether the last commit left the WAL past [`crate::WAL_CHECKPOINT_FRAMES`]. Lock-free, so a
-    /// host whose commit fast path returns only a sequence can still read the store's demand.
-    pub fn wal_checkpoint_due(&self) -> bool {
-        self.wal_checkpoint_due.load(Ordering::Acquire)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn pragma_read(&self, sql: &str) -> Result<Option<i64>, StorageError> {
-        let txn = self.lock();
-        txn.driver
-            .run_row(sql, Vec::new(), |row| match row.get_value(0) {
-                turso_core::Value::Numeric(turso_core::Numeric::Integer(value)) => Ok(*value),
-                _ => Ok(0),
-            })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn active_contract_debug_read(&self) -> Result<StoreContract, StorageError> {
-        let txn = self.lock();
-        txn.bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| StorageError::IncompatibleStore("active contract is missing".to_owned()))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn active_setup_hash_debug_read(&self) -> Result<String, StorageError> {
-        let txn = self.lock();
-        txn.bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore("active contract is missing".to_owned())
-            })?;
-        txn.setup_hash_read(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn contract_layout_hash_debug_write(&self, hash: &str) -> Result<(), StorageError> {
-        let txn = self.lock();
-        let mut contract = txn
-            .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| StorageError::Unsatisfiable("active contract is missing".to_owned()))?;
-        hash.clone_into(&mut contract.bootstrap_layout_hash);
-        let encoded = serde_json::to_vec(&contract)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        txn.atomic(|| txn.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &encoded))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn active_contract_debug_delete(&self) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY.to_owned())],
-        )
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn creation_time_floor_debug_delete(&self) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(txn.creation_time_floor_key())],
-        )
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn creation_time_floor_debug_read(&self) -> Result<Option<f64>, StorageError> {
-        let txn = self.lock();
-        txn.creation_time_floor_read()
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn max_creation_time_debug_scan(&self) -> Result<f64, StorageError> {
-        let txn = self.lock();
-        txn.max_creation_time()
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn commit_seq_high_debug_delete(&self) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(txn.commit_seq_high_key())],
-        )
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn commit_seq_high_debug_read(&self) -> Result<Option<i64>, StorageError> {
-        let txn = self.lock();
-        txn.commit_seq_high_read()
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn max_commit_seq_debug_scan(&self) -> Result<i64, StorageError> {
-        let txn = self.lock();
-        txn.max_commit_seq()
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn statement_sql_debug(&self) -> Vec<String> {
-        self.driver.statement_sql_debug()
     }
 
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {
@@ -834,12 +579,20 @@ impl Txn<'_> {
         }
     }
 
+    /// Run `write` inside one BEGIN/COMMIT. A nested call joins the enclosing transaction: its
+    /// error propagates to the outer closure, which rolls the whole transaction back.
     pub(super) fn atomic<T>(
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
+        if self.depth.get() > 0 {
+            return write();
+        }
         self.transaction_begin()?;
-        match write() {
+        self.depth.set(1);
+        let written = write();
+        self.depth.set(0);
+        match written {
             Ok(value) => match self.transaction_commit() {
                 Ok(()) => Ok(value),
                 Err(error) => {
@@ -1086,7 +839,7 @@ impl Txn<'_> {
         )
     }
 
-    fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
+    pub(super) fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
         let key = self.creation_time_floor_key();
         self.bootstrap_read(&key)?
             .map(|bytes| {
@@ -1144,7 +897,7 @@ impl Txn<'_> {
         Ok(scanned)
     }
 
-    fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
+    pub(super) fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
         let key = self.commit_seq_high_key();
         self.bootstrap_read(&key)?
             .map(|bytes| {
@@ -1234,7 +987,7 @@ impl Txn<'_> {
         let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
         let mut max = 0.0_f64;
         for name in names {
-            debug_assert!(is_valid_ident(&name));
+            debug_assert!(Ident::decode(&name).is_ok());
             let sql = sql::documents::doc_watermark(&name);
             let params = vec![text_value(&self.identity_key)];
             let m = self

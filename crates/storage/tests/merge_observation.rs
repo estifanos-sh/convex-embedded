@@ -1,5 +1,6 @@
 #![cfg(feature = "testkit")]
 
+use storage::FieldAt;
 #[path = "../../merge/tests/support/protocol.rs"]
 mod protocol;
 
@@ -115,6 +116,7 @@ fn remap_observation(value: Value, actor_hex: &str) -> Value {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
     let corpus: ObservationCorpus =
         serde_json::from_slice(&read("observation/cases.json")).expect("observation corpus");
@@ -181,10 +183,14 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             held: true,
         };
         store
-            .merge_manifest_write(&manifest(vector.version - 1, None))
+            .merge()
+            .manifest()
+            .write(&manifest(vector.version - 1, None))
             .expect("install manifest");
         store
-            .merge_checkpoint_write(&MergeCheckpoint {
+            .merge()
+            .checkpoint()
+            .write(&MergeCheckpoint {
                 table: "notes".to_owned(),
                 row_id: "note-1".to_owned(),
                 field: "body".to_owned(),
@@ -197,7 +203,9 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             })
             .expect("install checkpoint");
         store
-            .merge_manifest_write(&manifest(
+            .merge()
+            .manifest()
+            .write(&manifest(
                 vector.version,
                 Some(MergeCheckpointRef {
                     hash: checkpoint_hash,
@@ -207,7 +215,9 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             .expect("advance manifest");
 
         let observed = store
-            .merge_observation_read("notes", "note-1", "body")
+            .merge()
+            .observation()
+            .read(&FieldAt::new("notes", "note-1", "body"))
             .expect("read observation")
             .expect("field exists");
         assert_eq!(observed.kind, MergeFieldKind::Doc);

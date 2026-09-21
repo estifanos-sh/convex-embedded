@@ -1,135 +1,6 @@
 use super::{
-    row_to_id_mapping, row_to_pending_upload, sql, text_value, EmbeddedStore, IdMapping,
-    IdMappingContent, OriginKind, PendingUpload, StorageError, Txn, UploadLease, UploadLeaseWrite,
-    Value,
+    row_to_pending_upload, sql, text_value, PendingUpload, StorageError, Txn, UploadLease, Value,
 };
-
-impl EmbeddedStore {
-    pub fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.upload_write(upload)?;
-            txn.origin_upload_write(upload)
-        })
-    }
-
-    pub fn upload_read(&self) -> Result<Vec<PendingUpload>, StorageError> {
-        let mut out = Vec::new();
-        let txn = self.lock();
-        txn.driver.run_rows(
-            sql::assets::read_uploads(),
-            vec![text_value(&txn.identity_key)],
-            |row| {
-                out.push(row_to_pending_upload(row)?);
-                Ok(())
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        let txn = self.lock();
-        Ok(txn
-            .driver
-            .run_row(
-                sql::assets::uploads_has(),
-                vec![text_value(&txn.identity_key)],
-                |_row| Ok(()),
-            )?
-            .is_some())
-    }
-
-    pub fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| match args {
-            UploadLeaseWrite::Claimed {
-                local_storage_id: None,
-                owner,
-                now_ms,
-                lease_until,
-            } => txn.upload_lease_claim_next(owner, now_ms, lease_until),
-            UploadLeaseWrite::Pending {
-                local_storage_id,
-                owner,
-                now_ms,
-            } => txn.upload_lease_release(&local_storage_id, &owner, now_ms),
-            UploadLeaseWrite::Claimed {
-                local_storage_id: Some(local_storage_id),
-                owner,
-                now_ms,
-                lease_until,
-            } => txn.upload_lease_claim(&local_storage_id, owner, now_ms, lease_until),
-        })
-    }
-
-    pub fn upload_delete(&self, local_storage_id: &str) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.driver.execute(
-                sql::assets::delete_upload(),
-                vec![text_value(&txn.identity_key), text_value(local_storage_id)],
-            )?;
-            txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())
-        })
-    }
-
-    pub fn upload_complete(
-        &self,
-        local_storage_id: &str,
-        owner: &str,
-        convex_id: &str,
-        now_ms: i64,
-    ) -> Result<bool, StorageError> {
-        if convex_id.is_empty() {
-            return Err(StorageError::Unsatisfiable(
-                "upload completion requires a hosted _storage id".to_owned(),
-            ));
-        }
-
-        let txn = self.lock();
-        txn.atomic(|| {
-            let existing = txn.driver.run_row(
-                sql::replication::read_id_mapping(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value("_storage"),
-                    text_value(local_storage_id),
-                ],
-                row_to_id_mapping,
-            )?;
-            txn.driver.execute(
-                sql::assets::complete_upload(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(local_storage_id),
-                    text_value(owner),
-                    text_value(UploadLease::CLAIMED),
-                ],
-            )?;
-            let completed = txn.driver.changes() > 0;
-            if completed {
-                let mapping = IdMapping {
-                    table: "_storage".to_owned(),
-                    local_id: local_storage_id.to_owned(),
-                    mapping: IdMappingContent::Mapped {
-                        convex_id: convex_id.to_owned(),
-                    },
-                    created_time: existing
-                        .as_ref()
-                        .map_or(now_ms, |mapping| mapping.created_time),
-                    updated_time: now_ms,
-                };
-                txn.id_write(&mapping)?;
-                txn.origin_id_mapping_write(&mapping)?;
-                txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())?;
-            }
-            Ok(completed)
-        })
-    }
-}
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
@@ -153,7 +24,7 @@ impl Txn<'_> {
         )
     }
 
-    fn upload_lease_claim_next(
+    pub(super) fn upload_lease_claim_next(
         &self,
         owner: String,
         now_ms: i64,
@@ -197,7 +68,7 @@ impl Txn<'_> {
         Ok(Some(updated))
     }
 
-    fn upload_lease_release(
+    pub(super) fn upload_lease_release(
         &self,
         local_storage_id: &str,
         owner: &str,
@@ -223,7 +94,7 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    fn upload_lease_claim(
+    pub(super) fn upload_lease_claim(
         &self,
         local_storage_id: &str,
         owner: String,

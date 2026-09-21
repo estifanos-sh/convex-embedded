@@ -19,6 +19,7 @@ pub use ffi::{
 
 use std::collections::BTreeMap;
 
+use storage::FieldAt;
 use storage::{
     CommitResult, DirtyHeadDebug, FileMetadata, IdMapping, MergeMaterialization, MutationRecord,
     MutationStatus, PendingUpload, ResultEntry, RowChange, RowHead, ScheduledJob,
@@ -234,7 +235,7 @@ fn clear(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
 }
 
 fn identity_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    let (identity_key, identity) = host.run(storage::EmbeddedStore::identity_read)?;
+    let (identity_key, identity) = host.run(|store| store.identity().read())?;
     let identity = identity
         .as_deref()
         .map(serde_json::from_str::<serde_json::Value>)
@@ -247,14 +248,18 @@ fn identity_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Res
 
 fn identity_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (identity_key, identity_json): (String, Option<String>) = wire::payload(request)?;
-    host.run(move |store| store.identity_write(&identity_key, identity_json.as_deref()))?;
+    host.run(move |store| {
+        store
+            .identity()
+            .write(&identity_key, identity_json.as_deref())
+    })?;
     unit()
 }
 
 fn migration_prepare(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
     let schema = convert::schema(schema)?;
-    let candidate = host.run(move |store| store.migration_prepare(&schema))?;
+    let candidate = host.run(move |store| store.migration().prepare(&schema))?;
     Response::value(&serde_json::to_string(&serde_json::json!({
         "activeGeneration": candidate.active_generation,
         "candidateGeneration": candidate.candidate_generation,
@@ -271,61 +276,61 @@ fn migration_prepare(host: &host::StoreHost, request: &Request) -> BridgeResult<
 
 fn migration_copy(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (generation,): (i64,) = wire::payload(request)?;
-    step_json(&host.run(move |store| store.migration_copy_step(generation))?)
+    step_json(&host.run(move |store| store.migration().copy().step(generation))?)
 }
 
 fn migration_bind(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
     let schema = convert::schema(schema)?;
-    host.run(move |store| store.migration_bind_prepare(&schema, generation))?;
+    host.run(move |store| store.migration().bind(&schema, generation))?;
     unit()
 }
 
 fn migration_materialize(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (generation,): (i64,) = wire::payload(request)?;
-    step_json(&host.run(move |store| store.migration_materialize_step(generation))?)
+    step_json(&host.run(move |store| store.migration().materialize().step(generation))?)
 }
 
 fn migration_unbind(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    host.run(storage::EmbeddedStore::migration_unbind)?;
+    host.run(|store| store.migration().unbind())?;
     unit()
 }
 
 fn migration_complete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (generation,): (i64,) = wire::payload(request)?;
-    host.run(move |store| store.migration_setup_complete(generation))?;
+    host.run(move |store| store.migration().complete(generation))?;
     unit()
 }
 
 fn migration_finalize(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
     let schema = convert::schema(schema)?;
-    host.run(move |store| store.migration_finalize_prepare(&schema, generation))?;
+    host.run(move |store| store.migration().finalize(&schema, generation))?;
     unit()
 }
 
 fn migration_cutover(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
     let schema = convert::schema(schema)?;
-    host.run(move |store| store.migration_cutover(&schema, generation))?;
+    host.run(move |store| store.migration().cutover(&schema, generation))?;
     unit()
 }
 
 fn migration_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (generation,): (i64,) = wire::payload(request)?;
-    step_json(&host.run(move |store| store.migration_delete_step(generation))?)
+    step_json(&host.run(move |store| store.migration().delete().step(generation))?)
 }
 
 fn migration_policy_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (generation,): (i64,) = wire::payload(request)?;
-    let state = host.run(move |store| store.migration_queue_policy_state_read(generation))?;
+    let state = host.run(move |store| store.migration().policy().read(generation))?;
     Response::value(&state)
 }
 
 fn migration_policy_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (generation, policy_json): (i64, String) = wire::payload(request)?;
     let complete =
-        host.run(move |store| store.migration_queue_policy_write(generation, &policy_json))?;
+        host.run(move |store| store.migration().policy().write(generation, &policy_json))?;
     Response::value(&complete)
 }
 
@@ -343,7 +348,7 @@ fn migration_disposition_write(
         bool,
     ) = wire::payload(request)?;
     host.run(move |store| {
-        store.migration_record_disposition_write(
+        store.migration().disposition().write(
             generation,
             &identity_key,
             kind,
@@ -363,7 +368,10 @@ fn origin_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<R
         .map(origin_cursor_from_json)
         .transpose()?;
     let page = host.run(move |store| {
-        store.origin_page_read(generation, cursor.as_ref(), page_size as usize)
+        store
+            .origin()
+            .page()
+            .read(generation, cursor.as_ref(), page_size as usize)
     })?;
     Response::value(&origin_page_json(&page)?)
 }
@@ -377,9 +385,9 @@ fn mutation_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Res
     };
     let record = host.run(move |store| {
         if fresh {
-            store.mutation_cache_write(&call)
+            store.mutation().cache().write(&call)
         } else {
-            store.mutation_cache_read(&call)
+            store.mutation().cache().read(&call)
         }
     })?;
     Response::value(&mutation_record(&record))
@@ -387,19 +395,19 @@ fn mutation_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Res
 
 fn mutation_fail(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (mutation_id, error): (String, String) = wire::payload(request)?;
-    host.run(move |store| store.mutation_fail(&mutation_id, &error))?;
+    host.run(move |store| store.mutation().fail(&mutation_id, &error))?;
     unit()
 }
 
 fn doc_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, id, _merge): (String, String, Option<Vec<String>>) = wire::payload(request)?;
-    let value = host.run(move |store| store.doc_read(&table, &id))?;
+    let value = host.run(move |store| store.doc().read(&table, &id))?;
     Response::value(&value)
 }
 
 fn doc_version_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, id): (String, String) = wire::payload(request)?;
-    let value = host.run(move |store| store.doc_version_read(&table, &id))?;
+    let value = host.run(move |store| store.doc().version().read(&table, &id))?;
     Response::value(&value)
 }
 
@@ -416,50 +424,62 @@ fn page_response(page: storage::Page) -> BridgeResult<Response> {
 
 fn doc_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
-    page_response(host.run(move |store| store.doc_page_read(&spec))?)
+    page_response(host.run(move |store| store.doc().page().read(&spec))?)
 }
 
 fn key_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
-    page_response(host.run(move |store| store.key_page_read(&spec))?)
+    page_response(host.run(move |store| store.doc().keys().read(&spec))?)
 }
 
 fn doc_count_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (spec,): (storage::CountSpec,) = wire::payload(request)?;
-    let count = host.run(move |store| store.doc_count_read(&spec))?;
+    let count = host.run(move |store| store.doc().count().read(&spec))?;
     Response::value(&count)
 }
 
 fn doc_base_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, id): (String, String) = wire::payload(request)?;
-    let row = host.run(move |store| store.remote_doc_read(&table, &id))?;
+    let row = host.run(move |store| store.remote().doc().read(&table, &id))?;
     Response::value(&row.and_then(|row| row.server_row))
 }
 
 fn local_fields_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, id): (String, String) = wire::payload(request)?;
-    let value = host.run(move |store| store.local_fields_read(&table, &id))?;
+    let value = host.run(move |store| store.doc().local_fields().read(&table, &id))?;
     Response::value(&serde_json::to_string(&value)?)
 }
 
 fn merge_manifest_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at,): (model::MergeFieldRequest,) = wire::payload(request)?;
-    let manifest =
-        host.run(move |store| store.merge_manifest_read(&at.table, &at.row_id, &at.field))?;
+    let manifest = host.run(move |store| {
+        store
+            .merge()
+            .manifest()
+            .read(&FieldAt::new(&at.table, &at.row_id, &at.field))
+    })?;
     manifest_response(manifest)
 }
 
 fn merge_checkpoint_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at, epoch): (model::MergeFieldRequest, i64) = wire::payload(request)?;
-    let checkpoint = host
-        .run(move |store| store.merge_checkpoint_read(&at.table, &at.row_id, &at.field, epoch))?;
+    let checkpoint = host.run(move |store| {
+        store
+            .merge()
+            .checkpoint()
+            .read(&FieldAt::new(&at.table, &at.row_id, &at.field), epoch)
+    })?;
     checkpoint_response(checkpoint)
 }
 
 fn merge_effect_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at, effect_id): (model::MergeFieldRequest, String) = wire::payload(request)?;
-    let effect = host
-        .run(move |store| store.merge_effect_read(&at.table, &at.row_id, &at.field, &effect_id))?;
+    let effect = host.run(move |store| {
+        store
+            .merge()
+            .effect()
+            .read(&FieldAt::new(&at.table, &at.row_id, &at.field), &effect_id)
+    })?;
     effect_response(effect)
 }
 
@@ -471,10 +491,8 @@ fn merge_effect_page_read(host: &host::StoreHost, request: &Request) -> BridgeRe
         cursor: cursor.cursor,
     });
     let page = host.run(move |store| {
-        store.merge_effect_page_read_after(
-            &value.table,
-            &value.row_id,
-            &value.field,
+        store.merge().effect().list_after(
+            &FieldAt::new(&value.table, &value.row_id, &value.field),
             value.epoch,
             cursor.as_ref(),
             value.limit,
@@ -487,14 +505,19 @@ fn merge_materialize_read(host: &host::StoreHost, request: &Request) -> BridgeRe
     let (table, row_id, ops): (String, String, Option<Vec<storage::MergeOp>>) =
         wire::payload(request)?;
     let ops = ops.unwrap_or_default();
-    let values = host.run(move |store| store.merge_materialize_read(&table, &row_id, &ops))?;
+    let values =
+        host.run(move |store| store.merge().materialization().read(&table, &row_id, &ops))?;
     materialization_response(values)
 }
 
 fn merge_observation_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at,): (model::MergeFieldRequest,) = wire::payload(request)?;
-    let value =
-        host.run(move |store| store.merge_observation_read(&at.table, &at.row_id, &at.field))?;
+    let value = host.run(move |store| {
+        store
+            .merge()
+            .observation()
+            .read(&FieldAt::new(&at.table, &at.row_id, &at.field))
+    })?;
     Response::value(&merge_observation_json(value))
 }
 
@@ -502,15 +525,23 @@ fn merge_value_read(host: &host::StoreHost, request: &Request) -> BridgeResult<R
     let (at, ops): (model::MergeFieldRequest, Option<Vec<storage::MergeOp>>) =
         wire::payload(request)?;
     let ops = ops.unwrap_or_default();
-    let value =
-        host.run(move |store| store.merge_value_read(&at.table, &at.row_id, &at.field, &ops))?;
+    let value = host.run(move |store| {
+        store
+            .merge()
+            .value()
+            .read(&FieldAt::new(&at.table, &at.row_id, &at.field), &ops)
+    })?;
     Response::value(&merge_value_json(value))
 }
 
 fn merge_field_has(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at,): (model::MergeFieldRequest,) = wire::payload(request)?;
-    let pending =
-        host.run(move |store| store.merge_field_has_pending(&at.table, &at.row_id, &at.field))?;
+    let pending = host.run(move |store| {
+        store
+            .merge()
+            .field(FieldAt::new(&at.table, &at.row_id, &at.field))
+            .has_pending()
+    })?;
     Response::value(&pending)
 }
 
@@ -518,7 +549,10 @@ fn merge_field_read(host: &host::StoreHost, request: &Request) -> BridgeResult<R
     let (at, request_json): (model::MergeFieldRequest, String) = wire::payload(request)?;
     let request = storage::MergeMaterializedReadRequest::from_json(&request_json)?;
     let result = host.run(move |store| {
-        store.merge_materialized_read(&at.table, &at.row_id, &at.field, request)
+        store
+            .merge()
+            .materialized()
+            .read(&FieldAt::new(&at.table, &at.row_id, &at.field), request)
     })?;
     Response::value(&result.map(storage::MergeMaterializedReadResult::into_json))
 }
@@ -540,7 +574,7 @@ fn merge_field_author(host: &host::StoreHost, request: &Request) -> BridgeResult
         wire::payload(request)?;
     let plan = storage::MergeAuthorPlan::from_json(&plan)?;
     let request = author_request(at, kind);
-    let executed = host.run(move |store| store.merge_field_author_execute(request, plan))?;
+    let executed = host.run(move |store| store.merge().author().execute(request, plan))?;
     Response::with_buffers(
         &serde_json::json!({
             "groupId": {
@@ -563,7 +597,10 @@ fn merge_field_visibility(host: &host::StoreHost, request: &Request) -> BridgeRe
     ) = wire::payload(request)?;
     let request = author_request(at, kind);
     let encoded = host.run(move |store| {
-        store.merge_field_visibility_encode(request, &target_group_id, visible)
+        store
+            .merge()
+            .visibility()
+            .encode(request, &target_group_id, visible)
     })?;
     let group_id = encoded.group_id.clone();
     let operation_id = encoded.operation_id.clone();
@@ -588,10 +625,8 @@ fn merge_change_list(host: &host::StoreHost, request: &Request) -> BridgeResult<
     let (at, page): (model::MergeFieldRequest, model::MergeChangePageRequest) =
         wire::payload(request)?;
     let page = host.run(move |store| {
-        store.merge_tokenized_change_page_read(
-            &at.table,
-            &at.row_id,
-            &at.field,
+        store.merge().change().list_tokenized(
+            &FieldAt::new(&at.table, &at.row_id, &at.field),
             page.limit,
             page.cursor.as_deref(),
         )
@@ -601,14 +636,18 @@ fn merge_change_list(host: &host::StoreHost, request: &Request) -> BridgeResult<
 
 fn merge_change_cursor(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at,): (model::MergeFieldRequest,) = wire::payload(request)?;
-    let cursor =
-        host.run(move |store| store.merge_change_cursor_read(&at.table, &at.row_id, &at.field))?;
+    let cursor = host.run(move |store| {
+        store
+            .merge()
+            .change()
+            .cursor(&FieldAt::new(&at.table, &at.row_id, &at.field))
+    })?;
     Response::value(&cursor)
 }
 
 fn ledger_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (up_to_seq,): (i64,) = wire::payload(request)?;
-    let result = host.run(move |store| store.ledger_delete(up_to_seq))?;
+    let result = host.run(move |store| store.ledger().delete(up_to_seq))?;
     Response::value(&serde_json::json!({
         "commitsDeleted": result.commits_deleted,
         "mutationsDeleted": result.mutations_deleted,
@@ -616,68 +655,68 @@ fn ledger_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Resp
 }
 
 fn wal_write(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    host.run(storage::EmbeddedStore::wal_write)?;
+    host.run(|store| store.wal().write())?;
     unit()
 }
 
 fn blob_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key,): (String,) = wire::payload(request)?;
     Ok(Response::bytes(
-        host.run(move |store| store.blob_read(&key))?,
+        host.run(move |store| store.blob().read(&key))?,
     ))
 }
 
 fn blob_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key, bytes): (String, Vec<u8>) = wire::payload(request)?;
-    host.run(move |store| store.blob_write(&key, bytes))?;
+    host.run(move |store| store.blob().write(&key, bytes))?;
     unit()
 }
 
 fn blob_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key,): (String,) = wire::payload(request)?;
-    host.run(move |store| store.blob_delete(&key))?;
+    host.run(move |store| store.blob().delete(&key))?;
     unit()
 }
 
 fn result_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key,): (String,) = wire::payload(request)?;
-    result_response(host.run(move |store| store.result_read(&key))?)
+    result_response(host.run(move |store| store.result().read(&key))?)
 }
 
 fn result_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (entry,): (model::ResultEntry,) = wire::payload(request)?;
     let entry = result_entry(entry);
-    let written = host.run(move |store| store.result_write(&entry))?;
+    let written = host.run(move |store| store.result().write(&entry))?;
     Response::value(&written)
 }
 
 fn result_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key,): (String,) = wire::payload(request)?;
-    host.run(move |store| store.result_delete(&key))?;
+    host.run(move |store| store.result().delete(&key))?;
     unit()
 }
 
 fn id_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (mapping,): (storage::IdMapping,) = wire::payload(request)?;
-    host.run(move |store| store.id_write(&mapping))?;
+    host.run(move |store| store.id().write(&mapping))?;
     unit()
 }
 
 fn id_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, local_id): (String, String) = wire::payload(request)?;
-    let value = host.run(move |store| store.id_read(&table, &local_id))?;
+    let value = host.run(move |store| store.id().read(&table, &local_id))?;
     Response::value(&value.map(id_mapping))
 }
 
 fn id_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table,): (String,) = wire::payload(request)?;
-    let values = host.run(move |store| store.id_page_read(&table))?;
+    let values = host.run(move |store| store.id().list(&table))?;
     Response::value(&values.into_iter().map(id_mapping).collect::<Vec<_>>())
 }
 
 fn id_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, local_id): (String, String) = wire::payload(request)?;
-    host.run(move |store| store.id_delete(&table, &local_id))?;
+    host.run(move |store| store.id().delete(&table, &local_id))?;
     unit()
 }
 
@@ -687,80 +726,83 @@ fn file_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Respons
         bytes: input.bytes,
         metadata: file_metadata(input.metadata),
     };
-    host.run(move |store| store.file_write(&input))?;
+    host.run(move |store| store.file().write(&input))?;
     unit()
 }
 
 fn file_meta_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (metadata,): (model::FileMetadata,) = wire::payload(request)?;
     let metadata = file_metadata(metadata);
-    host.run(move |store| store.file_meta_write(&metadata))?;
+    host.run(move |store| store.file().meta().write(&metadata))?;
     unit()
 }
 
 fn file_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (storage_id,): (String,) = wire::payload(request)?;
-    let value = host.run(move |store| store.file_read(&storage_id))?;
+    let value = host.run(move |store| store.file().read(&storage_id))?;
     Response::value(&value.map(file_metadata_out))
 }
 
 fn file_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (storage_id,): (String,) = wire::payload(request)?;
-    host.run(move |store| store.file_delete(&storage_id))?;
+    host.run(move |store| store.file().delete(&storage_id))?;
     unit()
 }
 
 fn upload_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (upload,): (model::PendingUpload,) = wire::payload(request)?;
     let upload = convert::upload(upload)?;
-    host.run(move |store| store.upload_write(&upload))?;
+    host.run(move |store| store.upload().write(&upload))?;
     unit()
 }
 
 fn upload_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    let values = host.run(storage::EmbeddedStore::upload_read)?;
+    let values = host.run(|store| store.upload().list())?;
     Response::value(&values.into_iter().map(upload_out).collect::<Vec<_>>())
 }
 
 fn upload_lease_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (lease,): (model::UploadLeaseWrite,) = wire::payload(request)?;
     let lease = convert::upload_lease(lease)?;
-    let value = host.run(move |store| store.upload_lease_write(lease))?;
+    let value = host.run(move |store| store.upload().lease().write(lease))?;
     Response::value(&value.map(upload_out))
 }
 
 fn upload_complete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (local_storage_id, owner, convex_id, now_ms): (String, String, String, i64) =
         wire::payload(request)?;
-    let value = host
-        .run(move |store| store.upload_complete(&local_storage_id, &owner, &convex_id, now_ms))?;
+    let value = host.run(move |store| {
+        store
+            .upload()
+            .complete(&local_storage_id, &owner, &convex_id, now_ms)
+    })?;
     Response::value(&value)
 }
 
 fn upload_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (local_storage_id,): (String,) = wire::payload(request)?;
-    host.run(move |store| store.upload_delete(&local_storage_id))?;
+    host.run(move |store| store.upload().delete(&local_storage_id))?;
     unit()
 }
 
 fn schedule_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (job,): (storage::ScheduledJob,) = wire::payload(request)?;
-    host.run(move |store| store.schedule_write(&job))?;
+    host.run(move |store| store.schedule().write(&job))?;
     unit()
 }
 
 fn schedule_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    let values = host.run(storage::EmbeddedStore::schedule_read)?;
+    let values = host.run(|store| store.schedule().list())?;
     Response::value(&values.into_iter().map(schedule_out).collect::<Vec<_>>())
 }
 
 fn schedule_wake_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    Response::value(&host.run(storage::EmbeddedStore::schedule_wake_read)?)
+    Response::value(&host.run(|store| store.schedule().wake())?)
 }
 
 fn schedule_lease_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (now_ms,): (i64,) = wire::payload(request)?;
-    let value = host.run(move |store| store.schedule_lease_write(now_ms))?;
+    let value = host.run(move |store| store.schedule().lease().write(now_ms))?;
     Response::value(&value.map(schedule_out))
 }
 
@@ -779,15 +821,21 @@ fn schedule_transition(
 }
 
 fn schedule_complete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    schedule_transition(host, request, storage::EmbeddedStore::schedule_complete)
+    schedule_transition(host, request, |store, id, now| {
+        store.schedule().complete(id, now)
+    })
 }
 
 fn schedule_fail(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    schedule_transition(host, request, storage::EmbeddedStore::schedule_fail)
+    schedule_transition(host, request, |store, id, now| {
+        store.schedule().fail(id, now)
+    })
 }
 
 fn schedule_cancel(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    schedule_transition(host, request, storage::EmbeddedStore::schedule_cancel)
+    schedule_transition(host, request, |store, id, now| {
+        store.schedule().cancel(id, now)
+    })
 }
 
 fn remote_start(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -830,25 +878,25 @@ fn remote_close(host: &host::StoreHost, _request: &Request) -> BridgeResult<Resp
 }
 
 fn debug_heads_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    let values = host.run(storage::EmbeddedStore::dirty_heads_debug_read)?;
+    let values = host.run(|store| store.probe().dirty_heads())?;
     Response::value(&values.iter().map(dirty_head).collect::<Vec<_>>())
 }
 
 fn debug_doc_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, local_id): (String, String) = wire::payload(request)?;
-    let value = host.run(move |store| store.remote_doc_read(&table, &local_id))?;
+    let value = host.run(move |store| store.remote().doc().read(&table, &local_id))?;
     Response::value(&value.as_ref().map(remote_doc))
 }
 
 fn debug_cursor_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (subscription,): (String,) = wire::payload(request)?;
-    let value = host.run(move |store| store.remote_cursor_read(&subscription))?;
+    let value = host.run(move |store| store.remote().cursor().read(&subscription))?;
     Response::value(&value)
 }
 
 fn debug_member_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (subscription,): (String,) = wire::payload(request)?;
-    let value = host.run(move |store| store.remote_member_read(&subscription))?;
+    let value = host.run(move |store| store.remote().member().list(&subscription))?;
     Response::value(&serde_json::to_string(
         &value
             .iter()
@@ -1377,7 +1425,7 @@ mod tests {
             ..source
         };
         let candidate = host
-            .run(move |store| store.migration_prepare(&target))
+            .run(move |store| store.migration().prepare(&target))
             .unwrap();
         let generation = candidate.candidate_generation;
         let policy = |collect_complete| wire::Request {
@@ -1430,7 +1478,7 @@ mod tests {
         })
         .unwrap();
         host.run(|store| {
-            store.id_write(&storage::IdMapping {
+            store.id().write(&storage::IdMapping {
                 table: "documents".to_owned(),
                 local_id: "document-1".to_owned(),
                 mapping: storage::IdMappingContent::Mapped {
@@ -1439,19 +1487,22 @@ mod tests {
                 created_time: 1,
                 updated_time: 1,
             })?;
-            store.merge_manifest_write(&storage::MergeFieldManifest {
-                table: "documents".to_owned(),
-                row_id: "document-1".to_owned(),
-                field: "body".to_owned(),
-                kind: storage::MergeFieldKind::Doc,
-                epoch: 1,
-                version: 1,
-                frontier: vec![1, 2],
-                accepted_frontier: vec![3, 4],
-                accepted_cursor: None,
-                checkpoint: None,
-                held: true,
-            })?;
+            store
+                .merge()
+                .manifest()
+                .write(&storage::MergeFieldManifest {
+                    table: "documents".to_owned(),
+                    row_id: "document-1".to_owned(),
+                    field: "body".to_owned(),
+                    kind: storage::MergeFieldKind::Doc,
+                    epoch: 1,
+                    version: 1,
+                    frontier: vec![1, 2],
+                    accepted_frontier: vec![3, 4],
+                    accepted_cursor: None,
+                    checkpoint: None,
+                    held: true,
+                })?;
             Ok(())
         })
         .unwrap();

@@ -32,27 +32,32 @@ fn open(name: &str) -> EmbeddedStore {
 fn result_write_reads_back_the_whole_entry() {
     let store = open("result_roundtrip.db");
     let written = entry("key-a", "hash-a", 12.0);
-    assert!(store.result_write(&written).unwrap());
-    let read = store.result_read("key-a").unwrap().unwrap();
+    assert!(store.result().write(&written).unwrap());
+    let read = store.result().read("key-a").unwrap().unwrap();
     assert_eq!(read, written);
-    assert_eq!(store.result_read("absent").unwrap(), None);
+    assert_eq!(store.result().read("absent").unwrap(), None);
 }
 
 #[test]
 fn result_write_zero_write_fast_path_skips_matching_skeletonhash() {
     let store = open("result_zero_write.db");
-    assert!(store.result_write(&entry("key-a", "hash-a", 1.0)).unwrap());
+    assert!(store
+        .result()
+        .write(&entry("key-a", "hash-a", 1.0))
+        .unwrap());
 
     let mut same_hash = entry("key-a", "hash-a", 99.0);
     same_hash.skeleton = b"different-bytes-same-hash".to_vec();
-    assert!(!store.result_write(&same_hash).unwrap());
+    assert!(!store.result().write(&same_hash).unwrap());
 
     assert_eq!(
-        store.result_read("key-a").unwrap().unwrap(),
+        store.result().read("key-a").unwrap().unwrap(),
         entry("key-a", "hash-a", 1.0)
     );
     let origin = store
-        .origin_page_read(1, None, 100)
+        .origin()
+        .page()
+        .read(1, None, 100)
         .unwrap()
         .records
         .into_iter()
@@ -65,9 +70,12 @@ fn result_write_zero_write_fast_path_skips_matching_skeletonhash() {
         b"skeleton::hash-a"
     );
 
-    assert!(store.result_write(&entry("key-a", "hash-b", 2.0)).unwrap());
+    assert!(store
+        .result()
+        .write(&entry("key-a", "hash-b", 2.0))
+        .unwrap());
     assert_eq!(
-        store.result_read("key-a").unwrap().unwrap(),
+        store.result().read("key-a").unwrap().unwrap(),
         entry("key-a", "hash-b", 2.0)
     );
 }
@@ -76,10 +84,11 @@ fn result_write_zero_write_fast_path_skips_matching_skeletonhash() {
 fn result_write_in_page_commit_persists_atomically() {
     let store = open("result_page_commit.db");
     assert!(store
-        .result_write_in_page_for_test(&entry("key-a", "hash-a", 5.0))
+        .result()
+        .write_in_page(&entry("key-a", "hash-a", 5.0))
         .unwrap());
     assert_eq!(
-        store.result_read("key-a").unwrap().unwrap(),
+        store.result().read("key-a").unwrap().unwrap(),
         entry("key-a", "hash-a", 5.0)
     );
 }
@@ -91,22 +100,25 @@ fn result_write_in_page_rolls_back_on_commit_fault() {
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&schema()).unwrap();
         store
-            .result_write(&entry("key-existing", "hash-old", 1.0))
+            .result()
+            .write(&entry("key-existing", "hash-old", 1.0))
             .unwrap();
         fail_next_commit();
-        let rejected = store.result_write_in_page_for_test(&entry("key-new", "hash-new", 9.0));
+        let rejected = store
+            .result()
+            .write_in_page(&entry("key-new", "hash-new", 9.0));
         assert!(rejected.is_err());
-        assert_eq!(store.result_read("key-new").unwrap(), None);
+        assert_eq!(store.result().read("key-new").unwrap(), None);
         assert_eq!(
-            store.result_read("key-existing").unwrap().unwrap(),
+            store.result().read("key-existing").unwrap().unwrap(),
             entry("key-existing", "hash-old", 1.0)
         );
     }
     let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     reopened.setup(&schema()).unwrap();
-    assert_eq!(reopened.result_read("key-new").unwrap(), None);
+    assert_eq!(reopened.result().read("key-new").unwrap(), None);
     assert_eq!(
-        reopened.result_read("key-existing").unwrap().unwrap(),
+        reopened.result().read("key-existing").unwrap().unwrap(),
         entry("key-existing", "hash-old", 1.0)
     );
 }
@@ -114,12 +126,18 @@ fn result_write_in_page_rolls_back_on_commit_fault() {
 #[test]
 fn result_delete_removes_one_entry() {
     let store = open("result_delete.db");
-    store.result_write(&entry("key-a", "hash-a", 1.0)).unwrap();
-    store.result_write(&entry("key-b", "hash-b", 1.0)).unwrap();
-    store.result_delete("key-a").unwrap();
-    assert_eq!(store.result_read("key-a").unwrap(), None);
-    assert!(store.result_read("key-b").unwrap().is_some());
-    store.result_delete("absent").unwrap();
+    store
+        .result()
+        .write(&entry("key-a", "hash-a", 1.0))
+        .unwrap();
+    store
+        .result()
+        .write(&entry("key-b", "hash-b", 1.0))
+        .unwrap();
+    store.result().delete("key-a").unwrap();
+    assert_eq!(store.result().read("key-a").unwrap(), None);
+    assert!(store.result().read("key-b").unwrap().is_some());
+    store.result().delete("absent").unwrap();
 }
 
 #[test]
@@ -127,18 +145,18 @@ fn result_delete_stale_deletes_orphaned_and_stale_runtime_entries() {
     let store = open("result_stale_delete.db");
 
     let live = entry("key-live", "hash-live", 1.0);
-    store.result_write(&live).unwrap();
+    store.result().write(&live).unwrap();
 
     let orphan = entry("key-orphan", "hash-orphan", 1.0);
-    store.result_write(&orphan).unwrap();
+    store.result().write(&orphan).unwrap();
 
     let mut stale = entry("key-stale", "hash-stale", 1.0);
     stale.schema_hash = "schema-old".into();
-    store.result_write(&stale).unwrap();
+    store.result().write(&stale).unwrap();
 
     let mut stale_module = entry("key-stale-module", "hash-stale-module", 1.0);
     stale_module.module_hash = "module-old".into();
-    store.result_write(&stale_module).unwrap();
+    store.result().write(&stale_module).unwrap();
 
     let mut keep = FxHashSet::default();
     keep.insert("key-live".to_owned());
@@ -146,14 +164,15 @@ fn result_delete_stale_deletes_orphaned_and_stale_runtime_entries() {
     keep.insert("key-stale-module".to_owned());
 
     let deleted = store
-        .result_stale_delete(&keep, "schema-current", "module-current")
+        .result()
+        .delete_stale(&keep, "schema-current", "module-current")
         .unwrap();
     assert_eq!(deleted, 3);
 
-    assert!(store.result_read("key-live").unwrap().is_some());
-    assert_eq!(store.result_read("key-orphan").unwrap(), None);
-    assert_eq!(store.result_read("key-stale").unwrap(), None);
-    assert_eq!(store.result_read("key-stale-module").unwrap(), None);
+    assert!(store.result().read("key-live").unwrap().is_some());
+    assert_eq!(store.result().read("key-orphan").unwrap(), None);
+    assert_eq!(store.result().read("key-stale").unwrap(), None);
+    assert_eq!(store.result().read("key-stale-module").unwrap(), None);
 }
 
 fn projection(server_id: &str) -> AuthoritativeRow {
@@ -177,7 +196,9 @@ fn projection(server_id: &str) -> AuthoritativeRow {
 fn membership_edge_range_descriptor_defaults_null_until_populated() {
     let store = open("result_membership_range.db");
     store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: "issues:list".into(),
             members: vec![RemoteMember {
                 table: "issues".into(),
@@ -192,7 +213,12 @@ fn membership_edge_range_descriptor_defaults_null_until_populated() {
         })
         .unwrap();
 
-    let range = store.membership_range_read("issues:list").unwrap().unwrap();
+    let range = store
+        .remote()
+        .membership()
+        .range("issues:list")
+        .unwrap()
+        .unwrap();
     assert_eq!(
         range,
         MembershipRange {
@@ -201,5 +227,5 @@ fn membership_edge_range_descriptor_defaults_null_until_populated() {
             order: None,
         }
     );
-    assert_eq!(store.membership_range_read("absent").unwrap(), None);
+    assert_eq!(store.remote().membership().range("absent").unwrap(), None);
 }

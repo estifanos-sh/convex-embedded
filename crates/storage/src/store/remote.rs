@@ -1,20 +1,18 @@
 use super::{
     blob_at, cols_are_in_table_order, count, durable_doc_data, hex, int_at,
-    is_local_document_id_for_table, is_sha256_hex, json_array_values_mut, json_bytes, json_decode,
-    json_map_str, json_str, lock, merge_effect_reference_encode, merge_hydrated_field_key,
-    optional_text_at, origin_key, projection_logical_clock, real_at, record_order,
-    remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
-    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
-    result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
-    text_value, validate_ident, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap,
-    ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, DeleteIn, Digest,
-    EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, LocalEditBase, MembershipRange,
+    is_local_document_id_for_table, json_array_values_mut, json_bytes, json_decode, json_map_str,
+    json_str, lock, merge_effect_reference_encode, merge_hydrated_field_key, optional_text_at,
+    origin_key, projection_logical_clock, real_at, record_order, remote_cursor_key_encode,
+    remote_doc_encode, remote_doc_id_encode, remote_member_projection_hash, result_disclosed_rows,
+    result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys,
+    row_to_id_mapping, sql, text_at, text_value, ArchivedRev, AuthoritativeApplyResult,
+    AuthoritativeRow, BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, DeleteIn,
+    Digest, EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
     MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSeedRecord,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef, Txn,
-    Value, WriteBatch, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
-    REMOTE_PUSH_ENVELOPE_PREFIX_END, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
+    RemotePageWrite, RemotePageWriteResult, RemoteSeedRecord, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
+    RowHead, Sha256, Sha256Hex, StorageError, SubscriptionStateDigest, TableDef, Txn, Value,
+    WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
 };
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
@@ -27,403 +25,6 @@ pub(super) struct ResultDisclosure<'a> {
 }
 
 impl EmbeddedStore {
-    pub fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        let txn = self.lock();
-        txn.driver
-            .run_row(
-                sql::replication::read_remote_cursor(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(remote_cursor_key_encode(subscription)),
-                ],
-                |row| optional_text_at(row, 0),
-            )
-            .map(Option::flatten)
-    }
-
-    pub fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        let txn = self.lock();
-        Ok(txn
-            .driver
-            .run_row(
-                sql::replication::remote_progress_has(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(format!("{REMOTE_CURSOR_PREFIX}%")),
-                ],
-                |_row| Ok(()),
-            )?
-            .is_some())
-    }
-
-    pub fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        let txn = self.lock();
-        let mut subscriptions = Vec::new();
-        txn.driver.run_rows(
-            sql::projections::read_subscriptions(),
-            vec![text_value(&txn.identity_key)],
-            |row| {
-                subscriptions.push(text_at(row, 0)?);
-                Ok(())
-            },
-        )?;
-        subscriptions.sort();
-        Ok(subscriptions)
-    }
-
-    pub fn remote_member_read(
-        &self,
-        subscription: &str,
-    ) -> Result<Vec<RemoteMember>, StorageError> {
-        let txn = self.lock();
-        let mut members = Vec::new();
-        txn.driver.run_rows(
-            sql::projections::read_membership(),
-            vec![text_value(&txn.identity_key), text_value(subscription)],
-            |row| {
-                members.push(RemoteMember {
-                    table: text_at(row, 0)?,
-                    server_document_id: text_at(row, 1)?,
-                });
-                Ok(())
-            },
-        )?;
-        members.sort_by(|left, right| {
-            (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
-        });
-        Ok(members)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn subscription_membership_read(
-        &self,
-        subscription: &str,
-    ) -> Result<Vec<RemoteMember>, StorageError> {
-        self.remote_member_read(subscription)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn remote_push_envelope_write(
-        &self,
-        op_id: &str,
-        ordinal: i64,
-        envelope_json: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.commit_seq_note(ordinal);
-            txn.driver.execute(
-                sql::replication::write_remote_cursor(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
-                    Value::from_i64(ordinal),
-                    text_value(envelope_json),
-                    Value::from_i64(now_ms),
-                ],
-            )?;
-            txn.origin_write(
-                OriginKind::PushEnvelope,
-                op_id.as_bytes(),
-                envelope_json.as_bytes(),
-            )
-        })
-    }
-
-    pub fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        if num_items == 0 {
-            return Ok(Vec::new());
-        }
-        let txn = self.lock();
-        let mut envelopes = Vec::with_capacity(num_items);
-        txn.driver.run_rows_until(
-            sql::replication::read_remote_push_envelopes(),
-            vec![
-                text_value(&txn.identity_key),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-            ],
-            |row| {
-                envelopes.push(txn.hydrate_push_envelope(&text_at(row, 1)?)?);
-                Ok(if envelopes.len() == num_items {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                })
-            },
-        )?;
-        Ok(envelopes)
-    }
-
-    #[doc(hidden)]
-    pub fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        let txn = self.lock();
-        let first = txn.driver.run_row(
-            sql::replication::read_remote_push_envelopes(),
-            vec![
-                text_value(&txn.identity_key),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-            ],
-            |row| txn.hydrate_push_envelope(&text_at(row, 1)?),
-        )?;
-        match first {
-            Some(envelope) => {
-                let commit_seq = serde_json::from_str::<serde_json::Value>(&envelope)
-                    .ok()
-                    .and_then(|value| value.get("commitSeq")?.as_i64())
-                    .filter(|commit_seq| *commit_seq > 0)
-                    .ok_or_else(|| {
-                        StorageError::IncompatibleStore(
-                            "queued push envelope has no positive commit sequence".to_owned(),
-                        )
-                    })?;
-                Ok(commit_seq - 1)
-            }
-            None => txn.commit_seq_high(),
-        }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn remote_push_envelope_raw_read(
-        &self,
-        num_items: usize,
-    ) -> Result<Vec<String>, StorageError> {
-        if num_items == 0 {
-            return Ok(Vec::new());
-        }
-        let txn = self.lock();
-        let mut envelopes = Vec::with_capacity(num_items);
-        txn.driver.run_rows_until(
-            sql::replication::read_remote_push_envelopes(),
-            vec![
-                text_value(&txn.identity_key),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-            ],
-            |row| {
-                envelopes.push(text_at(row, 1)?);
-                Ok(if envelopes.len() == num_items {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                })
-            },
-        )?;
-        Ok(envelopes)
-    }
-
-    pub fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        if replay_id.is_empty() || replay_id == expected_replay_id {
-            return Err(StorageError::Unsatisfiable(
-                "remote replay id rotation requires a distinct non-empty id".to_owned(),
-            ));
-        }
-        let txn = self.lock();
-        let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}");
-        let commit_seq = txn
-            .driver
-            .run_row(
-                sql::replication::read_remote_commit_seq(),
-                vec![text_value(&txn.identity_key), text_value(&watermark)],
-                |row| int_at(row, 0),
-            )?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "push envelope {mutation_id} must exist before replay rotation"
-                ))
-            })?;
-        if commit_seq != expected_commit_seq {
-            return Err(StorageError::Unsatisfiable(format!(
-                "push replay commit sequence {expected_commit_seq} does not match queued sequence {commit_seq}"
-            )));
-        }
-        let envelope_json = txn
-            .driver
-            .run_row(
-                sql::replication::read_remote_cursor(),
-                vec![text_value(&txn.identity_key), text_value(&watermark)],
-                |row| optional_text_at(row, 0),
-            )?
-            .flatten()
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "push envelope {mutation_id} has no replay payload"
-                ))
-            })?;
-        let mut envelope: serde_json::Value =
-            serde_json::from_str(&envelope_json).map_err(|error| StorageError::Decode {
-                expected: "push envelope JSON",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        let object = envelope
-            .as_object_mut()
-            .ok_or_else(|| StorageError::Decode {
-                expected: "push envelope object",
-                index: 0,
-                got: "non-object".to_owned(),
-            })?;
-        if object.get("mutationId").and_then(serde_json::Value::as_str) != Some(mutation_id) {
-            return Err(StorageError::Unsatisfiable(
-                "rotated replay does not match its logical mutation id".to_owned(),
-            ));
-        }
-        let current_replay_id = object
-            .get("replayId")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or(mutation_id);
-        if current_replay_id != expected_replay_id {
-            return Err(StorageError::Unsatisfiable(format!(
-                "push replay id changed from expected {expected_replay_id}"
-            )));
-        }
-        object.insert(
-            "replayId".to_owned(),
-            serde_json::Value::String(replay_id.to_owned()),
-        );
-        let encoded = serde_json::to_string(&envelope).map_err(|error| StorageError::Decode {
-            expected: "encoded push envelope",
-            index: 0,
-            got: error.to_string(),
-        })?;
-        txn.atomic(|| {
-            txn.driver.execute(
-                sql::replication::write_remote_cursor(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(watermark),
-                    Value::from_i64(commit_seq),
-                    text_value(&encoded),
-                    Value::from_i64(now_ms),
-                ],
-            )?;
-            txn.origin_write(
-                OriginKind::PushEnvelope,
-                mutation_id.as_bytes(),
-                encoded.as_bytes(),
-            )
-        })
-    }
-
-    pub fn remote_pending_read(&self) -> Result<RemotePending, StorageError> {
-        let txn = self.lock();
-        let range = |start: &str, end: &str| {
-            txn.driver
-                .run_row(
-                    sql::replication::read_remote_pending(),
-                    vec![
-                        text_value(&txn.identity_key),
-                        text_value(start),
-                        text_value(end),
-                    ],
-                    |row| int_at(row, 0),
-                )
-                .map(count)
-        };
-        let mutations = range(REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END)?;
-        let uploads = txn
-            .driver
-            .run_row(
-                sql::assets::read_upload_pending(),
-                vec![text_value(&txn.identity_key)],
-                |row| int_at(row, 0),
-            )
-            .map(count)?;
-        Ok(RemotePending {
-            mutations,
-            settlements: 0,
-            uploads,
-        })
-    }
-
-    pub fn remote_settlement_write(
-        &self,
-        settlement: &RemoteSettlementWrite,
-    ) -> Result<RemoteSettlementWriteResult, StorageError> {
-        self.validate_remote_push_settlement(settlement)?;
-        let txn = self.lock();
-        let result = txn.atomic(|| txn.remote_settlement_write(settlement))?;
-        txn.observe_commit_results(&result.projection.committed);
-        let projections = match &settlement.outcome {
-            RemoteSettlementOutcome::Applied { projections, .. }
-            | RemoteSettlementOutcome::Rejected { projections, .. } => projections,
-        };
-        txn.observe_authoritative_clocks(projections);
-        Ok(result)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn remote_cursor_write(
-        &self,
-        subscription: &str,
-        cursor: Option<&str>,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| {
-            txn.driver.execute(
-                sql::replication::write_remote_cursor(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(remote_cursor_key_encode(subscription)),
-                    Value::from_i64(0),
-                    cursor.map_or(Value::Null, text_value),
-                    Value::from_i64(now_ms),
-                ],
-            )?;
-            txn.origin_remote_cursor_write(subscription, cursor, None, now_ms)
-        })
-    }
-
-    pub fn membership_range_read(
-        &self,
-        subscription: &str,
-    ) -> Result<Option<MembershipRange>, StorageError> {
-        let txn = self.lock();
-        txn.driver.run_row(
-            sql::projections::read_membership_range(),
-            vec![text_value(&txn.identity_key), text_value(subscription)],
-            |row| {
-                Ok(MembershipRange {
-                    lower: optional_text_at(row, 0)?,
-                    upper: optional_text_at(row, 1)?,
-                    order: optional_text_at(row, 2)?,
-                })
-            },
-        )
-    }
-
-    pub fn remote_doc_read(
-        &self,
-        table: &str,
-        local_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        validate_ident(table)?;
-        let txn = self.lock();
-        txn.remote_doc_read(table, local_document_id)
-    }
-
-    pub fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        validate_ident(table)?;
-        let txn = self.lock();
-        txn.remote_projection_read(table, server_document_id)
-    }
-
     pub(super) fn validate_remote_push_settlement(
         &self,
         settlement: &RemoteSettlementWrite,
@@ -481,7 +82,7 @@ impl EmbeddedStore {
                 || write.field.is_empty()
                 || write.effect_id.is_empty()
                 || write.payload.is_empty()
-                || !is_sha256_hex(&write.hash)
+                || Sha256Hex::decode(&write.hash).is_none()
                 || hex(&Sha256::digest(&write.payload)) != write.hash
                 || !effect_ids.insert((
                     write.table.as_str(),
@@ -565,63 +166,6 @@ impl EmbeddedStore {
             clock.observe(value);
         }
     }
-
-    pub fn remote_page_write(
-        &self,
-        pull: &RemotePageWrite,
-    ) -> Result<RemotePageWriteResult, StorageError> {
-        if pull.subscription.is_empty() {
-            return Err(StorageError::Unsatisfiable(
-                "remote pull subscription must not be empty".to_owned(),
-            ));
-        }
-        let txn = self.lock();
-        txn.validate_remote_pull(pull)?;
-        let result = txn.atomic(|| txn.remote_page_write(pull))?;
-        txn.observe_commit_results(&result.projection.committed);
-        txn.observe_authoritative_clocks(&pull.projections);
-        #[cfg(debug_assertions)]
-        txn.debug_assert_rev_invariants();
-        Ok(result)
-    }
-
-    pub fn remote_subscription_delete(
-        &self,
-        subscription: &str,
-        now_ms: i64,
-    ) -> Result<RemotePageWriteResult, StorageError> {
-        let txn = self.lock();
-        let result = txn.atomic(|| {
-            txn.materialize_dirty_heads_in_tx()?;
-            let mut projection = AuthoritativeApplyResult {
-                committed: Vec::new(),
-                reroots: Vec::new(),
-            };
-            let projection_deleted = txn.membership_snapshot_write(
-                subscription,
-                &[],
-                &ResultDisclosure::default(),
-                now_ms,
-                &mut projection,
-            )?;
-            txn.driver.execute(
-                sql::replication::delete_remote_cursor(),
-                vec![
-                    text_value(&txn.identity_key),
-                    text_value(remote_cursor_key_encode(subscription)),
-                ],
-            )?;
-            txn.origin_delete(OriginKind::RemoteCursor, subscription.as_bytes())?;
-            Ok(RemotePageWriteResult {
-                projection,
-                projection_deleted,
-                merge: Vec::new(),
-                result_changed: None,
-            })
-        })?;
-        txn.observe_commit_results(&result.projection.committed);
-        Ok(result)
-    }
 }
 
 // Adopting one authoritative row writes its projection and mapping when the server has a row,
@@ -682,7 +226,7 @@ fn validate_pull_merge_change(
     }
     if let Some(checkpoint) = &change.checkpoint {
         if checkpoint.bytes.is_empty()
-            || !is_sha256_hex(&checkpoint.hash)
+            || Sha256Hex::decode(&checkpoint.hash).is_none()
             || checkpoint
                 .through_cursor
                 .as_deref()
@@ -703,7 +247,7 @@ fn validate_pull_merge_change(
         if effect.effect_id.is_empty()
             || effect.cursor.is_empty()
             || effect.payload.is_empty()
-            || !is_sha256_hex(&effect.hash)
+            || Sha256Hex::decode(&effect.hash).is_none()
             || hex(&Sha256::digest(&effect.payload)) != effect.hash
             || !effect_ids.insert(effect.effect_id.as_str())
             || previous.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
@@ -1498,7 +1042,7 @@ impl Txn<'_> {
         expected_commit_seq: i64,
         now_ms: i64,
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
-        validate_ident(table)?;
+        Ident::decode(table)?;
         if self
             .read_dirty_head(table, local_id)?
             .is_some_and(|head| head.updated_commit_seq != expected_commit_seq)
@@ -2965,7 +2509,7 @@ impl Txn<'_> {
         proposed_local_document_id: Option<&str>,
         now_ms: i64,
     ) -> Result<ProjectionRemoteIdMapping, StorageError> {
-        validate_ident(table)?;
+        Ident::decode(table)?;
         let (mapped_local_id, mapped_is_deleted) =
             match self.local_id_for_server(table, server_document_id)? {
                 Some(local_id) => (Some(local_id), false),

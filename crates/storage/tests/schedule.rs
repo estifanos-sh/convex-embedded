@@ -34,7 +34,7 @@ fn a_scheduled_row_folded_into_a_commit_batch_is_visible_after_commit() {
     };
     store.commit(batch, &CommitOptions::default()).unwrap();
 
-    let jobs = store.schedule_read().unwrap();
+    let jobs = store.schedule().list().unwrap();
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].job_id, "job:batch");
 }
@@ -63,7 +63,7 @@ fn a_commit_fault_leaves_no_scheduled_row() {
     };
     fail_next_commit();
     assert!(store.commit(batch, &CommitOptions::default()).is_err());
-    assert!(store.schedule_read().unwrap().is_empty());
+    assert!(store.schedule().list().unwrap().is_empty());
 }
 
 #[test]
@@ -72,7 +72,8 @@ fn schedule_state_transitions_return_persisted_rows() {
         EmbeddedStore::open(tmp_path("embedded_schedule_states.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .schedule_write(&ScheduledJob {
+        .schedule()
+        .write(&ScheduledJob {
             job_id: "job:1".into(),
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
@@ -84,7 +85,7 @@ fn schedule_state_transitions_return_persisted_rows() {
         })
         .unwrap();
 
-    let running = store.schedule_lease_write(100).unwrap().unwrap();
+    let running = store.schedule().lease().write(100).unwrap().unwrap();
     assert_eq!(
         running.state,
         ScheduledState::Running {
@@ -92,11 +93,11 @@ fn schedule_state_transitions_return_persisted_rows() {
         }
     );
 
-    let complete = store.schedule_complete("job:1", 120).unwrap().unwrap();
+    let complete = store.schedule().complete("job:1", 120).unwrap().unwrap();
     assert_eq!(complete.state, ScheduledState::Complete);
     assert_eq!(complete.updated_time, 120);
 
-    assert!(store.schedule_fail("job:1", 130).unwrap().is_none());
+    assert!(store.schedule().fail("job:1", 130).unwrap().is_none());
 }
 
 #[test]
@@ -110,7 +111,8 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
     store.setup(&schema()).unwrap();
     for ordinal in 0..2 {
         store
-            .schedule_write(&ScheduledJob {
+            .schedule()
+            .write(&ScheduledJob {
                 job_id: format!("job:{ordinal}"),
                 kind: ScheduledFunctionKind::Mutation,
                 name: "tasks:run".into(),
@@ -133,11 +135,15 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
         },
     ];
     store
-        .remote_push_envelope_write("schedule-a", 1, "{}", 100)
+        .remote()
+        .envelope()
+        .write("schedule-a", 1, "{}", 100)
         .unwrap();
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "schedule-a".to_owned(),
             expected_commit_seq: 1,
             now_ms: 120,
@@ -150,29 +156,35 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
         })
         .unwrap();
     assert!(store
-        .schedule_read()
+        .schedule()
+        .list()
         .unwrap()
         .iter()
         .all(|job| job.state == ScheduledState::Complete));
     assert_eq!(
         store
-            .id_read("_scheduled_functions", "job:0")
+            .id()
+            .read("_scheduled_functions", "job:0")
             .unwrap()
             .unwrap()
             .convex_id(),
         Some("hosted:0")
     );
-    let canceled = store.schedule_cancel("job:0", 135).unwrap().unwrap();
+    let canceled = store.schedule().cancel("job:0", 135).unwrap().unwrap();
     assert_eq!(canceled.state, ScheduledState::Canceled);
     store
-        .remote_push_envelope_write("schedule-b", 2, "{}", 136)
+        .remote()
+        .envelope()
+        .write("schedule-b", 2, "{}", 136)
         .unwrap();
     let mismatched = vec![RemoteScheduleMapping {
         local_id: "job:0".to_owned(),
         server_id: "hosted:changed".to_owned(),
     }];
     assert!(store
-        .remote_settlement_write(&RemoteSettlementWrite {
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
             mutation_id: "schedule-b".to_owned(),
             expected_commit_seq: 2,
             now_ms: 140,
@@ -186,14 +198,15 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
         .is_err());
     assert_eq!(
         store
-            .id_read("_scheduled_functions", "job:0")
+            .id()
+            .read("_scheduled_functions", "job:0")
             .unwrap()
             .unwrap()
             .convex_id(),
         Some("hosted:0")
     );
     assert_eq!(
-        store.remote_push_envelope_read(10).unwrap(),
+        store.remote().envelope().list(10).unwrap(),
         vec!["{}".to_owned()]
     );
 }
@@ -204,7 +217,8 @@ fn schedule_cancel_returns_canceled_row() {
         EmbeddedStore::open(tmp_path("embedded_schedule_cancel.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .schedule_write(&ScheduledJob {
+        .schedule()
+        .write(&ScheduledJob {
             job_id: "job:1".into(),
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
@@ -216,11 +230,11 @@ fn schedule_cancel_returns_canceled_row() {
         })
         .unwrap();
 
-    let canceled = store.schedule_cancel("job:1", 110).unwrap().unwrap();
+    let canceled = store.schedule().cancel("job:1", 110).unwrap().unwrap();
     assert_eq!(canceled.state, ScheduledState::Canceled);
     assert_eq!(canceled.updated_time, 110);
     assert_eq!(
-        store.schedule_read().unwrap()[0].state,
+        store.schedule().list().unwrap()[0].state,
         ScheduledState::Canceled
     );
 }
@@ -235,7 +249,8 @@ fn schedule_lease_write_reclaims_expired_running_job() {
     .unwrap();
     store.setup(&schema()).unwrap();
     store
-        .schedule_write(&ScheduledJob {
+        .schedule()
+        .write(&ScheduledJob {
             job_id: "job:1".into(),
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
@@ -247,7 +262,7 @@ fn schedule_lease_write_reclaims_expired_running_job() {
         })
         .unwrap();
 
-    let claimed = store.schedule_lease_write(100).unwrap().unwrap();
+    let claimed = store.schedule().lease().write(100).unwrap().unwrap();
     assert_eq!(
         claimed.state,
         ScheduledState::Running {
@@ -257,12 +272,14 @@ fn schedule_lease_write_reclaims_expired_running_job() {
     assert_eq!(claimed.job_id, "job:1");
 
     assert!(store
-        .schedule_lease_write(100 + store::SCHEDULE_LEASE_MS - 1)
+        .schedule()
+        .lease()
+        .write(100 + store::SCHEDULE_LEASE_MS - 1)
         .unwrap()
         .is_none());
 
     let reclaim_at = 100 + store::SCHEDULE_LEASE_MS + 1;
-    let reclaimed = store.schedule_lease_write(reclaim_at).unwrap().unwrap();
+    let reclaimed = store.schedule().lease().write(reclaim_at).unwrap().unwrap();
     assert_eq!(reclaimed.job_id, "job:1");
     assert_eq!(
         reclaimed.state,
@@ -291,7 +308,8 @@ fn schedule_lease_write_does_not_steal_running_job_under_valid_lease() {
     .unwrap();
     store.setup(&schema()).unwrap();
     store
-        .schedule_write(&ScheduledJob {
+        .schedule()
+        .write(&ScheduledJob {
             job_id: "job:1".into(),
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
@@ -303,12 +321,14 @@ fn schedule_lease_write_does_not_steal_running_job_under_valid_lease() {
         })
         .unwrap();
 
-    let claimed = store.schedule_lease_write(100).unwrap().unwrap();
+    let claimed = store.schedule().lease().write(100).unwrap().unwrap();
     assert!(matches!(claimed.state, ScheduledState::Running { .. }));
 
-    assert!(store.schedule_lease_write(100).unwrap().is_none());
+    assert!(store.schedule().lease().write(100).unwrap().is_none());
     assert!(store
-        .schedule_lease_write(100 + store::SCHEDULE_LEASE_MS - 1)
+        .schedule()
+        .lease()
+        .write(100 + store::SCHEDULE_LEASE_MS - 1)
         .unwrap()
         .is_none());
 }
@@ -329,46 +349,52 @@ fn the_next_due_instant_ignores_terminal_jobs() {
         updated_time: 80,
     };
 
-    assert_eq!(store.schedule_wake_read().unwrap(), None);
+    assert_eq!(store.schedule().wake().unwrap(), None);
 
     // A finished job never makes the pump wake, however early it was due.
     store
-        .schedule_write(&job("job:done", 100, ScheduledState::Complete))
+        .schedule()
+        .write(&job("job:done", 100, ScheduledState::Complete))
         .unwrap();
     store
-        .schedule_write(&job("job:failed", 101, ScheduledState::Failed))
+        .schedule()
+        .write(&job("job:failed", 101, ScheduledState::Failed))
         .unwrap();
     store
-        .schedule_write(&job("job:canceled", 102, ScheduledState::Canceled))
+        .schedule()
+        .write(&job("job:canceled", 102, ScheduledState::Canceled))
         .unwrap();
-    assert_eq!(store.schedule_wake_read().unwrap(), None);
+    assert_eq!(store.schedule().wake().unwrap(), None);
 
     store
-        .schedule_write(&job("job:later", 900, ScheduledState::Pending))
+        .schedule()
+        .write(&job("job:later", 900, ScheduledState::Pending))
         .unwrap();
     store
-        .schedule_write(&job("job:soon", 500, ScheduledState::Pending))
+        .schedule()
+        .write(&job("job:soon", 500, ScheduledState::Pending))
         .unwrap();
-    assert_eq!(store.schedule_wake_read().unwrap(), Some(500));
+    assert_eq!(store.schedule().wake().unwrap(), Some(500));
 
     // A running job is actionable one millisecond after its lease expires, which is exactly when
     // `schedule_lease_read` will reclaim it.
     store
-        .schedule_write(&job(
+        .schedule()
+        .write(&job(
             "job:running",
             10,
             ScheduledState::Running { lease_until: 300 },
         ))
         .unwrap();
-    assert_eq!(store.schedule_wake_read().unwrap(), Some(301));
+    assert_eq!(store.schedule().wake().unwrap(), Some(301));
 
     // Finishing the pending jobs leaves only the lease, and finishing that leaves nothing.
     for job_id in ["job:soon", "job:later"] {
-        store.schedule_complete(job_id, 600).unwrap();
+        store.schedule().complete(job_id, 600).unwrap();
     }
-    assert_eq!(store.schedule_wake_read().unwrap(), Some(301));
-    store.schedule_complete("job:running", 600).unwrap();
-    assert_eq!(store.schedule_wake_read().unwrap(), None);
+    assert_eq!(store.schedule().wake().unwrap(), Some(301));
+    store.schedule().complete("job:running", 600).unwrap();
+    assert_eq!(store.schedule().wake().unwrap(), None);
 }
 
 #[test]
@@ -389,7 +415,8 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
     ];
     for (i, state) in states.into_iter().enumerate() {
         store
-            .schedule_write(&ScheduledJob {
+            .schedule()
+            .write(&ScheduledJob {
                 job_id: format!("job:{i}"),
                 kind: ScheduledFunctionKind::Mutation,
                 name: "tasks:run".into(),
@@ -404,7 +431,8 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
 
     // The scan the pump used to run, kept here as the reference definition of the answer.
     let scanned = store
-        .schedule_read()
+        .schedule()
+        .list()
         .unwrap()
         .into_iter()
         .filter_map(|job| match job.state {
@@ -414,5 +442,5 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
         })
         .min();
     assert_eq!(scanned, Some(403));
-    assert_eq!(store.schedule_wake_read().unwrap(), scanned);
+    assert_eq!(store.schedule().wake().unwrap(), scanned);
 }

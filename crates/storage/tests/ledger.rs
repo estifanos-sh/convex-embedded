@@ -21,13 +21,13 @@ fn ledger_delete_keeps_local_dirty_commit_sequence() {
         );
     }
 
-    let deleted = store.ledger_delete(i64::MAX).unwrap();
+    let deleted = store.ledger().delete(i64::MAX).unwrap();
     assert_eq!(deleted.commits_deleted, 0);
 
     let next = commit(&store, doc_writes(vec![issue(&store, "i3", "t", "open")]));
     assert_eq!(next.commit_seq, 4);
 
-    assert_eq!(store.ledger_delete(0).unwrap().commits_deleted, 0);
+    assert_eq!(store.ledger().delete(0).unwrap().commits_deleted, 0);
 }
 
 #[test]
@@ -35,7 +35,8 @@ fn ledger_delete_removes_committed_mutations_only() {
     let store = EmbeddedStore::open(tmp_path("rs_prune_mut.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "committed".into(),
             name: "issues:send".into(),
@@ -48,7 +49,8 @@ fn ledger_delete_removes_committed_mutations_only() {
         )
         .unwrap();
     store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "accepted".into(),
             name: "issues:send".into(),
@@ -56,15 +58,16 @@ fn ledger_delete_removes_committed_mutations_only() {
         .unwrap();
     commit(&store, doc_writes(vec![issue(&store, "i1", "t", "open")]));
 
-    let deleted = store.ledger_delete(i64::MAX).unwrap();
+    let deleted = store.ledger().delete(i64::MAX).unwrap();
     assert_eq!(deleted.commits_deleted, 0);
     assert_eq!(deleted.mutations_deleted, 1);
 
-    let deleted = store.ledger_delete(i64::MAX).unwrap();
+    let deleted = store.ledger().delete(i64::MAX).unwrap();
     assert_eq!(deleted.commits_deleted, 0);
     assert_eq!(deleted.mutations_deleted, 0);
     let record = store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "accepted".into(),
             name: "issues:send".into(),
@@ -84,7 +87,7 @@ fn ledger_delete_uses_the_public_consumer_watermark() {
         );
     }
 
-    let deleted = store.ledger_delete(1).unwrap();
+    let deleted = store.ledger().delete(1).unwrap();
     assert_eq!(deleted.commits_deleted, 0);
 }
 
@@ -94,24 +97,26 @@ fn remote_cursor_round_trips_and_clears_by_identity() {
     let store = EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "a").unwrap();
     store.setup(&schema()).unwrap();
 
-    assert_eq!(store.remote_cursor_read("issues:list").unwrap(), None);
-    assert!(!store.remote_progress_has().unwrap());
+    assert_eq!(store.remote().cursor().read("issues:list").unwrap(), None);
+    assert!(!store.remote().progress().has().unwrap());
     store
-        .remote_cursor_write("issues:list", Some("c:1:1"), 100)
+        .remote()
+        .cursor()
+        .write("issues:list", Some("c:1:1"), 100)
         .unwrap();
     assert_eq!(
-        store.remote_cursor_read("issues:list").unwrap(),
+        store.remote().cursor().read("issues:list").unwrap(),
         Some("c:1:1".into())
     );
-    assert!(store.remote_progress_has().unwrap());
-    store.identity_write("b", None).unwrap();
-    assert_eq!(store.remote_cursor_read("issues:list").unwrap(), None);
-    assert!(!store.remote_progress_has().unwrap());
+    assert!(store.remote().progress().has().unwrap());
+    store.identity().write("b", None).unwrap();
+    assert_eq!(store.remote().cursor().read("issues:list").unwrap(), None);
+    assert!(!store.remote().progress().has().unwrap());
 
-    store.identity_write("a", None).unwrap();
+    store.identity().write("a", None).unwrap();
     store.clear().unwrap();
-    assert_eq!(store.remote_cursor_read("issues:list").unwrap(), None);
-    assert!(!store.remote_progress_has().unwrap());
+    assert_eq!(store.remote().cursor().read("issues:list").unwrap(), None);
+    assert!(!store.remote().progress().has().unwrap());
 }
 
 #[test]
@@ -119,13 +124,14 @@ fn clear_removes_docs_ledger_and_blobs_for_the_identity() {
     let store = EmbeddedStore::open(tmp_path("rs_clear_all.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "m1".into(),
             name: "issues:send".into(),
         })
         .unwrap();
-    store.blob_write("frame", vec![1, 2, 3]).unwrap();
+    store.blob().write("frame", vec![1, 2, 3]).unwrap();
     store
         .commit(
             doc_writes(vec![issue(&store, "i1", "t", "open")]),
@@ -136,9 +142,10 @@ fn clear_removes_docs_ledger_and_blobs_for_the_identity() {
     store.clear().unwrap();
 
     assert!(read_doc(&store, "issues", "i1").is_none());
-    assert!(store.blob_read("frame").unwrap().is_none());
+    assert!(store.blob().read("frame").unwrap().is_none());
     let replay = store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: "m1".into(),
             name: "issues:send".into(),
@@ -156,7 +163,8 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
     store.setup(&schema()).unwrap();
 
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "issues".into(),
             local_id: "issues|local".into(),
             mapping: IdMappingContent::Local,
@@ -165,7 +173,8 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
         })
         .unwrap();
     store
-        .id_write(&IdMapping {
+        .id()
+        .write(&IdMapping {
             table: "issues".into(),
             local_id: "issues|local".into(),
             mapping: IdMappingContent::Mapped {
@@ -175,14 +184,16 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
             updated_time: 20,
         })
         .unwrap();
-    let mapping = store.id_read("issues", "issues|local").unwrap().unwrap();
+    let mapping = store.id().read("issues", "issues|local").unwrap().unwrap();
     assert_eq!(mapping.convex_id(), Some("issues|server"));
     assert!(matches!(mapping.mapping, IdMappingContent::Mapped { .. }));
-    assert_eq!(store.id_page_read("issues").unwrap().len(), 1);
+    assert_eq!(store.id().list("issues").unwrap().len(), 1);
 
-    store.blob_write("_storage|local", vec![1, 2, 3]).unwrap();
+    store.blob().write("_storage|local", vec![1, 2, 3]).unwrap();
     store
-        .file_meta_write(&FileMetadata {
+        .file()
+        .meta()
+        .write(&FileMetadata {
             storage_id: "_storage|local".into(),
             sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
             size: 3,
@@ -194,7 +205,8 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
         .unwrap();
     assert_eq!(
         store
-            .file_read("_storage|local")
+            .file()
+            .read("_storage|local")
             .unwrap()
             .unwrap()
             .content_type
@@ -203,7 +215,8 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
     );
 
     store
-        .upload_write(&PendingUpload {
+        .upload()
+        .write(&PendingUpload {
             local_storage_id: "_storage|local".into(),
             sha256: "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81".into(),
             size: 3,
@@ -213,9 +226,11 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
             updated_time: 40,
         })
         .unwrap();
-    assert!(store.upload_has_pending().unwrap());
+    assert!(store.upload().has_pending().unwrap());
     let claimed = store
-        .upload_lease_write(UploadLeaseWrite::Claimed {
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed {
             local_storage_id: None,
             owner: "worker".into(),
             now_ms: 50,
@@ -231,7 +246,9 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
         }
     );
     assert!(store
-        .upload_lease_write(UploadLeaseWrite::Claimed {
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed {
             local_storage_id: Some("_storage|local".into()),
             owner: "worker".into(),
             now_ms: 60,
@@ -240,18 +257,21 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
         .unwrap()
         .is_some());
     assert!(store
-        .upload_lease_write(UploadLeaseWrite::Pending {
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Pending {
             local_storage_id: "_storage|local".into(),
             owner: "worker".into(),
             now_ms: 70,
         })
         .unwrap()
         .is_none());
-    store.upload_delete("_storage|local").unwrap();
-    assert!(!store.upload_has_pending().unwrap());
+    store.upload().delete("_storage|local").unwrap();
+    assert!(!store.upload().has_pending().unwrap());
 
     store
-        .schedule_write(&ScheduledJob {
+        .schedule()
+        .write(&ScheduledJob {
             job_id: "job:1".into(),
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
@@ -262,20 +282,25 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
             updated_time: 80,
         })
         .unwrap();
-    assert_eq!(store.schedule_lease_read(99).unwrap(), Vec::new());
-    assert_eq!(store.schedule_lease_read(100).unwrap().len(), 1);
+    assert_eq!(store.schedule().lease().read(99).unwrap(), Vec::new());
+    assert_eq!(store.schedule().lease().read(100).unwrap().len(), 1);
     assert_eq!(
-        store.schedule_cancel("job:1", 101).unwrap().unwrap().state,
+        store
+            .schedule()
+            .cancel("job:1", 101)
+            .unwrap()
+            .unwrap()
+            .state,
         ScheduledState::Canceled
     );
-    assert_eq!(store.schedule_lease_read(200).unwrap(), Vec::new());
+    assert_eq!(store.schedule().lease().read(200).unwrap(), Vec::new());
 
     store.clear().unwrap();
-    assert!(store.id_read("issues", "issues|local").unwrap().is_none());
-    assert!(store.file_read("_storage|local").unwrap().is_none());
-    assert!(store.upload_read().unwrap().is_empty());
-    assert!(store.schedule_lease_read(1_000).unwrap().is_empty());
-    assert!(store.blob_read("_storage|local").unwrap().is_none());
+    assert!(store.id().read("issues", "issues|local").unwrap().is_none());
+    assert!(store.file().read("_storage|local").unwrap().is_none());
+    assert!(store.upload().list().unwrap().is_empty());
+    assert!(store.schedule().lease().read(1_000).unwrap().is_empty());
+    assert!(store.blob().read("_storage|local").unwrap().is_none());
 }
 
 // The durable commit-sequence mark. `EmbeddedStore` persists its high-water mark instead of
@@ -296,7 +321,8 @@ fn opened_ledger(path: &std::path::Path) -> EmbeddedStore {
 
 fn accept_mutation(store: &EmbeddedStore, mutation_id: &str) {
     store
-        .mutation_write(&MutationCall {
+        .mutation()
+        .write(&MutationCall {
             args: "{}".into(),
             mutation_id: mutation_id.into(),
             name: "issues:send".into(),
@@ -316,11 +342,11 @@ fn commit_seq_mark_matches_the_aggregate_it_replaced() {
         .unwrap();
 
     assert_eq!(
-        store.commit_seq_high_debug_read().unwrap(),
+        store.probe().commit_seq().read().unwrap(),
         Some(committed.commit_seq)
     );
     assert_eq!(
-        store.max_commit_seq_debug_scan().unwrap(),
+        store.probe().commit_seq().scan().unwrap(),
         committed.commit_seq,
         "the persisted mark must be the exact sequence the aggregate would have returned"
     );
@@ -338,13 +364,13 @@ fn commit_seq_mark_recovers_a_store_written_before_it_existed() {
                 &CommitOptions::existing("m0", None),
             )
             .unwrap();
-        store.commit_seq_high_debug_delete().unwrap();
+        store.probe().commit_seq().delete().unwrap();
         committed.commit_seq
     };
 
     let store = opened_ledger(&path);
     assert_eq!(
-        store.commit_seq_high_debug_read().unwrap(),
+        store.probe().commit_seq().read().unwrap(),
         Some(highest),
         "a store with no mark must recover it by aggregating once, and persist the result so no \
          later open repeats the walk"
@@ -375,7 +401,7 @@ fn a_rolled_back_batch_never_raises_the_commit_seq_mark() {
         .is_err());
 
     assert_eq!(
-        store.commit_seq_high_debug_read().unwrap(),
+        store.probe().commit_seq().read().unwrap(),
         Some(settled.commit_seq),
         "a rejected batch must not pin the mark above the rows the store actually holds"
     );
@@ -395,7 +421,7 @@ fn clearing_the_store_retires_the_commit_seq_mark() {
             .unwrap();
         store.clear().unwrap();
         assert_eq!(
-            store.commit_seq_high_debug_read().unwrap(),
+            store.probe().commit_seq().read().unwrap(),
             None,
             "clear deletes every row the mark stood for, in the same transaction"
         );
@@ -461,11 +487,11 @@ fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
     storage::testkit::prepare_migration(&store, &schema()).unwrap();
 
     assert_eq!(
-        store.commit_seq_high_debug_read().unwrap(),
+        store.probe().commit_seq().read().unwrap(),
         Some(highest),
         "the open path must seed the sequence from the durable mark it read"
     );
-    let issued = store.statement_sql_debug();
+    let issued = store.probe().statements();
     assert!(
         issued
             .iter()
@@ -494,7 +520,8 @@ fn clear_removes_a_cleared_rev() {
         rev_id: "archive:i1".into(),
     };
     store
-        .rev_write(&RevState {
+        .rev()
+        .write(&RevState {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
@@ -510,14 +537,14 @@ fn clear_removes_a_cleared_rev() {
         })
         .unwrap();
     assert_eq!(
-        store.rev_read(&key.row).unwrap().len(),
+        store.rev().read(&key.row).unwrap().len(),
         1,
         "setup did not retain the rev record"
     );
     store.clear().unwrap();
 
     assert!(
-        store.rev_read(&key.row).unwrap().is_empty(),
+        store.rev().read(&key.row).unwrap().is_empty(),
         "clear left the rev record behind"
     );
 }
@@ -527,7 +554,9 @@ fn clear_removes_a_cleared_rev() {
 fn commit_candidate(store: &EmbeddedStore, schema: &StoreSchema, generation: i64) {
     let mut request = r#"{"collectComplete":true,"thresholds":[]}"#.to_owned();
     while !store
-        .migration_queue_policy_write(generation, &request)
+        .migration()
+        .policy()
+        .write(generation, &request)
         .unwrap()
     {
         r#"{"collectComplete":true,"thresholds":[]}"#.clone_into(&mut request);
@@ -536,7 +565,7 @@ fn commit_candidate(store: &EmbeddedStore, schema: &StoreSchema, generation: i64
 }
 
 fn delete_generation(store: &EmbeddedStore, generation: i64) {
-    while !store.migration_delete_step(generation).unwrap().done {}
+    while !store.migration().delete().step(generation).unwrap().done {}
 }
 
 #[test]
@@ -551,7 +580,8 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
         rev_id: "archive:i1".into(),
     };
     store
-        .rev_write(&RevState {
+        .rev()
+        .write(&RevState {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
@@ -567,7 +597,7 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
         })
         .unwrap();
     assert_eq!(
-        store.rev_read(&key.row).unwrap().len(),
+        store.rev().read(&key.row).unwrap().len(),
         1,
         "setup did not retain the rev record"
     );
@@ -581,19 +611,21 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
     delete_generation(&store, candidate.active_generation);
 
     assert!(
-        store.rev_read(&key.row).unwrap().is_empty(),
+        store.rev().read(&key.row).unwrap().is_empty(),
         "a migration rebuilt a revision the user cleared"
     );
     assert!(
         store
-            .origin_page_read(candidate.candidate_generation, None, 1_000)
+            .origin()
+            .page()
+            .read(candidate.candidate_generation, None, 1_000)
             .unwrap()
             .records
             .is_empty(),
         "the new generation carries origin records for data the user cleared"
     );
     assert_eq!(
-        store.origin_payload_count_debug_read().unwrap(),
+        store.origin().payload().count().unwrap(),
         0,
         "the migration carried the cleared records' payloads into the new generation"
     );
@@ -604,7 +636,8 @@ fn clear_reclaims_the_payloads_of_the_records_it_cleared() {
     let store = EmbeddedStore::open(tmp_path("rs_clear_payloads.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
     store
-        .file_write(&FileStore {
+        .file()
+        .write(&FileStore {
             bytes: vec![9, 9, 9],
             metadata: FileMetadata {
                 storage_id: "keep".into(),
@@ -618,14 +651,14 @@ fn clear_reclaims_the_payloads_of_the_records_it_cleared() {
         })
         .unwrap();
     assert!(
-        store.origin_payload_count_debug_read().unwrap() > 0,
+        store.origin().payload().count().unwrap() > 0,
         "setup did not write any content-addressed payload to reclaim"
     );
 
     store.clear().unwrap();
 
     assert_eq!(
-        store.origin_payload_count_debug_read().unwrap(),
+        store.origin().payload().count().unwrap(),
         0,
         "clear left the bytes of the records it cleared readable in the payload table"
     );
@@ -643,7 +676,8 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
         rev_id: "archive:i1".into(),
     };
     store
-        .rev_write(&RevState {
+        .rev()
+        .write(&RevState {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
@@ -672,10 +706,12 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
         "clear under a bound candidate reported {error}"
     );
 
-    store.migration_unbind().unwrap();
+    store.migration().unbind().unwrap();
     assert_eq!(
         store
-            .origin_page_read(1, None, 1_000)
+            .origin()
+            .page()
+            .read(1, None, 1_000)
             .unwrap()
             .records
             .len(),
@@ -683,7 +719,7 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
         "the refused clear still took the published generation's replay source"
     );
     assert_eq!(
-        store.rev_read(&key.row).unwrap().len(),
+        store.rev().read(&key.row).unwrap().len(),
         1,
         "the refused clear still emptied the published generation"
     );
@@ -696,7 +732,9 @@ fn tombstoning_a_document_removes_the_rev_it_dropped() {
     let local_id = "issues|44444444444444444444444444444444";
     let server_id = "k575pnjjhzf95ze91djp5v26b188xreb";
     store
-        .remote_page_write(&RemotePageWrite {
+        .remote()
+        .page()
+        .write(&RemotePageWrite {
             subscription: "issues:tombstone".to_owned(),
             members: vec![RemoteMember {
                 table: "issues".to_owned(),
@@ -729,7 +767,8 @@ fn tombstoning_a_document_removes_the_rev_it_dropped() {
         rev_id: "main".into(),
     };
     store
-        .rev_write(&RevState {
+        .rev()
+        .write(&RevState {
             key: key.clone(),
             frontier: vec![1],
             snapshot: vec![2],
@@ -738,11 +777,13 @@ fn tombstoning_a_document_removes_the_rev_it_dropped() {
         })
         .unwrap();
     store
-        .remote_subscription_delete("issues:tombstone", 20)
+        .remote()
+        .subscription()
+        .delete("issues:tombstone", 20)
         .unwrap();
 
     assert!(
-        store.rev_read(&key.row).unwrap().is_empty(),
+        store.rev().read(&key.row).unwrap().is_empty(),
         "the tombstone left the current rev record behind"
     );
 }

@@ -37,9 +37,9 @@ fn identity_switch_preserves_and_isolates_each_partition() {
         )
         .unwrap();
 
-    store.identity_write("identity:b", None).unwrap();
-    assert!(store.doc_read("issues", id).unwrap().is_none());
-    assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
+    store.identity().write("identity:b", None).unwrap();
+    assert!(store.doc().read("issues", id).unwrap().is_none());
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
     store
         .commit(
             doc_writes(vec![issue(&store, id, "from b", "open")]),
@@ -47,26 +47,32 @@ fn identity_switch_preserves_and_isolates_each_partition() {
         )
         .unwrap();
 
-    store.identity_write("identity:a", None).unwrap();
+    store.identity().write("identity:a", None).unwrap();
     assert!(store
-        .doc_read("issues", id)
+        .doc()
+        .read("issues", id)
         .unwrap()
         .unwrap()
         .contains("from a"));
     assert!(store
-        .remote_push_envelope_read(1)
+        .remote()
+        .envelope()
+        .list(1)
         .unwrap()
         .remove(0)
         .contains("\"a\""));
 
-    store.identity_write("identity:b", None).unwrap();
+    store.identity().write("identity:b", None).unwrap();
     assert!(store
-        .doc_read("issues", id)
+        .doc()
+        .read("issues", id)
         .unwrap()
         .unwrap()
         .contains("from b"));
     assert!(store
-        .remote_push_envelope_read(1)
+        .remote()
+        .envelope()
+        .list(1)
         .unwrap()
         .remove(0)
         .contains("\"b\""));
@@ -110,14 +116,15 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
             &store,
             doc_writes(vec![issue(&store, pending_id, "offline", "pending")]),
         );
-        store.identity_write("unauthenticated", None).unwrap();
-        assert!(store.doc_read("issues", pending_id).unwrap().is_some());
+        store.identity().write("unauthenticated", None).unwrap();
+        assert!(store.doc().read("issues", pending_id).unwrap().is_some());
         let accepted = r#"{"issuer":"issuer","subject":"user","tokenIdentifier":"issuer|user"}"#;
         store
-            .identity_write("accepted:unauthenticated", Some(accepted))
+            .identity()
+            .write("accepted:unauthenticated", Some(accepted))
             .unwrap();
         assert_eq!(
-            store.identity_read().unwrap(),
+            store.identity().read().unwrap(),
             (
                 "accepted:unauthenticated".to_owned(),
                 Some(accepted.to_owned())
@@ -127,7 +134,7 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
             &store,
             doc_writes(vec![issue(&store, id, "offline", "open")]),
         );
-        store.wal_write().unwrap();
+        store.wal().write().unwrap();
     }
 
     let reopened = EmbeddedStore::open_with_cached_identity_key(
@@ -138,20 +145,21 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
     .unwrap();
     reopened.setup(&schema()).unwrap();
     assert_eq!(
-        reopened.identity_read().unwrap().0,
+        reopened.identity().read().unwrap().0,
         "accepted:unauthenticated"
     );
-    assert!(reopened.identity_read().unwrap().1.is_some());
+    assert!(reopened.identity().read().unwrap().1.is_some());
     assert!(reopened
-        .doc_read("issues", id)
+        .doc()
+        .read("issues", id)
         .unwrap()
         .unwrap()
         .contains("offline"));
-    assert!(reopened.doc_read("issues", pending_id).unwrap().is_none());
+    assert!(reopened.doc().read("issues", pending_id).unwrap().is_none());
 
-    reopened.identity_write("unauthenticated", None).unwrap();
+    reopened.identity().write("unauthenticated", None).unwrap();
     assert_eq!(
-        reopened.identity_read().unwrap(),
+        reopened.identity().read().unwrap(),
         ("unauthenticated".to_owned(), None)
     );
 }
@@ -168,13 +176,13 @@ fn corrupt_cached_identity_fails_closed() {
         )
         .unwrap();
         store.setup(&schema()).unwrap();
-        store.identity_write("accepted", Some("{}")).unwrap();
+        store.identity().write("accepted", Some("{}")).unwrap();
         store
-            .execute_sql_for_test(
+            .probe().execute(
                 "UPDATE __embedded_meta SET value = 'not-json' WHERE identity_key = 'browser-storage' AND key = 'identity_state'",
             )
             .unwrap();
-        store.wal_write().unwrap();
+        store.wal().write().unwrap();
     }
 
     let Err(error) = EmbeddedStore::open_with_cached_identity_key(

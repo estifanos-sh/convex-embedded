@@ -65,11 +65,11 @@ fn watermark_matches_the_scan_it_replaced() {
     commit(&store, doc_writes(vec![write]));
 
     assert_eq!(
-        store.creation_time_floor_debug_read().unwrap(),
+        store.probe().creation_floor().read().unwrap(),
         Some(creation_time)
     );
     assert!(
-        (store.max_creation_time_debug_scan().unwrap() - creation_time).abs() < f64::EPSILON,
+        (store.probe().creation_floor().scan().unwrap() - creation_time).abs() < f64::EPSILON,
         "the persisted watermark must be the exact tick the scan would have returned"
     );
 }
@@ -84,7 +84,7 @@ fn watermark_survives_deleting_every_row() {
         commit(&store, doc_writes(vec![write]));
         store.clear().unwrap();
         assert!(
-            store.max_creation_time_debug_scan().unwrap() < high,
+            store.probe().creation_floor().scan().unwrap() < high,
             "the scan this replaced loses the high-water mark once the rows are gone"
         );
         high
@@ -92,7 +92,7 @@ fn watermark_survives_deleting_every_row() {
 
     let store = opened(&path);
     assert!(
-        store.clock_read().unwrap() > high,
+        store.clock().read().unwrap() > high,
         "a reopened empty store must not re-mint a creation time its deleted rows already held"
     );
 }
@@ -108,17 +108,17 @@ fn watermark_recovers_a_store_written_before_it_existed() {
         };
         let high = write.creation_time;
         commit(&store, doc_writes(vec![write]));
-        store.creation_time_floor_debug_delete().unwrap();
+        store.probe().creation_floor().delete().unwrap();
         high
     };
 
     let store = opened(&path);
     assert!(
-        store.clock_read().unwrap() > high,
+        store.clock().read().unwrap() > high,
         "a store with no watermark must recover the high-water mark by scanning once"
     );
     assert_eq!(
-        store.creation_time_floor_debug_read().unwrap(),
+        store.probe().creation_floor().read().unwrap(),
         Some(high),
         "the recovery scan must persist its result so no later open repeats it"
     );
@@ -141,7 +141,7 @@ fn watermark_takes_a_creation_time_this_store_did_not_mint() {
 
     let store = opened(&path);
     assert!(
-        store.clock_read().unwrap() > remote_time,
+        store.clock().read().unwrap() > remote_time,
         "a replicated row's creation time is part of the high-water mark the clock must clear"
     );
 }
@@ -169,7 +169,7 @@ fn a_rolled_back_batch_never_raises_the_watermark() {
         .is_err());
 
     assert_eq!(
-        store.creation_time_floor_debug_read().unwrap(),
+        store.probe().creation_floor().read().unwrap(),
         Some(settled_time),
         "a rejected batch must not pin the clock above every time it will ever mint"
     );
@@ -189,7 +189,7 @@ fn the_persisted_watermark_round_trips_every_tick_exactly() {
         };
         commit(&store, doc_writes(vec![write]));
         assert_eq!(
-            store.creation_time_floor_debug_read().unwrap(),
+            store.probe().creation_floor().read().unwrap(),
             Some(creation_time),
             "sub-millisecond ticks must survive the durable encoding bit-for-bit"
         );
@@ -218,7 +218,7 @@ fn opening_an_unchanged_store_never_scans_a_doc_table_for_the_high_water_mark() 
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     storage::testkit::prepare_migration(&store, &schema()).unwrap();
 
-    let issued = store.statement_sql_debug();
+    let issued = store.probe().statements();
     assert!(
         issued
             .iter()

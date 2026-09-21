@@ -87,7 +87,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
     }
     let mut tables = FxHashSet::default();
     for table in &schema.tables {
-        validate_ident(&table.name)?;
+        Ident::decode(&table.name)?;
         if !tables.insert(table.name.as_str()) {
             return Err(StorageError::Unsatisfiable(format!(
                 "duplicate table definition {}",
@@ -96,7 +96,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
         }
         let mut columns = FxHashSet::default();
         for column in &table.columns {
-            validate_ident(&column.name)?;
+            Ident::decode(&column.name)?;
             if sql::documents::RESERVED.contains(&column.name.as_str()) {
                 return Err(StorageError::ReservedColumn(column.name.clone()));
             }
@@ -139,7 +139,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
         }
         let mut indexes = FxHashSet::default();
         for index in &table.indexes {
-            validate_ident(&index.name)?;
+            Ident::decode(&index.name)?;
             if !indexes.insert(index.name.as_str()) {
                 return Err(StorageError::Unsatisfiable(format!(
                     "duplicate index definition {}.{}",
@@ -160,7 +160,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
                 )));
             }
             for column in index_columns {
-                validate_ident(column)?;
+                Ident::decode(column)?;
                 if !matches!(column.as_str(), "id" | "creation_time_ms")
                     && !columns.contains(column.as_str())
                 {
@@ -189,7 +189,7 @@ pub(super) fn validate_merge_manifest(
         .as_deref()
         .is_some_and(str::is_empty)
         || manifest.checkpoint.as_ref().is_some_and(|reference| {
-            !is_sha256_hex(&reference.hash)
+            Sha256Hex::decode(&reference.hash).is_none()
                 || reference
                     .through_cursor
                     .as_deref()
@@ -244,7 +244,7 @@ pub(super) fn validate_merge_checkpoint(
     validate_merge_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
     if checkpoint.epoch < 0
         || checkpoint.created_time < 0
-        || !is_sha256_hex(&checkpoint.hash)
+        || Sha256Hex::decode(&checkpoint.hash).is_none()
         || checkpoint
             .through_cursor
             .as_deref()
@@ -266,7 +266,7 @@ pub(super) fn validate_merge_effect(
         || effect.effect_id.is_empty()
         || effect.created_time < 0
         || effect.payload.is_empty()
-        || !is_sha256_hex(&effect.hash)
+        || Sha256Hex::decode(&effect.hash).is_none()
         || effect.append_cursor.as_deref().is_some_and(str::is_empty)
         || hex(&Sha256::digest(&effect.payload)) != effect.hash
         || matches!(effect.status, crate::types::MergeEffectStatus::Applied)
@@ -330,9 +330,24 @@ pub(super) fn validate_merge_repository_key(
     Ok(())
 }
 
-pub(super) fn is_sha256_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+/// A lowercase hex SHA-256 digest as the wire carries it.
+#[derive(Clone, Copy)]
+pub(super) struct Sha256Hex<'a>(&'a str);
+
+impl std::ops::Deref for Sha256Hex<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+
+impl<'a> Sha256Hex<'a> {
+    pub(super) fn decode(value: &'a str) -> Option<Self> {
+        (value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')))
+        .then_some(Self(value))
+    }
 }

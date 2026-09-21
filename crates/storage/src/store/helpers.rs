@@ -341,22 +341,31 @@ pub(crate) fn lock_key(path: &str) -> String {
     path.to_owned()
 }
 
-pub(crate) fn validate_ident(name: &str) -> Result<(), StorageError> {
-    if is_valid_ident(name) {
-        Ok(())
-    } else {
-        Err(StorageError::InvalidIdent(name.to_owned()))
+/// A table, column, or index name the SQL layer can interpolate verbatim.
+#[derive(Clone, Copy)]
+pub(crate) struct Ident<'a>(&'a str);
+
+impl std::ops::Deref for Ident<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0
     }
 }
 
-pub(crate) fn is_valid_ident(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= 64
-        && !bytes[0].is_ascii_digit()
-        && bytes
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+impl<'a> Ident<'a> {
+    pub(crate) fn decode(name: &'a str) -> Result<Self, StorageError> {
+        let bytes = name.as_bytes();
+        let valid = !bytes.is_empty()
+            && bytes.len() <= 64
+            && !bytes[0].is_ascii_digit()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+        valid
+            .then_some(Self(name))
+            .ok_or_else(|| StorageError::InvalidIdent(name.to_owned()))
+    }
 }
 
 pub(crate) fn is_built_in_index(name: &str, columns: &[String]) -> bool {

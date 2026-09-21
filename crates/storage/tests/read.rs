@@ -53,7 +53,9 @@ fn read_page_by_index_bound_and_counts() {
     );
 
     let only_open = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             index: Some("by_status".into()),
             bounds: Some(vec![Bound::Eq {
@@ -67,7 +69,9 @@ fn read_page_by_index_bound_and_counts() {
 
     assert_eq!(
         store
-            .doc_count_read(&CountSpec {
+            .doc()
+            .count()
+            .read(&CountSpec {
                 table: "issues".into(),
                 ..Default::default()
             })
@@ -76,7 +80,9 @@ fn read_page_by_index_bound_and_counts() {
     );
     assert_eq!(
         store
-            .doc_count_read(&CountSpec {
+            .doc()
+            .count()
+            .read(&CountSpec {
                 table: "issues".into(),
                 index: Some("by_status".into()),
                 bounds: Some(vec![Bound::Eq {
@@ -100,20 +106,22 @@ fn read_page_boolean_index_values() {
                 id: "yes".into(),
                 data: r#"{"active":true}"#.into(),
                 cols: vec![("active".into(), ColValue::Bool(true))],
-                creation_time: store.clock_read().unwrap(),
+                creation_time: store.clock().read().unwrap(),
             },
             DocWrite {
                 table: "flags".into(),
                 id: "no".into(),
                 data: r#"{"active":false}"#.into(),
                 cols: vec![("active".into(), ColValue::Bool(false))],
-                creation_time: store.clock_read().unwrap(),
+                creation_time: store.clock().read().unwrap(),
             },
         ]),
     );
 
     let active = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "flags".into(),
             index: Some("by_active".into()),
             bounds: Some(vec![Bound::Eq {
@@ -138,7 +146,9 @@ fn plans_convex_fields_through_storage_columns() {
     );
 
     let by_email = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "users".into(),
             index: Some("by_email".into()),
             bounds: Some(vec![Bound::Eq {
@@ -151,7 +161,9 @@ fn plans_convex_fields_through_storage_columns() {
     assert_eq!(doc_ids(&by_email), vec!["users|b"]);
 
     let by_creation_time = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "users".into(),
             index: Some("by_creation_time".into()),
             bounds: Some(vec![Bound::Range {
@@ -167,7 +179,9 @@ fn plans_convex_fields_through_storage_columns() {
     assert_eq!(doc_ids(&by_creation_time), vec!["users|a", "users|b"]);
 
     let by_id = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "users".into(),
             index: Some("by_id".into()),
             bounds: Some(vec![Bound::Eq {
@@ -189,14 +203,14 @@ fn read_page_total_with_exact_null_and_undefined() {
         id: "missing".into(),
         data: r#"{"title":"M"}"#.into(),
         cols: vec![],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     };
     let explicit_null = DocWrite {
         table: "issues".into(),
         id: "null".into(),
         data: r#"{"title":"N","status":null}"#.into(),
         cols: vec![("status".into(), ColValue::Null)],
-        creation_time: store.clock_read().unwrap(),
+        creation_time: store.clock().read().unwrap(),
     };
     commit(
         &store,
@@ -207,7 +221,7 @@ fn read_page_total_with_exact_null_and_undefined() {
         ]),
     );
 
-    let unknown = store.doc_page_read(&ReadSpec {
+    let unknown = store.doc().page().read(&ReadSpec {
         table: "issues".into(),
         index: Some("nope".into()),
         order: Order::Asc,
@@ -216,7 +230,9 @@ fn read_page_total_with_exact_null_and_undefined() {
     assert!(matches!(unknown, Err(StorageError::Unsatisfiable(_))));
 
     let by_null = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             index: Some("by_status".into()),
             bounds: Some(vec![Bound::Eq {
@@ -229,7 +245,9 @@ fn read_page_total_with_exact_null_and_undefined() {
     assert_eq!(doc_ids(&by_null), vec!["null"]);
 
     let by_undefined = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "issues".into(),
             index: Some("by_status".into()),
             bounds: Some(vec![Bound::Eq {
@@ -242,7 +260,9 @@ fn read_page_total_with_exact_null_and_undefined() {
     assert_eq!(doc_ids(&by_undefined), vec!["missing"]);
 
     let null_count = store
-        .doc_count_read(&CountSpec {
+        .doc()
+        .count()
+        .read(&CountSpec {
             table: "issues".into(),
             index: Some("by_status".into()),
             bounds: Some(vec![Bound::Eq {
@@ -252,7 +272,7 @@ fn read_page_total_with_exact_null_and_undefined() {
         .unwrap();
     assert_eq!(null_count, Some(1));
 
-    let err = store.doc_page_read(&ReadSpec {
+    let err = store.doc().page().read(&ReadSpec {
         table: "issues".into(),
         order: Order::Asc,
         page_size: Some(40_000),
@@ -280,7 +300,9 @@ fn paged_scans_walk_the_cursor_chain() {
     let full = |order: Order| {
         doc_ids(
             &store
-                .doc_page_read(&ReadSpec {
+                .doc()
+                .page()
+                .read(&ReadSpec {
                     table: "issues".into(),
                     order,
                     ..Default::default()
@@ -335,7 +357,7 @@ fn paged_scans_handle_null_key_columns() {
             order,
             ..Default::default()
         };
-        let full = doc_ids(&store.doc_page_read(&spec).unwrap());
+        let full = doc_ids(&store.doc().page().read(&spec).unwrap());
         assert_eq!(full.len(), 8);
         for page_size in [1, 3, 5] {
             assert_eq!(paged_ids(&store, &spec, page_size), full, "{order:?}");
@@ -362,10 +384,10 @@ fn cursors_reject_a_different_scan_shape_and_resume_after_key_works() {
         page_size: Some(2),
         ..Default::default()
     };
-    let first = store.doc_page_read(&spec).unwrap();
+    let first = store.doc().page().read(&spec).unwrap();
     let cursor = first.cursor.clone().expect("has next page");
 
-    let mismatched = store.doc_page_read(&ReadSpec {
+    let mismatched = store.doc().page().read(&ReadSpec {
         order: Order::Desc,
         cursor: Some(cursor.clone()),
         ..spec.clone()
@@ -375,7 +397,9 @@ fn cursors_reject_a_different_scan_shape_and_resume_after_key_works() {
     let docs = parse_docs(&first);
     let last = docs.last().unwrap();
     let resumed = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             cursor: None,
             resume_after_key: Some(vec![
                 ColValue::Real(last["_creationTime"].as_f64().unwrap()),
@@ -387,7 +411,7 @@ fn cursors_reject_a_different_scan_shape_and_resume_after_key_works() {
     assert_eq!(doc_ids(&resumed), vec!["c"]);
     assert!(resumed.cursor.is_none());
 
-    let both = store.doc_page_read(&ReadSpec {
+    let both = store.doc().page().read(&ReadSpec {
         cursor: Some(cursor),
         resume_after_key: Some(vec![ColValue::Null, ColValue::Null]),
         ..spec
@@ -441,13 +465,15 @@ fn order_key_matches_convex_total_order() {
                 .clone()
                 .map(|v| vec![("v".to_owned(), v)])
                 .unwrap_or_default(),
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         })
         .collect();
     commit(&store, doc_writes(rows));
 
     let asc = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "vals".into(),
             index: Some("by_v".into()),
             order: Order::Asc,
@@ -460,7 +486,9 @@ fn order_key_matches_convex_total_order() {
     // This has the same table/index/bounds shape as the preceding query, so it must not reuse
     // the cached ascending SQL plan. Direction changes both ORDER BY and cursor predicates.
     let desc = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "vals".into(),
             index: Some("by_v".into()),
             order: Order::Desc,
@@ -475,7 +503,9 @@ fn order_key_matches_convex_total_order() {
     );
 
     let neg_zero = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             table: "vals".into(),
             index: Some("by_v".into()),
             bounds: Some(vec![Bound::Eq {
@@ -514,10 +544,10 @@ fn cursor_rejects_a_different_bound_value() {
         page_size: Some(2),
         ..Default::default()
     };
-    let page = store.doc_page_read(&open).unwrap();
+    let page = store.doc().page().read(&open).unwrap();
     let cursor = page.cursor.clone().expect("has next page");
 
-    let closed = store.doc_page_read(&ReadSpec {
+    let closed = store.doc().page().read(&ReadSpec {
         bounds: Some(vec![Bound::Eq {
             value: ColValue::Text("closed".into()),
         }]),
@@ -527,7 +557,9 @@ fn cursor_rejects_a_different_bound_value() {
     assert!(matches!(closed, Err(StorageError::InvalidCursor(_))));
 
     let resumed = store
-        .doc_page_read(&ReadSpec {
+        .doc()
+        .page()
+        .read(&ReadSpec {
             cursor: Some(cursor),
             ..open
         })
@@ -565,7 +597,7 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
             id: format!("r{i:06}"),
             data: r#"{"v":0}"#.into(),
             cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
-            creation_time: store.clock_read().unwrap(),
+            creation_time: store.clock().read().unwrap(),
         })
         .collect();
     store
@@ -609,11 +641,11 @@ fn page_read_allocates_for_the_page_not_the_table() {
     let large = seeded_vals(4000);
     let spec = page_spec(64);
 
-    small.doc_page_read(&spec).unwrap();
-    large.doc_page_read(&spec).unwrap();
+    small.doc().page().read(&spec).unwrap();
+    large.doc().page().read(&spec).unwrap();
 
-    let (small_bytes, _) = measure(|| small.doc_page_read(&spec).unwrap());
-    let (large_bytes, _) = measure(|| large.doc_page_read(&spec).unwrap());
+    let (small_bytes, _) = measure(|| small.doc().page().read(&spec).unwrap());
+    let (large_bytes, _) = measure(|| large.doc().page().read(&spec).unwrap());
 
     assert!(
         large_bytes <= small_bytes.saturating_mul(3) + 4096,

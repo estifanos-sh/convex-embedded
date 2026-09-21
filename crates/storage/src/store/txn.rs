@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::ops::Deref;
 use std::sync::MutexGuard;
 
@@ -8,6 +9,7 @@ use super::{lock, EmbeddedStore, StorageError};
 pub struct Txn<'a> {
     store: &'a EmbeddedStore,
     _guard: MutexGuard<'a, ()>,
+    pub(super) depth: Cell<u32>,
 }
 
 impl Deref for Txn<'_> {
@@ -23,6 +25,7 @@ impl EmbeddedStore {
         Txn {
             store: self,
             _guard: lock(&self.operation_lock),
+            depth: Cell::new(0),
         }
     }
 

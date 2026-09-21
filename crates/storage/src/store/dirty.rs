@@ -1,37 +1,8 @@
 use super::{
     durable_doc_data, is_fresh_id, lock, map_json_path, millis, parse_json_row, row_to_dirty_head,
-    set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead, DirtyHeadDebug, EmbeddedStore,
-    MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn, Value, WriteBatch,
+    set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead, MergeField, RevKey,
+    RowChangeOp, RowKey, StorageError, TableDef, Txn, Value, WriteBatch,
 };
-
-impl EmbeddedStore {
-    pub fn dirty_heads_debug_read(&self) -> Result<Vec<DirtyHeadDebug>, StorageError> {
-        let txn = self.lock();
-        let mut heads = Vec::new();
-        txn.driver.run_rows(
-            sql::revisions::read_dirty_heads(),
-            vec![text_value(&txn.identity_key)],
-            |row| {
-                let head = row_to_dirty_head(row)?;
-                heads.push(DirtyHeadDebug {
-                    row: head.row,
-                    op: head.change.op,
-                    first_commit_seq: head.first_commit_seq,
-                    updated_commit_seq: head.updated_commit_seq,
-                    created_time: head.created_time,
-                    updated_time: head.updated_time,
-                    server_document_id: head.server_document_id,
-                    base_projection_hash: head.base_projection_hash,
-                    base_root_id: head.base_root_id,
-                    base_node_id: head.base_node_id,
-                    logical_clock: head.logical_clock,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(heads)
-    }
-}
 
 impl Txn<'_> {
     pub(super) fn materialize_dirty_head_for_row(

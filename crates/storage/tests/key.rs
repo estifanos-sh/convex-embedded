@@ -103,7 +103,7 @@ fn seed(rows: &[(&str, ColValue)]) -> EmbeddedStore {
             id: (*id).into(),
             data: r#"{"v":0}"#.into(),
             cols: vec![("v".into(), v.clone())],
-            creation_time: store.clock_read().expect("clock"),
+            creation_time: store.clock().read().expect("clock"),
         })
         .collect();
     store
@@ -150,7 +150,9 @@ fn descending_paging_across_value_types_keeps_every_row() {
     };
     let unpaged = doc_ids(
         &store
-            .doc_page_read(&ReadSpec {
+            .doc()
+            .page()
+            .read(&ReadSpec {
                 page_size: Some(10),
                 ..spec.clone()
             })
@@ -188,7 +190,7 @@ proptest! {
                 id: format!("r{i}"),
                 data: r#"{"v":0}"#.into(),
                 cols: vec![("v".into(), v.clone())],
-                creation_time: store.clock_read().expect("clock advances"),
+                creation_time: store.clock().read().expect("clock advances"),
             })
             .collect();
         store
@@ -225,7 +227,7 @@ proptest! {
 
         let unpaged = doc_ids(
             &store
-                .doc_page_read(&ReadSpec { page_size: Some(values.len() + 5), ..spec.clone() })
+                .doc().page().read(&ReadSpec { page_size: Some(values.len() + 5), ..spec.clone() })
                 .expect("unpaged read"),
         );
         let paged = paged_ids(&store, &spec, page_size);
@@ -255,7 +257,7 @@ proptest! {
                 id: format!("r{i}"),
                 data: r#"{"v":0}"#.into(),
                 cols: vec![("v".into(), v.clone())],
-                creation_time: store.clock_read().expect("clock"),
+                creation_time: store.clock().read().expect("clock"),
             })
             .collect();
         store
@@ -290,7 +292,7 @@ proptest! {
         };
 
         let total = store
-            .doc_count_read(&CountSpec { table: "vals".into(), index: Some("by_v".into()), bounds: None })
+            .doc().count().read(&CountSpec { table: "vals".into(), index: Some("by_v".into()), bounds: None })
             .expect("count");
         prop_assert_eq!(total, Some(i64::try_from(values.len()).unwrap()));
         prop_assert_eq!(total, Some(i64::try_from(paged_ids(&store, &read_spec(None), 3).len()).unwrap()));
@@ -299,7 +301,7 @@ proptest! {
             let needle = values[eq_pick.index(values.len())].clone();
             let bounds = Some(vec![Bound::Eq { value: needle }]);
             let counted = store
-                .doc_count_read(&CountSpec {
+                .doc().count().read(&CountSpec {
                     table: "vals".into(),
                     index: Some("by_v".into()),
                     bounds: bounds.clone(),
