@@ -536,6 +536,13 @@ pub struct MergeRestore {
     pub hash: Option<String>,
 }
 
+impl MergeRestore {
+    #[must_use]
+    pub fn at(&self) -> crate::store::FieldAt<'_> {
+        crate::store::FieldAt::new(&self.row.table, &self.row.document_id, &self.field)
+    }
+}
+
 impl<'de> Deserialize<'de> for MergeRestore {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

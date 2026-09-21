@@ -423,16 +423,14 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
 fn merge_effect_id(
     commit_seq: i64,
     ordinal: usize,
-    table: &str,
-    row_id: &str,
-    field: &str,
+    at: &FieldAt<'_>,
     payload_hash: &str,
 ) -> String {
     let mut digest = Sha256::new();
     digest.update(b"convex-embedded-merge-effect\0");
     digest.update(commit_seq.to_be_bytes());
     digest.update((ordinal as u64).to_be_bytes());
-    for value in [table, row_id, field, payload_hash] {
+    for value in [at.table, at.row_id, at.field, payload_hash] {
         digest.update((value.len() as u64).to_be_bytes());
         digest.update(value.as_bytes());
     }
@@ -464,9 +462,7 @@ pub(super) fn merge_wire_op(
 pub(super) fn merge_effect_id_for_intent(
     commit_seq: i64,
     ordinal: usize,
-    table: &str,
-    row_id: &str,
-    field: &str,
+    at: &FieldAt<'_>,
     intent: &crate::types::MergeRepositoryIntentKind,
 ) -> Result<String, StorageError> {
     let encoded = serde_json::to_vec(&merge_repository_intent_json(intent)?).map_err(|error| {
@@ -475,21 +471,17 @@ pub(super) fn merge_effect_id_for_intent(
     Ok(merge_effect_id(
         commit_seq,
         ordinal,
-        table,
-        row_id,
-        field,
+        at,
         &hex(&Sha256::digest(encoded)),
     ))
 }
 
 pub(super) fn direct_merge_effect_id(
     created_time: i64,
-    table: &str,
-    row_id: &str,
-    field: &str,
+    at: &FieldAt<'_>,
     intent: &crate::types::MergeRepositoryIntentKind,
 ) -> Result<String, StorageError> {
-    merge_effect_id_for_intent(created_time, 0, table, row_id, field, intent)
+    merge_effect_id_for_intent(created_time, 0, at, intent)
 }
 
 pub(super) fn merge_hydration_effects(

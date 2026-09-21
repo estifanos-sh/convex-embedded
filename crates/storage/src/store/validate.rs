@@ -178,7 +178,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
 pub(super) fn validate_merge_manifest(
     manifest: &crate::types::MergeFieldManifest,
 ) -> Result<(), StorageError> {
-    validate_merge_repository_key(&manifest.table, &manifest.row_id, &manifest.field)?;
+    validate_merge_repository_key(&manifest.at())?;
     if manifest.epoch < 0 || manifest.version < 1 {
         return Err(StorageError::Unsatisfiable(
             "merge manifest epoch must be nonnegative and version must be positive".to_owned(),
@@ -206,7 +206,7 @@ pub(super) fn validate_merge_manifest(
 pub(super) fn validate_merge_repository_intent(
     request: &crate::types::MergeRepositoryIntent,
 ) -> Result<(), StorageError> {
-    validate_merge_repository_key(&request.table, &request.row_id, &request.field)?;
+    validate_merge_repository_key(&request.at())?;
     if request.effect_id.is_empty() || request.created_time < 0 {
         return Err(StorageError::Unsatisfiable(
             "merge repository effect id and creation time are invalid".to_owned(),
@@ -241,7 +241,7 @@ pub(super) fn validate_merge_repository_intent(
 pub(super) fn validate_merge_checkpoint(
     checkpoint: &crate::types::MergeCheckpoint,
 ) -> Result<(), StorageError> {
-    validate_merge_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
+    validate_merge_repository_key(&checkpoint.at())?;
     if checkpoint.epoch < 0
         || checkpoint.created_time < 0
         || Sha256Hex::decode(&checkpoint.hash).is_none()
@@ -261,7 +261,7 @@ pub(super) fn validate_merge_checkpoint(
 pub(super) fn validate_merge_effect(
     effect: &crate::types::MergeEffectRecord,
 ) -> Result<(), StorageError> {
-    validate_merge_repository_key(&effect.table, &effect.row_id, &effect.field)?;
+    validate_merge_repository_key(&effect.at())?;
     if effect.epoch < 0
         || effect.effect_id.is_empty()
         || effect.created_time < 0
@@ -317,12 +317,8 @@ pub(super) fn merge_checkpoint_fold_advances(
     }
 }
 
-pub(super) fn validate_merge_repository_key(
-    table: &str,
-    row_id: &str,
-    field: &str,
-) -> Result<(), StorageError> {
-    if table.is_empty() || row_id.is_empty() || field.is_empty() {
+pub(super) fn validate_merge_repository_key(at: &FieldAt<'_>) -> Result<(), StorageError> {
+    if at.table.is_empty() || at.row_id.is_empty() || at.field.is_empty() {
         return Err(StorageError::Unsatisfiable(
             "merge repository key cannot contain an empty component".to_owned(),
         ));

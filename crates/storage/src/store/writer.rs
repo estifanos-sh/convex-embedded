@@ -1,7 +1,7 @@
 use super::{
     blob_at, create_merge_actor, create_replica_id, decode_merge_writer_record,
     encode_merge_writer_record, hex, lock, merge_writer_key, replica_id_from_bytes, sql,
-    text_value, MergeWriterReservation, MergeWriterState, StorageError, Txn, Value,
+    text_value, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
@@ -19,12 +19,10 @@ impl Txn<'_> {
 
     pub(super) fn merge_writer_state_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
     ) -> Result<Option<MergeWriterState>, StorageError> {
-        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        let key = merge_writer_key(&self.identity_key.read(), at, epoch);
         if let Some(reserved) = lock(&self.store().merge_writer_reserved).get(&key) {
             return Ok(Some(reserved.clone()));
         }
@@ -38,12 +36,10 @@ impl Txn<'_> {
     /// carries is reused after a restart.
     pub(super) fn merge_writer_state_persist(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
     ) -> Result<(), StorageError> {
-        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        let key = merge_writer_key(&self.identity_key.read(), at, epoch);
         let reserved = lock(&self.store().merge_writer_reserved).get(&key).cloned();
         let Some(state) = reserved else {
             return Ok(());
@@ -53,13 +49,11 @@ impl Txn<'_> {
 
     pub(super) fn merge_writer_state_write(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
         state: &MergeWriterState,
     ) -> Result<(), StorageError> {
-        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        let key = merge_writer_key(&self.identity_key.read(), at, epoch);
         self.write_bootstrap(&key, &encode_merge_writer_record(state))?;
         self.merge_writer_state_stage(key, state.clone());
         Ok(())
@@ -73,15 +67,11 @@ impl Txn<'_> {
 
     pub(super) fn merge_writer_rotate(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
     ) -> Result<(), StorageError> {
         self.merge_writer_state_write(
-            table,
-            row_id,
-            field,
+            at,
             epoch,
             &MergeWriterState {
                 actor: create_merge_actor()?,
@@ -94,33 +84,24 @@ impl Txn<'_> {
         &self,
         request: &crate::types::MergeRepositoryIntent,
     ) -> Result<MergeWriterReservation, StorageError> {
-        self.merge_writer_reserve_field(
-            &request.table,
-            &request.row_id,
-            &request.field,
-            request.kind,
-        )
+        self.merge_writer_reserve_field(&request.at(), request.kind)
     }
 
     pub(super) fn merge_writer_reserve_field(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
-        self.atomic(|| self.merge_writer_reserve_field_in_transaction(table, row_id, field, kind))
+        self.atomic(|| self.merge_writer_reserve_field_in_transaction(at, kind))
     }
 
     pub(super) fn merge_writer_reserve_field_in_transaction(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
-        let manifest = self.ensure_merge_manifest_for(table, row_id, field, kind)?;
-        let mut state = match self.merge_writer_state_read(table, row_id, field, manifest.epoch)? {
+        let manifest = self.ensure_merge_manifest_for(at, kind)?;
+        let mut state = match self.merge_writer_state_read(at, manifest.epoch)? {
             Some(state) => state,
             None => MergeWriterState {
                 actor: create_merge_actor()?,
@@ -133,13 +114,7 @@ impl Txn<'_> {
         state.next_counter = counter.checked_add(1);
         let actor_id = hex(&state.actor);
         self.merge_writer_state_stage(
-            merge_writer_key(
-                &self.identity_key.read(),
-                table,
-                row_id,
-                field,
-                manifest.epoch,
-            ),
+            merge_writer_key(&self.identity_key.read(), at, manifest.epoch),
             state,
         );
         Ok(MergeWriterReservation {

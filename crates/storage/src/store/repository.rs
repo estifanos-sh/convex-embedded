@@ -4,7 +4,7 @@ use super::{
     blob_at, int_at, json_decode, lock, merge_checkpoint_content_matches,
     merge_checkpoint_fold_advances, merge_hydrated_field_key, merge_hydration_effects, millis,
     optional_text_at, sql, text_at, text_value, validate_merge_checkpoint, validate_merge_effect,
-    validate_merge_manifest, wall_ms, MergeField, MergeOp, StorageError, Txn, Value,
+    validate_merge_manifest, wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn, Value,
     MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
 use turso_core::Row;
@@ -12,9 +12,7 @@ use turso_core::Row;
 /// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
 /// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
 fn merge_manifest_from_row(
-    table: &str,
-    row_id: &str,
-    field: &str,
+    at: &FieldAt<'_>,
     base: usize,
     row: &Row,
 ) -> Result<crate::types::MergeFieldManifest, StorageError> {
@@ -39,9 +37,9 @@ fn merge_manifest_from_row(
         }
     };
     let manifest = crate::types::MergeFieldManifest {
-        table: table.to_owned(),
-        row_id: row_id.to_owned(),
-        field: field.to_owned(),
+        table: at.table.to_owned(),
+        row_id: at.row_id.to_owned(),
+        field: at.field.to_owned(),
         kind,
         epoch,
         version,
@@ -61,9 +59,7 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<bool, StorageError> {
         validate_merge_manifest(manifest)?;
-        if let Some(existing) =
-            self.merge_manifest_read(&manifest.table, &manifest.row_id, &manifest.field)?
-        {
+        if let Some(existing) = self.merge_manifest_read(&manifest.at())? {
             if existing == *manifest {
                 return Ok(false);
             }
@@ -75,12 +71,7 @@ impl Txn<'_> {
         }
         if let Some(reference) = &manifest.checkpoint {
             let checkpoint = self
-                .merge_checkpoint_read(
-                    &manifest.table,
-                    &manifest.row_id,
-                    &manifest.field,
-                    manifest.epoch,
-                )?
+                .merge_checkpoint_read(&manifest.at(), manifest.epoch)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(
                         "merge manifest references a missing checkpoint".to_owned(),
@@ -134,19 +125,17 @@ impl Txn<'_> {
 
     pub(super) fn merge_manifest_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
     ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
         self.driver.run_row(
             sql::merge_state::read_merge_manifest(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
             ],
-            |row| merge_manifest_from_row(table, row_id, field, 0, row),
+            |row| merge_manifest_from_row(at, 0, row),
         )
     }
 
@@ -175,7 +164,8 @@ impl Txn<'_> {
                     if !selected.contains(field.as_str()) {
                         return Ok(());
                     }
-                    let manifest = merge_manifest_from_row(table, &row_id, &field, 2, row)?;
+                    let manifest =
+                        merge_manifest_from_row(&FieldAt::new(table, &row_id, &field), 2, row)?;
                     manifests.entry(row_id).or_default().insert(field, manifest);
                     Ok(())
                 },
@@ -184,19 +174,14 @@ impl Txn<'_> {
         Ok(manifests)
     }
 
-    pub(super) fn merge_manifest_delete(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<(), StorageError> {
+    pub(super) fn merge_manifest_delete(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
         self.driver.execute(
             sql::merge_state::delete_merge_manifest(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
             ],
         )
     }
@@ -206,12 +191,7 @@ impl Txn<'_> {
         checkpoint: &crate::types::MergeCheckpoint,
     ) -> Result<bool, StorageError> {
         validate_merge_checkpoint(checkpoint)?;
-        if let Some(existing) = self.merge_checkpoint_read(
-            &checkpoint.table,
-            &checkpoint.row_id,
-            &checkpoint.field,
-            checkpoint.epoch,
-        )? {
+        if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at(), checkpoint.epoch)? {
             if merge_checkpoint_content_matches(&existing, checkpoint) {
                 return Ok(false);
             }
@@ -229,9 +209,7 @@ impl Txn<'_> {
                 ));
             }
         }
-        if let Some(manifest) =
-            self.merge_manifest_read(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?
-        {
+        if let Some(manifest) = self.merge_manifest_read(&checkpoint.at())? {
             if manifest.epoch == checkpoint.epoch {
                 if manifest.kind != checkpoint.kind {
                     return Err(StorageError::Unsatisfiable(
@@ -276,9 +254,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_checkpoint_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
     ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
         if epoch < 0 {
@@ -290,16 +266,16 @@ impl Txn<'_> {
             sql::merge_state::read_merge_checkpoint(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
                 Value::from_i64(epoch),
             ],
             |row| {
                 let checkpoint = crate::types::MergeCheckpoint {
-                    table: table.to_owned(),
-                    row_id: row_id.to_owned(),
-                    field: field.to_owned(),
+                    table: at.table.to_owned(),
+                    row_id: at.row_id.to_owned(),
+                    field: at.field.to_owned(),
                     kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?)
                         .ok_or_else(|| json_decode("merge checkpoint kind"))?,
                     epoch,
@@ -340,7 +316,7 @@ impl Txn<'_> {
         let field_ops = ops.iter().filter(|op| {
             op.row.table == table && op.row.document_id == row_id && op.field == field.field
         });
-        let manifest = self.merge_manifest_read(table, row_id, &field.field)?;
+        let manifest = self.merge_manifest_read(&FieldAt::new(table, row_id, &field.field))?;
         if manifest
             .as_ref()
             .is_some_and(|manifest| manifest.kind != field.kind)
@@ -408,22 +384,15 @@ impl Txn<'_> {
         &self,
         request: &crate::types::MergeRepositoryIntent,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
-        self.ensure_merge_manifest_for(
-            &request.table,
-            &request.row_id,
-            &request.field,
-            request.kind,
-        )
+        self.ensure_merge_manifest_for(&request.at(), request.kind)
     }
 
     pub(super) fn ensure_merge_manifest_for(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
-        if let Some(manifest) = self.merge_manifest_read(table, row_id, field)? {
+        if let Some(manifest) = self.merge_manifest_read(at)? {
             if manifest.kind != kind {
                 return Err(StorageError::Unsatisfiable(
                     "merge repository request kind does not match its manifest".to_owned(),
@@ -432,11 +401,11 @@ impl Txn<'_> {
             Ok(manifest)
         } else {
             let manifest = crate::types::MergeFieldManifest {
-                table: table.to_owned(),
-                row_id: row_id.to_owned(),
-                field: field.to_owned(),
+                table: at.table.to_owned(),
+                row_id: at.row_id.to_owned(),
+                field: at.field.to_owned(),
                 kind,
-                epoch: self.merge_lineage_epoch(table, row_id, field)?.unwrap_or(0),
+                epoch: self.merge_lineage_epoch(at)?.unwrap_or(0),
                 version: 1,
                 frontier: Vec::new(),
                 accepted_frontier: Vec::new(),
@@ -609,12 +578,7 @@ impl Txn<'_> {
         let checkpoint = match &manifest.checkpoint {
             Some(reference) => {
                 let checkpoint = self
-                    .merge_checkpoint_read(
-                        &manifest.table,
-                        &manifest.row_id,
-                        &manifest.field,
-                        manifest.epoch,
-                    )?
+                    .merge_checkpoint_read(&manifest.at(), manifest.epoch)?
                     .ok_or_else(|| {
                         StorageError::Unsatisfiable(
                             "merge manifest references a missing checkpoint".to_owned(),
@@ -685,12 +649,10 @@ impl Txn<'_> {
 
     pub(super) fn merge_repository_value(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
     ) -> Result<Option<serde_json::Value>, StorageError> {
-        let Some(manifest) = self.merge_manifest_read(table, row_id, field)? else {
+        let Some(manifest) = self.merge_manifest_read(at)? else {
             return Ok(None);
         };
         self.merge_repository_value_for_manifest(&manifest, kind)

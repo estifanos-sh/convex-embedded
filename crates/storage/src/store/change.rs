@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use turso_core::Value;
 
-use super::{blob_at, int_at, lock, text_at, text_value, Txn};
+use super::{blob_at, int_at, lock, text_at, text_value, FieldAt, Txn};
 use crate::error::StorageError;
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
@@ -30,6 +30,12 @@ pub(super) struct MergeChangeField<'a> {
     pub(super) field: &'a str,
     pub(super) kind: crate::types::MergeFieldKind,
     pub(super) epoch: i64,
+}
+
+impl MergeChangeField<'_> {
+    fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(self.table, self.row_id, self.field)
+    }
 }
 
 /// The field a change page is read from, with the scope its cursors are encoded in.
@@ -690,19 +696,15 @@ fn invalid_native_change(key: &str) -> StorageError {
 impl Txn<'_> {
     pub(super) fn merge_tokenized_change_page_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
-        let scope = self
-            .merge_lineage_scope(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
-            })?;
+        let scope = self.merge_lineage_scope(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
+        })?;
         for bounded_limit in (1..=limit).rev() {
-            let raw = self.merge_change_page_read(table, row_id, field, bounded_limit, cursor)?;
+            let raw = self.merge_change_page_read(at, bounded_limit, cursor)?;
             let page = native_change_page(scope, raw)?;
             let bytes = tokenized_change_page_bytes(&page)?;
             if bytes <= CHANGE_VERSION_BYTE_LIMIT {
@@ -719,20 +721,14 @@ impl Txn<'_> {
     /// with it instead of paging the baseline the journal would otherwise open with.
     pub(super) fn merge_change_cursor_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
     ) -> Result<String, StorageError> {
-        let manifest = self
-            .merge_manifest_read(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
-            })?;
-        let scope = self
-            .merge_lineage_scope(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT change list has no durable lineage".to_owned())
-            })?;
+        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
+        })?;
+        let scope = self.merge_lineage_scope(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT change list has no durable lineage".to_owned())
+        })?;
         if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
             return Err(StorageError::Unsatisfiable(
                 "CRDT change lineage epoch does not match its manifest".to_owned(),
@@ -762,9 +758,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_change_page_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<MergeChangePage, StorageError> {
@@ -773,14 +767,12 @@ impl Txn<'_> {
                 "merge change page size {limit} outside 1..={CHANGE_PAGE_ITEM_LIMIT}"
             )));
         }
-        let Some(manifest) = self.merge_manifest_read(table, row_id, field)? else {
+        let Some(manifest) = self.merge_manifest_read(at)? else {
             return Ok(empty_change_page());
         };
-        let scope = self
-            .merge_lineage_scope(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
-            })?;
+        let scope = self.merge_lineage_scope(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
+        })?;
         if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
             return Err(StorageError::Unsatisfiable(
                 "merge change lineage epoch does not match its manifest".to_owned(),
@@ -801,9 +793,9 @@ impl Txn<'_> {
             .transpose()
             .map_err(StorageError::Unsatisfiable)?;
         let source = ChangeSource {
-            table,
-            row_id,
-            field,
+            table: at.table,
+            row_id: at.row_id,
+            field: at.field,
             manifest: &manifest,
             cursor_scope,
         };
@@ -849,8 +841,11 @@ impl Txn<'_> {
                 "merge change baseline cursor is outside the current field".to_owned(),
             ));
         }
-        let baseline =
-            self.merge_change_baseline_items(table, row_id, field, manifest, high_water)?;
+        let baseline = self.merge_change_baseline_items(
+            &FieldAt::new(table, row_id, field),
+            manifest,
+            high_water,
+        )?;
         if offset > baseline.len() {
             return Err(StorageError::Unsatisfiable(
                 "merge change baseline cursor offset is invalid".to_owned(),
@@ -904,9 +899,7 @@ impl Txn<'_> {
             );
         }
         let rows = self.merge_change_versions_read(
-            table,
-            row_id,
-            field,
+            &FieldAt::new(table, row_id, field),
             version,
             CHANGE_RETAINED_VERSION_LIMIT,
         )?;
@@ -972,16 +965,14 @@ impl Txn<'_> {
 
     fn merge_change_baseline_items(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         manifest: &crate::types::MergeFieldManifest,
         version: i64,
     ) -> Result<std::sync::Arc<Vec<merge::change::ChangeItem>>, StorageError> {
         let key = super::ChangeBaselineKey {
-            table: table.to_owned(),
-            row_id: row_id.to_owned(),
-            field: field.to_owned(),
+            table: at.table.to_owned(),
+            row_id: at.row_id.to_owned(),
+            field: at.field.to_owned(),
             kind: manifest.kind,
             epoch: manifest.epoch,
             version,
@@ -992,22 +983,18 @@ impl Txn<'_> {
         {
             return Ok(std::sync::Arc::clone(items));
         }
-        let items = std::sync::Arc::new(
-            self.merge_change_baseline_derive(table, row_id, field, manifest, version)?,
-        );
+        let items = std::sync::Arc::new(self.merge_change_baseline_derive(at, manifest, version)?);
         *lock(&self.store().change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
         Ok(items)
     }
 
     fn merge_change_baseline_derive(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         manifest: &crate::types::MergeFieldManifest,
         version: i64,
     ) -> Result<Vec<merge::change::ChangeItem>, StorageError> {
-        let rows = self.merge_change_versions_read(table, row_id, field, version, 1)?;
+        let rows = self.merge_change_versions_read(at, version, 1)?;
         let image = rows
             .iter()
             .find(|row| {
@@ -1030,9 +1017,9 @@ impl Txn<'_> {
                 vec![
                     Value::Blob(after.checkpoint_bytes()),
                     text_value(self.identity_key),
-                    text_value(table),
-                    text_value(row_id),
-                    text_value(field),
+                    text_value(at.table),
+                    text_value(at.row_id),
+                    text_value(at.field),
                     Value::from_i64(version),
                 ],
             )?;
@@ -1083,13 +1070,7 @@ impl Txn<'_> {
                 crate::field::update_change_origin(frame, merge::change::OriginSource::Import)?,
             )?;
             if !change.items.is_empty() {
-                self.merge_change_version_write(
-                    target.table,
-                    target.row_id,
-                    target.field,
-                    target.kind,
-                    &change,
-                )?;
+                self.merge_change_version_write(&target.at(), target.kind, &change)?;
             }
             admitted = true;
         }
@@ -1098,9 +1079,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_change_version_write(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         kind: crate::types::MergeFieldKind,
         change: &MergeChangeVersion,
     ) -> Result<(), StorageError> {
@@ -1108,9 +1087,9 @@ impl Txn<'_> {
             sql::merge_state::write_merge_change_version(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
                 text_value(kind.as_wire()),
                 Value::from_i64(change.epoch),
                 Value::from_i64(change.version),
@@ -1135,23 +1114,21 @@ impl Txn<'_> {
         {
             return Ok(());
         }
-        self.merge_change_versions_trim(table, row_id, field, change.version)
+        self.merge_change_versions_trim(at, change.version)
     }
 
     pub(super) fn merge_change_baseline_active(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
     ) -> Result<bool, StorageError> {
         let mut active = false;
         self.driver.run_rows(
             sql::merge_state::read_merge_change_baseline(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
             ],
             |_| {
                 active = true;
@@ -1163,9 +1140,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_change_versions_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         from_version: i64,
         limit: usize,
     ) -> Result<Vec<StoredMergeChangeVersion>, StorageError> {
@@ -1174,9 +1149,9 @@ impl Txn<'_> {
             sql::merge_state::read_merge_change_versions(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
                 Value::from_i64(from_version),
                 Value::from_i64(i64::try_from(limit).map_err(|_| {
                     StorageError::Unsatisfiable(
@@ -1228,9 +1203,7 @@ impl Txn<'_> {
 
     fn merge_change_versions_trim(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         newest_version: i64,
     ) -> Result<(), StorageError> {
         let count_floor = newest_version
@@ -1242,9 +1215,9 @@ impl Txn<'_> {
             sql::merge_state::read_merge_change_retention(),
             vec![
                 text_value(self.identity_key.read()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(at.table.to_owned()),
+                text_value(at.row_id.to_owned()),
+                text_value(at.field.to_owned()),
                 Value::from_i64(count_floor),
                 Value::from_i64(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX)),
             ],
@@ -1264,9 +1237,9 @@ impl Txn<'_> {
             sql::merge_state::delete_merge_change_versions_before(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
                 Value::from_i64(floor),
             ],
         )
@@ -1399,16 +1372,16 @@ mod tests {
         store
             .read(|txn| {
                 txn.merge_change_version_write(
-                    "issues",
-                    "one",
-                    "body",
+                    &FieldAt::new("issues", "one", "body"),
                     MergeFieldKind::Doc,
                     &change,
                 )
             })
             .expect("write journal version");
         let rows = store
-            .read(|txn| txn.merge_change_versions_read("issues", "one", "body", 0, 64))
+            .read(|txn| {
+                txn.merge_change_versions_read(&FieldAt::new("issues", "one", "body"), 0, 64)
+            })
             .expect("read journal versions");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, MergeFieldKind::Doc);
@@ -1549,7 +1522,9 @@ mod tests {
             .expect("import two groups");
         assert_eq!(manifest.version, 3);
         let rows = store
-            .read(|txn| txn.merge_change_versions_read("issues", "one", "body", 0, 64))
+            .read(|txn| {
+                txn.merge_change_versions_read(&FieldAt::new("issues", "one", "body"), 0, 64)
+            })
             .expect("read imported changes");
         assert_eq!(
             rows.iter().map(|row| row.version).collect::<Vec<_>>(),
@@ -1602,7 +1577,11 @@ mod tests {
         assert_eq!(manifest.version, 4);
         assert_eq!(
             store
-                .read(|txn| txn.merge_change_versions_read("issues", "one", "body", 0, 64))
+                .read(|txn| txn.merge_change_versions_read(
+                    &FieldAt::new("issues", "one", "body"),
+                    0,
+                    64
+                ))
                 .expect("read changes after loser")
                 .len(),
             2
@@ -1735,9 +1714,7 @@ mod tests {
         store
             .read(|txn| {
                 txn.merge_change_version_write(
-                    "issues",
-                    "one",
-                    "body",
+                    &FieldAt::new("issues", "one", "body"),
                     MergeFieldKind::Doc,
                     &first_change,
                 )
@@ -1746,9 +1723,7 @@ mod tests {
         store
             .read(|txn| {
                 txn.merge_change_version_write(
-                    "issues",
-                    "one",
-                    "body",
+                    &FieldAt::new("issues", "one", "body"),
                     MergeFieldKind::Doc,
                     &second_change,
                 )

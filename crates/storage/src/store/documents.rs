@@ -856,8 +856,7 @@ impl Txn<'_> {
             return self.merge_restore_clear(restore);
         }
         let bytes = restore_checkpoint(restore)?;
-        let existing =
-            self.merge_manifest_read(&restore.row.table, &restore.row.document_id, &restore.field)?;
+        let existing = self.merge_manifest_read(&restore.at())?;
         let before = existing
             .as_ref()
             .map(|manifest| {
@@ -866,12 +865,7 @@ impl Txn<'_> {
             })
             .transpose()?
             .unwrap_or_default();
-        let lineage = self.merge_lineage_advance(
-            &restore.row.table,
-            &restore.row.document_id,
-            &restore.field,
-            false,
-        )?;
+        let lineage = self.merge_lineage_advance(&restore.at(), false)?;
         let epoch = restore_epoch(lineage.as_ref(), existing.as_ref().map(|m| m.epoch), 0)?;
         let version = existing.as_ref().map_or(Ok(1), |manifest| {
             manifest.version.checked_add(1).ok_or_else(|| {
@@ -924,19 +918,8 @@ impl Txn<'_> {
                 epoch: epoch.to_string(),
             }),
         )?;
-        self.merge_change_version_write(
-            &restore.row.table,
-            &restore.row.document_id,
-            &restore.field,
-            restore.kind,
-            &change,
-        )?;
-        self.merge_writer_rotate(
-            &restore.row.table,
-            &restore.row.document_id,
-            &restore.field,
-            epoch,
-        )?;
+        self.merge_change_version_write(&restore.at(), restore.kind, &change)?;
+        self.merge_writer_rotate(&restore.at(), epoch)?;
         lock(&self.store().hydrated_field_cache).clear();
         Ok(())
     }
@@ -947,8 +930,7 @@ impl Txn<'_> {
         &self,
         restore: &crate::types::MergeRestore,
     ) -> Result<(), StorageError> {
-        let existing =
-            self.merge_manifest_read(&restore.row.table, &restore.row.document_id, &restore.field)?;
+        let existing = self.merge_manifest_read(&restore.at())?;
         let before = existing
             .as_ref()
             .map(|manifest| {
@@ -956,12 +938,7 @@ impl Txn<'_> {
                     .map(|(field, _)| field)
             })
             .transpose()?;
-        let lineage = self.merge_lineage_advance(
-            &restore.row.table,
-            &restore.row.document_id,
-            &restore.field,
-            true,
-        )?;
+        let lineage = self.merge_lineage_advance(&restore.at(), true)?;
         if let (Some(existing), Some(before)) = (existing, before) {
             let epoch = restore_epoch(lineage.as_ref(), Some(existing.epoch), 0)?;
             let version = existing.version.checked_add(1).ok_or_else(|| {
@@ -978,15 +955,9 @@ impl Txn<'_> {
                     epoch: epoch.to_string(),
                 }),
             )?;
-            self.merge_change_version_write(
-                &restore.row.table,
-                &restore.row.document_id,
-                &restore.field,
-                restore.kind,
-                &change,
-            )?;
+            self.merge_change_version_write(&restore.at(), restore.kind, &change)?;
         }
-        self.merge_manifest_delete(&restore.row.table, &restore.row.document_id, &restore.field)?;
+        self.merge_manifest_delete(&restore.at())?;
         lock(&self.store().hydrated_field_cache).clear();
         Ok(())
     }

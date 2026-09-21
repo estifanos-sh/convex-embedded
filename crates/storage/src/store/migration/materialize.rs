@@ -120,7 +120,7 @@ impl Txn<'_> {
                     .any(|def| def.field == field.field);
             if declared_plain
                 && self
-                    .merge_manifest_read(&table.name, row_id, &field.field)?
+                    .merge_manifest_read(&FieldAt::new(&table.name, row_id, &field.field))?
                     .is_none()
             {
                 keep.push(field.field.clone());

@@ -7,7 +7,7 @@ use super::{
     result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys,
     row_to_id_mapping, sql, text_at, text_value, ArchivedRev, AuthoritativeApplyResult,
     AuthoritativeRow, BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, DeleteIn,
-    Digest, EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
+    Digest, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
     MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
     RemotePageWrite, RemotePageWriteResult, RemoteSeedRecord, RemoteSettlementOutcome,
     RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
@@ -417,7 +417,8 @@ impl Txn<'_> {
         )>,
         StorageError,
     > {
-        let existing = self.merge_manifest_read(&change.table, local_id, &change.field)?;
+        let existing =
+            self.merge_manifest_read(&FieldAt::new(&change.table, local_id, &change.field))?;
         if let Some(existing) = &existing {
             if existing.kind != change.kind {
                 return Err(StorageError::Unsatisfiable(
@@ -486,12 +487,10 @@ impl Txn<'_> {
         manifest_epoch: i64,
     ) -> Result<(), StorageError> {
         let scope = if epoch.new {
-            self.merge_lineage_ensure(&change.table, local_id, &change.field)?
+            self.merge_lineage_ensure(&FieldAt::new(&change.table, local_id, &change.field))?
         } else {
             self.merge_lineage_transition(
-                &change.table,
-                local_id,
-                &change.field,
+                &FieldAt::new(&change.table, local_id, &change.field),
                 epoch.previous,
                 manifest_epoch,
             )?
@@ -568,9 +567,7 @@ impl Txn<'_> {
         )?;
         if !journal.items.is_empty() {
             self.merge_change_version_write(
-                &change.table,
-                local_id,
-                &change.field,
+                &FieldAt::new(&change.table, local_id, &change.field),
                 change.kind,
                 &journal,
             )?;
@@ -1003,7 +1000,7 @@ impl Txn<'_> {
         write: &crate::types::MergeRemoteWrite,
     ) -> Result<(), StorageError> {
         let mut manifest = self
-            .merge_manifest_read(&write.table, &write.id, &write.field)?
+            .merge_manifest_read(&FieldAt::new(&write.table, &write.id, &write.field))?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "settled merge field is missing: {}.{}:{}",
@@ -1016,9 +1013,7 @@ impl Txn<'_> {
             ));
         }
         self.merge_effect_accept(
-            &write.table,
-            &write.id,
-            &write.field,
+            &FieldAt::new(&write.table, &write.id, &write.field),
             manifest.epoch,
             &write.effect_id,
             &write.hash,
@@ -1151,12 +1146,12 @@ impl Txn<'_> {
             let effect_id = json_str(reference, "effectId")?;
             let hash = json_str(reference, "hash")?;
             let manifest = self
-                .merge_manifest_read(table, row_id, field)?
+                .merge_manifest_read(&FieldAt::new(table, row_id, field))?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge field is missing".to_owned())
                 })?;
             let effect = self
-                .merge_effect_read(table, row_id, field, effect_id)?
+                .merge_effect_read(&FieldAt::new(table, row_id, field), effect_id)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
                 })?;
@@ -1165,7 +1160,7 @@ impl Txn<'_> {
                     "rejected merge effect hash does not match its queued reference".to_owned(),
                 ));
             }
-            self.merge_reject_descendants(table, row_id, field, effect_id)?;
+            self.merge_reject_descendants(&FieldAt::new(table, row_id, field), effect_id)?;
             changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             match effect.status {
                 crate::types::MergeEffectStatus::Pending => {
@@ -1193,7 +1188,7 @@ impl Txn<'_> {
         }
         for (table, row_id, field) in changed {
             let mut manifest = self
-                .merge_manifest_read(&table, &row_id, &field)?
+                .merge_manifest_read(&FieldAt::new(&table, &row_id, &field))?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("rejected merge manifest is missing".to_owned())
                 })?;

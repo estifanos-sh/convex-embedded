@@ -114,11 +114,24 @@ pub(crate) struct MergeGroupRequest {
     pub created_time: i64,
 }
 
+#[cfg(any(test, feature = "testkit"))]
+impl MergeGroupRequest {
+    fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
+}
+
 struct MergeAuthorField {
     table: String,
     row_id: String,
     field: String,
     kind: crate::types::MergeFieldKind,
+}
+
+impl MergeAuthorField {
+    fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -464,19 +477,13 @@ fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
 }
 
-fn merge_writer_key(
-    identity_key: &str,
-    table: &str,
-    row_id: &str,
-    field: &str,
-    epoch: i64,
-) -> String {
+fn merge_writer_key(identity_key: &str, at: &FieldAt<'_>, epoch: i64) -> String {
     let mut hasher = Sha256::new();
     for part in [
         identity_key.as_bytes(),
-        table.as_bytes(),
-        row_id.as_bytes(),
-        field.as_bytes(),
+        at.table.as_bytes(),
+        at.row_id.as_bytes(),
+        at.field.as_bytes(),
     ] {
         hasher.update((part.len() as u64).to_be_bytes());
         hasher.update(part);
@@ -605,6 +612,12 @@ struct InitialMergeValue {
     field: String,
     kind: crate::types::MergeFieldKind,
     value: serde_json::Value,
+}
+
+impl InitialMergeValue {
+    fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
 }
 
 struct DirtyHead {

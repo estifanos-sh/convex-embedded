@@ -1,6 +1,6 @@
 use super::{
     blob_at, int_at, json_decode, json_map_str, optional_text_at, sql, text_at, text_value,
-    validate_merge_effect, StorageError, Txn, Value,
+    validate_merge_effect, FieldAt, StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
@@ -23,7 +23,7 @@ impl Txn<'_> {
             .ok_or_else(|| json_decode("kind"))?;
         let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
         let record = self
-            .merge_effect_read(table, row_id, field, effect_id)?
+            .merge_effect_read(&FieldAt::new(table, row_id, field), effect_id)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
                     "queued merge effect id is absent from the effect repository: {table}.{field}:{row_id}"
@@ -49,23 +49,16 @@ impl Txn<'_> {
         effect: &crate::types::MergeEffectRecord,
     ) -> Result<(), StorageError> {
         validate_merge_effect(effect)?;
-        let manifest = self
-            .merge_manifest_read(&effect.table, &effect.row_id, &effect.field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge effect has no field manifest".to_owned())
-            })?;
+        let manifest = self.merge_manifest_read(&effect.at())?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge effect has no field manifest".to_owned())
+        })?;
         if manifest.kind != effect.kind || manifest.epoch != effect.epoch {
             return Err(StorageError::Unsatisfiable(
                 "merge effect kind or epoch does not match its manifest".to_owned(),
             ));
         }
         if effect.status == crate::types::MergeEffectStatus::Pending {
-            self.merge_writer_state_persist(
-                &effect.table,
-                &effect.row_id,
-                &effect.field,
-                effect.epoch,
-            )?;
+            self.merge_writer_state_persist(&effect.at(), effect.epoch)?;
         }
         let intent = effect
             .intent
@@ -101,13 +94,9 @@ impl Txn<'_> {
         &self,
         effect: &crate::types::MergeEffectRecord,
     ) -> Result<(), StorageError> {
-        if let Some(existing) = self.merge_effect_row_read(
-            &effect.table,
-            &effect.row_id,
-            &effect.field,
-            effect.epoch,
-            &effect.effect_id,
-        )? {
+        if let Some(existing) =
+            self.merge_effect_row_read(&effect.at(), effect.epoch, &effect.effect_id)?
+        {
             if existing == *effect {
                 return Ok(());
             }
@@ -120,17 +109,13 @@ impl Txn<'_> {
 
     pub(super) fn merge_effect_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
-        let manifest = self
-            .merge_manifest_read(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge effect read has no field manifest".to_owned())
-            })?;
-        let effect = self.merge_effect_row_read(table, row_id, field, manifest.epoch, effect_id)?;
+        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge effect read has no field manifest".to_owned())
+        })?;
+        let effect = self.merge_effect_row_read(at, manifest.epoch, effect_id)?;
         if effect
             .as_ref()
             .is_some_and(|effect| effect.kind != manifest.kind)
@@ -144,9 +129,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_effect_row_read(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
@@ -154,9 +137,9 @@ impl Txn<'_> {
             sql::merge_state::read_merge_effect_by_id(),
             vec![
                 text_value(self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
                 Value::from_i64(epoch),
                 text_value(effect_id),
             ],
@@ -168,9 +151,9 @@ impl Txn<'_> {
                 let effect = crate::types::MergeEffectRecord {
                     effect_id: text_at(row, 0)?,
                     actor_id: optional_text_at(row, 1)?,
-                    table: table.to_owned(),
-                    row_id: row_id.to_owned(),
-                    field: field.to_owned(),
+                    table: at.table.to_owned(),
+                    row_id: at.row_id.to_owned(),
+                    field: at.field.to_owned(),
                     kind,
                     epoch,
                     hash: text_at(row, 3)?,
@@ -198,18 +181,14 @@ impl Txn<'_> {
     /// with the pull that shows it in the field's log, which is when it becomes `applied`.
     pub(super) fn merge_effect_accept(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
+        at: &FieldAt<'_>,
         epoch: i64,
         effect_id: &str,
         hash: &str,
     ) -> Result<(), StorageError> {
-        let existing = self
-            .merge_effect_read(table, row_id, field, effect_id)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
-            })?;
+        let existing = self.merge_effect_read(at, effect_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
+        })?;
         if existing.epoch != epoch || existing.hash != hash {
             return Err(StorageError::Unsatisfiable(
                 "accepted merge effect does not match the effect held locally".to_owned(),
@@ -220,9 +199,9 @@ impl Txn<'_> {
                 sql::merge_state::accept_merge_effect(),
                 vec![
                     text_value(self.identity_key),
-                    text_value(table),
-                    text_value(row_id),
-                    text_value(field),
+                    text_value(at.table),
+                    text_value(at.row_id),
+                    text_value(at.field),
                     Value::from_i64(epoch),
                     text_value(effect_id),
                 ],
@@ -260,7 +239,8 @@ impl Txn<'_> {
             created_time: now_ms,
         };
         validate_merge_effect(&record)?;
-        let existing = self.merge_effect_read(table, row_id, field, &incoming.effect_id)?;
+        let existing =
+            self.merge_effect_read(&FieldAt::new(table, row_id, field), &incoming.effect_id)?;
         let applied = existing
             .as_ref()
             .is_some_and(|existing| existing.status == crate::types::MergeEffectStatus::Applied);

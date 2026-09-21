@@ -1,6 +1,7 @@
 use serde_json::Value as JsonValue;
 
 use super::doc::{MergeFieldKind, MergeOperation, Order, RowChange};
+use crate::store::FieldAt;
 use crate::StorageError;
 
 /// A read-set bound: a Convex value plus its inclusivity. Mirrors the wire `Bound`
@@ -151,6 +152,13 @@ pub struct MergeEffectRecord {
     pub created_time: i64,
 }
 
+impl MergeEffectRecord {
+    #[must_use]
+    pub fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
+}
+
 /// A byte-free reference from a field manifest to its immutable checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeCheckpointRef {
@@ -180,6 +188,11 @@ pub struct MergeFieldManifest {
 }
 
 impl MergeFieldManifest {
+    #[must_use]
+    pub fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
+
     /// Moves the manifest to its next version; a version that cannot grow refuses the write.
     pub fn advance(&mut self) -> Result<(), StorageError> {
         self.version = self.version.checked_add(1).ok_or_else(|| {
@@ -299,6 +312,13 @@ pub struct MergeCheckpoint {
     pub created_time: i64,
 }
 
+impl MergeCheckpoint {
+    #[must_use]
+    pub fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
+}
+
 /// One bounded page of causal entries after a stable append-order cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeEffectPage {
@@ -326,6 +346,13 @@ pub struct MergeRepositoryIntent {
     pub kind: MergeFieldKind,
     pub intent: MergeRepositoryIntentKind,
     pub created_time: i64,
+}
+
+impl MergeRepositoryIntent {
+    #[must_use]
+    pub fn at(&self) -> FieldAt<'_> {
+        FieldAt::new(&self.table, &self.row_id, &self.field)
+    }
 }
 
 /// The semantic operations the repository may encode.

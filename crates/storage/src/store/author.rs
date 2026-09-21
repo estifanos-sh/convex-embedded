@@ -2,8 +2,8 @@ use super::{
     hex, is_fresh_id, lock, merge_effect_id_for_intent, merge_hydrated_field_key,
     merge_repository_intent_json, merge_root_kind, merge_wire_op, parse_json_row, read_json_path,
     validate_merge_repository_intent, validate_merge_repository_key, Digest, EmbeddedStore,
-    FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
-    MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
+    FieldAt, FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority,
+    MergeField, MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
 };
 #[cfg(any(test, feature = "testkit"))]
 use super::{MergeGroupPublication, MergeGroupRequest};
@@ -14,7 +14,7 @@ impl EmbeddedStore {
         &self,
         request: &MergeGroupRequest,
     ) -> Result<(), StorageError> {
-        validate_merge_repository_key(&request.table, &request.row_id, &request.field)?;
+        validate_merge_repository_key(&request.at())?;
         if request.effect_id.is_empty()
             || crate::field::actor_id_bytes(&request.actor_id).is_none()
             || request.actor_id == crate::field::SEED_ACTOR_ID
@@ -48,7 +48,7 @@ impl EmbeddedStore {
             field: request.field,
             kind: request.kind,
         };
-        validate_merge_repository_key(&field.table, &field.row_id, &field.field)?;
+        validate_merge_repository_key(&field.at())?;
         let definition = self.def(&field.table)?;
         if definition
             .merge_fields
@@ -110,7 +110,7 @@ impl Txn<'_> {
                 continue;
             }
             if self
-                .merge_manifest_read(&op.row.table, &op.row.document_id, &op.field)?
+                .merge_manifest_read(&FieldAt::new(&op.row.table, &op.row.document_id, &op.field))?
                 .is_some()
             {
                 continue;
@@ -201,9 +201,7 @@ impl Txn<'_> {
                         effect_id: merge_effect_id_for_intent(
                             commit_seq,
                             ordinal,
-                            &value.table,
-                            &value.row_id,
-                            &value.field,
+                            &value.at(),
                             &intent,
                         )?,
                         actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
@@ -286,9 +284,7 @@ impl Txn<'_> {
                     effect_id: merge_effect_id_for_intent(
                         commit_seq,
                         ordinal_offset + ordinal,
-                        table,
-                        id,
-                        &op.field,
+                        &FieldAt::new(table, id, &op.field),
                         &intent,
                     )?,
                     actor_id: hex(&replica_id),
@@ -342,8 +338,7 @@ impl Txn<'_> {
         &self,
         field: MergeAuthorField,
     ) -> Result<MergeGroupDraft, StorageError> {
-        let reservation =
-            self.merge_writer_reserve_field(&field.table, &field.row_id, &field.field, field.kind)?;
+        let reservation = self.merge_writer_reserve_field(&field.at(), field.kind)?;
         self.merge_field_author_open_reserved(field, &reservation, true)
     }
 
@@ -353,11 +348,9 @@ impl Txn<'_> {
         reservation: &MergeWriterReservation,
         retain_capsule: bool,
     ) -> Result<MergeGroupDraft, StorageError> {
-        let manifest = self
-            .merge_manifest_read(&field.table, &field.row_id, &field.field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
-            })?;
+        let manifest = self.merge_manifest_read(&field.at())?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
+        })?;
         require_held(&manifest)?;
         if manifest.epoch != reservation.epoch {
             return Err(StorageError::Unsatisfiable(
@@ -431,8 +424,7 @@ impl Txn<'_> {
                 "merge writer reservation epoch changed before publication".to_owned(),
             ));
         }
-        let change_baseline_active =
-            self.merge_change_baseline_active(&request.table, &request.row_id, &request.field)?;
+        let change_baseline_active = self.merge_change_baseline_active(&request.at())?;
         let cache_key = merge_hydrated_field_key(&manifest);
         let (doc, prior_bytes) = lock(&self.store().hydrated_field_cache)
             .remove(&cache_key)
@@ -509,13 +501,7 @@ impl Txn<'_> {
                 )
             },
         )?;
-        self.merge_change_version_write(
-            &request.table,
-            &request.row_id,
-            &request.field,
-            request.kind,
-            &change,
-        )?;
+        self.merge_change_version_write(&request.at(), request.kind, &change)?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
     }
