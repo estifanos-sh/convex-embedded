@@ -15,7 +15,7 @@ import { namespaceStore } from "./components";
 import type { Writer } from "./database";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
-import { FileWriter, type StorageWriterService } from "./file";
+import { FileWriter } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
 import { afterImages, ReadSet, readWitness, resultHash } from "./push-envelope";
@@ -32,7 +32,7 @@ import {
   validateReturn,
   type RuntimeScope,
 } from "./registry";
-import { Scheduler, type SchedulerService } from "./scheduler";
+import { Scheduler } from "./scheduler";
 import { functionName } from "./service";
 import { Transaction, type RevisionRestoreExpectation } from "./transaction";
 import type { Live } from "./trace";
@@ -275,8 +275,8 @@ export class Mutations {
     const pendingScheduleRows: ScheduledJob[] = [];
     const scheduledJobs: string[] = [];
     const generatedUploadUrls: string[] = [];
-    let schedulerService: SchedulerService | undefined;
-    let storageService: StorageWriterService | undefined;
+    let schedulerService: Scheduler | undefined;
+    let storageService: FileWriter | undefined;
     const pushEnvelopeTimeHlc = options.pushCall ? store.clock.read() : undefined;
     const revisionReplay =
       options.revisionReplay ??
@@ -298,7 +298,7 @@ export class Mutations {
       };
       const runQuery = (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
         query.run(childRef, childArgs, { ...nested, db: resolvedWriter.db, tx: root });
-      const scheduler = (): SchedulerService =>
+      const scheduler = (): Scheduler =>
         (schedulerService ??= new Scheduler(
           core,
           {
@@ -340,20 +340,21 @@ export class Mutations {
                     argsChecked: false,
                     revisionReplay,
                   }),
-            get scheduler(): SchedulerService {
+            get scheduler(): Scheduler {
               if (fn.placement === "local") {
                 throw new Error("Local functions cannot schedule functions.");
               }
               return scheduler();
             },
-            get storage(): StorageWriterService {
+            get storage(): FileWriter {
               if (fn.placement === "local") {
                 throw new Error("Local functions cannot access file storage.");
               }
-              return (storageService ??= new FileWriter(core, {
-                store: namespaceStore(store, resolved.scope.instancePath),
-                generated: generatedUploadUrls,
-              }));
+              return (storageService ??= new FileWriter(
+                core,
+                namespaceStore(store, resolved.scope.instancePath),
+                generatedUploadUrls,
+              ));
             },
           },
           checked,

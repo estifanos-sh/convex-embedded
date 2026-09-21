@@ -1,4 +1,3 @@
-import { deferred } from "../../src/lib/promise";
 import { nextUpdate, reported, temporaryPath as tmp } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
@@ -1485,8 +1484,8 @@ describe("runtime", () => {
     const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
     type Model = DataModelFromSchemaDefinition<typeof schema>;
     const { mutation, query } = defineFunctions<Model>().replicated;
-    const paused = deferred();
-    const barrier = deferred();
+    const paused = Promise.withResolvers<void>();
+    const barrier = Promise.withResolvers<void>();
     const notes = {
       seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
       mix: mutation({
@@ -1524,8 +1523,8 @@ describe("runtime", () => {
       type Model = DataModelFromSchemaDefinition<typeof schema>;
       const { mutation, query } = defineFunctions<Model>().replicated;
       const draws: string[] = [];
-      const paused = deferred();
-      const barrier = deferred();
+      const paused = Promise.withResolvers<void>();
+      const barrier = Promise.withResolvers<void>();
       const notes = {
         seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
         mix: mutation({
@@ -1569,8 +1568,8 @@ describe("runtime", () => {
     const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
     type Model = DataModelFromSchemaDefinition<typeof schema>;
     const { mutation, query } = defineFunctions<Model>().replicated;
-    const paused = deferred();
-    const barrier = deferred();
+    const paused = Promise.withResolvers<void>();
+    const barrier = Promise.withResolvers<void>();
     const notes = {
       seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
       mix: mutation({
@@ -2493,8 +2492,8 @@ describe("runtime", () => {
   });
 
   test("read-only devtools inspection does not wait behind a mutation", async () => {
-    const started = deferred();
-    const release = deferred();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const r = new LocalRunner(
       {
         messages: {

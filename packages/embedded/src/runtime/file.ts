@@ -12,39 +12,20 @@ export interface UploadUrl {
   used: boolean;
 }
 
-export interface StorageReaderService {
-  getMetadata(storageId: string): Promise<FileMetadata | null>;
-  getUrl(storageId: string): Promise<string | null>;
-}
-
-export interface StorageWriterService extends StorageReaderService {
-  _handleUpload(url: string, blob: Blob): Promise<{ storageId: string }>;
-  delete(storageId: string): Promise<void>;
-  generateUploadUrl(): Promise<string>;
-}
-
-export interface StorageActionService extends StorageWriterService {
-  get(storageId: string): Promise<Blob | null>;
-  store(blob: Blob): Promise<string>;
-}
-
-export interface StorageServiceOptions {
-  store?: RuntimeStorageWriter;
-  generated?: string[];
-}
-
 const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 const NO_FILES = "Convex embedded runtime storage backend does not support local files.";
 
 /** `ctx.storage` as a query sees it. */
-export class FileReader implements StorageReaderService {
+export class FileReader {
   protected readonly service: ServiceStore;
 
+  /** @param generated Receives every upload URL a mutation mints, for its push envelope. */
   constructor(
     protected readonly core: Core,
-    protected readonly options: StorageServiceOptions = {},
+    store: RuntimeStorageWriter = core.store,
+    protected readonly generated?: string[],
   ) {
-    this.service = fullStore(options.store ?? core.store);
+    this.service = fullStore(store);
   }
 
   async getMetadata(storageId: string): Promise<FileMetadata | null> {
@@ -95,8 +76,8 @@ export class FileReader implements StorageReaderService {
   }
 }
 
-/** `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `options.generated`. */
-export class FileWriter extends FileReader implements StorageWriterService {
+/** `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `generated`. */
+export class FileWriter extends FileReader {
   async delete(storageId: string): Promise<void> {
     if (!this.service.file) throw new Error(NO_FILES);
     const url = this.core.objects.get(storageId);
@@ -114,7 +95,7 @@ export class FileWriter extends FileReader implements StorageWriterService {
       used: false,
     });
     const url = UploadToken.encode(token);
-    this.options.generated?.push(url);
+    this.generated?.push(url);
     return url;
   }
 
@@ -131,7 +112,12 @@ export class FileWriter extends FileReader implements StorageWriterService {
 }
 
 /** `ctx.storage` as an action sees it: it also reads and stores blobs directly. */
-export class FileActions extends FileWriter implements StorageActionService {
-  get = (storageId: string) => this.blob(storageId);
-  store = (blob: Blob) => this.write(blob);
+export class FileActions extends FileWriter {
+  get(storageId: string): Promise<Blob | null> {
+    return this.blob(storageId);
+  }
+
+  store(blob: Blob): Promise<string> {
+    return this.write(blob);
+  }
 }

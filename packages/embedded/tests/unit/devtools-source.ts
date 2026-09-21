@@ -3,7 +3,6 @@ import { describe, expect, test, vi } from "vitest";
 import { DevtoolsSource } from "../../src/devtools/core/source";
 import { runtimeFailureRecovery } from "../../src/devtools/core/runtime-failure";
 import { time } from "../../src/devtools/ui/dom";
-import { deferred } from "../../src/lib/promise";
 import type { EmbeddedConnectionState } from "../../src/runtime/client";
 import type { Span } from "../../src/runtime/trace";
 import { devtoolsClient, devtoolsRuntime, emptyRuntime } from "../testkit/devtools";
@@ -155,7 +154,7 @@ describe("the devtools source as a window into the trace", () => {
   });
 
   test("coalesces concurrent forced refreshes into one trailing snapshot", async () => {
-    const first = deferred<ReturnType<typeof emptyRuntime>>();
+    const first = Promise.withResolvers<ReturnType<typeof emptyRuntime>>();
     let calls = 0;
     const bridge = devtoolsRuntime(async () => {
       calls += 1;
@@ -248,7 +247,7 @@ describe("the devtools source as a window into the trace", () => {
 
   test("bounds continuous data count refreshes to one in flight and one trailing read", async () => {
     vi.useFakeTimers();
-    const firstCounts = deferred<Record<string, number>>();
+    const firstCounts = Promise.withResolvers<Record<string, number>>();
     let countReads = 0;
     const bridge = devtoolsRuntime(async () => emptyRuntime(), {
       counts: async () => {

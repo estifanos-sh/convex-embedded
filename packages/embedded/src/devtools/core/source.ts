@@ -1,5 +1,4 @@
 import { errorMessage } from "../../lib/error";
-import { deferred, type Deferred } from "../../lib/promise";
 import { Signal } from "../../lib/signal";
 import { getWallTime } from "../../lib/time";
 import type { ClientDevtools } from "../../runtime/bridge";
@@ -77,7 +76,7 @@ export class DevtoolsSource {
   private generation = 0;
   private closed = false;
   private reading: Promise<void> | undefined;
-  private trailing: Deferred<void> | undefined;
+  private trailing: PromiseWithResolvers<void> | undefined;
   private counting: Promise<void> | undefined;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private countsTimer: ReturnType<typeof setTimeout> | undefined;
@@ -117,7 +116,7 @@ export class DevtoolsSource {
   /** Reads the runtime again, after any read already in flight. */
   refresh(): Promise<void> {
     if (this.closed || this.reading === undefined) return this.read();
-    this.trailing ??= deferred();
+    this.trailing ??= Promise.withResolvers<void>();
     return this.trailing.promise;
   }
 

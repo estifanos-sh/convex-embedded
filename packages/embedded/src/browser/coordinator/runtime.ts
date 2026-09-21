@@ -1,5 +1,4 @@
 import { randomId } from "../../lib/random";
-import { deferred, type Deferred } from "../../lib/promise";
 
 import { BundleIdentity, runtimeScope } from "../identity";
 import {
@@ -91,7 +90,7 @@ interface RuntimeAddress {
 }
 
 type Lifecycle =
-  | { initReady: Deferred; lifecycle: "starting" }
+  | { initReady: PromiseWithResolvers<void>; lifecycle: "starting" }
   | { lifecycle: "active" }
   | { closePromise: Promise<void>; lifecycle: "closing" }
   | { lifecycle: "closed" };
@@ -110,8 +109,8 @@ interface RuntimeResources {
   leaderFence?: string;
   leaderEpoch?: string;
   ownership: RuntimeOwnership;
-  storageLease?: { release: Deferred; released: Deferred };
-  workerLease: Deferred;
+  storageLease?: { release: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> };
+  workerLease: PromiseWithResolvers<void>;
   workerMailbox?: Mailbox<PeerMessage>;
 }
 
@@ -207,8 +206,8 @@ export class CoordinatorRuntime {
       watches: new Map(),
       workerId,
     };
-    const initReady = deferred();
-    const workerLease = deferred();
+    const initReady = Promise.withResolvers<void>();
+    const workerLease = Promise.withResolvers<void>();
     initReady.promise.catch(() => undefined);
     workerLease.promise.catch(() => undefined);
 
@@ -749,8 +748,8 @@ export class CoordinatorRuntime {
   }
 
   private async holdWorkerLock(): Promise<void> {
-    const acquired = deferred();
-    this.state.resources.workerLease = deferred();
+    const acquired = Promise.withResolvers<void>();
+    this.state.resources.workerLease = Promise.withResolvers<void>();
     void this.env.locks
       .request(workerLockName(this.state.address.scope, this.state.address.workerId), async () => {
         acquired.resolve();
@@ -771,9 +770,9 @@ export class CoordinatorRuntime {
     this.debug.write("worker:coordination:storage-acquired", {
       storageId: this.state.address.identity.storageId,
     });
-    const opened = deferred();
-    const release = deferred();
-    const released = deferred();
+    const opened = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
     const storageLease = { release, released };
     released.promise.catch(() => undefined);
     this.state.resources.storageLease = storageLease;

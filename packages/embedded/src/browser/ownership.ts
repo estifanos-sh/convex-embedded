@@ -1,4 +1,3 @@
-import { deferred } from "../lib/promise";
 import { Signal } from "../lib/signal";
 import { storageOwnerLockName } from "./coordinator/protocol";
 import type { RuntimeIdentity } from "./protocol";
@@ -30,7 +29,7 @@ export class Ownership {
   readonly initial: Promise<boolean>;
   /** What ended the claim, when it was not `close`. */
   error: unknown;
-  private readonly answer = deferred<boolean>();
+  private readonly answer = Promise.withResolvers<boolean>();
   private readonly queued = new AbortController();
   private release: (() => void) | undefined;
 

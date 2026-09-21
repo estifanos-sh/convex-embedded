@@ -1,4 +1,3 @@
-import { deferred, type Deferred } from "../../lib/promise";
 import { REPLAY_SAFE } from "../../runtime/runner";
 import { serializeError, type WorkerRequest, type WorkerResponse } from "../protocol";
 import type { CoordinatorEnv } from "./env";
@@ -11,7 +10,7 @@ interface StoredEntry {
   ackTimer?: Timer;
   request: WorkerRequest;
   sent: boolean;
-  settled: Deferred<void>;
+  settled: PromiseWithResolvers<void>;
 }
 
 /**
@@ -128,7 +127,7 @@ export class RequestOutbox {
       accepted: false,
       request,
       sent: false,
-      settled: deferred(),
+      settled: Promise.withResolvers<void>(),
     };
     entry.settled.promise.catch(() => undefined);
     this.entries.set(request.id, entry);

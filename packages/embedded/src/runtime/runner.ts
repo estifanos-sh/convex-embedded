@@ -519,9 +519,7 @@ export class LocalRunner implements Runner {
             if (fn.placement === "local") {
               throw new Error("Local actions cannot access file storage.");
             }
-            return new FileActions(core, {
-              store: namespaceStore(store, resolved.scope.instancePath),
-            });
+            return new FileActions(core, namespaceStore(store, resolved.scope.instancePath));
           },
         },
         checked,

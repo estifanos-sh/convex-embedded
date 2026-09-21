@@ -10,7 +10,6 @@ import {
   type RecoveryHost,
   type RecoveryTimer,
 } from "../../src/browser/recovery";
-import { deferred } from "../../src/lib/promise";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
@@ -385,7 +384,7 @@ describe("StoreRecovery", () => {
 
   test("an unresolved WAL write is not duplicated across timer periods", async () => {
     const timer = new FakeTimer();
-    const write = deferred<void>();
+    const write = Promise.withResolvers<void>();
     const { calls, host } = recordingHost(timer, {
       checkpoint: async () => {
         calls.push("wal-write");
@@ -414,7 +413,7 @@ describe("StoreRecovery", () => {
 
   test("activity during a WAL write keeps one ticker armed", async () => {
     const timer = new FakeTimer();
-    const write = deferred<void>();
+    const write = Promise.withResolvers<void>();
     const { host } = recordingHost(timer, {
       checkpoint: async () => write.promise,
     });
@@ -789,7 +788,7 @@ describe("stale-generation start continuation", () => {
 
   test("a stale continuation after a successful start does not start a second loop", async () => {
     const calls: string[] = [];
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     const { bump, recovery } = fakeRecovery();
     const state = remoteStartState(calls, gate.promise);
     state.recovery = recovery;
@@ -806,7 +805,7 @@ describe("stale-generation start continuation", () => {
   test("a stopped startup cannot install identity or a remote loop in the next event generation", async () => {
     const calls: string[] = [];
     const frames: ConnectionFrame[] = [];
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     const state = remoteStartState(calls, gate.promise);
     state.page.current = workerPage({ frames });
 
@@ -825,7 +824,7 @@ describe("stale-generation start continuation", () => {
 
   test("a stale continuation after a failed start neither closes the replacement remote nor schedules a retry", async () => {
     const calls: string[] = [];
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     gate.promise.catch(() => undefined);
     const { bump, recovery } = fakeRecovery();
     const state = remoteStartState(calls, gate.promise);
@@ -844,7 +843,7 @@ describe("stale-generation start continuation", () => {
     const calls: string[] = [];
     const frames: ConnectionFrame[] = [];
     const spans: Span[] = [];
-    const gate = deferred<void>();
+    const gate = Promise.withResolvers<void>();
     gate.promise.catch(() => undefined);
     const state = remoteStartState(calls, gate.promise);
     state.page.current = workerPage({ frames, spans });

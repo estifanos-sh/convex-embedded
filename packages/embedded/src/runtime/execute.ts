@@ -2,7 +2,7 @@ import type { GenericDataModel, UserIdentity } from "convex/server";
 import { namespaceStore } from "./components";
 import type { Core } from "./core";
 import { Reader, type DatabaseReader } from "./database";
-import { FileReader, type StorageReaderService } from "./file";
+import { FileReader } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
 import {
@@ -61,7 +61,7 @@ export class Queries {
             fn.mergeDisclosure,
           ));
     const checked = await admitArgs(scopeStore, fn, args);
-    let storage: StorageReaderService | undefined;
+    let storage: FileReader | undefined;
     const result = await fn.handler(
       {
         auth: { getUserIdentity: async () => options.auth ?? null },
@@ -75,11 +75,11 @@ export class Queries {
             allowInternal: true,
             callerPlacement: fn.placement,
           }),
-        get storage(): StorageReaderService {
+        get storage(): FileReader {
           if (fn.placement === "local") {
             throw new Error("Local functions cannot access file storage.");
           }
-          return (storage ??= new FileReader(core, { store: scopeStore }));
+          return (storage ??= new FileReader(core, scopeStore));
         },
       },
       checked,

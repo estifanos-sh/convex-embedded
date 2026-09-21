@@ -4,7 +4,6 @@ import { describe, expect, test, vi } from "vitest";
 import type { DevtoolsSource } from "../../src/devtools/core/source";
 import { Panel, type AppLoader } from "../../src/devtools/panel";
 import type { Frame } from "../../src/devtools/ui/tab";
-import { deferred } from "../../src/lib/promise";
 import { devtoolsClient, devtoolsRuntime } from "../testkit/devtools";
 
 function props(devtoolsOpen: boolean): TanStackDevtoolsPluginProps {
@@ -39,8 +38,8 @@ function host(): HTMLDivElement {
 describe("the devtools panel", () => {
   test("opens a source only while shown, releases it on hide, and reopens cleanly", async () => {
     const client = devtoolsClient(devtoolsRuntime());
-    const first = deferred<AppClass>();
-    const second = deferred<AppClass>();
+    const first = Promise.withResolvers<AppClass>();
+    const second = Promise.withResolvers<AppClass>();
     const { App, closes, hosts } = app();
     let loads = 0;
     const load = vi.fn<AppLoader>(() => (loads++ === 0 ? first : second).promise);
@@ -96,8 +95,8 @@ describe("the devtools panel", () => {
 
   test("does not open a pending app into a host replaced while shown", async () => {
     const client = devtoolsClient(devtoolsRuntime());
-    const first = deferred<AppClass>();
-    const second = deferred<AppClass>();
+    const first = Promise.withResolvers<AppClass>();
+    const second = Promise.withResolvers<AppClass>();
     const { App, hosts } = app();
     let loads = 0;
     const panel = new Panel(client, () => (loads++ === 0 ? first : second).promise);
@@ -135,7 +134,7 @@ describe("the devtools panel", () => {
 
   test("does not open an app that loads after the panel closed", async () => {
     const client = devtoolsClient(devtoolsRuntime());
-    const load = deferred<AppClass>();
+    const load = Promise.withResolvers<AppClass>();
     const { App, hosts } = app();
     const panel = new Panel(client, () => load.promise);
 

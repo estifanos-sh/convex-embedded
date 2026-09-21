@@ -9,20 +9,6 @@ import type { FunctionReference } from "./functions";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import type { Trace } from "./trace";
 
-export interface SchedulerService {
-  cancel(jobId: string): Promise<void>;
-  runAfter(
-    delayMs: number,
-    ref: FunctionReference,
-    args?: Record<string, unknown>,
-  ): Promise<string>;
-  runAt(
-    timeMs: number | Date,
-    ref: FunctionReference,
-    args?: Record<string, unknown>,
-  ): Promise<string>;
-}
-
 type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
   readonly schedule?: Pick<ScheduleSurface, "write" | "cancel">;
 };
@@ -55,18 +41,26 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
  * `ctx.scheduler`. Inside a mutation the writes wait in `options.pending` until the mutation
  * commits; a local-only runtime instead rides the job rows in `options.pendingRows` on the commit.
  */
-export class Scheduler implements SchedulerService {
+export class Scheduler {
   constructor(
     private readonly host: SchedulerHost,
     private readonly calls: RuntimeCalls | undefined,
     private readonly options: SchedulerOptions = {},
   ) {}
 
-  runAfter(delayMs: number, ref: FunctionReference, args?: Record<string, unknown>) {
+  runAfter(
+    delayMs: number,
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+  ): Promise<string> {
     return this.insert(delayMs, ref, args, false);
   }
 
-  runAt(timeMs: number | Date, ref: FunctionReference, args?: Record<string, unknown>) {
+  runAt(
+    timeMs: number | Date,
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+  ): Promise<string> {
     return this.insert(timeMs instanceof Date ? timeMs.getTime() : timeMs, ref, args, true);
   }
 
