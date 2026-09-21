@@ -1,5 +1,3 @@
-#![allow(clippy::items_after_test_module)]
-
 #[cfg(any(test, feature = "testkit"))]
 use std::cell::Cell;
 use std::{
@@ -37,7 +35,7 @@ pub(crate) fn fail_next_commit() {
     FAIL_NEXT_COMMIT.set(true);
 }
 
-pub(crate) struct TursoDriver {
+pub(crate) struct Driver {
     io: Arc<dyn IO>,
     /// Keep the database alive for the connection lifetime.
     _keep_alive: Arc<Database>,
@@ -49,28 +47,41 @@ pub(crate) struct TursoDriver {
     stmts: Guarded<FxHashMap<Box<str>, Option<Statement>>>,
 }
 
-impl TursoDriver {
+impl Driver {
+    /// Open the physical store, tune the connection, and prove the file is readable. The first
+    /// read forces turso to parse the database header inside this boundary, so unreadable bytes
+    /// fail here rather than during schema setup.
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
-        if path.starts_with(":memory:") {
-            return Self::open_tuned(path, Arc::new(MemoryIO::new()));
+        let io: Arc<dyn IO> = if path.starts_with(":memory:") {
+            Arc::new(MemoryIO::new())
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                Arc::new(Opfs)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                Arc::new(PlatformIO::new()?)
+            }
+        };
+        let driver = Self::new(path, io)?;
+        for pragma in sql::bootstrap::PRAGMAS {
+            driver.execute(pragma, Vec::new())?;
         }
-        #[cfg(target_arch = "wasm32")]
-        let io: Arc<dyn IO> = Arc::new(Opfs);
-        #[cfg(not(target_arch = "wasm32"))]
-        let io: Arc<dyn IO> = Arc::new(PlatformIO::new()?);
-        Self::open_tuned(path, io)
-    }
-
-    /// Open, tune, and prove the physical store is readable. The first read forces turso to parse
-    /// the database header inside this boundary, so unreadable bytes fail before schema setup.
-    fn open_tuned(path: &str, io: Arc<dyn IO>) -> Result<Self, StorageError> {
-        let driver = Self::open_with_io(path, io)?;
-        driver.tune()?;
+        driver.conn.set_busy_timeout(Duration::from_secs(5));
+        // The store owns WAL maintenance: checkpoints run through `wal_write` when the caller has
+        // no interactive work, and again on close. The engine's own auto-checkpoint instead runs
+        // inside whichever commit crosses its frame threshold, copying every page of the WAL back
+        // into the database in that commit — on the browser's OPFS that is one synchronous write
+        // per backfilled page and turns a 6ms commit into a 25ms one at a fixed period. Disabling
+        // the engine's auto actions also stops it restarting the WAL header underneath the
+        // watermarks this store publishes, which is the reason sync-engine consumers opt out.
+        driver.conn.wal_auto_actions_disable();
         driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |_| Ok(()))?;
         Ok(driver)
     }
 
-    pub(crate) fn open_with_io(path: &str, io: Arc<dyn IO>) -> Result<Self, StorageError> {
+    fn new(path: &str, io: Arc<dyn IO>) -> Result<Self, StorageError> {
         let db = Database::open_file_with_flags(
             io.clone(),
             path,
@@ -154,8 +165,8 @@ impl TursoDriver {
         let sql = sql::bootstrap::generation_sql(sql, self.generation());
         let sql = sql.as_ref();
         let mut stmt = self.take_stmt(sql)?;
-        bind(&mut stmt, params)?;
-        let result = step_rows(&self.io, &mut stmt, sql, &mut on_row);
+        Self::bind(&mut stmt, params)?;
+        let result = self.step_rows(&mut stmt, sql, &mut on_row);
         stmt.reset_best_effort();
         if result.is_ok() {
             self.put_stmt(sql, stmt);
@@ -220,21 +231,53 @@ impl TursoDriver {
             }
         }
     }
+}
 
-    fn tune(&self) -> Result<(), StorageError> {
-        for pragma in sql::bootstrap::PRAGMAS {
-            self.execute(pragma, Vec::new())?;
+impl Driver {
+    fn bind<I>(stmt: &mut Statement, params: I) -> Result<(), StorageError>
+    where
+        I: IntoIterator<Item = Value>,
+    {
+        for (i, value) in params.into_iter().enumerate() {
+            stmt.bind_at(NonZeroUsize::MIN.saturating_add(i), value)?;
         }
-        self.conn.set_busy_timeout(Duration::from_secs(5));
-        // The store owns WAL maintenance: checkpoints run through `wal_write` when the caller has
-        // no interactive work, and again on close. The engine's own auto-checkpoint instead runs
-        // inside whichever commit crosses its frame threshold, copying every page of the WAL back
-        // into the database in that commit — on the browser's OPFS that is one synchronous write
-        // per backfilled page and turns a 6ms commit into a 25ms one at a fixed period. Disabling
-        // the engine's auto actions also stops it restarting the WAL header underneath the
-        // watermarks this store publishes, which is the reason sync-engine consumers opt out.
-        self.conn.wal_auto_actions_disable();
         Ok(())
+    }
+
+    fn step_rows(
+        &self,
+        stmt: &mut Statement,
+        sql: &str,
+        on_row: &mut impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
+    ) -> Result<(), StorageError> {
+        loop {
+            match stmt.step()? {
+                StepResult::Done => return Ok(()),
+                StepResult::IO | StepResult::Yield => self.io_step("run", sql)?,
+                StepResult::Row => {
+                    let Some(row) = stmt.row() else {
+                        return Err(turso_core::LimboError::InternalError(
+                            "step returned row without row data".to_owned(),
+                        )
+                        .into());
+                    };
+                    if on_row(Row::new(row))?.is_break() {
+                        return Ok(());
+                    }
+                }
+                StepResult::Interrupt | StepResult::Busy => {
+                    return Err(turso_core::LimboError::Busy.into());
+                }
+            }
+        }
+    }
+
+    fn io_step(&self, operation: &'static str, sql: &str) -> Result<(), StorageError> {
+        self.io.step().map_err(|source| StorageError::IoStep {
+            operation,
+            sql: sql.to_owned(),
+            source: Box::new(source),
+        })
     }
 }
 
@@ -244,12 +287,12 @@ mod tests {
 
     use turso_core::{Numeric, Value};
 
-    use super::TursoDriver;
+    use super::Driver;
     use crate::sql;
 
     #[test]
     fn memory_path_uses_the_memory_backend() {
-        let driver = TursoDriver::open(":memory:storage-driver").expect("open memory store");
+        let driver = Driver::open(":memory:storage-driver").expect("open memory store");
         driver
             .run_rows("SELECT 1", Vec::new(), |_| Ok(()))
             .expect("read memory store");
@@ -261,10 +304,9 @@ mod tests {
     /// A file-backed driver — the production IO and WAL shape, not `MemoryIO` — seeded with enough
     /// rows that a scan spans several pages, and with `SCAN` already resident in the statement
     /// cache so the half-step below abandons a *reused* prepared statement, not a fresh one.
-    fn seeded_driver(name: &str) -> TursoDriver {
+    fn seeded_driver(name: &str) -> Driver {
         let path = crate::testkit::tmp_path(name);
-        let driver =
-            TursoDriver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
+        let driver = Driver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
         driver
             .execute("CREATE TABLE half_step (id INTEGER PRIMARY KEY) STRICT", [])
             .expect("create table");
@@ -287,7 +329,7 @@ mod tests {
         (1..=SEEDED).collect()
     }
 
-    fn scan_ids(driver: &TursoDriver) -> Vec<i64> {
+    fn scan_ids(driver: &Driver) -> Vec<i64> {
         let mut ids = Vec::new();
         driver
             .run_rows(SCAN, [], |row| {
@@ -301,7 +343,7 @@ mod tests {
         ids
     }
 
-    fn break_after_first_row(driver: &TursoDriver) {
+    fn break_after_first_row(driver: &Driver) {
         let mut seen = 0;
         driver
             .run_rows_until(SCAN, [], |_| {
@@ -379,51 +421,4 @@ mod tests {
         assert_eq!(scan_ids(&driver), seeded_ids());
         driver.execute(sql::bootstrap::COMMIT, []).expect("commit");
     }
-}
-
-fn bind<I>(stmt: &mut Statement, params: I) -> Result<(), StorageError>
-where
-    I: IntoIterator<Item = Value>,
-{
-    for (i, value) in params.into_iter().enumerate() {
-        let index = NonZeroUsize::new(i + 1).expect("bind indexes are one-based");
-        stmt.bind_at(index, value)?;
-    }
-    Ok(())
-}
-
-fn step_rows(
-    io: &Arc<dyn IO>,
-    stmt: &mut Statement,
-    sql: &str,
-    on_row: &mut impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
-) -> Result<(), StorageError> {
-    loop {
-        match stmt.step()? {
-            StepResult::Done => return Ok(()),
-            StepResult::IO | StepResult::Yield => io_step(io, "run", sql)?,
-            StepResult::Row => {
-                let Some(row) = stmt.row() else {
-                    return Err(turso_core::LimboError::InternalError(
-                        "step returned row without row data".to_owned(),
-                    )
-                    .into());
-                };
-                if on_row(Row::new(row))?.is_break() {
-                    return Ok(());
-                }
-            }
-            StepResult::Interrupt | StepResult::Busy => {
-                return Err(turso_core::LimboError::Busy.into());
-            }
-        }
-    }
-}
-
-fn io_step(io: &Arc<dyn IO>, operation: &'static str, sql: &str) -> Result<(), StorageError> {
-    io.step().map_err(|source| StorageError::IoStep {
-        operation,
-        sql: sql.to_owned(),
-        source: Box::new(source),
-    })
 }

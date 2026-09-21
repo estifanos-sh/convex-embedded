@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::sync::MutexGuard;
 
 use super::core::MutableKey;
-use super::{EmbeddedStore, StorageError, TursoDriver};
+use super::{Driver, EmbeddedStore, StorageError};
 
 /// The store's operation lock, held. Everything that reads or writes the driver is a method on
 /// this guard, so a caller without the lock cannot reach it. The guard exposes only what the
@@ -10,7 +10,7 @@ use super::{EmbeddedStore, StorageError, TursoDriver};
 /// transaction cannot re-enter them and deadlock.
 pub struct Txn<'a> {
     store: &'a EmbeddedStore,
-    pub(super) driver: &'a TursoDriver,
+    pub(super) driver: &'a Driver,
     pub(super) identity_key: &'a MutableKey,
     _guard: MutexGuard<'a, ()>,
     pub(super) depth: Cell<u32>,

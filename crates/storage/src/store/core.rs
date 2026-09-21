@@ -4,8 +4,8 @@ use super::owner_lease;
 use super::{
     bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
     create_replica_id, lock_key, max_commit_seq_params, path_lock, sql, text_value, Arc, Clock,
-    CommitResult, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan,
-    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, TursoDriver, Txn, Value,
+    CommitResult, Driver, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan,
+    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value,
     COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
     SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
@@ -34,7 +34,7 @@ impl From<&MutableKey> for String {
 
 /// Refuses a store whose bootstrap layout is missing, corrupt, or not the current one, and
 /// activates its generation on the driver otherwise.
-fn validate_layout(driver: &TursoDriver) -> Result<(), StorageError> {
+fn validate_layout(driver: &Driver) -> Result<(), StorageError> {
     let mut has_tables = false;
     let mut has_bootstrap = false;
     driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
@@ -98,7 +98,7 @@ impl EmbeddedStore {
         let owner_lease = owner_lease(path, &path_key)?;
         let driver = {
             let _guard = operation_lock.lock();
-            TursoDriver::open(path)?
+            Driver::open(path)?
         };
         validate_layout(&driver)?;
         Ok(Self {

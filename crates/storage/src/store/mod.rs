@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use turso_core::Value;
 
 use crate::clock::{millis, wall_ms, wall_ns, Clock};
-use crate::driver::TursoDriver;
+use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::row::Row;
@@ -707,7 +707,7 @@ struct RemoteSeedRecord {
 
 pub struct EmbeddedStore {
     instance: u64,
-    driver: TursoDriver,
+    driver: Driver,
     identity_key: core::MutableKey,
     selector_key: String,
     commit_seq_key: core::MutableKey,
@@ -877,7 +877,7 @@ use helpers::{
     text_value, RecordOrder,
 };
 
-fn bootstrap_i64_read(driver: &TursoDriver, key: &str) -> Result<Option<i64>, StorageError> {
+fn bootstrap_i64_read(driver: &Driver, key: &str) -> Result<Option<i64>, StorageError> {
     driver.run_row(
         sql::bootstrap::READ_BOOTSTRAP,
         vec![text_value(key)],
