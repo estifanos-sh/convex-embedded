@@ -1,5 +1,5 @@
 {
-  "bindingContractId": "sha256:3dcff619a3273fccaf51ed70558d8ecf5fe0186abd2e0735ef9a81cf85b3096b",
+  "bindingContractId": "sha256:0e4ce23f9265a234e6f7aca2b9eb1614c155244b348a322b011475aeb8f6522a",
   "wireContractId": "sha256:b492a6a1d387bd0424c019336192aff2090a23b2de99420ec8040d51e97622fc",
   "schema": {
     "hash": "storage-parity",
@@ -67,7 +67,8 @@
     },
     "result": {
       "changedTables": ["documents"],
-      "commitSeq": { "$bigint": "2" },
+      "changes": [],
+      "commitSeq": 2,
       "commitTs": "2",
       "mergeOps": [
         {
@@ -90,16 +91,14 @@
       "rowId": "documents:1",
       "field": "body",
       "kind": "text",
-      "epoch": { "$bigint": "2" },
+      "epoch": 2,
       "version": 2,
       "frontier": { "$bytes": "AQI=" },
       "acceptedFrontier": { "$bytes": "Aw==" },
-      "acceptedCursor": null,
-      "checkpoint": { "hash": "checkpoint:1", "throughCursor": null }
+      "checkpoint": { "hash": "checkpoint:1" }
     },
     "effect": {
       "effectId": "effect:1",
-      "actorId": null,
       "table": "documents",
       "rowId": "documents:1",
       "field": "body",
@@ -108,8 +107,7 @@
       "hash": "hash:1",
       "intentJson": "{\"op\":\"splice\",\"index\":0,\"delete\":0,\"insert\":\"hello\"}",
       "status": "applied",
-      "cursor": null,
-      "createdTime": { "$bigint": "3" },
+      "createdTime": 3,
       "bytes": { "$bytes": "AQID" }
     },
     "group": { "bytes": { "$bytes": "BAU=" }, "key": "group:1" },

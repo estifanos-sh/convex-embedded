@@ -395,15 +395,16 @@ describe("store setup checks", () => {
         },
       }),
     ).resolves.toMatchObject({ mode: "active" });
-    expect(disposition).toHaveBeenCalledWith(
-      2,
-      "anonymous",
-      3,
-      expect.any(Uint8Array),
-      "__embedded_target_contract__",
-      "target contract does not accept docs.draft without a base document: docs.draft must be a string; received a number",
-      false,
-    );
+    expect(disposition).toHaveBeenCalledWith({
+      generation: 2,
+      identityKey: "anonymous",
+      kind: 3,
+      recordKey: expect.any(Uint8Array),
+      migrationId: "__embedded_target_contract__",
+      reason:
+        "target contract does not accept docs.draft without a base document: docs.draft must be a string; received a number",
+      discard: false,
+    });
   });
 
   test("marks the first validator-incompatible queued mutation per identity", async () => {
