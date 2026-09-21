@@ -125,8 +125,18 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     if (replica === null && seenSeq === undefined) return;
     const nextSeen = max(replica?.seenSeq, seenSeq ?? 0n);
     const nextConsumed = max(replica?.consumedSeq, consumedSeq < nextSeen ? consumedSeq : nextSeen);
-    if (nextSeen - nextConsumed > BigInt(MAX_SETTLEMENT_PRUNE)) {
-      throw new Error("Replica progress exceeds the supported in-flight window.");
+    // Every local commit takes a sequence, replicated or not, so the window is counted in the
+    // settlements the replica retains, not measured along its sequence.
+    if (seenSeq !== undefined) {
+      const retained = await this.ctx.db
+        .query("mutations")
+        .withIndex("by_identity_and_replica_and_commitseq", (q) =>
+          q.eq("identity", identity).eq("replicaId", replicaId).gt("commitSeq", nextConsumed),
+        )
+        .take(MAX_SETTLEMENT_PRUNE);
+      if (retained.length >= MAX_SETTLEMENT_PRUNE) {
+        throw new Error("Replica progress exceeds the supported in-flight window.");
+      }
     }
     if (replica === null) {
       await this.ctx.db.insert("replicas", {

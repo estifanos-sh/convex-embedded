@@ -13,7 +13,11 @@ function memory() {
   const tables = new Map<string, Map<string, Record<string, unknown>>>();
   let nextId = 0;
   const rows = (table: string) => tables.get(table) ?? new Map<string, Record<string, unknown>>();
-  const select = (table: string, index: string, values: Record<string, unknown>) => {
+  const select = (
+    table: string,
+    index: string,
+    values: Record<string, unknown> & { commitSeq?: { operator: "gt" | "lte"; value: bigint } },
+  ) => {
     const all = [...rows(table).values()];
     if (table === "replicas" && index === "by_identity_and_replicaid") {
       return all.filter(
@@ -21,13 +25,16 @@ function memory() {
       );
     }
     if (table === "mutations" && index === "by_identity_and_replica_and_commitseq") {
+      const bound = values.commitSeq;
       return all
         .filter(
           (row) =>
             row.identity === values.identity &&
             row.replicaId === values.replicaId &&
-            (values.commitSeq === undefined ||
-              BigInt(row.commitSeq as bigint) <= BigInt(values.commitSeq as bigint)),
+            (bound === undefined ||
+              (bound.operator === "gt"
+                ? BigInt(row.commitSeq as bigint) > bound.value
+                : BigInt(row.commitSeq as bigint) <= bound.value)),
         )
         .sort((a, b) => Number(BigInt(a.commitSeq as bigint) - BigInt(b.commitSeq as bigint)));
     }
@@ -67,22 +74,29 @@ function memory() {
         index: string,
         range: (query: {
           eq(field: string, value: unknown): unknown;
+          gt(field: string, value: bigint): unknown;
           lt(field: string, value: unknown): unknown;
-          lte(field: string, value: unknown): unknown;
+          lte(field: string, value: bigint): unknown;
         }) => unknown,
       ) => {
-        const values: Record<string, unknown> = {};
+        const values: Record<string, unknown> & {
+          commitSeq?: { operator: "gt" | "lte"; value: bigint };
+        } = {};
         const query = {
           eq: (field: string, value: unknown) => {
             values[field] = value;
+            return query;
+          },
+          gt: (field: string, value: bigint) => {
+            values[field] = { operator: "gt", value };
             return query;
           },
           lt: (field: string, value: unknown) => {
             values[field] = value;
             return query;
           },
-          lte: (field: string, value: unknown) => {
-            values[field] = value;
+          lte: (field: string, value: bigint) => {
+            values[field] = { operator: "lte", value };
             return query;
           },
         };
@@ -341,23 +355,32 @@ describe("replica settlement progress", () => {
     expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 80n, consumedSeq: 79n });
   });
 
-  test("rejects progress outside the supported in-flight window", async () => {
+  test("bounds retained settlements by count, not by the sparse commit sequence", async () => {
+    // Every local commit takes a sequence, replicated or not, so two queued pushes may stand
+    // far apart in sequence while the replica retains only the two of them.
     const state = memory();
     const ctx = { db: state.db };
-    await state.db.insert("replicas", {
-      identity: "identity",
-      replicaId: "0123456789abcdef0123456789abcdef",
-      seenSeq: 65n,
-      consumedSeq: 0n,
-    });
+    const replicaId = "0123456789abcdef0123456789abcdef";
+    const push = async (commitSeq: bigint, consumedSeq: bigint) =>
+      await handler(commit)(ctx, {
+        request: {
+          ...(await envelope(`mutation:${commitSeq}`, `request:${commitSeq}`)),
+          commitSeq,
+          consumedSeq,
+        },
+      });
+    await push(1n, 0n);
+    await push(100n, 0n);
+    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 100n, consumedSeq: 0n });
+    expect(state.table("mutations")).toHaveLength(2);
 
-    await expect(
-      handler(progress)(ctx, {
-        identity: "identity",
-        replicaId: "0123456789abcdef0123456789abcdef",
-        consumedSeq: 0n,
-      }),
-    ).rejects.toThrow(/in-flight window/);
-    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 65n, consumedSeq: 0n });
+    for (let held = 3; held <= 64; held += 1) await push(100n + BigInt(held), 0n);
+    await expect(push(200n, 0n)).rejects.toThrow(/in-flight window/);
+    expect(state.table("replicas")[0]).toMatchObject({ seenSeq: 164n, consumedSeq: 0n });
+    expect(state.table("mutations")).toHaveLength(64);
+
+    await handler(progress)(ctx, { replicaId, consumedSeq: 1n });
+    await push(200n, 1n);
+    expect(state.table("mutations")).toHaveLength(64);
   });
 });
