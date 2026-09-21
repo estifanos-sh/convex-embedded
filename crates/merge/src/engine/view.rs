@@ -15,6 +15,7 @@ use std::{
 use super::{
     referenced_containers, text::MarkWindow, ContainerKind, Engine, OpRef, Operation, Priority,
 };
+use crate::protocol::TextMarkAffinity;
 
 /// Every operation the author of this one had already merged, plus its own earlier ordinals.
 fn author_view(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
@@ -244,24 +245,15 @@ pub(super) fn map_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
 }
 
 /// The boundary anchors a mark froze, read off the author's own visible document.
-pub(super) fn mark_window(engine: &Engine, source: &OpRef) -> MarkWindow {
-    let (scalar_ids, affinity) = match source.operation() {
-        Operation::TextMarkAssign {
-            scalar_ids,
-            affinity,
-            ..
-        }
-        | Operation::TextMarkRetract {
-            scalar_ids,
-            affinity,
-            ..
-        } => (scalar_ids, affinity.expect("validated mark affinity")),
-        _ => unreachable!("only marks carry a window"),
-    };
+pub(super) fn mark_window(
+    engine: &Engine,
+    source: &OpRef,
+    scalar_ids: &[String],
+    (first, last): (&str, &str),
+    affinity: TextMarkAffinity,
+) -> MarkWindow {
     let view = author_view(engine, source);
     let visible = visible_scalars(&view);
-    let first = scalar_ids.first().expect("validated mark start");
-    let last = scalar_ids.last().expect("validated nonempty mark range");
     let before = visible
         .iter()
         .position(|id| id == first)
@@ -272,7 +264,7 @@ pub(super) fn mark_window(engine: &Engine, source: &OpRef) -> MarkWindow {
         .position(|id| id == last)
         .and_then(|index| visible.get(index + 1))
         .cloned();
-    MarkWindow::frozen(scalar_ids, (affinity.start, affinity.end), (before, after))
+    MarkWindow::frozen(scalar_ids, (first, last), affinity, (before, after))
 }
 
 /// The author's document: every scalar its view inserted, in order, minus what it retracted.

@@ -47,8 +47,11 @@ pub fn rekey(bytes: &[u8], epoch: u64) -> Result<Vec<u8>, RekeyError> {
     while at < bytes.len() {
         let end = at.checked_add(4).ok_or(RekeyError::Truncated)?;
         let header = bytes.get(at..end).ok_or(RekeyError::Truncated)?;
-        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-        let frame_end = end.checked_add(length).ok_or(RekeyError::Truncated)?;
+        let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+        let frame_end = usize::try_from(length)
+            .ok()
+            .and_then(|length| end.checked_add(length))
+            .ok_or(RekeyError::Truncated)?;
         let frame = bytes.get(end..frame_end).ok_or(RekeyError::Truncated)?;
         out.extend_from_slice(header);
         out.extend_from_slice(&rekey_frame(frame, epoch)?);

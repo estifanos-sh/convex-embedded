@@ -68,7 +68,7 @@ impl Engine {
             let Some(group) = self.withheld.remove(&id) else {
                 continue;
             };
-            self.admit_group(&group);
+            self.admit_group(group);
             self.resolve_contexts();
         }
     }
@@ -83,8 +83,10 @@ impl Engine {
         }
     }
 
-    fn admit_group(&mut self, group: &Group) {
-        let record = self.record(group);
+    fn admit_group(&mut self, mut group: Group) {
+        let dependencies = std::mem::take(&mut group.dependency_group_ids);
+        let operations = std::mem::take(&mut group.operations);
+        let record = self.record(&group, dependencies, operations);
         let changed_visibility = self.apply_controls(&record);
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
         self.actors.insert(Arc::clone(&record.actor));
@@ -151,7 +153,12 @@ impl Engine {
         self.release(&group.id);
     }
 
-    fn record(&mut self, group: &Group) -> Arc<GroupRecord> {
+    fn record(
+        &mut self,
+        group: &Group,
+        dependencies: Vec<String>,
+        operations: Vec<Operation>,
+    ) -> Arc<GroupRecord> {
         // A group carrying a context root is placed by what that root resolves to; only a group
         // spelling its reachability the oracle's way is placed by dependency labels. `schedule`
         // withholds a root this clock cannot resolve and keeps the resolution of one it can, so
@@ -168,8 +175,7 @@ impl Engine {
                 context.prefix_closed,
             ),
             None => (
-                group
-                    .dependency_group_ids
+                dependencies
                     .iter()
                     .filter_map(|id| self.reachable.get(id))
                     .map(|record| record.height)
@@ -177,7 +183,7 @@ impl Engine {
                     .map_or(0, |height| height + 1),
                 match &self.chain_last {
                     None => self.order.is_empty(),
-                    Some(last) => group.dependency_group_ids.iter().any(|id| id == last),
+                    Some(last) => dependencies.iter().any(|id| id == last),
                 },
             ),
         };
@@ -195,7 +201,7 @@ impl Engine {
                     .collect(),
             )
         } else {
-            Closure::Explicit(self.closure_of(&group.dependency_group_ids))
+            Closure::Explicit(self.closure_of(&dependencies))
         };
         self.chain_intact = chained;
         self.chain_last = Some(group.id.clone());
@@ -211,21 +217,21 @@ impl Engine {
                 .map(|(actor, counter)| crate::GroupId::from_parts(actor, counter)),
             height,
             sequence: self.order.len(),
-            dependencies: group.dependency_group_ids.clone(),
-            operations: group.operations.clone(),
+            dependencies,
+            operations,
             closure,
         })
     }
 
     fn closure_of(&self, dependencies: &[String]) -> HashSet<Arc<str>> {
         let mut ids = HashSet::new();
-        let mut pending: Vec<String> = dependencies.to_vec();
+        let mut pending: Vec<&str> = dependencies.iter().map(String::as_str).collect();
         while let Some(id) = pending.pop() {
-            let Some(record) = self.reachable.get(&id) else {
+            let Some(record) = self.reachable.get(id) else {
                 continue;
             };
             if ids.insert(Arc::clone(&record.id)) {
-                pending.extend(record.dependencies.iter().cloned());
+                pending.extend(record.dependencies.iter().map(String::as_str));
             }
         }
         ids
@@ -378,10 +384,14 @@ impl Engine {
                 if self.windows.contains_key(id) {
                     return;
                 }
-                let affinity = affinity.expect("validated mark affinity");
+                let Some((affinity, bounds)) = affinity.zip(mark_bounds(scalar_ids)) else {
+                    return;
+                };
                 let window = match frozen {
-                    Frozen::Rebuilt => view::mark_window(self, op),
-                    known => self.frozen_window(container_id, scalar_ids, affinity, known.of(op)),
+                    Frozen::Rebuilt => view::mark_window(self, op, scalar_ids, bounds, affinity),
+                    known => {
+                        self.frozen_window(container_id, scalar_ids, bounds, affinity, known.of(op))
+                    }
                 };
                 self.windows.insert(id.clone(), Arc::new(window));
             }
@@ -412,18 +422,17 @@ impl Engine {
         &self,
         container_id: &str,
         scalar_ids: &[String],
+        (first, last): (&str, &str),
         affinity: TextMarkAffinity,
         known: Option<&OpRef>,
     ) -> super::MarkWindow {
-        let first = scalar_ids.first().expect("validated mark start");
-        let last = scalar_ids.last().expect("validated nonempty mark range");
         let neighbours = match self.slots.get(container_id).map(|slot| &slot.out) {
             Some(KindState::Text(state)) => {
                 state.neighbours(first, last, known).unwrap_or((None, None))
             }
             _ => (None, None),
         };
-        super::MarkWindow::frozen(scalar_ids, (affinity.start, affinity.end), neighbours)
+        super::MarkWindow::frozen(scalar_ids, (first, last), affinity, neighbours)
     }
 }
 
@@ -446,6 +455,11 @@ impl Frozen {
             Self::Known => Some(op),
         }
     }
+}
+
+/// The first and last scalar a mark names, or `None` for a mark naming nothing.
+pub(super) fn mark_bounds(scalar_ids: &[String]) -> Option<(&str, &str)> {
+    Some((scalar_ids.first()?.as_str(), scalar_ids.last()?.as_str()))
 }
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.

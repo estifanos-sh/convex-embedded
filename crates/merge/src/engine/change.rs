@@ -77,42 +77,42 @@ impl Before<'_> {
         }
     }
 
-    fn register(&self, id: &str) -> Option<MaterializedRegisterEntry> {
+    fn register(&self, id: &str) -> Cow<'_, Option<MaterializedRegisterEntry>> {
         match self {
-            Self::Engine(engine) => engine.materialized_register(id).flatten(),
+            Self::Engine(engine) => Cow::Owned(engine.materialized_register(id).flatten()),
             Self::Kept(_) => match self.kept(id) {
-                Some(KeptValue::Register(value)) => value.clone(),
-                _ => None,
+                Some(KeptValue::Register(value)) => Cow::Borrowed(value),
+                _ => Cow::Owned(None),
             },
         }
     }
 
-    fn count(&self, id: &str) -> Option<String> {
+    fn count(&self, id: &str) -> Cow<'_, Option<String>> {
         match self {
-            Self::Engine(engine) => engine.materialized_count(id),
+            Self::Engine(engine) => Cow::Owned(engine.materialized_count(id)),
             Self::Kept(_) => match self.kept(id) {
-                Some(KeptValue::Count(value)) => value.clone(),
-                _ => None,
+                Some(KeptValue::Count(value)) => Cow::Borrowed(value),
+                _ => Cow::Owned(None),
             },
         }
     }
 
-    fn set(&self, id: &str) -> Vec<CanonicalValue> {
+    fn set(&self, id: &str) -> Cow<'_, [CanonicalValue]> {
         match self {
-            Self::Engine(engine) => engine.materialized_set(id).unwrap_or_default(),
+            Self::Engine(engine) => Cow::Owned(engine.materialized_set(id).unwrap_or_default()),
             Self::Kept(_) => match self.kept(id) {
-                Some(KeptValue::Set(value)) => value.clone(),
-                _ => Vec::new(),
+                Some(KeptValue::Set(value)) => Cow::Borrowed(value.as_slice()),
+                _ => Cow::Borrowed(&[]),
             },
         }
     }
 
-    fn map(&self, id: &str) -> Vec<MaterializedMapEntry> {
+    fn map(&self, id: &str) -> Cow<'_, [MaterializedMapEntry]> {
         match self {
-            Self::Engine(engine) => engine.materialized_map(id).unwrap_or_default(),
+            Self::Engine(engine) => Cow::Owned(engine.materialized_map(id).unwrap_or_default()),
             Self::Kept(_) => match self.kept(id) {
-                Some(KeptValue::Map(value)) => value.clone(),
-                _ => Vec::new(),
+                Some(KeptValue::Map(value)) => Cow::Borrowed(value.as_slice()),
+                _ => Cow::Borrowed(&[]),
             },
         }
     }
@@ -139,15 +139,16 @@ impl Before<'_> {
         }
     }
 
-    fn tree(&self, id: &str) -> Result<Vec<MaterializedTreeEntry>, String> {
+    fn tree(&self, id: &str) -> Result<Cow<'_, [MaterializedTreeEntry]>, String> {
         match self {
             Self::Engine(engine) => engine
                 .materialized_tree(id)
-                .map(Option::unwrap_or_default)
+                .map(|entries| Cow::Owned(entries.unwrap_or_default()))
                 .map_err(|e| e.to_string()),
             Self::Kept(_) => match self.kept(id) {
-                Some(KeptValue::Tree(value)) => value.clone(),
-                _ => Ok(Vec::new()),
+                Some(KeptValue::Tree(Ok(value))) => Ok(Cow::Borrowed(value.as_slice())),
+                Some(KeptValue::Tree(Err(error))) => Err(error.clone()),
+                _ => Ok(Cow::Borrowed(&[])),
             },
         }
     }
@@ -219,13 +220,13 @@ impl Engine {
                     owned.entry(owner).or_default().push(id);
                 }
             }
-            let mut pending = valued.clone();
-            let mut seen: BTreeSet<String> = touched.clone();
+            let mut pending: Vec<&str> = touched.iter().map(String::as_str).collect();
+            let mut seen: BTreeSet<&str> = pending.iter().copied().collect();
             while let Some(id) = pending.pop() {
-                for child in owned.get(id.as_str()).into_iter().flatten() {
-                    if seen.insert((*child).to_owned()) {
+                for child in owned.get(id).into_iter().flatten() {
+                    if seen.insert(child) {
                         valued.push((*child).to_owned());
-                        pending.push((*child).to_owned());
+                        pending.push(child);
                     }
                 }
             }
@@ -484,7 +485,7 @@ impl ChangeCommit<'_> {
     ) {
         let before = self.before.register(id);
         let after = self.after.materialized_register(id).flatten();
-        if before != after {
+        if *before != after {
             items.push(ChangeItem::Register(RegisterChange {
                 tag: RegisterTag::Register,
                 version: self.version.to_string(),
@@ -506,7 +507,7 @@ impl ChangeCommit<'_> {
     ) {
         let before = self.before.count(id);
         let after = self.after.materialized_count(id);
-        if before != after {
+        if *before != after {
             if let Some(value) = after {
                 items.push(ChangeItem::Count(CountChange {
                     tag: CountTag::Count,
@@ -528,15 +529,17 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = keyed_values(self.before.set(id));
-        let after = keyed_values(self.after.materialized_set(id).unwrap_or_default());
+        let before = self.before.set(id);
+        let before = keyed_values(&before);
+        let after = self.after.materialized_set(id).unwrap_or_default();
+        let after = keyed_values(&after);
         for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(key) == after.get(key) {
                 continue;
             }
             let (value, present) = after.get(key).map_or_else(
-                || (before[key].clone(), false),
-                |value| ((*value).clone(), true),
+                || ((*before[key]).clone(), false),
+                |value| ((**value).clone(), true),
             );
             items.push(ChangeItem::Set(SetChange {
                 tag: SetTag::Set,
@@ -558,8 +561,10 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = keyed_map(self.before.map(id));
-        let after = keyed_map(self.after.materialized_map(id).unwrap_or_default());
+        let before = self.before.map(id);
+        let before = keyed_map(&before);
+        let after = self.after.materialized_map(id).unwrap_or_default();
+        let after = keyed_map(&after);
         for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(key) == after.get(key) {
                 continue;
@@ -571,8 +576,8 @@ impl ChangeCommit<'_> {
                 origin: self.origin.clone(),
                 container: container.clone(),
                 owners: owners.to_vec(),
-                key: (*key).clone(),
-                value: after.get(key).cloned().map(map_entry),
+                key: (*key).to_owned(),
+                value: after.get(key).map(|entry| map_entry((*entry).clone())),
             }));
         }
     }
@@ -664,13 +669,14 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) -> Result<(), String> {
-        let before = keyed_tree(self.before.tree(id)?);
-        let after = keyed_tree(
-            self.after
-                .materialized_tree(id)
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default(),
-        );
+        let before = self.before.tree(id)?;
+        let before = keyed_tree(&before);
+        let after = self
+            .after
+            .materialized_tree(id)
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        let after = keyed_tree(&after);
         for node_id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(node_id) == after.get(node_id) {
                 continue;
@@ -682,9 +688,11 @@ impl ChangeCommit<'_> {
                 origin: self.origin.clone(),
                 container: container.clone(),
                 owners: owners.to_vec(),
-                node_id: (*node_id).clone(),
-                previous: before.get(node_id).cloned().map(tree_entry),
-                value: after.get(node_id).cloned().map(tree_entry),
+                node_id: (*node_id).to_owned(),
+                previous: before
+                    .get(node_id)
+                    .map(|entry| tree_entry((*entry).clone())),
+                value: after.get(node_id).map(|entry| tree_entry((*entry).clone())),
             }));
         }
         Ok(())
@@ -756,29 +764,29 @@ fn tree_entry(entry: MaterializedTreeEntry) -> TreeEntry {
     }
 }
 
-fn keyed_values(values: Vec<CanonicalValue>) -> BTreeMap<String, CanonicalValue> {
+fn keyed_values(values: &[CanonicalValue]) -> BTreeMap<String, &CanonicalValue> {
     values
-        .into_iter()
+        .iter()
         .map(|value| {
             (
-                serde_json::to_string(&value).expect("canonical value"),
+                serde_json::to_string(value).expect("canonical value"),
                 value,
             )
         })
         .collect()
 }
 
-fn keyed_map(values: Vec<MaterializedMapEntry>) -> BTreeMap<String, MaterializedMapEntry> {
+fn keyed_map(values: &[MaterializedMapEntry]) -> BTreeMap<&str, &MaterializedMapEntry> {
     values
-        .into_iter()
-        .map(|entry| (entry.key.clone(), entry))
+        .iter()
+        .map(|entry| (entry.key.as_str(), entry))
         .collect()
 }
 
-fn keyed_tree(values: Vec<MaterializedTreeEntry>) -> BTreeMap<String, MaterializedTreeEntry> {
+fn keyed_tree(values: &[MaterializedTreeEntry]) -> BTreeMap<&str, &MaterializedTreeEntry> {
     values
-        .into_iter()
-        .map(|entry| (entry.node_id.clone(), entry))
+        .iter()
+        .map(|entry| (entry.node_id.as_str(), entry))
         .collect()
 }
 

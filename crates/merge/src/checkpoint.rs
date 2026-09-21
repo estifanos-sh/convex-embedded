@@ -345,15 +345,16 @@ fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
         &leaf.through_counter.to_be_bytes(),
         &leaf.terminal_height.to_be_bytes(),
     ]);
-    for level in (depth..128).rev() {
-        let empty = empty_subtree(level + 1);
-        let (left, right) = if actor_bit(&leaf.actor, level) == 0 {
+    for level in (0..128u8).rev().take(128usize.saturating_sub(depth)) {
+        let at = usize::from(level);
+        let empty = empty_subtree(at + 1);
+        let (left, right) = if actor_bit(&leaf.actor, at) == 0 {
             (&hash, &empty)
         } else {
             (&empty, &hash)
         };
         hash = sha256(&[
-            &[1, u8::try_from(level).expect("branch depth fits")],
+            &[1, level],
             left,
             right,
             &leaf.terminal_height.to_be_bytes(),

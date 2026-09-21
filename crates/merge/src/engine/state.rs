@@ -87,10 +87,9 @@ impl CountState {
     }
 }
 
+/// A delta the wire decoder validated as a canonical integer; anything else adds nothing.
 fn parse_delta(delta: &str) -> BigInt {
-    delta
-        .parse::<BigInt>()
-        .expect("validated count deltas parse as integers")
+    delta.parse::<BigInt>().unwrap_or_default()
 }
 
 /// Add-wins membership. A retraction carries the frozen set of contributions it covers, so
