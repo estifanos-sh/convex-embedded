@@ -107,6 +107,7 @@ describe("Expo package surface", () => {
       "mergeCheckpointRead",
       "mergeEffectRead",
       "mergeEffectPageRead",
+      "mergeChangeList",
       "mergeFieldAuthorExecute",
       "mergeFieldHasPending",
       "mergeFieldVisibilityEncode",

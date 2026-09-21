@@ -125,6 +125,8 @@ export class ExpoStoreBinding implements StoreBinding {
     this.invoke("mergeEffectRead", [field]);
   mergeEffectPageRead: StoreBinding["mergeEffectPageRead"] = (request) =>
     this.invoke("mergeEffectPageRead", [request]);
+  mergeChangeList: NonNullable<StoreBinding["mergeChangeList"]> = (field) =>
+    this.invoke("mergeChangeList", [field]);
   mergeMaterializeRead: StoreBinding["mergeMaterializeRead"] = (table, rowId, ops) =>
     this.invoke("mergeMaterializeRead", [table, rowId, ops]);
   mergeObservationRead: StoreBinding["mergeObservationRead"] = (table, rowId, field) =>

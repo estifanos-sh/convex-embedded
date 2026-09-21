@@ -6,6 +6,7 @@ import { decode } from "../../src/runtime/codec";
 import type {
   ColValue,
   NativeFieldAuthorRequest,
+  NativeFieldChangePage,
   NativeFieldToken,
   StoreSchema,
 } from "../../src/storage/types";
@@ -48,6 +49,7 @@ const corpus = fixture<{
     effect: unknown;
     materialization: unknown;
     group: unknown;
+    changePage: NativeFieldChangePage;
     author: NativeFieldAuthorRequest;
   };
 }>("storage/binding.json");
@@ -223,7 +225,7 @@ describe("storage binding parity corpus", () => {
     );
   });
 
-  test("preserves the native author operations shared by Node and WASM", async () => {
+  test("preserves the native author and change operations shared by Node and WASM", async () => {
     let authored: unknown;
     const execution = {
       groupId: hydrate<NativeFieldToken>(corpus.merge.group),
@@ -245,6 +247,7 @@ describe("storage binding parity corpus", () => {
         return Promise.resolve(execution);
       },
       mergeFieldVisibilityEncode: async () => forged({}),
+      mergeChangeList: async () => corpus.merge.changePage,
     });
     const native = nativeSurface(binding);
     await expect(
@@ -254,5 +257,13 @@ describe("storage binding parity corpus", () => {
       ),
     ).resolves.toBe(execution);
     expect(authored).toEqual(corpus.merge.author);
+    await expect(
+      native.mergeChangeList?.({
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        limit: 1,
+      }),
+    ).resolves.toEqual(corpus.merge.changePage);
   });
 });

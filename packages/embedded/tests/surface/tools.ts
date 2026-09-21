@@ -128,6 +128,7 @@ const NATIVE_FIELD_METHODS = (memberList(serverClosure, "NativeFieldSurface") ??
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
 
 const NATIVE_FIELD_OPERATIONS = [
+  "mergeChangeList",
   "mergeFieldAuthorExecute",
   "mergeFieldHasPending",
   "mergeFieldVisibilityEncode",
@@ -137,6 +138,7 @@ const NATIVE_FIELD_OPERATIONS = [
 
 const BROWSER_NATIVE_FIELD_COMMANDS = [
   "mergeFieldAuthorExecute",
+  "mergeFieldChangeList",
   "mergeFieldHasPending",
   "mergeFieldManifestRead",
   "mergeFieldMaterializedRead",

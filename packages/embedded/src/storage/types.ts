@@ -800,6 +800,17 @@ export type NativeVisibilityGroup = {
   update: Uint8Array;
 };
 
+export type NativeFieldChangePage = {
+  page: unknown[];
+  isDone: boolean;
+  continueCursor: string;
+};
+
+export type NativeFieldPageRequest = Omit<NativeFieldAuthorRequest, "kind"> & {
+  limit: number;
+  cursor?: string;
+};
+
 export interface NativeFieldSurface {
   mergeFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
   mergeManifestRead(
@@ -811,6 +822,7 @@ export interface NativeFieldSurface {
     field: string,
     requestJson: string,
   ): Promise<string | null | undefined>;
+  mergeChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
   mergeFieldAuthorExecute(
     request: NativeFieldAuthorRequest,
     plan: NativeFieldAuthorPlan,

@@ -15,7 +15,7 @@ import { getTimerTime } from "../lib/time";
 import { callSafely } from "../runtime/call";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import type { NativeFieldSurface, RemoteIdentity } from "../storage/types";
+import type { NativeFieldChangePage, NativeFieldSurface, RemoteIdentity } from "../storage/types";
 import { openNativeFieldBackend, type FieldSettlementListener } from "../runtime/field";
 import { changes, relay, subscribe } from "./listener";
 import {
@@ -350,6 +350,22 @@ export class WorkerRunner implements Runner {
             id: this.allocateId(),
             op: WorkerCommand.MergeFieldMaterializedRead,
             requestJson,
+            rowId,
+            table,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
+      mergeChangeList: async ({ table, rowId, field, limit, cursor }) => {
+        await this.ready;
+        return await this.request<NativeFieldChangePage>(
+          {
+            runnerId: this.runnerId,
+            ...(cursor === undefined ? {} : { cursor }),
+            field,
+            id: this.allocateId(),
+            limit,
+            op: WorkerCommand.MergeFieldChangeList,
             rowId,
             table,
           },
@@ -907,6 +923,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.DocRead, "docRead"],
   [WorkerCommand.MergeFieldAuthorExecute, "mergeFieldAuthorExecute"],
   [WorkerCommand.MergeFieldHasPending, "mergeFieldHasPending"],
+  [WorkerCommand.MergeFieldChangeList, "mergeFieldChangeList"],
   [WorkerCommand.MergeFieldManifestRead, "mergeFieldManifestRead"],
   [WorkerCommand.MergeFieldMaterializedRead, "mergeFieldMaterializedRead"],
   [WorkerCommand.MergeFieldVisibilityEncode, "mergeFieldVisibilityEncode"],

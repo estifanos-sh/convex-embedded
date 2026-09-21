@@ -387,6 +387,22 @@ pub struct JsMergeEffectPage {
 }
 
 #[napi(object)]
+pub struct JsMergeFieldPageRead {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub limit: i64,
+    pub cursor: Option<String>,
+}
+
+#[napi(object)]
+pub struct JsMergeChangePage {
+    pub page: Vec<serde_json::Value>,
+    pub is_done: bool,
+    pub continue_cursor: String,
+}
+
+#[napi(object)]
 pub struct JsMergeMaterialization {
     pub field: String,
     pub kind: String,
@@ -1194,6 +1210,28 @@ macro_rules! store_shared_impl {
                             limit,
                         )
                         .map(js_merge_effect_page)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn merge_change_list(
+                &self,
+                request: JsMergeFieldPageRead,
+            ) -> napi::Result<JsMergeChangePage> {
+                let limit = usize::try_from(request.limit).map_err(|_| {
+                    napi::Error::from_reason("merge change page limit must be nonnegative")
+                })?;
+                self.run($($capture)* |store| {
+                    store
+                        .merge_tokenized_change_page_read(
+                            &request.table,
+                            &request.row_id,
+                            &request.field,
+                            limit,
+                            request.cursor.as_deref(),
+                        )
+                        .and_then(js_merge_change_page)
                 })
                 $($awaiting)*
             }
@@ -3763,6 +3801,27 @@ fn js_merge_effect_page(value: MergeEffectPage) -> JsMergeEffectPage {
         cursor: value.cursor.map(js_merge_effect_cursor),
         is_done: value.is_done,
     }
+}
+
+fn js_merge_change_page(
+    value: storage::MergeTokenizedChangePage,
+) -> Result<JsMergeChangePage, StorageError> {
+    let page = value
+        .page
+        .into_iter()
+        .map(|item| {
+            serde_json::to_value(item).map_err(|error| StorageError::Decode {
+                expected: "tokenized merge change JSON",
+                index: 0,
+                got: error.to_string(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(JsMergeChangePage {
+        page,
+        is_done: value.is_done,
+        continue_cursor: value.continue_cursor,
+    })
 }
 
 fn js_merge_materialization(value: MergeMaterialization) -> JsMergeMaterialization {

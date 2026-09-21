@@ -647,6 +647,82 @@ test("native text mark reads send selectors without scalar-identity fields", asy
   ]);
 });
 
+test("native change pages keep change tags distinct from tagged field values", async () => {
+  const store = {
+    mergeManifestRead: vi.fn(async () => ({ epoch: 7n })),
+    mergeChangeList: vi.fn(async () => ({
+      page: [
+        {
+          type: "map",
+          version: "10",
+          isLast: true,
+          origin: {
+            type: "authoring",
+            groupKind: "ordinary",
+            groupId: { bytes: [1], key: "cg_group" },
+          },
+          container: { kind: "map", ref: null },
+          owners: [],
+          key: "title",
+          value: {
+            key: "title",
+            operationId: { bytes: [2], key: "ci_operation" },
+            value: { type: "string", value: "Draft" },
+          },
+        },
+        {
+          type: "count",
+          version: "11",
+          isLast: true,
+          origin: { type: "restore", previousEpoch: "6", epoch: "7" },
+          container: { kind: "count", ref: null },
+          owners: [],
+          value: "9007199254740993",
+        },
+        {
+          type: "container",
+          version: "12",
+          isLast: true,
+          origin: { type: "baseline" },
+          container: { kind: "tree", ref: { bytes: [3], key: "ci_container" } },
+          owners: [{ kind: "map", ref: null }],
+          state: "dormant",
+        },
+      ],
+      isDone: true,
+      continueCursor: "",
+    })),
+  };
+  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
+
+  const result = await backend.changes({ numItems: 64, cursor: null });
+
+  expect(result.page[0]).toMatchObject({
+    type: "map",
+    version: 10n,
+    origin: { type: "authoring", groupId: { key: "cg_group" } },
+    value: { value: "Draft", operationId: { key: "ci_operation" } },
+  });
+  expect(result.page[1]).toMatchObject({
+    type: "count",
+    version: 11n,
+    origin: { type: "restore", previousEpoch: 6n, epoch: 7n },
+    value: 9007199254740993n,
+  });
+  expect(result.page[2]).toMatchObject({
+    type: "container",
+    version: 12n,
+    container: { ref: { id: { key: "ci_container" }, kind: "tree" } },
+    state: "dormant",
+  });
+  expect(store.mergeChangeList).toHaveBeenCalledWith({
+    table: "documents",
+    rowId: "documents:1",
+    field: "body",
+    limit: 64,
+  });
+});
+
 test("native field container activity and close stay local to the authorized address", async () => {
   const store = {
     mergeManifestRead: vi.fn(async () => ({ epoch: 3n })),
@@ -697,6 +773,7 @@ test("storage exposes native primitives only when both are available", async () 
     mergeFieldHasPending: vi.fn(async () => false),
     mergeManifestRead: vi.fn(async () => ({ epoch: 2n })),
     mergeMaterializedRead: vi.fn(async () => "null"),
+    mergeChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
     mergeFieldAuthorExecute: vi.fn(),
     mergeFieldVisibilityEncode: vi.fn(),
   });

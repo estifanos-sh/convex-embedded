@@ -172,6 +172,67 @@ export interface SequenceHandle<S, V> {
   }): Promise<Page<SequenceEntry<S, V>>>;
   readonly position: PositionHandle<S, "sequence">;
 }
+/** The container whose materialized state changed, if it remains addressable. @typeParam S The field scope. */
+export interface ChangedContainer<S> {
+  kind: ContainerKind;
+  ref: ContainerRef<S> | null;
+}
+/** Source event that produced a materialized field change. @typeParam S The field scope. */
+export type ChangeOrigin<S> =
+  | { type: "authoring" | "import"; groupId: GroupId<S>; groupKind: "ordinary" }
+  | {
+      type: "authoring" | "import";
+      groupId: GroupId<S>;
+      groupKind: "visibility";
+      targetGroupId: GroupId<S>;
+      visible: boolean;
+    }
+  | { type: "recovery"; groupId: GroupId<S>; action: "refusalRemove" }
+  | { type: "restore"; previousEpoch: bigint; epoch: bigint }
+  | { type: "baseline" };
+type ChangeBase<S> = {
+  version: bigint;
+  isLast: boolean;
+  origin: ChangeOrigin<S>;
+  container: ChangedContainer<S>;
+  owners: readonly ChangedContainer<S>[];
+};
+/** A materialized field delta delivered to change observers. @typeParam S The field scope. */
+export type MaterializedChange<S> = ChangeBase<S> &
+  (
+    | { type: "reset" }
+    | { type: "register"; value: RegisterEntry<S, FieldValue<S>> | null }
+    | { type: "count"; value: bigint }
+    | { type: "set"; value: FieldValue<S>; present: boolean }
+    | { type: "map"; key: string; value: MapEntry<S, FieldValue<S>> | null }
+    | {
+        type: "sequence";
+        left: ElementId<S> | null;
+        right: ElementId<S> | null;
+        removed: readonly ElementId<S>[];
+        values: readonly SequenceEntry<S, FieldValue<S>>[];
+      }
+    | {
+        type: "text";
+        left: ScalarId<S> | null;
+        right: ScalarId<S> | null;
+        removed: readonly ScalarId<S>[];
+        values: readonly { text: string; scalarIds: readonly ScalarId<S>[] }[];
+      }
+    | {
+        type: "textMark";
+        key: string;
+        scalarIds: readonly ScalarId<S>[];
+        value: MapEntry<S, FieldValue<S>> | null;
+      }
+    | {
+        type: "tree";
+        nodeId: NodeId<S>;
+        previous: TreeEntry<S, FieldValue<S>> | null;
+        value: TreeEntry<S, FieldValue<S>> | null;
+      }
+    | { type: "container"; state: "active" | "dormant" }
+  );
 /**
  * Materialized tree node with its parent and sibling-placement identities.
  *
@@ -266,6 +327,7 @@ export interface FieldBackend<S = unknown> {
   read<K extends ContainerKind, M extends Method<K>>(
     request: Request<S, K, M>,
   ): Promise<Result<S, K, M>>;
+  changes(paginationOpts: PaginationOpts): Promise<Page<MaterializedChange<S>>>;
   status(): FieldStatus;
   subscribe(
     listener: (event: { type: "change" } | { type: "status"; value: FieldStatus }) => void,
@@ -529,6 +591,10 @@ export function bindField<
       },
     }),
     change: Object.freeze({
+      async list({ paginationOpts }: { paginationOpts: PaginationOpts }) {
+        ready();
+        return await backend.changes(paginationOpts);
+      },
       subscribe({ listener }: { listener: () => void }) {
         ready();
         changes.add(listener);

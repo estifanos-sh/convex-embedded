@@ -228,6 +228,7 @@ const leaderRequestHandlers: LeaderRequestHandlers = {
   [WorkerCommand.MergeFieldManifestRead]: handleMergeFieldManifestRead,
   [WorkerCommand.MergeFieldHasPending]: handleMergeFieldHasPending,
   [WorkerCommand.MergeFieldMaterializedRead]: handleMergeFieldMaterializedRead,
+  [WorkerCommand.MergeFieldChangeList]: handleMergeFieldChangeList,
   [WorkerCommand.MergeFieldAuthorExecute]: handleMergeFieldAuthorExecute,
   [WorkerCommand.MergeFieldVisibilityEncode]: handleMergeFieldVisibilityEncode,
   [WorkerCommand.Mutation]: handleMutation,
@@ -580,6 +581,24 @@ async function handleMergeFieldMaterializedRead(
     request.field,
     request.requestJson,
   );
+  runner.post({ id: request.id, result, op: WorkerEvent.Result });
+}
+
+async function handleMergeFieldChangeList(
+  leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeList }>,
+): Promise<void> {
+  assertActive(leader);
+  const field = leader.runtime.store.nativeField;
+  if (!field?.mergeChangeList) throw new Error("WASM storage does not support change journals");
+  const result = await field.mergeChangeList({
+    table: request.table,
+    rowId: request.rowId,
+    field: request.field,
+    limit: request.limit,
+    ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+  });
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 

@@ -21,6 +21,7 @@ import { pendingColumn } from "./types";
 
 export type { ReadCacheStats } from "./cache";
 import type {
+  NativeFieldChangePage,
   NativeFieldSurface,
   BlobSurface,
   Bound,
@@ -163,6 +164,11 @@ export interface BindingMergeFieldRef {
   rowId: string;
   field: string;
 }
+
+export type BindingMergeFieldPageRequest = BindingMergeFieldRef & {
+  limit: number;
+  cursor?: string;
+};
 
 export interface BindingMergeManifest extends BindingMergeFieldRef {
   kind: "text" | "count" | "doc" | "set";
@@ -508,6 +514,7 @@ export interface StoreBinding {
     field: BindingMergeFieldRef & { effectId: string },
   ): Promise<BindingMergeEffect | null | undefined>;
   mergeEffectPageRead(request: BindingMergeEffectPageRead): Promise<BindingMergeEffectPage>;
+  mergeChangeList?(field: BindingMergeFieldPageRequest): Promise<NativeFieldChangePage>;
   mergeFieldAuthorExecute?: NativeFieldSurface["mergeFieldAuthorExecute"];
   mergeFieldVisibilityEncode?: NativeFieldSurface["mergeFieldVisibilityEncode"];
   mergeMaterializeRead(
@@ -709,17 +716,20 @@ export class StoreAdapter implements StorageBackend {
     const mergeFieldHasPending = inner.mergeFieldHasPending?.bind(inner);
     const mergeFieldAuthorExecute = inner.mergeFieldAuthorExecute?.bind(inner);
     const mergeFieldVisibilityEncode = inner.mergeFieldVisibilityEncode?.bind(inner);
+    const mergeChangeList = inner.mergeChangeList?.bind(inner);
     if (
       !mergeMaterializedRead ||
       !mergeFieldHasPending ||
       !mergeFieldAuthorExecute ||
-      !mergeFieldVisibilityEncode
+      !mergeFieldVisibilityEncode ||
+      !mergeChangeList
     )
       return undefined;
     return {
       mergeFieldHasPending,
       mergeManifestRead: (field) => inner.mergeManifestRead(field),
       mergeMaterializedRead,
+      mergeChangeList,
       mergeFieldAuthorExecute: (request, plan) =>
         mergeFieldAuthorExecute(request, structuredClone(plan)),
       mergeFieldVisibilityEncode,

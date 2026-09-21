@@ -41,6 +41,16 @@ pub(crate) struct MergeEffectPageRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MergeFieldPageRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub limit: usize,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MergeEffectCursor {
     pub created_time: i64,
     pub effect_id: String,

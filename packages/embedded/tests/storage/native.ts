@@ -420,9 +420,16 @@ describe("native storage details", () => {
     expect(statuses).toContainEqual({ lifecycle: "ready", draft: true, error: null });
     await expect(doc.root.get({ key: "title" })).resolves.toMatchObject({ value: "observed" });
 
+    const changePage = await doc.change.list({ paginationOpts: { numItems: 64, cursor: null } });
+    expect(changePage.page).not.toHaveLength(0);
+    expect(changePage.page.some((change) => change.type === "map")).toBe(true);
+
     await doc.close();
     expect(doc.status.get().lifecycle).toBe("closed");
     await expect(doc.root.get({ key: "title" })).rejects.toThrow("Field is closed");
+    await expect(
+      doc.change.list({ paginationOpts: { numItems: 1, cursor: null } }),
+    ).rejects.toThrow("Field is closed");
     stopChanges();
     stopStatuses();
 

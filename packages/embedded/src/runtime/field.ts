@@ -1,5 +1,9 @@
 import { record } from "../lib/record";
-import type { NativeFieldSurface, NativeFieldToken } from "../storage/types";
+import type {
+  NativeFieldPageRequest,
+  NativeFieldSurface,
+  NativeFieldToken,
+} from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 import type { Change } from "./change";
@@ -333,6 +337,16 @@ export async function openNativeFieldBackend<S>(
     requestRefresh(rejected ? "committed" : "pending");
   });
   if (await hasPending()) updateStatus({ draft: true });
+  const pageRequest = (paginationOpts: PaginationOpts): NativeFieldPageRequest => {
+    const page = wire.pagination(paginationOpts);
+    return {
+      table: address.table,
+      rowId: address.rowId,
+      field: address.field,
+      limit: page.numItems,
+      ...(page.cursor === null ? {} : { cursor: page.cursor }),
+    };
+  };
   const encoders = wire.requests<S>();
   const decoders = wire.results<S>();
   const read = async <K extends ContainerKind, M extends wire.Method<K>>(
@@ -392,6 +406,11 @@ export async function openNativeFieldBackend<S>(
         };
       }),
     read,
+    changes: async (paginationOpts) => {
+      ready();
+      if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
+      return wire.changes<S>(await store.mergeChangeList(pageRequest(paginationOpts)));
+    },
     status: () => structuredClone(status),
     subscribe: (listener) => {
       ready();

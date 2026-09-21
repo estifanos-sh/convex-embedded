@@ -191,6 +191,7 @@ const REPLAY_SAFE: ReadonlySet<WorkerRequest["op"]> = new Set([
   WorkerCommand.MergeFieldHasPending,
   WorkerCommand.MergeFieldManifestRead,
   WorkerCommand.MergeFieldMaterializedRead,
+  WorkerCommand.MergeFieldChangeList,
   WorkerCommand.Action,
   WorkerCommand.Mutation,
   WorkerCommand.WatchStart,

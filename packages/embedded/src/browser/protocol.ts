@@ -62,6 +62,7 @@ export const WorkerCommand = {
   MergeFieldVisibilityEncode: 25,
   MergeFieldHasPending: 31,
   TraceObserve: 32,
+  MergeFieldChangeList: 33,
 } as const;
 
 export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
@@ -86,6 +87,16 @@ export type WorkerRequest =
       field: string;
       id: number;
       op: typeof WorkerCommand.MergeFieldHasPending;
+      rowId: string;
+      table: string;
+    }
+  | {
+      runnerId: string;
+      cursor?: string;
+      field: string;
+      id: number;
+      limit: number;
+      op: typeof WorkerCommand.MergeFieldChangeList;
       rowId: string;
       table: string;
     }

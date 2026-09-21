@@ -216,6 +216,26 @@ describe("Expo native bridge", () => {
     ]);
   });
 
+  test("passes change journal pages as bounded cursor reads", async () => {
+    const { native, requests } = recordingNative();
+    const binding = new ExpoStoreBinding(native);
+
+    await binding.mergeChangeList?.({
+      table: "documents",
+      rowId: "document-1",
+      field: "body",
+      limit: 1,
+      cursor: "sealed-change",
+    });
+
+    expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
+      {
+        operation: "mergeChangeList",
+        json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed-change"}]',
+      },
+    ]);
+  });
+
   test("preserves every special float bit pattern through JSON", () => {
     const request = decodeRequest(encodeRequest("commit", [Number.NaN, Infinity, -Infinity, -0]));
     expect(JSON.parse(request.json)).toEqual([
