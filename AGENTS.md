@@ -110,3 +110,39 @@ Do not add compatibility aliases, numeric identity forms, hand-maintained protoc
 translation paths for retired layouts. The current contract digest and physical layout identity
 reject an incompatible artifact or store; regenerate or rebuild it instead. External versioned
 spellings remain external where their protocol requires them.
+
+## Shape
+
+One design system holds in TypeScript and Rust. Data is a record; behaviour is a class. A shape
+that only carries values is an `interface` (Rust: a `struct` with derives) and stays a frozen plain
+object; anything with methods or state is a `class` (Rust: `impl` blocks). No method bags returned
+from functions.
+
+Construction is `new`; the only factory is `static open(...)`, for construction that does I/O
+(Rust: `Type::new`, `Type::open`). There are no `createX`, `buildX`, `bindX`, or `makeX` functions.
+`create` is reserved for persisted entities (`rows.create`, `revisions.create`).
+
+Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`,
+`store.merge.manifest.read`. Rust composes through borrowing views — `store.merge().manifest()
+.read(&at)` — and the transaction is a receiver, `store.transaction(|txn| txn.merge()...)`, so
+what needs the lock cannot be called without it; there are no `_unlocked` suffixes.
+
+Ports are interfaces; adapters are classes that `implements` them (Rust: `trait` and `impl for`).
+`StoreBinding` is one port with one adapter per artifact; a boundary crosses as `invoke(path,
+args)` on the same typed method table, never as a hand-maintained command table per transport.
+
+Builders are the one higher-order function: a method on a receiver that takes a definition and
+returns a registered thing to export — `replicated.query(def)`, `replicated.doc(table, field)`,
+`revisions(table)`. A builder keeps no state and is never a free `buildX`.
+
+A long-lived process is an explicit state machine: a class with a `state` union and transition
+methods (Rust: an `enum` and `impl`), never a closure holding locals. A check on untrusted input
+is a decoder, `Manifest.decode(input)` (Rust: `Manifest::decode`), returning the value or
+`undefined`; there is no `is*`, `normalize*`, `to*`, or `from*`. One observable primitive,
+`Signal<T>` with `get`, `subscribe`, `write`, serves every observed value.
+
+Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
+(Rust: `Drop`). There is no module-level state and no side table: what belongs to a value is a
+field on it. One composition root, `new ConvexEmbeddedClient(options)`, builds the tree;
+collaborators arrive through constructors. A file holds one receiver (Rust: one `impl` block per
+receiver per file).
