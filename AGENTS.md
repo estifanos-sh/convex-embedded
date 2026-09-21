@@ -58,7 +58,7 @@ native Convex primitives such as `ctx.db.patch`, `ctx.db.delete`, `query`, `muta
 
 There are no `is*` functions. State derivable from an object we own is a getter on it
 (`core.listening`, `change.empty`). A check on untrusted or foreign input is a decoder that returns
-the typed value or `undefined` (`tableFromId`, `pageCursor`, `capability`). Shared runtime state is
+the typed value or `undefined` (`tableFromId`, `PageCursor.decode`, `capability`). Shared runtime state is
 built once (`Core`) and handed to executors whole; executors expose one-word receivers with
 one-word verbs (`watch.open`, `query.run`), never bags of callbacks.
 
