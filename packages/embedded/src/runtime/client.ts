@@ -56,7 +56,7 @@ import {
   type EmbeddedConnectionState,
 } from "./connection";
 import { ClientDevtools } from "./bridge";
-import { otelMirror, type OpenTelemetry } from "./otel";
+import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { Field, type FieldBackend, type FieldValue } from "../merge/binding";
 import type {
@@ -309,7 +309,10 @@ export class EmbeddedClient {
     this.options = options;
     this.authState = options.authState ?? new EmbeddedAuthState();
     this.hosted = options.hosted;
-    if (options.otel) this.tracer.subscribe(otelMirror(options.otel));
+    if (options.otel) {
+      const mirror = new OtelMirror(options.otel);
+      this.tracer.subscribe((span) => mirror.span(span));
+    }
     this.devtools = new ClientDevtools(this, () => this.runner(), {
       available: () => this.resettable,
       run: () => this.resetLocalStore(),

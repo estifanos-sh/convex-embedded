@@ -35,17 +35,23 @@ export interface OtelSpan {
 
 const STATUS_ERROR = 2;
 
-/** A trace listener that replays each span into an OpenTelemetry tracer named `convex-embedded`. */
-export function otelMirror(otel: OpenTelemetry): (span: Span) => void {
-  const tracer = otel.trace.getTracer("convex-embedded");
-  const live = new Map<string, OtelSpan>();
-  return (span) => {
+/** Replays each span of a trace into an OpenTelemetry tracer named `convex-embedded`. */
+export class OtelMirror {
+  private readonly tracer: OtelTracer;
+  private readonly live = new Map<string, OtelSpan>();
+
+  constructor(private readonly otel: OpenTelemetry) {
+    this.tracer = otel.trace.getTracer("convex-embedded");
+  }
+
+  span(span: Span): void {
+    const { otel, live } = this;
     let mirrored = live.get(span.id);
     if (mirrored === undefined) {
       const parent = span.parent === undefined ? undefined : live.get(span.parent);
       const root = otel.context.active();
       const context = parent === undefined ? root : otel.trace.setSpan(root, parent);
-      mirrored = tracer.startSpan(
+      mirrored = this.tracer.startSpan(
         span.name,
         { startTime: span.start, attributes: defined(span.attributes) },
         context,
@@ -60,7 +66,7 @@ export function otelMirror(otel: OpenTelemetry): (span: Span) => void {
     }
     if (span.error !== undefined) mirrored.setStatus({ code: STATUS_ERROR, message: span.error });
     mirrored.end(span.end);
-  };
+  }
 }
 
 function defined(attributes: Span["attributes"]): Record<string, unknown> {

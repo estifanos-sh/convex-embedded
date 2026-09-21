@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import {
-  otelMirror,
+  OtelMirror,
   type OpenTelemetry,
   type OtelContext,
   type OtelSpan,
@@ -101,7 +101,7 @@ describe("trace", () => {
   });
 });
 
-describe("otelMirror", () => {
+describe("OtelMirror", () => {
   function fakeOtel() {
     const started: Array<{ name: string; options: unknown; parent: OtelContext }> = [];
     const calls: string[] = [];
@@ -143,7 +143,8 @@ describe("otelMirror", () => {
   test("starts one OTel span per trace span and ends it with attributes, events, and status", () => {
     const { calls, otel, started } = fakeOtel();
     const trace = new Trace("t");
-    trace.subscribe(otelMirror(otel));
+    const mirror = new OtelMirror(otel);
+    trace.subscribe((span) => mirror.span(span));
     const live = trace.open("client.mutation", { function: "docs:save", args: undefined });
     live.event("routed", { route: "local" });
     trace.close(live, new Error("refused"));
@@ -163,7 +164,8 @@ describe("otelMirror", () => {
   test("parents a child under its still-open parent's context", () => {
     const { otel, spans, started } = fakeOtel();
     const trace = new Trace("t");
-    trace.subscribe(otelMirror(otel));
+    const mirror = new OtelMirror(otel);
+    trace.subscribe((span) => mirror.span(span));
     const parent = trace.open("client.mutation", {});
     const child = trace.open("runner.mutation", {}, parent.id);
     trace.close(child);
