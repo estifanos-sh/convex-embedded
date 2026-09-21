@@ -92,7 +92,7 @@ pub unsafe extern "C" fn cem_open_path(
     .unwrap_or(0)
 }
 
-/// Dispatch one `MessagePack` request and return a `MessagePack` response.
+/// Dispatch one JSON request envelope and return its JSON response envelope.
 ///
 /// # Safety
 ///

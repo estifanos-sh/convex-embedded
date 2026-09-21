@@ -66,19 +66,18 @@ describe("Expo package surface", () => {
     expect(gradle).not.toMatch(/cargo|externalNativeBuild|cmake/i);
   });
 
-  test("carries every table path across the bridge and dispatches each in one table", () => {
+  test("carries every table path across the bridge and dispatches each in one generated match", () => {
     const source = readFileSync(join(root, "src/expo/store.ts"), "utf8");
     const operations = [
       ...source.matchAll(/this\.(?:binding\.)?invoke\("([a-z][A-Za-z0-9.]*)"/g),
     ].map(([, operation]) => operation);
-    const rust = readFileSync(join(root, "../../crates/mobile/src/lib.rs"), "utf8");
-    const table = rust.slice(rust.indexOf("const OPERATIONS:"), rust.indexOf("fn dispatch("));
-    const rustOperations = [...table.matchAll(/^\s*\("([a-z][A-Za-z0-9.]*)",\s*[a-z_]+\),$/gm)].map(
-      ([, operation]) => operation,
-    );
+    const rust = readFileSync(join(root, "../../crates/mobile/src/dispatch.rs"), "utf8");
+    const rustOperations = [
+      ...rust.matchAll(/^\s*"([a-z][A-Za-z0-9.]*)" => Some\(super::[a-z_]+\),$/gm),
+    ].map(([, operation]) => operation);
 
     // `ExpoBinding.invoke` types each literal as a path of the artifact table, so the TypeScript
-    // side needs no second list; the Rust table must spell exactly those paths, once each.
+    // side needs no second list; the generated Rust match spells exactly those paths, once each.
     expect(operations.length).toBeGreaterThan(70);
     expect(new Set(rustOperations)).toEqual(new Set(operations));
     expect(rustOperations).toHaveLength(new Set(operations).size);

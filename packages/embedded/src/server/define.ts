@@ -15,7 +15,7 @@ import type {
   ServerDataModel,
 } from "../schema/define";
 import type { EmbeddedMergeKind } from "../schema/meta";
-import { compileStorageIdPaths, type CompiledStorageIdPaths } from "../storage/id";
+import { StorageIds } from "../storage/id";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
@@ -68,7 +68,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly mergeFields: MergeFields = new Map();
   readonly requiredMergeFields: MergeFields = new Map();
   readonly placements: EmbeddedSchemaPlacements;
-  readonly storageIdPaths: Map<string, CompiledStorageIdPaths>;
+  readonly storageIdPaths: Map<string, StorageIds>;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
   readonly remote = new Remote<ServerDataModel<Schema>>();
   readonly pull: Pull["query"];
@@ -120,7 +120,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.storageIdPaths = new Map(
       Object.entries(schema.analysis.storageIdPaths).map(([table, paths]) => [
         table,
-        compileStorageIdPaths(paths),
+        StorageIds.decode(paths),
       ]),
     );
     this.replicated = new Replicated(this);

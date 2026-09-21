@@ -352,6 +352,11 @@ describe("package entrypoint contract", () => {
       join(consumer, "node_modules", "convex"),
       "dir",
     );
+    symlinkSync(
+      dirname(require.resolve("oxc-parser/package.json")),
+      join(consumer, "node_modules", "oxc-parser"),
+      "dir",
+    );
     writeFileSync(
       join(consumer, "tsconfig.json"),
       JSON.stringify({

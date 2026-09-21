@@ -113,7 +113,6 @@ describe("store setup", () => {
       "delete:0",
       "delete:1",
     ]);
-    expect(setup.state).toBe("ready");
   });
 
   test("resumes setup in a remote-free workspace before exact-target validation", async () => {
@@ -177,7 +176,26 @@ describe("store setup", () => {
       "action",
       "unbind",
     ]);
-    expect(setup.state).toBe("bound");
+  });
+
+  test("releases a candidate the store took before its bind failed", async () => {
+    const events: string[] = [];
+    const base = fakeStore(prepared(), events);
+    const store = backend({
+      ...base,
+      migration: {
+        ...base.migration,
+        bind: async (schema, generation) => {
+          events.push(`bind:${schema.hash}:${generation}`);
+          throw new Error("journal write failed");
+        },
+      },
+    });
+    const setup = new Setup(store, { runner: runner(events), remote: false, schema: target });
+
+    await expect(setup.open()).rejects.toThrow("journal write failed");
+
+    expect(events.slice(-2)).toEqual(["bind:target:2", "unbind"]);
   });
 
   test("preserves the active generation when matching setup is absent", async () => {

@@ -12,7 +12,7 @@ import {
 } from "../schema/define";
 import { disclosedFields, guardDisclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
-import { diffStorageIds, readStorageIds } from "../storage/id";
+import { StorageIds } from "../storage/id";
 import { CapturedTable, ProjectedQuery, ProjectedReader, type Capture } from "./hosted";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure } from "./query";
@@ -143,10 +143,7 @@ export class WriteCapture implements Capture {
       const paths = this.installation.storageIdPaths.get(touched.table);
       if (!paths) continue;
       const after = await this.known(touched.table, touched.id);
-      const diff = diffStorageIds(
-        readStorageIds(touched.before, paths),
-        readStorageIds(after, paths),
-      );
+      const diff = StorageIds.diff(paths.read(touched.before), paths.read(after));
       for (const storageId of diff.dereferenced) {
         deltas.set(storageId, (deltas.get(storageId) ?? 0) - 1);
       }

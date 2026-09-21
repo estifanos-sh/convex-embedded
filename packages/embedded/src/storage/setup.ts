@@ -38,11 +38,11 @@ export interface SetupOptions<R> {
 /**
  * The store's setup to the target schema: either that schema is already active, or a candidate
  * generation is copied, checked, and cut over to it, and the generations it replaced are deleted
- * once the active runner is up. `bound` names a candidate the store currently holds bound, which
- * a failure must release before the active generation is usable again.
+ * once the active runner is up. `bound` names a candidate the store may hold bound, which a
+ * failure must release before the active generation is usable again.
  */
 export class Setup<R> {
-  state: "preparing" | "bound" | "ready" = "preparing";
+  private bound = false;
   private readonly deleted = new Set<number>();
 
   constructor(
@@ -60,7 +60,6 @@ export class Setup<R> {
       remote: options.remote,
       schema: options.schema,
     });
-    this.state = "ready";
     for (const generation of this.deleted) {
       await this.advance(() => store.migration.delete(generation)).catch(() => undefined);
     }
@@ -119,19 +118,21 @@ export class Setup<R> {
         this.deleted.add(prepared.activeGeneration);
       });
     } finally {
-      if (this.state === "bound") await migration.unbind().catch(() => undefined);
+      if (this.bound) await migration.unbind().catch(() => undefined);
     }
   }
 
+  // A bind that fails after the store took the candidate still leaves it bound, so the release
+  // is owed from the moment the bind is asked for.
   private async bind(schema: StoreSchema, generation: number): Promise<void> {
+    this.bound = true;
     await this.store.migration.bind(schema, generation);
-    this.state = "bound";
     await this.advance(() => this.store.migration.materialize(generation));
   }
 
   private async unbind(): Promise<void> {
     await this.store.migration.unbind();
-    this.state = "preparing";
+    this.bound = false;
   }
 
   /** Repeats one bounded step until the store reports it `done`. */

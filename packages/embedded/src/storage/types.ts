@@ -23,8 +23,6 @@ export type ColEntries = [name: string, value: ColValue][];
 
 export type ColValues = Record<string, ColValue> | ColEntries;
 
-export type StoredDocData = Record<string, unknown>;
-
 export interface ColumnDef {
   name: string;
   field?: string;
@@ -67,7 +65,7 @@ export type StoredDoc = Record<string, unknown> & {
 export interface DocWrite {
   table: string;
   id: string;
-  data: StoredDocData;
+  data: Record<string, unknown>;
   cols: ColValues;
   creationTime: number;
   pendingCommitTs?: true;
@@ -136,7 +134,7 @@ export type MergeRestore =
       table: string;
       id: string;
       field: string;
-      kind: "text" | "count" | "doc" | "set";
+      kind: MergeFieldKind;
       clear: true;
     };
 
@@ -235,9 +233,6 @@ export type Bound =
       upper?: ColValue;
       upperInclusive?: boolean;
     };
-
-/** @internal */
-export const READ_CAP = 32_768;
 
 export const DEFAULT_READ_PAGE = 1_024;
 
@@ -375,6 +370,8 @@ export interface DocSurface {
   commit?: (commit: OneDocWriteCommit, options?: CommitOptions) => Promise<CommitResult>;
 }
 
+export type MergeFieldKind = "text" | "count" | "doc" | "set";
+
 /** One collaborative field of one row, as every merge read and write addresses it. */
 export interface FieldRef {
   table: string;
@@ -382,11 +379,9 @@ export interface FieldRef {
   field: string;
 }
 
-export type MergeFieldKind = "text" | "count" | "doc" | "set";
-
 export interface MergeRevisionSnapshot {
   field: string;
-  kind: "text" | "count" | "doc" | "set";
+  kind: MergeFieldKind;
   bytes: ArrayBuffer;
   hash: string;
 }
@@ -395,7 +390,7 @@ export interface MergeManifest {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "doc" | "set";
+  kind: MergeFieldKind;
   epoch: number;
   version: number;
   frontier: Uint8Array;
@@ -407,7 +402,7 @@ export interface MergeManifest {
 }
 
 export interface MergeObservation {
-  kind: "text" | "count" | "doc" | "set";
+  kind: MergeFieldKind;
   epoch: number;
   version: number;
   observation: Readonly<Record<string, unknown>>;
@@ -417,7 +412,7 @@ export interface MergeCheckpoint {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "doc" | "set";
+  kind: MergeFieldKind;
   epoch: number;
   hash: string;
   throughCursor?: string;
@@ -431,7 +426,7 @@ export interface MergeEffect {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "doc" | "set";
+  kind: MergeFieldKind;
   epoch: number;
   hash: string;
   intentJson?: string;
@@ -491,7 +486,8 @@ export interface MergeSurface extends MergeReads, MergeFieldPort {}
 /** One field's live engine: what a handle authors against and reads from. */
 export interface MergeField {
   has(): Promise<boolean>;
-  read(request: MergeFieldRequest): Promise<string | undefined>;
+  /** A materialized read, as the engine's own JSON request text. */
+  read(request: string): Promise<string | undefined>;
   author(kind: MergeFieldKind, plan: MergeAuthorPlan): Promise<MergeAuthorExecution>;
   visibility(
     kind: MergeFieldKind,
@@ -499,9 +495,6 @@ export interface MergeField {
     visible: boolean,
   ): Promise<MergeVisibilityGroup>;
 }
-
-/** A materialized read, as the engine's own JSON request text. */
-export type MergeFieldRequest = string;
 
 export interface LocalSurface {
   fields: { read(table: string, id: string): Promise<Record<string, unknown>> };
@@ -755,13 +748,6 @@ export interface RemoteStartOptions {
   schemaHash: string;
   transport?: RemoteTransportHost;
   url: string;
-}
-
-/** @internal */
-export interface RemoteRuntimeIdentity {
-  moduleGraphHash: string;
-  contractId: string;
-  schemaHash: string;
 }
 
 export interface RemoteTransportHost {

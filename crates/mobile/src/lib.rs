@@ -3,6 +3,7 @@
 //! The foreign-language layer owns opaque integer handles. A process registry resolves those
 //! handles to stores, and every database operation is serialized through one FIFO worker.
 
+mod dispatch;
 mod ffi;
 mod host;
 #[cfg(target_os = "android")]
@@ -98,99 +99,10 @@ fn encoded_result(result: BridgeResult<Response>) -> Vec<u8> {
     wire::encode_response(&response)
 }
 
-type Operation = fn(&host::StoreHost, &Request) -> BridgeResult<Response>;
-
-/// The one dispatch table: each entry is a path of the artifact table, as `ExpoBinding` spells
-/// it, and its handler.
-const OPERATIONS: &[(&str, Operation)] = &[
-    ("setup", setup),
-    ("commit", commit),
-    ("clear", clear),
-    ("identity.read", identity_read),
-    ("identity.write", identity_write),
-    ("migration.prepare", migration_prepare),
-    ("migration.copy", migration_copy),
-    ("migration.bind", migration_bind),
-    ("migration.materialize", migration_materialize),
-    ("migration.unbind", migration_unbind),
-    ("migration.complete", migration_complete),
-    ("migration.finalize", migration_finalize),
-    ("migration.cutover", migration_cutover),
-    ("migration.delete", migration_delete),
-    ("migration.policyRead", migration_policy_read),
-    ("migration.policyWrite", migration_policy_write),
-    ("migration.dispositionWrite", migration_disposition_write),
-    ("origin.pageRead", origin_page_read),
-    ("mutation.cacheRead", mutation_cache_read),
-    ("mutation.cacheWrite", mutation_cache_write),
-    ("mutation.fail", mutation_fail),
-    ("doc.read", doc_read),
-    ("doc.versionRead", doc_version_read),
-    ("doc.pageRead", doc_page_read),
-    ("doc.countRead", doc_count_read),
-    ("doc.baseRead", doc_base_read),
-    ("doc.localFieldsRead", local_fields_read),
-    ("doc.keysRead", key_page_read),
-    ("merge.manifestRead", merge_manifest_read),
-    ("merge.checkpointRead", merge_checkpoint_read),
-    ("merge.effectRead", merge_effect_read),
-    ("merge.effectPageRead", merge_effect_page_read),
-    ("merge.materializationRead", merge_materialize_read),
-    ("merge.observationRead", merge_observation_read),
-    ("merge.valueRead", merge_value_read),
-    ("merge.fieldHas", merge_field_has),
-    ("merge.fieldRead", merge_field_read),
-    ("merge.fieldAuthor", merge_field_author),
-    ("merge.fieldVisibility", merge_field_visibility),
-    ("merge.changeList", merge_change_list),
-    ("merge.changeCursor", merge_change_cursor),
-    ("ledger.delete", ledger_delete),
-    ("wal.write", wal_write),
-    ("blob.read", blob_read),
-    ("blob.write", blob_write),
-    ("blob.delete", blob_delete),
-    ("result.read", result_read),
-    ("result.write", result_write),
-    ("result.delete", result_delete),
-    ("id.write", id_write),
-    ("id.read", id_read),
-    ("id.list", id_page_read),
-    ("id.delete", id_delete),
-    ("file.write", file_write),
-    ("file.metaWrite", file_meta_write),
-    ("file.read", file_read),
-    ("file.delete", file_delete),
-    ("upload.write", upload_write),
-    ("upload.list", upload_read),
-    ("upload.leaseWrite", upload_lease_write),
-    ("upload.complete", upload_complete),
-    ("upload.delete", upload_delete),
-    ("schedule.write", schedule_write),
-    ("schedule.list", schedule_read),
-    ("schedule.wakeRead", schedule_wake_read),
-    ("schedule.leaseWrite", schedule_lease_write),
-    ("schedule.complete", schedule_complete),
-    ("schedule.fail", schedule_fail),
-    ("schedule.cancel", schedule_cancel),
-    ("remote.start", remote_start),
-    ("remote.next", remote_next),
-    ("remote.authWrite", remote_auth_write),
-    ("remote.pull", remote_pull),
-    ("remote.identity", remote_identity),
-    ("remote.docPush", remote_doc_push),
-    ("remote.scopeWrite", remote_scope_write),
-    ("remote.close", remote_close),
-    ("debug.headsRead", debug_heads_read),
-    ("debug.docRead", debug_doc_read),
-    ("debug.cursorRead", debug_cursor_read),
-    ("debug.memberRead", debug_member_read),
-];
+pub(crate) type Operation = fn(&host::StoreHost, &Request) -> BridgeResult<Response>;
 
 fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let Some((_, operation)) = OPERATIONS
-        .iter()
-        .find(|(path, _)| *path == request.operation)
-    else {
+    let Some(operation) = dispatch::operation(&request.operation) else {
         return Err(BridgeError::Protocol(format!(
             "unknown mobile store operation {}",
             request.operation
@@ -414,7 +326,7 @@ fn doc_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Resp
     page_response(host.run(move |store| store.doc().page().read(&spec))?)
 }
 
-fn key_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+fn doc_keys_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
     page_response(host.run(move |store| store.doc().keys().read(&spec))?)
 }
@@ -431,7 +343,7 @@ fn doc_base_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Resp
     Response::value(&row.and_then(|row| row.server_row))
 }
 
-fn local_fields_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+fn doc_local_fields_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, id): (String, String) = wire::payload(request)?;
     let value = host.run(move |store| store.doc().local_fields().read(&table, &id))?;
     Response::value(&serde_json::to_string(&value)?)
@@ -488,7 +400,7 @@ fn merge_effect_page_read(host: &host::StoreHost, request: &Request) -> BridgeRe
     effect_page_response(page)
 }
 
-fn merge_materialize_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+fn merge_materialization_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, row_id, ops): (String, String, Option<Vec<storage::MergeOp>>) =
         wire::payload(request)?;
     let ops = ops.unwrap_or_default();
@@ -677,7 +589,7 @@ fn id_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> 
     Response::value(&value.map(model::IdMapping::encode))
 }
 
-fn id_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+fn id_list(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table,): (String,) = wire::payload(request)?;
     let values = host.run(move |store| store.id().list(&table))?;
     Response::value(
@@ -725,7 +637,7 @@ fn upload_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Respo
     unit()
 }
 
-fn upload_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
+fn upload_list(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
     let values = host.run(|store| store.upload().list())?;
     Response::value(
         &values
@@ -765,7 +677,7 @@ fn schedule_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Res
     unit()
 }
 
-fn schedule_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
+fn schedule_list(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
     let values = host.run(|store| store.schedule().list())?;
     Response::value(
         &values
@@ -1192,30 +1104,11 @@ mod tests {
     }
 
     fn request(operation: &str, args: &serde_json::Value, buffers: Vec<Vec<u8>>) -> Vec<u8> {
-        wire::encode_request(&wire::Request {
-            operation: operation.to_owned(),
-            json: args.to_string(),
-            buffers,
-        })
+        wire::encode_request(&wire::Request::new(operation, &args.to_string(), buffers))
     }
 
     fn decode_response(bytes: &[u8]) -> wire::Response {
-        // The full response decoder lives in TypeScript. Tests only need the fields below, so
-        // decode them through the same tiny MessagePack grammar by checking round-trip behavior.
-        assert!(!bytes.is_empty(), "response should not be empty");
-        // A successful response always starts with a five-entry map and then the `ok` key/value.
-        assert_eq!(bytes[0], 0x85);
-        assert_eq!(&bytes[1..4], &[0xa2, b'o', b'k']);
-        wire::Response {
-            ok: bytes[4] == 0xc3,
-            json: String::new(),
-            buffers: if bytes.windows(3).any(|window| window == [0xc4, 3, 1]) {
-                vec![vec![1, 2, 3]]
-            } else {
-                Vec::new()
-            },
-            error: None,
-        }
+        wire::Response::decode(bytes).expect("a response envelope decodes")
     }
 
     #[test]
@@ -1370,19 +1263,21 @@ mod tests {
             .run(move |store| store.migration().prepare(&target))
             .unwrap();
         let generation = candidate.candidate_generation;
-        let policy = |collect_complete| wire::Request {
-            operation: "migration.policyWrite".to_owned(),
-            json: serde_json::json!([
-                generation,
-                serde_json::json!({
-                    "collectComplete": collect_complete,
-                    "cursor": null,
-                    "thresholds": [],
-                })
+        let policy = |collect_complete| {
+            wire::Request::new(
+                "migration.policyWrite",
+                &serde_json::json!([
+                    generation,
+                    serde_json::json!({
+                        "collectComplete": collect_complete,
+                        "cursor": null,
+                        "thresholds": [],
+                    })
+                    .to_string(),
+                ])
                 .to_string(),
-            ])
-            .to_string(),
-            buffers: vec![],
+                Vec::new(),
+            )
         };
 
         let pending = dispatch(handle, &host, &policy(false)).unwrap();
@@ -1450,22 +1345,21 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let request = wire::Request {
-            operation: "merge.manifestRead".to_owned(),
-            json: r#"[{"table":"documents","rowId":"document-1","field":"body"}]"#.to_owned(),
-            buffers: vec![],
-        };
+        let request = wire::Request::new(
+            "merge.manifestRead",
+            r#"[{"table":"documents","rowId":"document-1","field":"body"}]"#,
+            Vec::new(),
+        );
 
         let response = dispatch(handle, &host, &request).unwrap();
 
         assert_eq!(response.buffers, vec![vec![1, 2], vec![3, 4]]);
         assert!(response.json.contains(r#""frontier":{"$buffer":0}"#));
-        let unknown = wire::Request {
-            operation: "merge.manifestRead".to_owned(),
-            json: r#"[{"table":"documents","rowId":"document-1","field":"body","extra":true}]"#
-                .to_owned(),
-            buffers: vec![],
-        };
+        let unknown = wire::Request::new(
+            "merge.manifestRead",
+            r#"[{"table":"documents","rowId":"document-1","field":"body","extra":true}]"#,
+            Vec::new(),
+        );
         assert!(dispatch(handle, &host, &unknown).is_err());
         close_handle(handle).unwrap();
     }
@@ -1497,9 +1391,9 @@ mod tests {
             })
         })
         .unwrap();
-        let materialized = wire::Request {
-            operation: "merge.fieldRead".to_owned(),
-            json: serde_json::json!([
+        let materialized = wire::Request::new(
+            "merge.fieldRead",
+            &serde_json::json!([
                 { "table": "documents", "rowId": "document-1", "field": "body" },
                 serde_json::json!({
                     "address": { "kind": "map", "ref": null },
@@ -1509,16 +1403,15 @@ mod tests {
                 .to_string(),
             ])
             .to_string(),
-            buffers: vec![],
-        };
+            Vec::new(),
+        );
         let materialized = dispatch(handle, &host, &materialized).unwrap();
         assert_eq!(materialized.json, "null");
-        let malformed = wire::Request {
-            operation: "merge.fieldRead".to_owned(),
-            json: r#"[{"table":"documents","rowId":"document-1","field":"body"},"not-json"]"#
-                .to_owned(),
-            buffers: vec![],
-        };
+        let malformed = wire::Request::new(
+            "merge.fieldRead",
+            r#"[{"table":"documents","rowId":"document-1","field":"body"},"not-json"]"#,
+            Vec::new(),
+        );
         assert!(dispatch(handle, &host, &malformed).is_err());
         close_handle(handle).unwrap();
     }

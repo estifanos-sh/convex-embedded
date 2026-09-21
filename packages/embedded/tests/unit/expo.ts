@@ -304,7 +304,7 @@ describe("Expo native bridge", () => {
       bytes: new Uint8Array([4, 5, 6]),
       sequence: 9_007_199_254_740_993n,
     });
-    expect(() => decodeResponse(Uint8Array.from([...bytes, 0]))).toThrow("trailing bytes");
+    expect(() => decodeResponse(Uint8Array.from([...bytes, 0x7d]))).toThrow("invalid response");
   });
 
   test("installs the Hermes Web Crypto subset from Expo Crypto", async () => {
@@ -470,26 +470,13 @@ function recordingNative(): {
 }
 
 function response(json: string, buffers: Uint8Array[]): Uint8Array {
-  const bytes: number[] = [0x85];
-  string(bytes, "ok");
-  bytes.push(0xc3);
-  string(bytes, "json");
-  string(bytes, json);
-  string(bytes, "buffers");
-  bytes.push(0x90 | buffers.length);
-  for (const buffer of buffers) {
-    bytes.push(0xc4, buffer.length, ...buffer);
-  }
-  string(bytes, "error");
-  bytes.push(0xc0);
-  string(bytes, "bridgeContractId");
-  string(bytes, CURRENT_MOBILE_BRIDGE_CONTRACT_ID);
-  return Uint8Array.from(bytes);
-}
-
-function string(output: number[], value: string): void {
-  const bytes = new TextEncoder().encode(value);
-  if (bytes.length < 32) output.push(0xa0 | bytes.length);
-  else output.push(0xd9, bytes.length);
-  output.push(...bytes);
+  return new TextEncoder().encode(
+    JSON.stringify({
+      ok: true,
+      json,
+      buffers: buffers.map((buffer) => Buffer.from(buffer).toString("base64")),
+      error: null,
+      bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
+    }),
+  );
 }

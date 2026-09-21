@@ -1,27 +1,36 @@
 import { record } from "../lib/record";
 
-type StorageIdPathSegment =
-  | { kind: "array" }
-  | { kind: "field"; name: string }
-  | { kind: "record" };
+type Segment = { kind: "array" } | { kind: "field"; name: string } | { kind: "record" };
 
-export type CompiledStorageIdPaths = StorageIdPathSegment[][];
+/** The storage ids one table's documents reference, at the paths its schema declares. */
+export class StorageIds {
+  private constructor(private readonly paths: readonly (readonly Segment[])[]) {}
 
-export interface StorageIdDiff {
-  dereferenced: string[];
-  newlyReferenced: string[];
+  static decode(paths: readonly string[]): StorageIds {
+    return new StorageIds(paths.map(segments));
+  }
+
+  /** Every id `before` references that `after` no longer does, and the reverse, as multisets. */
+  static diff(
+    before: readonly string[],
+    after: readonly string[],
+  ): { dereferenced: string[]; newlyReferenced: string[] } {
+    return { dereferenced: subtract(before, after), newlyReferenced: subtract(after, before) };
+  }
+
+  read(row: Record<string, unknown> | null): string[] {
+    const ids: string[] = [];
+    if (row !== null) for (const path of this.paths) walk(row, path, 0, ids);
+    return ids;
+  }
 }
 
-export function compileStorageIdPaths(paths: readonly string[]): CompiledStorageIdPaths {
-  return paths.map((path) => compilePath(path));
-}
-
-function compilePath(path: string): StorageIdPathSegment[] {
-  const segments: StorageIdPathSegment[] = [];
+function segments(path: string): Segment[] {
+  const out: Segment[] = [];
   let field = "";
   const pushField = () => {
     if (field.length === 0) return;
-    segments.push({ kind: "field", name: field });
+    out.push({ kind: "field", name: field });
     field = "";
   };
   for (let index = 0; index < path.length; index += 1) {
@@ -37,38 +46,23 @@ function compilePath(path: string): StorageIdPathSegment[] {
     }
     if (char === "[" && path[index + 1] === "]") {
       pushField();
-      segments.push({ kind: "array" });
+      out.push({ kind: "array" });
       index += 1;
       continue;
     }
     if (char === "{" && path[index + 1] === "}") {
       pushField();
-      segments.push({ kind: "record" });
+      out.push({ kind: "record" });
       index += 1;
       continue;
     }
     field += char;
   }
   pushField();
-  return segments;
+  return out;
 }
 
-export function readStorageIds(
-  row: Record<string, unknown> | null,
-  compiled: CompiledStorageIdPaths,
-): string[] {
-  if (row === null || compiled.length === 0) return [];
-  const ids: string[] = [];
-  for (const path of compiled) walkStorageIdPath(row, path, 0, ids);
-  return ids;
-}
-
-function walkStorageIdPath(
-  value: unknown,
-  path: StorageIdPathSegment[],
-  index: number,
-  out: string[],
-): void {
+function walk(value: unknown, path: readonly Segment[], index: number, out: string[]): void {
   if (index === path.length) {
     if (typeof value === "string") out.push(value);
     return;
@@ -76,26 +70,19 @@ function walkStorageIdPath(
   const segment = path[index];
   if (segment.kind === "array") {
     if (!Array.isArray(value)) return;
-    for (const element of value) walkStorageIdPath(element, path, index + 1, out);
+    for (const element of value) walk(element, path, index + 1, out);
     return;
   }
   const fields = record(value);
   if (fields === undefined) return;
   if (segment.kind === "record") {
-    for (const element of Object.values(fields)) walkStorageIdPath(element, path, index + 1, out);
+    for (const element of Object.values(fields)) walk(element, path, index + 1, out);
     return;
   }
-  walkStorageIdPath(fields[segment.name], path, index + 1, out);
+  walk(fields[segment.name], path, index + 1, out);
 }
 
-export function diffStorageIds(before: readonly string[], after: readonly string[]): StorageIdDiff {
-  return {
-    dereferenced: multisetSubtract(before, after),
-    newlyReferenced: multisetSubtract(after, before),
-  };
-}
-
-function multisetSubtract(left: readonly string[], right: readonly string[]): string[] {
+function subtract(left: readonly string[], right: readonly string[]): string[] {
   const counts = new Map<string, number>();
   for (const id of right) counts.set(id, (counts.get(id) ?? 0) + 1);
   const remainder: string[] = [];

@@ -1,16 +1,21 @@
 import type { ColValue, ColValues } from "./types";
 
-export const EMPTY_ENCODED_COL_KEYS = new Uint8Array([0, 0, 0, 0]);
-
 const KEY_ENCODER = new TextEncoder();
 const SIGN_BIT = 1n << 63n;
 const U64_MASK = (1n << 64n) - 1n;
 const FLOAT_SCRATCH = new ArrayBuffer(8);
 const FLOAT_VIEW = new DataView(FLOAT_SCRATCH);
 
-export function encodeColKeys(cols: ColValues): Uint8Array {
-  const entries = Array.isArray(cols) ? cols : Object.entries(cols);
-  const keys = entries.map(([, value]) => encodeColKey(value));
+/** Index column values in the store's own byte collation, framed as one length-prefixed key set. */
+export const ColKeys = {
+  empty: new Uint8Array([0, 0, 0, 0]),
+  encode(cols: ColValues): Uint8Array {
+    return frame((Array.isArray(cols) ? cols : Object.entries(cols)).map(([, value]) => value));
+  },
+};
+
+function frame(values: ColValue[]): Uint8Array {
+  const keys = values.map(encodeColKey);
   let total = 4;
   for (const key of keys) total += 4 + key.length;
   const out = new Uint8Array(total);

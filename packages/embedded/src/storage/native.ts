@@ -1,7 +1,7 @@
 import { Value as RuntimeValue } from "../runtime/value";
 import { storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
-import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
+import { ColKeys } from "./keys";
 import {
   Batch,
   Candidate,
@@ -557,7 +557,7 @@ export class NativeStore implements StoreBinding {
       );
     }
     if (options?.changes !== "omit") throw new Error("one-doc commit requires changes: omit");
-    const encodedCols = commit.dataOnly ? EMPTY_ENCODED_COL_KEYS : encodeColKeys(docWrite.cols);
+    const encodedCols = commit.dataOnly ? ColKeys.empty : ColKeys.encode(docWrite.cols);
     const commitSeq = await doc.commit({
       table: docWrite.table,
       id: docWrite.id,

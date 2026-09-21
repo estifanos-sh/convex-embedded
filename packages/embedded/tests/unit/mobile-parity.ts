@@ -7,14 +7,14 @@ import { decodeRequest } from "../testkit/mobile";
 
 interface RequestVector {
   buffers: number[][];
-  hex: string;
+  text: string;
   json: unknown;
   name: string;
   operation: string;
 }
 
 interface RejectionVector {
-  hex: string;
+  text: string;
   name: string;
 }
 
@@ -37,7 +37,7 @@ const corpus = JSON.parse(
 describe("mobile request parity corpus", () => {
   test.each(corpus.requests)("encodes $name", (vector) => {
     const bytes = encodeRequest(vector.operation, hydrate(vector.json, vector.buffers));
-    expect(Buffer.from(bytes).toString("hex")).toBe(vector.hex);
+    expect(new TextDecoder().decode(bytes)).toBe(vector.text);
 
     const request = decodeRequest(bytes);
     expect(request.operation).toBe(vector.operation);
@@ -54,31 +54,31 @@ describe("mobile request parity corpus", () => {
   });
 
   test.each([...corpus.malformed, ...corpus.contractRejections])("rejects $name", (vector) => {
-    expect(() => decodeRequest(bytes(vector.hex))).toThrow();
+    expect(() => decodeRequest(bytes(vector.text))).toThrow();
   });
 });
 
 describe("mobile response parity corpus", () => {
   test.each(corpus.responses)("decodes $name", (vector) => {
     if (!vector.ok) {
-      expect(() => decodeResponse(bytes(vector.hex))).toThrow(
+      expect(() => decodeResponse(bytes(vector.text))).toThrow(
         `[convex-embedded:${vector.error!.code}] ${vector.error!.message}`,
       );
       return;
     }
-    expect(decodeResponse(bytes(vector.hex))).toEqual(hydrate(vector.json, vector.buffers));
+    expect(decodeResponse(bytes(vector.text))).toEqual(hydrate(vector.json, vector.buffers));
   });
 
   test.each([...corpus.responseMalformed, ...corpus.responseContractRejections])(
     "rejects $name",
     (vector) => {
-      expect(() => decodeResponse(bytes(vector.hex))).toThrow();
+      expect(() => decodeResponse(bytes(vector.text))).toThrow();
     },
   );
 });
 
-function bytes(hex: string): Uint8Array {
-  return Uint8Array.from(Buffer.from(hex, "hex"));
+function bytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
 }
 
 function hydrate(value: unknown, buffers: number[][]): unknown {

@@ -30,7 +30,7 @@ import type {
   ReadSpecShape as BindingReadSpec,
   WriteBatchShape as BindingWriteBatch,
 } from "../../src/storage/shape";
-import { encodeColKeys } from "../../src/storage/keys";
+import { ColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { Runner, RunMutationOptions } from "../../src/runtime/runner";
 import type { ArtifactModule } from "../../src/storage/artifact";
@@ -1065,7 +1065,7 @@ interface BindingOneDocWrite {
 function bindingInsertOneDocWrites(channel: string): BindingOneDocWrite[] {
   return bindingInsertBatches(channel).map((batch, sequence) => ({
     batch,
-    encodedCols: encodeColKeys({ idx_channel: channel, idx_sequence: sequence }),
+    encodedCols: ColKeys.encode({ idx_channel: channel, idx_sequence: sequence }),
   }));
 }
 
