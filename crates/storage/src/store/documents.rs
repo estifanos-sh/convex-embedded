@@ -1,15 +1,17 @@
 use std::collections::hash_map::Entry;
 
+#[cfg(debug_assertions)]
+use super::int_at;
 use super::{
     append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
     combine_rollback, compile_page_read, decode_cursor, durable_doc_data, encode_cursor, hex,
-    int_at, is_data_only_id, key_positions, lock, materialized_row, millis, order_col_value_at,
-    origin_key, read_page_key, read_page_params, read_page_shape, real_at,
-    resolve_pending_commit_ts, row_changes, sql, text_at, text_ref_at, text_value,
-    validate_table_commit_source, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident, MergeField, OriginKind, Page,
-    Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256, StorageError, TableDef,
-    TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    is_data_only_id, key_positions, lock, materialized_row, millis, order_col_value_at, origin_key,
+    read_page_key, read_page_params, read_page_shape, real_at, resolve_pending_commit_ts,
+    row_changes, sql, text_at, text_ref_at, text_value, validate_table_commit_source, wall_ms,
+    wall_ns, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore,
+    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp,
+    RowKey, Sha256, StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch,
+    DEFAULT_READ_PAGE, READ_CAP,
 };
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use super::{blob_at, rev_lifecycle_at, row_to_rev_frontier, FxHashSet, RevKey, RevState};

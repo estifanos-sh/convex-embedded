@@ -10,6 +10,7 @@ pub struct Doc<'a> {
 }
 
 impl<'a> Doc<'a> {
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn data(&self) -> Data<'a> {
         Data { scope: self.scope }
@@ -56,11 +57,13 @@ impl<'a> Doc<'a> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Data<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Data<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {

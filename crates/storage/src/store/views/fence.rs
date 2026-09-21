@@ -1,5 +1,8 @@
 use super::Scope;
-use crate::store::{contract_matches_current_layout, sql, text_value, StorageError};
+use crate::store::{contract_matches_current_layout, sql, StorageError};
+
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::text_value;
 
 #[derive(Clone, Copy)]
 pub struct Fence<'a> {

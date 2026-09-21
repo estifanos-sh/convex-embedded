@@ -1,5 +1,14 @@
 use super::Scope;
-use crate::store::{lock, sql, text_value, StorageError, Txn, Value};
+use crate::store::{StorageError, Txn};
+
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::lock;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::sql;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::text_value;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::Value;
 
 #[derive(Clone, Copy)]
 pub struct Replica<'a> {

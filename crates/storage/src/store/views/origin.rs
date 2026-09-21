@@ -1,8 +1,13 @@
 use super::Scope;
 use crate::store::{
-    blob_at, int_at, origin_hash, origin_payload_references, sql, text_at, text_value, FxHashSet,
-    OriginCursor, OriginPage, OriginRecord, StorageError, Value, READ_CAP,
+    blob_at, int_at, origin_hash, sql, text_at, text_value, OriginCursor, OriginPage, OriginRecord,
+    StorageError, Value, READ_CAP,
 };
+
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::origin_payload_references;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::FxHashSet;
 
 #[derive(Clone, Copy)]
 pub struct Origin<'a> {
@@ -15,6 +20,7 @@ impl<'a> Origin<'a> {
         Pages { scope: self.scope }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn payload(&self) -> Payload<'a> {
         Payload { scope: self.scope }
@@ -87,11 +93,13 @@ impl Pages<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Payload<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Payload<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn count(&self) -> Result<i64, StorageError> {

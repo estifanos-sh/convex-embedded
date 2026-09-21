@@ -1,16 +1,33 @@
 use super::{FieldAt, Scope};
-use crate::store::lineage::InsertProvenance;
 use crate::store::{
-    blob_at, decode_merge_writer_record, direct_merge_effect_id, hex, int_at, json_decode, lock,
-    merge_hydrated_field_key, merge_hydration_effects, merge_intent_needs_writer, merge_writer_key,
-    optional_text_at, parse_json_row, read_json_path, sql, text_at, text_value,
-    validate_merge_effect, validate_merge_repository_intent, validate_merge_repository_key,
-    MergeDraftAuthority, MergeField, MergeGroupDraft, MergeGroupRequest, MergeOp, MergeOperation,
-    MergePublishedGroup, MergeWriterState, Sha256, StorageError, Txn, Value,
-    MERGE_WRITER_RECORD_BYTES, READ_CAP,
+    blob_at, direct_merge_effect_id, hex, int_at, json_decode, lock, merge_hydrated_field_key,
+    merge_intent_needs_writer, optional_text_at, parse_json_row, read_json_path, sql, text_at,
+    text_value, validate_merge_effect, validate_merge_repository_intent,
+    validate_merge_repository_key, MergeDraftAuthority, MergeGroupDraft, MergeOp, MergeOperation,
+    Sha256, StorageError, Txn, Value, READ_CAP,
 };
-use merge::checkpoint::CausalScope;
 use sha2::Digest;
+
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::decode_merge_writer_record;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::lineage::InsertProvenance;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::merge_hydration_effects;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::merge_writer_key;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MergeField;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MergeGroupRequest;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MergePublishedGroup;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MergeWriterState;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MERGE_WRITER_RECORD_BYTES;
+#[cfg(any(test, feature = "testkit"))]
+use merge::checkpoint::CausalScope;
 
 #[derive(Clone, Copy)]
 pub struct Merge<'a> {
@@ -81,26 +98,31 @@ impl<'a> Merge<'a> {
         Materialized { scope: self.scope }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn lineage(&self) -> Lineage<'a> {
         Lineage { scope: self.scope }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn writer(&self) -> Writer<'a> {
         Writer { scope: self.scope }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn cache(&self) -> Cache<'a> {
         Cache { scope: self.scope }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn probe(&self) -> MergeProbe<'a> {
         MergeProbe { scope: self.scope }
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn group(&self) -> Group<'a> {
         Group { scope: self.scope }
@@ -1110,11 +1132,13 @@ impl Materialized<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Lineage<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Lineage<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn read(&self, at: &FieldAt<'_>) -> Result<Option<CausalScope>, StorageError> {
@@ -1189,11 +1213,13 @@ impl Lineage<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Writer<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Writer<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn read(
@@ -1302,11 +1328,13 @@ impl Writer<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Cache<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Cache<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn clear(&self) {
@@ -1321,11 +1349,13 @@ impl Cache<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct MergeProbe<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl MergeProbe<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn transaction(&self) -> Result<(), StorageError> {
@@ -1344,11 +1374,13 @@ impl MergeProbe<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Group<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Group<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn begin(

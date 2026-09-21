@@ -1,34 +1,14 @@
 use super::Scope;
-use crate::store::{
-    row_to_dirty_head, sql, text_value, DirtyHeadDebug, StorageError, StoreContract, Txn,
-};
+use crate::store::{row_to_dirty_head, sql, text_value, DirtyHeadDebug, StorageError};
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::{StoreContract, Txn};
 
 #[derive(Clone, Copy)]
 pub struct Probe<'a> {
     pub(super) scope: Scope<'a>,
 }
 
-impl<'a> Probe<'a> {
-    #[must_use]
-    pub fn contract(&self) -> Contract<'a> {
-        Contract { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn layout_hash(&self) -> LayoutHash<'a> {
-        LayoutHash { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn creation_floor(&self) -> CreationFloor<'a> {
-        CreationFloor { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn commit_seq(&self) -> CommitSeq<'a> {
-        CommitSeq { scope: self.scope }
-    }
-
+impl Probe<'_> {
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn execute(&self, sql: &str) -> Result<(), StorageError> {
@@ -96,11 +76,36 @@ impl<'a> Probe<'a> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
+impl<'a> Probe<'a> {
+    #[must_use]
+    pub fn contract(&self) -> Contract<'a> {
+        Contract { scope: self.scope }
+    }
+
+    #[must_use]
+    pub fn layout_hash(&self) -> LayoutHash<'a> {
+        LayoutHash { scope: self.scope }
+    }
+
+    #[must_use]
+    pub fn creation_floor(&self) -> CreationFloor<'a> {
+        CreationFloor { scope: self.scope }
+    }
+
+    #[must_use]
+    pub fn commit_seq(&self) -> CommitSeq<'a> {
+        CommitSeq { scope: self.scope }
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct Contract<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl Contract<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn read(&self) -> Result<StoreContract, StorageError> {
@@ -123,11 +128,13 @@ impl Contract<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct LayoutHash<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl LayoutHash<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn write(&self, hash: &str) -> Result<(), StorageError> {
@@ -145,11 +152,13 @@ impl LayoutHash<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct CreationFloor<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl CreationFloor<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn read(&self) -> Result<Option<f64>, StorageError> {
@@ -172,11 +181,13 @@ impl CreationFloor<'_> {
     }
 }
 
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Clone, Copy)]
 pub struct CommitSeq<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+#[cfg(any(test, feature = "testkit"))]
 impl CommitSeq<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn read(&self) -> Result<Option<i64>, StorageError> {
