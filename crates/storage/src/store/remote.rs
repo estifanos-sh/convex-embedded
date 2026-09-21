@@ -1,16 +1,15 @@
 use super::{
-    durable_doc_data, hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
+    hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
     merge_effect_reference_encode, merge_hydrated_field_key, origin_key, remote_cursor_key_encode,
     remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
     result_paths_encode, revision_checkpoint_blob_keys, sql, text_value, ArchivedRev,
-    AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, CommitOptions, CommitResult,
-    CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping,
-    IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
-    ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
-    RemoteSeedRecord, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    ResultEntry, RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest,
-    TableDef, Txn, Value, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH,
-    REMOTE_SEED_PARAMETER_BUDGET,
+    AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
+    Ident, LocalEditBase, MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp, RowHead, Sha256,
+    StorageError, SubscriptionStateDigest, TableDef, Txn, Value, WriteBatch,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::RecordOrder;
 use crate::types::Sha256Hex;
@@ -1215,9 +1214,6 @@ impl Txn<'_> {
         &self,
         records: &[AuthoritativeRow],
     ) -> Result<AuthoritativeApplyResult, StorageError> {
-        if let Some(seed) = self.remote_doc_page_seed(records)? {
-            return Ok(seed);
-        }
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
         let mut archived_current_local_ids = FxHashSet::default();
@@ -1299,246 +1295,6 @@ impl Txn<'_> {
             }
         }
         Ok(AuthoritativeApplyResult { committed, reroots })
-    }
-
-    pub(super) fn remote_doc_page_seed(
-        &self,
-        records: &[AuthoritativeRow],
-    ) -> Result<Option<AuthoritativeApplyResult>, StorageError> {
-        if !self.remote_seed_is_eligible(records)? {
-            return Ok(None);
-        }
-        let prepared = self.remote_seed_records_prepare(records)?;
-        let mut by_table = BTreeMap::<String, Vec<usize>>::new();
-        for (index, record) in prepared.iter().enumerate() {
-            by_table
-                .entry(record.doc.table.clone())
-                .or_default()
-                .push(index);
-        }
-        self.remote_seed_docs_write(&prepared, &by_table)?;
-        self.remote_seed_mappings_write(&prepared)?;
-
-        let changed_tables = by_table.keys().cloned().collect::<Vec<_>>();
-        let commit = self.write_commit(
-            changed_tables,
-            Vec::new(),
-            &CommitOptions {
-                source: CommitSource::Remote,
-                ..CommitOptions::default().omit_changes()
-            },
-        )?;
-
-        self.remote_seed_projections_write(&prepared)?;
-        self.remote_seed_origins_write(&prepared)?;
-        Ok(Some(AuthoritativeApplyResult {
-            committed: std::iter::repeat_n(commit, records.len()).collect(),
-            reroots: Vec::new(),
-        }))
-    }
-
-    pub(super) fn remote_seed_is_eligible(
-        &self,
-        records: &[AuthoritativeRow],
-    ) -> Result<bool, StorageError> {
-        if records.len() < REMOTE_SEED_MIN_BATCH
-            || records
-                .iter()
-                .any(|record| record.row.is_none() || record.local_document_id.is_some())
-        {
-            return Ok(false);
-        }
-        let identity_key = self.identity_key.read();
-        let has_state = self
-            .driver
-            .run_row(
-                sql::replication::REMOTE_SEED_HAS_STATE,
-                vec![
-                    text_value(&identity_key),
-                    text_value(&identity_key),
-                    text_value(&identity_key),
-                ],
-                |row| row.int(0),
-            )?
-            .unwrap_or(0)
-            != 0;
-        Ok(!has_state)
-    }
-
-    pub(super) fn remote_seed_records_prepare(
-        &self,
-        records: &[AuthoritativeRow],
-    ) -> Result<Vec<RemoteSeedRecord>, StorageError> {
-        let mut unique = FxHashSet::default();
-        let mut prepared = Vec::with_capacity(records.len());
-        for record in records {
-            if !unique.insert((record.table.as_str(), record.server_document_id.as_str())) {
-                return Err(StorageError::Unsatisfiable(
-                    "remote projection page contains a duplicate row".to_owned(),
-                ));
-            }
-            let table = self.store().runtime(&record.table)?;
-            let local_id = remote_doc_id_encode(&record.table, &record.server_document_id);
-            let row = record.row.as_deref().ok_or_else(|| {
-                StorageError::Unsatisfiable("cold remote seed row is missing".to_owned())
-            })?;
-            let doc = DocWrite::decode(&table.def, &local_id, row, record.received_time)?;
-            let mapping = IdMapping {
-                created_time: record.received_time,
-                local_id: local_id.clone(),
-                mapping: IdMappingContent::Mapped {
-                    convex_id: record.server_document_id.clone(),
-                },
-                table: record.table.clone(),
-                updated_time: record.received_time,
-            };
-            let head = RowHead {
-                current_rev_id: "main".to_owned(),
-                server_base: Some(record.plain_hash.clone()),
-                server_row: record.row.clone(),
-                current_node_id: record.current_node_id.clone(),
-                current_root_id: record.current_root_id.clone(),
-                local_document_id: local_id,
-                projection_hash: record.projection_hash.clone(),
-                server_document_id: record.server_document_id.clone(),
-                table: record.table.clone(),
-                updated_time: record.received_time,
-                logical_clock: record.clock(None),
-            };
-            prepared.push(RemoteSeedRecord { doc, mapping, head });
-        }
-        Ok(prepared)
-    }
-
-    pub(super) fn remote_seed_docs_write(
-        &self,
-        prepared: &[RemoteSeedRecord],
-        by_table: &BTreeMap<String, Vec<usize>>,
-    ) -> Result<(), StorageError> {
-        let identity_key = self.identity_key.read();
-        for (table_name, indexes) in by_table {
-            let table = self.store().runtime(table_name)?;
-            let width = 4 + table.def.columns.len();
-            let chunk_size = (REMOTE_SEED_PARAMETER_BUDGET / width).max(1);
-            for chunk in indexes.chunks(chunk_size) {
-                let mut params = Vec::with_capacity(chunk.len() * width);
-                for &index in chunk {
-                    let doc = &prepared[index].doc;
-                    let data = durable_doc_data(&table.def, &doc.data, &[])?;
-                    self.creation_time_note(doc.creation_time);
-                    params.extend([
-                        text_value(&doc.id),
-                        text_value(&identity_key),
-                        Value::from_f64(doc.creation_time),
-                        text_value(data),
-                    ]);
-                    params.extend(table.key_params(&doc.cols));
-                }
-                self.driver
-                    .execute(&sql::documents::write_docs(&table.def, chunk.len()), params)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn remote_seed_mappings_write(
-        &self,
-        prepared: &[RemoteSeedRecord],
-    ) -> Result<(), StorageError> {
-        let identity_key = self.identity_key.read();
-        for chunk in prepared.chunks(REMOTE_SEED_PARAMETER_BUDGET / 7) {
-            let mut params = Vec::with_capacity(chunk.len() * 7);
-            for record in chunk {
-                params.extend([
-                    text_value(&identity_key),
-                    text_value(&record.mapping.table),
-                    text_value(&record.mapping.local_id),
-                    record.mapping.convex_id().map_or(Value::Null, text_value),
-                    text_value(record.mapping.mapping.as_str()),
-                    Value::from_i64(record.mapping.created_time),
-                    Value::from_i64(record.mapping.updated_time),
-                ]);
-            }
-            self.driver
-                .execute(&sql::replication::write_id_mappings(chunk.len()), params)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn remote_seed_projections_write(
-        &self,
-        prepared: &[RemoteSeedRecord],
-    ) -> Result<(), StorageError> {
-        let identity_key = self.identity_key.read();
-        for chunk in prepared.chunks(REMOTE_SEED_PARAMETER_BUDGET / 12) {
-            let mut params = Vec::with_capacity(chunk.len() * 12);
-            for record in chunk {
-                let head = &record.head;
-                params.extend([
-                    text_value(&identity_key),
-                    text_value(&head.table),
-                    text_value(&head.local_document_id),
-                    text_value(&head.current_rev_id),
-                    text_value(&head.server_document_id),
-                    text_value(&head.projection_hash),
-                    head.current_root_id.clone().map_or(Value::Null, text_value),
-                    head.current_node_id.clone().map_or(Value::Null, text_value),
-                    head.server_base.clone().map_or(Value::Null, text_value),
-                    head.server_row.clone().map_or(Value::Null, text_value),
-                    Value::from_i64(head.updated_time),
-                    Value::from_f64(head.logical_clock),
-                ]);
-            }
-            self.driver
-                .execute(&sql::projections::write_projections(chunk.len()), params)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn remote_seed_origins_write(
-        &self,
-        prepared: &[RemoteSeedRecord],
-    ) -> Result<(), StorageError> {
-        let mut origins = Vec::with_capacity(prepared.len() * 2);
-        for record in prepared {
-            origins.push((
-                OriginKind::IdMapping,
-                origin_key(&[
-                    record.mapping.table.as_bytes(),
-                    record.mapping.local_id.as_bytes(),
-                ]),
-                serde_json::json!({
-                    "table": record.mapping.table,
-                    "localId": record.mapping.local_id,
-                    "state": record.mapping.mapping.as_str(),
-                    "convexId": record.mapping.convex_id(),
-                    "createdTime": record.mapping.created_time,
-                    "updatedTime": record.mapping.updated_time,
-                }),
-            ));
-            origins.push((
-                OriginKind::RemoteProjection,
-                origin_key(&[
-                    record.head.table.as_bytes(),
-                    record.head.local_document_id.as_bytes(),
-                ]),
-                serde_json::json!({
-                    "table": record.head.table,
-                    "localDocumentId": record.head.local_document_id,
-                    "currentRevId": record.head.current_rev_id,
-                    "serverDocumentId": record.head.server_document_id,
-                    "projectionHash": record.head.projection_hash,
-                    "currentRootId": record.head.current_root_id,
-                    "currentNodeId": record.head.current_node_id,
-                    "serverBase": record.head.server_base,
-                    "serverRow": record.head.server_row,
-                    "logicalClock": record.head.logical_clock,
-                    "updatedTime": record.head.updated_time,
-                }),
-            ));
-        }
-        self.origin_json_batch_write(&origins)?;
-        Ok(())
     }
 
     pub(super) fn membership_snapshot_write(

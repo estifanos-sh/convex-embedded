@@ -81,40 +81,6 @@ impl Txn<'_> {
         self.origin_write(kind, record_key, &payload)
     }
 
-    pub(super) fn origin_json_batch_write(
-        &self,
-        records: &[(OriginKind, Vec<u8>, serde_json::Value)],
-    ) -> Result<(), StorageError> {
-        const CHUNK_SIZE: usize = 256;
-        let generation = self.driver.generation();
-        let identity_key = self.identity_key.read();
-        for chunk in records.chunks(CHUNK_SIZE) {
-            let mut params = Vec::with_capacity(chunk.len() * 7);
-            for (kind, record_key, value) in chunk {
-                let payload = origin_encode(value)?;
-                let payload_hash = origin_hash(
-                    &identity_key,
-                    *kind as i64,
-                    record_key,
-                    ORIGIN_FLAGS_NONE,
-                    &payload,
-                );
-                params.extend([
-                    Value::from_i64(generation),
-                    text_value(&identity_key),
-                    Value::from_i64(*kind as i64),
-                    Value::Blob(record_key.clone()),
-                    Value::from_i64(ORIGIN_FLAGS_NONE),
-                    Value::Blob(payload),
-                    Value::Blob(payload_hash),
-                ]);
-            }
-            self.driver
-                .execute(&sql::bootstrap::write_origins(chunk.len()), params)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,

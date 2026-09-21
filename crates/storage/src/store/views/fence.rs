@@ -1,6 +1,6 @@
 use super::scoped;
 use super::Scope;
-use crate::store::{contract_matches_current_layout, sql, StorageError};
+use crate::store::{sql, StorageError};
 
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::text_value;
@@ -10,20 +10,8 @@ scoped! { Fence }
 impl Fence<'_> {
     pub fn write(&self) -> Result<String, StorageError> {
         self.scope.run(|txn| {
-            let active = txn
-                .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore(
-                        "active contract is missing; the store was preserved".to_owned(),
-                    )
-                })?;
-            if !contract_matches_current_layout(&active) {
-                return Err(StorageError::IncompatibleStore(
-                    "leader fence requires the public store contract; the store was preserved"
-                        .to_owned(),
-                ));
-            }
-            txn.leader_fence_validate_for_contract(&active)?;
+            txn.active_contract()?;
+            txn.leader_fence_read()?;
             txn.driver
                 .execute("PRAGMA synchronous = FULL", Vec::new())?;
             let advanced = txn.atomic(|| {

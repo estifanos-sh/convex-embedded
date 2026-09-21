@@ -115,12 +115,3 @@ SELECT table_name, server_document_id, document_id, current_rev_id, projection_h
 rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM \
 \"__embedded_projections\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
 \"server_document_id\" = ?";
-pub(crate) fn write_projections(count: usize) -> String {
-    let values = values("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", count);
-    format!(
-        "\
-INSERT INTO __embedded_projections (identity_key, table_name, document_id, current_rev_id, \
-server_document_id, projection_hash, rev_root_id, rev_node_id, server_base, server_row, \
-updated_time_ms, logical_clock) VALUES {values}"
-    )
-}

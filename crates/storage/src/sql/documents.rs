@@ -383,17 +383,6 @@ pub(crate) fn write_doc(def: &TableDef) -> String {
     )
 }
 
-pub(crate) fn write_docs(def: &TableDef, count: usize) -> String {
-    let columns = doc_write_columns(def);
-    let row = format!("({})", super::values("?", columns.len()));
-    format!(
-        "INSERT INTO {} ({}) VALUES {}",
-        doc_table(&def.name),
-        columns.join(", "),
-        super::values(&row, count)
-    )
-}
-
 pub(crate) fn update_doc_data(table: &str) -> String {
     format!(
         "UPDATE {} INDEXED BY {} SET {DATA} = ? WHERE {IDENTITY_KEY} = ? AND {ID} = ?",

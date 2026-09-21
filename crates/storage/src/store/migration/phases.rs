@@ -276,14 +276,8 @@ impl Txn<'_> {
                 )
             })?;
         let target = StoreContract::for_schema(schema);
-        let active = self
-            .bootstrap_contract_read(ACTIVE_CONTRACT_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "active contract is missing; the active store was preserved".to_owned(),
-                )
-            })?;
-        self.leader_fence_validate_for_contract(&active)?;
+        self.active_contract()?;
+        self.leader_fence_read()?;
         let active_setup = self.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
         let target_setup = EmbeddedStore::target_setup_hash(&active_setup, schema);
         let candidate_setup = self.setup_hash_read(CANDIDATE_SETUP_HASH_KEY)?;

@@ -1,5 +1,3 @@
-use super::values;
-
 pub(super) const REPLICAS: &str = "__embedded_replicas";
 
 pub(crate) const CREATE_REPLICAS: &str = "\
@@ -81,15 +79,3 @@ SELECT COUNT(*) FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"wate
 AND \"watermark\" < ? AND \"cursor\" IS NOT NULL";
 pub(crate) const CLEAR_REMOTE: &str =
     "DELETE FROM \"__embedded_remote\" WHERE \"identity_key\" = ?";
-pub(crate) fn write_id_mappings(count: usize) -> String {
-    let values = values("(?, ?, ?, ?, ?, ?, ?)", count);
-    format!(
-        "\
-INSERT INTO __embedded_id_mappings (identity_key, table_name, local_id, convex_id, state, \
-created_time_ms, updated_time_ms) VALUES {values}"
-    )
-}
-pub(crate) const REMOTE_SEED_HAS_STATE: &str = "\
-SELECT EXISTS(SELECT 1 FROM __embedded_projections WHERE identity_key = ? LIMIT 1) OR \
-EXISTS(SELECT 1 FROM __embedded_id_mappings WHERE identity_key = ? LIMIT 1) OR EXISTS(SELECT \
-1 FROM __embedded_dirty_heads WHERE identity_key = ? LIMIT 1)";

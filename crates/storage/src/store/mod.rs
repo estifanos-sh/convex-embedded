@@ -77,8 +77,6 @@ const IDENTITY_STATE_META: &str = "identity_state";
 const MERGE_MATERIALIZED_CURSOR_KEY: &str = "merge_materialized_cursor_key";
 const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
-const REMOTE_SEED_MIN_BATCH: usize = 64;
-const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
 /// Row ids per batched page-read statement. Chunking keeps the `IN` list well under the engine's
 /// bound-variable limit while collapsing a page's per-row reads into a few statements.
 const PAGE_READ_BATCH_IDS: usize = 256;
@@ -262,12 +260,6 @@ struct LocalEditBase {
     projection_hash: Option<String>,
 }
 
-struct RemoteSeedRecord {
-    doc: DocWrite,
-    mapping: IdMapping,
-    head: RowHead,
-}
-
 pub struct EmbeddedStore {
     instance: u64,
     driver: Driver,
@@ -435,23 +427,3 @@ use crate::types::Ident;
 use core::commit_seq_key;
 use merge::bytes::hex;
 use writer::replica_id_decode;
-
-fn bootstrap_i64_read(driver: &Driver, key: &str) -> Result<Option<i64>, StorageError> {
-    driver.run_row(
-        sql::bootstrap::READ_BOOTSTRAP,
-        vec![text_value(key)],
-        |row| {
-            let bytes = row.blob(0)?;
-            let text = std::str::from_utf8(bytes).map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "bootstrap value {key} is not UTF-8: {error}"
-                ))
-            })?;
-            text.parse::<i64>().map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "bootstrap value {key} is not an integer: {error}"
-                ))
-            })
-        },
-    )
-}

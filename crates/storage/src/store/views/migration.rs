@@ -60,7 +60,7 @@ impl Migration<'_> {
             schema: source_schema,
             deleted_generations,
         } = txn.active_store(&existing_tables)?;
-        txn.leader_fence_validate_for_contract(&active)?;
+        txn.leader_fence_read()?;
         let active_setup_hash = txn.setup_hash_read(ACTIVE_SETUP_HASH_KEY)?;
         let target_setup_hash = EmbeddedStore::target_setup_hash(&active_setup_hash, schema);
         let source = MigrationSource {
