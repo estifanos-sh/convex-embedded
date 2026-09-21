@@ -8,12 +8,6 @@ import { pointerPart, validatorIdReferences } from "../schema/id";
 import { Value } from "./value";
 import { owner } from "./doc";
 
-export interface ResultRow {
-  path: string;
-  table: string;
-  rowId: string;
-}
-
 export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
 
 type LocalIds = ReadonlyMap<string, { localId: string; deleted: boolean }>;
@@ -34,7 +28,7 @@ function string(value: unknown, name: string): string {
 
 /** One retained hosted result: its skeleton, the rows it references, and how they map locally. */
 export class Retained {
-  readonly rows: ResultRow[];
+  readonly rows: Array<{ path: string; table: string; rowId: string }>;
   private readonly members = new Map<string, string>();
   private readonly locals = new Map<string, Promise<LocalIds>>();
 

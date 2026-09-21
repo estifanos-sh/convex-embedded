@@ -1,5 +1,5 @@
-export { EmbeddedError, embeddedError } from "./lib/error";
-export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
+export { EmbeddedError } from "./lib/error";
+export type { EmbeddedErrorCode } from "./lib/error";
 export type {
   CountHandle,
   CountOptions,

@@ -235,45 +235,6 @@ describe("device-only function modules", () => {
     await expect(runner.query(module.readCompact, {})).resolves.toEqual([]);
   });
 
-  test("limits the setup ledger to device table records", async () => {
-    const setup = device.internalAction({
-      args: {},
-      handler: async (ctx) =>
-        await ctx.ledger.read({
-          table: "documents",
-          validator: v.object({ title: v.string() }),
-        }),
-    });
-    const runner = new LocalRunner({}, fakeStore(), schema, {
-      localModules: { "local/setup": () => Promise.resolve({ setup }) },
-      mode: "setup",
-    });
-
-    await runner.local.ready;
-    await expect(runner.action(setup, {}, { allowInternal: true })).rejects.toThrow(
-      "ctx.ledger only permits device table records.",
-    );
-  });
-
-  test("guards the ledger when an internal action is not running as setup", async () => {
-    const action = device.internalAction({
-      args: {},
-      handler: async (ctx) =>
-        await ctx.ledger.read({
-          table: "preferences",
-          validator: v.object({}),
-        }),
-    });
-    const runner = new LocalRunner({}, fakeStore(), schema, {
-      localModules: { "local/action": () => Promise.resolve({ action }) },
-    });
-
-    await runner.local.ready;
-    await expect(runner.action(action, {}, { allowInternal: true })).rejects.toThrow(
-      "ctx.ledger is available only while client.open(setup) is running.",
-    );
-  });
-
   test("refuses file storage in a local query and a local mutation", async () => {
     const module = {
       read: device.query({

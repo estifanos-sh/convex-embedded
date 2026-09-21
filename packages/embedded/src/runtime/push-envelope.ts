@@ -1,7 +1,6 @@
 import { Value } from "./value";
-import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
-import { hashValue } from "../lib/hash";
+import { hashValue, omitFields } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
@@ -54,24 +53,7 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
     ...(table?.mergeFields ?? []).map(({ field }) => field),
     ...(table?.localFields ?? []).map(({ field }) => field),
   ];
-  if (omitted.length === 0) return Value.json(data);
-  const projected = { ...data };
-  for (const field of omitted) deleteFieldPath(projected, field.split("."));
-  return Value.json(projected);
-}
-
-function deleteFieldPath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {
-  if (head === undefined) return;
-  if (tail.length === 0) {
-    delete value[head];
-    return;
-  }
-  const child = record(value[head]);
-  if (child !== undefined) {
-    const branch = { ...child };
-    deleteFieldPath(branch, tail);
-    value[head] = branch;
-  }
+  return Value.json(omitted.length === 0 ? data : omitFields(data, omitted));
 }
 
 export function afterImages(

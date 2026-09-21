@@ -275,7 +275,6 @@ export class Mutations {
             db,
             meta: {},
             runQuery,
-            runSnapshotQuery: runQuery,
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
               fn.placement === "replicated" && Registry.path(childRef) === null
                 ? Promise.reject(
@@ -301,7 +300,6 @@ export class Mutations {
               }
               return (storageService ??= new FileWriter(
                 core,
-                store,
                 generatedUploadUrls,
                 tx ? undefined : pendingEffects,
               ));

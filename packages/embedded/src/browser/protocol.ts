@@ -2,7 +2,7 @@ import { Failure } from "../runtime/failure";
 import type { UserIdentity } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
+import { EmbeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
 
 /**
@@ -151,7 +151,7 @@ export function serializeError(error: unknown): SerializedError {
   }
   if (error instanceof Error) {
     return {
-      embeddedCode: embeddedError(error)?.code,
+      embeddedCode: error instanceof EmbeddedError ? error.code : undefined,
       message: error.message,
       name: error.name,
       stack: error.stack,

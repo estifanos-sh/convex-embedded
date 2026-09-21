@@ -13,7 +13,6 @@ import type {
   MutationCtx as RuntimeMutationCtx,
   QueryCtx as RuntimeQueryCtx,
 } from "../runtime/functions";
-import type { Ledger } from "../runtime/ledger";
 
 /** Local-query context without host storage. @typeParam DataModel Application data model. */
 export type LocalQueryCtx<DataModel extends GenericDataModel> = Omit<
@@ -27,13 +26,11 @@ export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
   "scheduler" | "storage"
 >;
 
-/** Local-action context with read-only ledger access. @typeParam DataModel Application data model. */
+/** Local-action context. @typeParam DataModel Application data model. */
 export type LocalActionCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeActionCtx<DataModel>,
   "scheduler" | "storage" | "runAction"
-> & {
-  readonly ledger: Ledger;
-};
+>;
 
 declare const localFunction: unique symbol;
 

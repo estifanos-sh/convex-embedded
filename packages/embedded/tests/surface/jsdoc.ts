@@ -52,9 +52,7 @@ const CONNECTION_SURFACE = [
   "EmbeddedSpanAttributes",
   "OpenTelemetry",
   "EmbeddedErrorCode",
-  "EmbeddedSettlementCode",
   "EmbeddedError",
-  "embeddedError",
 ] as const;
 
 const UPLOAD_SURFACE = [
@@ -183,9 +181,7 @@ const ENTRYPOINT_EXPORTS = {
   "browser.d.mts": [
     "ConvexEmbeddedClient",
     "EmbeddedError",
-    "embeddedError",
     "EmbeddedErrorCode",
-    "EmbeddedSettlementCode",
     ...ROOT_HANDLE_EXPORTS,
     ...CONNECTION_SURFACE,
     ...UPLOAD_SURFACE,
@@ -200,9 +196,7 @@ const ENTRYPOINT_EXPORTS = {
   "node.d.mts": [
     "ConvexEmbeddedClient",
     "EmbeddedError",
-    "embeddedError",
     "EmbeddedErrorCode",
-    "EmbeddedSettlementCode",
     "ConvexModules",
     "ConvexLocalModules",
     ...ROOT_HANDLE_EXPORTS,
@@ -219,9 +213,7 @@ const ENTRYPOINT_EXPORTS = {
   "bun.d.mts": [
     "ConvexEmbeddedClient",
     "EmbeddedError",
-    "embeddedError",
     "EmbeddedErrorCode",
-    "EmbeddedSettlementCode",
     "ConvexModules",
     "ConvexLocalModules",
     ...ROOT_HANDLE_EXPORTS,
@@ -238,9 +230,7 @@ const ENTRYPOINT_EXPORTS = {
   "expo/index.d.mts": [
     "ConvexEmbeddedClient",
     "EmbeddedError",
-    "embeddedError",
     "EmbeddedErrorCode",
-    "EmbeddedSettlementCode",
     ...ROOT_HANDLE_EXPORTS,
     ...CONNECTION_SURFACE,
     "PlanContainer",

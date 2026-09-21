@@ -44,7 +44,7 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
 export class Scheduler {
   constructor(
     private readonly host: SchedulerHost,
-    private readonly calls: RuntimeCalls | undefined,
+    private readonly calls: RuntimeCalls,
     private readonly options: SchedulerOptions = {},
   ) {}
 
@@ -95,7 +95,6 @@ export class Scheduler {
     const { pending, pendingRows, scheduled } = this.options;
     const schedule = host.store.schedule;
     if (!schedule) throw new Error(NO_SCHEDULER);
-    if (!calls) throw new Error("Convex embedded scheduler cannot run from this context.");
     const now = host.now();
     const kind = await calls.kind(ref);
     if (kind === "action" && !host.remoteEnabled) {

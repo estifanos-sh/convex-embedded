@@ -19,7 +19,6 @@ export interface MutationCtx<DM extends GenericDataModel> {
   meta: Record<string, never>;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runMutation: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
-  runSnapshotQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   scheduler: Record<string, unknown>;
   storage: Record<string, unknown>;
 }

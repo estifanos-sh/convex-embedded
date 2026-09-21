@@ -15,7 +15,7 @@ import type { Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import type { Span } from "../../src/runtime/trace";
-import { embeddedError, errorMessage } from "../../src/lib/error";
+import { EmbeddedError, errorMessage } from "../../src/lib/error";
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
 import { docField } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
@@ -1347,7 +1347,8 @@ describe("hosted ids in typed v.id arguments", () => {
     mutationProbe.id = undefined;
     let caught: unknown;
     await r.mutation("cache:touch", { id: hostedIdNamed("X") }).catch((error) => (caught = error));
-    expect(embeddedError(caught, "EMBEDDED_UNSUPPORTED")).toBe(caught);
+    expect(caught).toBeInstanceOf(EmbeddedError);
+    expect(caught).toHaveProperty("code", "EMBEDDED_UNSUPPORTED");
     expect(errorMessage(caught)).toMatch(/not disclosed locally/);
     expect(mutationProbe.id).toBeUndefined();
   });

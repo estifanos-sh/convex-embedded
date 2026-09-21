@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { embeddedError } from "../../src/lib/error";
+import { EmbeddedError } from "../../src/lib/error";
 import { Ids } from "../../src/runtime/doc";
 import { Pump, Scheduler, type SchedulerHost } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
@@ -37,7 +37,8 @@ describe("local-only scheduled actions", () => {
     await scheduler.runAfter(0, "jobs:doWork").catch((error) => {
       thrown = error;
     });
-    expect(embeddedError(thrown, "EMBEDDED_UNSUPPORTED")).toBe(thrown);
+    expect(thrown).toBeInstanceOf(EmbeddedError);
+    expect(thrown).toHaveProperty("code", "EMBEDDED_UNSUPPORTED");
   });
 
   test("scheduling a mutation is always allowed", async () => {

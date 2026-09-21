@@ -17,7 +17,6 @@ import { Field, type MergeFieldAddress } from "./field";
 import type { ContainerKind } from "../merge/operation";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionReference } from "./functions";
-import { Ledger } from "./ledger";
 import { Mutations, type RunMutationOptions } from "./mutation";
 import {
   LOCAL_FUNCTION_PREFIX as REGISTRY_LOCAL_FUNCTION_PREFIX,
@@ -98,9 +97,6 @@ export interface Runner {
     clear(): Promise<void>;
   };
   close?(): void;
-  readonly doc?: {
-    read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
-  };
   readonly field?: {
     open<S, K extends ContainerKind, Member>(
       address: MergeFieldAddress,
@@ -196,7 +192,6 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
  */
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "action",
-  "doc.read",
   "identity.read",
   "identity.write",
   "merge.change.cursor",
@@ -277,13 +272,6 @@ export class LocalRunner implements Runner {
           "local",
         );
       }),
-  };
-
-  readonly doc: NonNullable<Runner["doc"]> = {
-    read: async (table, id, field) =>
-      (await this.store.merge.materialize.read(table, id)).find(
-        (candidate) => candidate.field === field && candidate.kind === "doc",
-      )?.bytes,
   };
 
   readonly remote: NonNullable<Runner["remote"]> = {
@@ -434,47 +422,35 @@ export class LocalRunner implements Runner {
       allowInternal: true,
       callerPlacement: fn.placement,
     });
-    let ledgerOpen = true;
-    const ledger = new Ledger(
-      store,
-      () => ledgerOpen && core.mode === "setup",
-      (table, id) => this.rows.delete(table, id),
-      (table) => core.scope.schema.get(table)?.placement === "device",
-    );
-    try {
-      const result = await fn.handler(
-        {
-          auth: { getUserIdentity: async () => options.auth ?? null },
-          ledger,
-          meta: {},
-          runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-            fn.placement === "local"
-              ? Promise.reject(new Error("Local actions cannot call nested actions."))
-              : nested.action(childRef, childArgs),
-          runMutation: nested.mutation,
-          runQuery: nested.query,
-          get scheduler() {
-            if (fn.placement === "local") {
-              throw new Error("Local actions cannot schedule functions.");
-            }
-            return new Scheduler(
-              core,
-              runner.calls(resolved.scope, { ...options, allowInternal: true }),
-              { wake: (delayMs) => runner.pump?.wake(delayMs) },
-            );
-          },
-          get storage() {
-            if (fn.placement === "local") {
-              throw new Error("Local actions cannot access file storage.");
-            }
-            return new FileActions(core, store);
-          },
+    const result = await fn.handler(
+      {
+        auth: { getUserIdentity: async () => options.auth ?? null },
+        meta: {},
+        runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+          fn.placement === "local"
+            ? Promise.reject(new Error("Local actions cannot call nested actions."))
+            : nested.action(childRef, childArgs),
+        runMutation: nested.mutation,
+        runQuery: nested.query,
+        get scheduler() {
+          if (fn.placement === "local") {
+            throw new Error("Local actions cannot schedule functions.");
+          }
+          return new Scheduler(
+            core,
+            runner.calls(resolved.scope, { ...options, allowInternal: true }),
+            { wake: (delayMs) => runner.pump?.wake(delayMs) },
+          );
         },
-        checked,
-      );
-      return fn.result(result);
-    } finally {
-      ledgerOpen = false;
-    }
+        get storage() {
+          if (fn.placement === "local") {
+            throw new Error("Local actions cannot access file storage.");
+          }
+          return new FileActions(core);
+        },
+      },
+      checked,
+    );
+    return fn.result(result);
   }
 }

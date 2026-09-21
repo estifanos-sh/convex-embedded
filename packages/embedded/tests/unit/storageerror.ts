@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { WasmStore } from "../../src/browser/store";
-import { embeddedError } from "../../src/lib/error";
+import { EmbeddedError } from "../../src/lib/error";
 import { NativeStore } from "../../src/storage/native";
 import { Setup } from "../../src/storage/setup";
 import { Store } from "../../src/storage/store";
@@ -20,7 +20,8 @@ describe("storage open error boundaries", () => {
       () => undefined,
       (cause: unknown) => cause,
     );
-    expect(embeddedError(error, "EMBEDDED_STORAGE")).toBe(error);
+    expect(error).toBeInstanceOf(EmbeddedError);
+    expect(error).toHaveProperty("code", "EMBEDDED_STORAGE");
   });
 
   test("normalizes an incompatible-layout failure raised by migration prepare after open", async () => {
@@ -39,6 +40,7 @@ describe("storage open error boundaries", () => {
         () => undefined,
         (cause: unknown) => cause,
       );
-    expect(embeddedError(error, "EMBEDDED_STORAGE")).toBe(error);
+    expect(error).toBeInstanceOf(EmbeddedError);
+    expect(error).toHaveProperty("code", "EMBEDDED_STORAGE");
   });
 });

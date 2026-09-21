@@ -62,7 +62,7 @@ export class Queries {
           if (fn.placement === "local") {
             throw new Error("Local functions cannot access file storage.");
           }
-          return (storage ??= new FileReader(core, core.store));
+          return (storage ??= new FileReader(core));
         },
       },
       checked,

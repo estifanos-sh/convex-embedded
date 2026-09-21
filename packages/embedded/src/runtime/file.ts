@@ -1,4 +1,4 @@
-import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../storage/types";
+import type { FileMetadata, FileStore } from "../storage/types";
 import type { Core } from "./core";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
@@ -19,13 +19,8 @@ const NO_FILES = "Convex embedded runtime storage backend does not support local
 export class FileReader {
   protected readonly service: ServiceStore;
 
-  /** @param generated Receives every upload URL a mutation mints, for its push envelope. */
-  constructor(
-    protected readonly core: Core,
-    store: RuntimeStorageWriter = core.store,
-    protected readonly generated?: string[],
-  ) {
-    this.service = fullStore(store);
+  constructor(protected readonly core: Core) {
+    this.service = fullStore(core.store);
   }
 
   async getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
@@ -82,13 +77,13 @@ export class FileReader {
  * delete waits in `pending` until the mutation commits, so a handler that throws deletes nothing.
  */
 export class FileWriter extends FileReader {
+  /** @param generated Receives every upload URL a mutation mints, for its push envelope. */
   constructor(
     core: Core,
-    store: RuntimeStorageWriter = core.store,
-    generated?: string[],
+    private readonly generated?: string[],
     private readonly pending?: Array<() => Promise<void>>,
   ) {
-    super(core, store, generated);
+    super(core);
   }
 
   async delete(storageId: string): Promise<void> {

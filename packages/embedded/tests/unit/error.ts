@@ -10,7 +10,6 @@ import {
   EmbeddedHostedDependencyError,
   EmbeddedOfflineError,
   EmbeddedUnsupportedError,
-  embeddedError,
   type EmbeddedErrorCode,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
@@ -37,7 +36,6 @@ describe("embedded error registry", () => {
       expect(error).toBeInstanceOf(Error);
       expect(error.code).toBe(code);
       expect(error.message).toBe(EMBEDDED_ERROR_CODES[code]);
-      expect(embeddedError(error, code)).toBe(error);
     }
     expect(new EmbeddedError("EMBEDDED_STORAGE").code).toBe("EMBEDDED_STORAGE");
   });
@@ -46,7 +44,6 @@ describe("embedded error registry", () => {
     const offline = new EmbeddedOfflineError();
     expect(offline.code).toBe("EMBEDDED_OFFLINE");
     expect(offline.name).toBe("ConvexEmbeddedOfflineError");
-    expect(embeddedError(offline)).toBe(offline);
 
     const dependency = new EmbeddedHostedDependencyError();
     expect(dependency.code).toBe("EMBEDDED_DEPENDENCY_FAILED");
@@ -57,12 +54,6 @@ describe("embedded error registry", () => {
 
     const unsupported = new EmbeddedUnsupportedError();
     expect(unsupported.code).toBe("EMBEDDED_UNSUPPORTED");
-  });
-
-  test("omits values and narrows by code", () => {
-    const error = new EmbeddedError("EMBEDDED_STORAGE");
-    expect(embeddedError(error, "EMBEDDED_OFFLINE")).toBe(undefined);
-    expect(embeddedError(new Error("plain"))).toBe(undefined);
   });
 
   test("derives every connection code from the registry", () => {
@@ -95,7 +86,8 @@ describe("embedded error registry", () => {
       "[convex-embedded:EMBEDDED_STORAGE] preserved",
     );
     const roundtrip = deserializeError(serializeError(source));
-    expect(embeddedError(roundtrip, "EMBEDDED_STORAGE")).toBe(roundtrip);
+    expect(roundtrip).toBeInstanceOf(EmbeddedError);
+    expect(roundtrip).toHaveProperty("code", "EMBEDDED_STORAGE");
     expect(roundtrip.message).toBe(source.message);
   });
 });

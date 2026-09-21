@@ -290,10 +290,6 @@ export class WorkerRunner implements EmbeddedRunner {
     scope: { write: () => this.invoke("remote.scope.write", []) },
   };
 
-  readonly doc: NonNullable<Runner["doc"]> = {
-    read: (table, id, field) => this.invoke("doc.read", [table, id, field]),
-  };
-
   readonly merge: MergeFieldPort = {
     manifest: { read: (at) => this.invoke("merge.manifest.read", [at]) },
     change: {
@@ -540,12 +536,16 @@ export class WorkerRunner implements EmbeddedRunner {
       // The worker holds its own lock from before it answers init until it dies; a worker the
       // browser kills answers nothing, so its death reaches the page only through that lock.
       void this.global.navigator?.locks
-        ?.request(workerName(runtimeScope(identity), runnerId), { signal: link.queued.signal }, () => {
-          if (this.link !== link || this.state === "closed") return;
-          const error = new Error("ConvexEmbeddedClient worker died.");
-          this.connection.write(failed(error));
-          this.fail(link, error);
-        })
+        ?.request(
+          workerName(runtimeScope(identity), runnerId),
+          { signal: link.queued.signal },
+          () => {
+            if (this.link !== link || this.state === "closed") return;
+            const error = new Error("ConvexEmbeddedClient worker died.");
+            this.connection.write(failed(error));
+            this.fail(link, error);
+          },
+        )
         .catch(() => undefined);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));

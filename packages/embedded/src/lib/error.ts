@@ -64,28 +64,6 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
 ] as const;
 
 /**
- * Stable settlement reasons for a locally committed mutation.
- *
- * @remarks A settlement reports the authoritative outcome after a local replicated mutation has
- * already committed on the device.
- * @public
- */
-export const EMBEDDED_SETTLEMENT_CODES = {
-  EMBEDDED_CONFLICT: "a plain point, range, or target witness moved",
-  EMBEDDED_REJECTED: "authoritative app code rejected a locally committed mutation",
-  EMBEDDED_DIVERGENCE:
-    "canonical local and authoritative execution differed; server writes rolled back",
-} as const;
-
-/**
- * A stable reason for an authoritative mutation settlement.
- *
- * @remarks Settlement reasons are distinct from local runtime error codes.
- * @public
- */
-export type EmbeddedSettlementCode = keyof typeof EMBEDDED_SETTLEMENT_CODES;
-
-/**
  * An error raised by Convex Embedded with a machine-readable {@link EmbeddedErrorCode}.
  *
  * @extends Error
@@ -120,19 +98,6 @@ export function storageError(error: unknown): Error {
   const code = embeddedErrorCode(marker);
   if (code !== undefined) return new EmbeddedError(code, message, { cause: error });
   return error instanceof Error ? error : new EmbeddedError("EMBEDDED_STORAGE", message);
-}
-
-/**
- * The Convex Embedded error a failure is, optionally only when it carries an exact code.
- *
- * @param error Value caught from an Embedded operation.
- * @param code Optional exact code to match.
- * @returns The error when it is an Embedded error matching `code`, else `undefined`.
- */
-export function embeddedError(error: unknown, code?: EmbeddedErrorCode): EmbeddedError | undefined {
-  return error instanceof EmbeddedError && (code === undefined || error.code === code)
-    ? error
-    : undefined;
 }
 
 /** @internal */

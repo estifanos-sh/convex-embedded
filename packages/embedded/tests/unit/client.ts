@@ -4,7 +4,7 @@ import type { Span } from "../../src/runtime/trace";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
-import { EMBEDDED_ERROR_CODES, EmbeddedClosedError, embeddedError } from "../../src/lib/error";
+import { EMBEDDED_ERROR_CODES, EmbeddedClosedError, EmbeddedError } from "../../src/lib/error";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { BrowserClient } from "../../src/browser/client";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
@@ -181,13 +181,13 @@ describe("browser page lifecycle", () => {
     const suspended: unknown = await runtime
       .query("documents:read")
       .catch((error: unknown) => error);
-    expect(embeddedError(suspended)).toBe(suspended);
+    expect(suspended).toBeInstanceOf(EmbeddedError);
     expect(at(suspended, "code")).toBe("EMBEDDED_RUNTIME");
     expect(text(at(suspended, "code")) in EMBEDDED_ERROR_CODES).toBe(true);
 
     await runtime.close();
     const closed: unknown = await runtime.query("documents:read").catch((error: unknown) => error);
-    expect(embeddedError(closed, "EMBEDDED_CLOSED")).toBe(closed);
+    expect(closed).toBeInstanceOf(EmbeddedClosedError);
   });
 });
 

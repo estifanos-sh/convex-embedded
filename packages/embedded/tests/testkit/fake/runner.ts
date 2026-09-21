@@ -39,7 +39,6 @@ export class FakeRunner implements Runner {
   readonly connection: Runner["connection"];
   readonly remote: Runner["remote"];
   readonly field: Runner["field"];
-  readonly doc: Runner["doc"];
   readonly merge: Runner["merge"];
   readonly schema: Runner["schema"];
   readonly rows: Runner["rows"];
@@ -73,7 +72,6 @@ export class FakeRunner implements Runner {
       settled: () => undefined,
       ...drawn.field,
     };
-    this.doc = drawn.doc;
     this.merge = drawn.merge && {
       manifest: { read: undrawn("merge.manifest.read") },
       field: undrawn("merge.field"),

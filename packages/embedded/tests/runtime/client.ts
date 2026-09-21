@@ -11,7 +11,6 @@ import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import type { Ledger } from "../../src/runtime/ledger";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
 import { UploadFetch } from "../../src/runtime/upload";
@@ -187,21 +186,6 @@ const narrowedSetup = narrowedDevice.internalAction({
 const narrowedSetupModule = { narrowedSetup };
 stampLocal("local/narrowed", narrowedSetupModule, "setup-graph-narrowed");
 
-const legacyPreferencesSchema = defineEmbeddedSchema({
-  legacy_preferences: localTable({ compact: v.boolean() }),
-});
-const legacyPreferences = defineLocal(legacyPreferencesSchema);
-const writeLegacyPreference = legacyPreferences.mutation({
-  args: { compact: v.boolean() },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await ctx.db.insert("legacy_preferences", { compact: args.compact });
-    return null;
-  },
-});
-const legacyPreferencesModule = { writeLegacyPreference };
-stampLocal("local/legacy", legacyPreferencesModule, "legacy-preferences-prior");
-
 export const writeCurrentPreference = device.internalMutation({
   args: { compact: v.boolean() },
   returns: v.null(),
@@ -212,33 +196,7 @@ export const writeCurrentPreference = device.internalMutation({
     return null;
   },
 });
-let completedSetupLedger: Ledger | undefined;
-export const migrateDroppedPreferences = device.internalAction({
-  args: {},
-  returns: v.null(),
-  handler: async (ctx) => {
-    completedSetupLedger = ctx.ledger;
-    let cursor: string | null = null;
-    do {
-      const page: { cursor: string | null; docs: readonly { _id: string; compact: boolean }[] } =
-        await ctx.ledger.read({
-          cursor,
-          table: "legacy_preferences",
-          validator: v.object({ compact: v.boolean() }),
-        });
-      for (const preference of page.docs) {
-        await ctx.runMutation(writeCurrentPreference, { compact: preference.compact });
-        await ctx.ledger.delete({ id: preference._id, table: "legacy_preferences" });
-      }
-      cursor = page.cursor;
-    } while (cursor !== null);
-    return null;
-  },
-});
-const droppedPreferencesModule = {
-  migrateDroppedPreferences,
-  writeCurrentPreference,
-};
+const droppedPreferencesModule = { writeCurrentPreference };
 stampLocal("local/upgrade", droppedPreferencesModule, "dropped-preferences-current");
 
 const mergeSchema = defineEmbeddedSchema({
@@ -600,49 +558,6 @@ describe("current embedded client", () => {
       }
     } finally {
       await first.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("moves a removed local table through the candidate ledger", async () => {
-    const path = join(tmpdir(), `convex-embedded-dropped-table-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
-    const original = new ConvexEmbeddedClient({
-      schema: legacyPreferencesSchema,
-      modules: {},
-      local: { legacy: async () => legacyPreferencesModule },
-      path,
-      native,
-    });
-    try {
-      await original.open();
-      await original.mutation(writeLegacyPreference, { compact: true });
-      await original.close();
-
-      const upgraded = new ConvexEmbeddedClient({
-        schema,
-        modules: { messages: modules },
-        local: {
-          prefs: async () => prefs,
-          upgrade: async () => droppedPreferencesModule,
-        },
-        path,
-        native,
-      });
-      try {
-        await upgraded.open(migrateDroppedPreferences);
-        await expect(upgraded.query(prefs.readCompact, {})).resolves.toEqual([true]);
-        await expect(
-          completedSetupLedger?.read({
-            table: "legacy_preferences",
-            validator: v.object({ compact: v.boolean() }),
-          }),
-        ).rejects.toThrow("ctx.ledger is available only while client.open(setup) is running.");
-      } finally {
-        await upgraded.close();
-      }
-    } finally {
-      await original.close();
       rmSync(path, { force: true });
     }
   });
