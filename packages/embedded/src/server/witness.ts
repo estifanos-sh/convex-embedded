@@ -21,6 +21,10 @@ const MAX_TRACKED_RANGES = 1_024;
 const MAX_TRACKED_SCAN = 8_192;
 const MAX_MERGE_WITNESSES = 8_192;
 
+function refused(message: string): ConvexError<{ code: string; message: string }> {
+  return new ConvexError({ code: "EMBEDDED_READ_WITNESS", message });
+}
+
 export const readWitnessValidator = v.union(
   pointReadWitnessValidator,
   v.object({
@@ -96,10 +100,7 @@ export async function inspectWitnesses(
     (witness): witness is Extract<ReadWitness, { kind: "point" }> => witness.kind === "point",
   );
   if (points.length > MAX_TRACKED_ROWS) {
-    throw new ConvexError({
-      code: "EMBEDDED_READ_WITNESS",
-      message: `A mutation may carry at most ${MAX_TRACKED_ROWS} point witnesses.`,
-    });
+    throw refused(`A mutation may carry at most ${MAX_TRACKED_ROWS} point witnesses.`);
   }
   let conflict = false;
   let reason: string | undefined;
@@ -116,10 +117,7 @@ export async function inspectWitnesses(
       !tableNames.includes(witness.table) ||
       ctx.db.normalizeId(witness.table, witness.rowId) === null
     ) {
-      throw new ConvexError({
-        code: "EMBEDDED_READ_WITNESS",
-        message: "Point witness contains an invalid app-row address.",
-      });
+      throw refused("Point witness contains an invalid app-row address.");
     }
     const serverCurrent = await capture.known(witness.table, witness.rowId);
     const current =
@@ -141,10 +139,7 @@ export async function inspectWitnesses(
     );
     for (const field of witness.merge) {
       if (mergeFields.get(witness.table)?.has(field.field) !== true) {
-        throw new ConvexError({
-          code: "EMBEDDED_READ_WITNESS",
-          message: "Point witness addresses an undeclared merge field.",
-        });
+        throw refused("Point witness addresses an undeclared merge field.");
       }
       if (!disclosed.has(field.field)) continue;
       merge.push({
@@ -156,19 +151,15 @@ export async function inspectWitnesses(
     }
   }
   if (merge.length > MAX_MERGE_WITNESSES) {
-    throw new ConvexError({
-      code: "EMBEDDED_READ_WITNESS",
-      message: `A mutation may carry at most ${MAX_MERGE_WITNESSES} merge read witnesses; this one carries ${merge.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
-    });
+    throw refused(
+      `A mutation may carry at most ${MAX_MERGE_WITNESSES} merge read witnesses; this one carries ${merge.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
+    );
   }
   const ranges = witnesses.filter(
     (witness): witness is Extract<ReadWitness, { kind: "range" }> => witness.kind === "range",
   );
   if (ranges.length > MAX_TRACKED_RANGES) {
-    throw new ConvexError({
-      code: "EMBEDDED_READ_WITNESS",
-      message: `A mutation may carry at most ${MAX_TRACKED_RANGES} range witnesses.`,
-    });
+    throw refused(`A mutation may carry at most ${MAX_TRACKED_RANGES} range witnesses.`);
   }
   let budget = MAX_TRACKED_SCAN - points.length;
   let unsupported = false;

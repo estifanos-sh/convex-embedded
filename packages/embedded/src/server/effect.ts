@@ -21,6 +21,10 @@ import type { MergeIntentWriter } from "./replicated";
 
 const SEED_ACTOR = "73656564000000000000000000000001";
 
+function refused(message: string): ConvexError<{ code: string; message: string }> {
+  return new ConvexError({ code: "EMBEDDED_MERGE_EFFECT", message });
+}
+
 type MergeEffect = Infer<typeof mergeEffectValidator>;
 
 export class EffectCursor {
@@ -42,10 +46,7 @@ export class EffectCursor {
     this.initializerEffects = effects.slice(0, split);
     this.intentEffects = effects.slice(split);
     if (this.intentEffects.some((effect) => effect.intent.op === "initialize")) {
-      throw new ConvexError({
-        code: "EMBEDDED_MERGE_EFFECT",
-        message: "merge seed initializers must precede every operation effect.",
-      });
+      throw refused("merge seed initializers must precede every operation effect.");
     }
   }
 
@@ -83,10 +84,7 @@ export class EffectCursor {
           canonicalJson(row.fields.get(effect.field)) ||
         !this.bindRow(effect, effect.table, row.rowId)
       ) {
-        throw new ConvexError({
-          code: "EMBEDDED_MERGE_EFFECT",
-          message: "merge initializer does not match its logical insert value.",
-        });
+        throw refused("merge initializer does not match its logical insert value.");
       }
       row.fields.delete(effect.field);
       if (row.fields.size === 0) rows.splice(rows.indexOf(row), 1);
@@ -95,10 +93,7 @@ export class EffectCursor {
     }
     for (const rows of pending.values()) {
       if (rows.length > 0) {
-        throw new ConvexError({
-          code: "EMBEDDED_MERGE_EFFECT",
-          message: "A collaborative insert carried no merge initializer for one of its fields.",
-        });
+        throw refused("A collaborative insert carried no merge initializer for one of its fields.");
       }
     }
   }
@@ -108,10 +103,7 @@ export class EffectCursor {
       this.index !== this.intentEffects.length ||
       this.initialized !== this.initializerEffects.length
     ) {
-      throw new ConvexError({
-        code: "EMBEDDED_MERGE_EFFECT",
-        message: "Mutation did not consume every carried merge effect.",
-      });
+      throw refused("Mutation did not consume every carried merge effect.");
     }
   }
 
@@ -148,28 +140,19 @@ export class EffectCursor {
       effect.field !== field ||
       !this.bindRow(effect, table, id)
     ) {
-      throw new ConvexError({
-        code: "EMBEDDED_MERGE_EFFECT",
-        message: "Missing, reordered, or mismatched merge effect.",
-      });
+      throw refused("Missing, reordered, or mismatched merge effect.");
     }
     const carried = "seed" in effect.intent ? effect.intent.seed : undefined;
     const authorized = carried === undefined || seed === undefined ? intent : { ...intent, seed };
     if (canonicalJson(effect.intent) !== canonicalJson(authorized)) {
-      throw new ConvexError({
-        code: "EMBEDDED_MERGE_EFFECT",
-        message: "merge effect intent does not match the application-authorized operation.",
-      });
+      throw refused("merge effect intent does not match the application-authorized operation.");
     }
     if (
       effect.effectId.length === 0 ||
       effect.payload.byteLength === 0 ||
       effect.hash !== (await bytesHash(effect.payload))
     ) {
-      throw new ConvexError({
-        code: "EMBEDDED_MERGE_EFFECT",
-        message: "merge effect identity or causal bytes are invalid.",
-      });
+      throw refused("merge effect identity or causal bytes are invalid.");
     }
     this.operated.add(`${table}\u0000${id}\u0000${field}`);
     await this.capture.writeMerge(this.hosted(effect));
@@ -213,10 +196,7 @@ export class EffectCursor {
           }
           const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
-            throw new ConvexError({
-              code: "EMBEDDED_MERGE_EFFECT",
-              message: "Update bytes do not match the carried merge effect.",
-            });
+            throw refused("Update bytes do not match the carried merge effect.");
           }
           // The carried hash is the update's: the bytes matched it here, and the component
           // verifies it against the payload before anything is written.

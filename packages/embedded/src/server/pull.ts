@@ -158,15 +158,14 @@ export class Pull {
         args.functionName,
         queryArgs,
       );
-      const page = paginationResult(result);
-      const row = page.page[0];
-      if (row && !rows.some((member) => member.rowId === row._id)) {
+      const { row, continueCursor, isDone } = paginationResult(result);
+      if (row !== undefined && !rows.some((member) => member.rowId === row._id)) {
         throw new Error("Embedded cursor result is outside captured query membership.");
       }
       return {
         found: row !== undefined && cursorBoundaryMatches(row, args.boundary),
-        cursor: page.continueCursor,
-        isDone: page.isDone,
+        cursor: continueCursor,
+        isDone,
       };
     }
     const { result, rows } = await invokeQueryCapture(ctx, component, args.functionName, args.args);
@@ -186,13 +185,13 @@ export class Pull {
 }
 
 function cursorBoundaryMatches(
-  row: { _id: string },
+  row: unknown,
   boundary: {
     rowId: string;
     values: Array<{ field: string; value: unknown } | { field: string; missing: true }>;
   },
 ): boolean {
-  if (row._id !== boundary.rowId) return false;
+  if (fieldValue(row, "_id") !== boundary.rowId) return false;
   return boundary.values.every((expected) => {
     const actual = fieldValue(row, expected.field);
     return "missing" in expected
@@ -226,8 +225,9 @@ function paginationArgs(args: unknown, path: string, cursor: string | null) {
   return value;
 }
 
+/** The one-row page a cursor probe returned: the row itself, or none when the page is empty. */
 function paginationResult(result: unknown): {
-  page: Array<{ _id: string }>;
+  row: Record<string, unknown> | undefined;
   continueCursor: string;
   isDone: boolean;
 } {
@@ -236,22 +236,17 @@ function paginationResult(result: unknown): {
     throw new Error("Embedded cursor target must return a pagination result.");
   }
   const { page, continueCursor, isDone } = value;
-  const rows = Array.isArray(page)
-    ? page.flatMap((row) => {
-        const id = record(row)?._id;
-        return typeof id === "string" ? [{ _id: id }] : [];
-      })
-    : [];
+  const row = Array.isArray(page) && page.length === 1 ? record(page[0]) : undefined;
   if (
     !Array.isArray(page) ||
-    rows.length !== page.length ||
-    rows.length > 1 ||
+    page.length > 1 ||
+    (page.length === 1 && typeof row?._id !== "string") ||
     typeof continueCursor !== "string" ||
     typeof isDone !== "boolean"
   ) {
     throw new Error("Embedded cursor target changed the standard pagination result.");
   }
-  return { page: rows, continueCursor, isDone };
+  return { row, continueCursor, isDone };
 }
 
 function jsonPointerSegments(pointer: string): string[] {
