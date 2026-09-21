@@ -103,11 +103,7 @@ impl Container {
                 scalars: Vec::new(),
             },
             ContainerKind::Tree => Self::Tree {
-                tree: AuthorTree {
-                    nodes: HashSet::new(),
-                    children: HashMap::from([(None, Vec::new())]),
-                    placements: HashMap::new(),
-                },
+                tree: AuthorTree::default(),
                 placements: HashMap::new(),
             },
             kind => Self::Flat(kind),
@@ -128,7 +124,6 @@ impl Container {
             },
             ContainerKind::Tree => {
                 let mut tree = source.tree(id).unwrap_or_default();
-                tree.children.entry(None).or_default();
                 Self::Tree {
                     placements: std::mem::take(&mut tree.placements),
                     tree,
@@ -161,13 +156,12 @@ impl Container {
         }
     }
 
+    /// The placements under `parent`: the root, or a node this tree holds.
     fn siblings(&self, parent: Option<RawPosition>) -> Result<&[RawPosition], EncodeError> {
         match self {
-            Self::Tree { tree, .. } => tree
-                .children
-                .get(&parent)
-                .map(Vec::as_slice)
-                .ok_or(EncodeError::InvalidReference),
+            Self::Tree { tree, .. } if parent.is_none_or(|node| tree.nodes.contains(&node)) => {
+                Ok(tree.children.get(&parent).map_or(&[], Vec::as_slice))
+            }
             _ => Err(EncodeError::InvalidReference),
         }
     }
@@ -463,7 +457,6 @@ impl Author {
             .entry(parent_raw)
             .or_default()
             .insert(insertion_index, raw);
-        tree.children.entry(Some(raw)).or_default();
         Ok(node)
     }
 
@@ -694,10 +687,7 @@ impl Author {
         for order in tree.children.values_mut() {
             order.retain(|candidate| placements.get(candidate) != Some(&node_raw));
         }
-        let order = tree
-            .children
-            .get_mut(&position.parent)
-            .ok_or(EncodeError::InvalidReference)?;
+        let order = tree.children.entry(position.parent).or_default();
         let insertion_index = after
             .map_or(Some(0), |anchor| {
                 order

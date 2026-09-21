@@ -172,7 +172,7 @@
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
-    "clone": 19,
+    "clone": 15,
     "unwrap": 1
   },
   "crates/storage/src/opfs.rs": {

@@ -40,8 +40,7 @@ const ROOT: &str = "";
 #[derive(Clone)]
 pub struct MergeField {
     groups: Vec<Group>,
-    delivery: Vec<String>,
-    /// The index in `delivery` of each held group, so a repeated frame is recognized without a
+    /// The index in `groups` of each held group, so a repeated frame is recognized without a
     /// scan of everything held.
     delivered: std::collections::HashMap<String, usize>,
     /// The exact frames the groups were decoded from.
@@ -61,17 +60,17 @@ pub struct MergeField {
     /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
     /// them rather than off every group; `None` once a counter is not numeric.
     counters: Option<BTreeMap<String, Vec<u64>>>,
-    /// Groups no engine has verified: admitted while none was materialized, or withheld by the
-    /// one that was. A rebuild verifies these and trusts the rest — every other group was
-    /// either applied live or hydrated from frames this replica or the deployment verified.
-    unverified: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Groups no engine has verified, by index: admitted while none was materialized, or
+    /// withheld by the one that was. A rebuild verifies these and trusts the rest — every other
+    /// group was either applied live or hydrated from frames this replica or the deployment
+    /// verified.
+    unverified: std::cell::RefCell<std::collections::HashSet<usize>>,
 }
 
 impl Default for MergeField {
     fn default() -> Self {
         Self {
             groups: Vec::new(),
-            delivery: Vec::new(),
             delivered: std::collections::HashMap::new(),
             frames: Vec::new(),
             engine: RefCell::new(None),
@@ -87,7 +86,6 @@ impl std::fmt::Debug for MergeField {
         formatter
             .debug_struct("MergeField")
             .field("groups", &self.groups)
-            .field("delivery", &self.delivery)
             .field("frames", &self.frames)
             .finish_non_exhaustive()
     }
@@ -196,7 +194,7 @@ impl MergeField {
             }
         }
         if !verified {
-            self.unverified.get_mut().insert(group.id.clone());
+            self.unverified.get_mut().insert(self.groups.len());
         }
         if let Some(history) = self.history.get_mut().as_mut() {
             let history = std::sync::Arc::make_mut(history);
@@ -204,8 +202,7 @@ impl MergeField {
                 history.record(operation);
             }
         }
-        self.delivered.insert(group.id.clone(), self.delivery.len());
-        self.delivery.push(group.id.clone());
+        self.delivered.insert(group.id.clone(), self.groups.len());
         match (&mut self.counters, group.counter.parse::<u64>()) {
             (Some(counters), Ok(counter)) => {
                 let held = counters.entry(group.actor_id.clone()).or_default();
@@ -365,10 +362,10 @@ impl MergeField {
     /// The frontier a non-numeric counter forces: every id, sorted. Exact but not compact.
     fn frontier_by_id(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
         let mut ids: Vec<&str> = self
-            .delivery
+            .groups
             .iter()
+            .map(|group| group.id.as_str())
             .filter(|id| !excluded.contains(*id))
-            .map(String::as_str)
             .collect();
         ids.sort_unstable();
         let mut out = Vec::new();
@@ -463,8 +460,8 @@ impl MergeField {
             .map_or("0", |group| group.epoch.as_str());
         let mut engine =
             Engine::new(epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
-        for group in &self.groups {
-            if self.unverified.borrow().contains(&group.id) {
+        for (at, group) in self.groups.iter().enumerate() {
+            if self.unverified.borrow().contains(&at) {
                 engine.deliver(group)
             } else {
                 engine.deliver_trusted(group)
@@ -473,7 +470,7 @@ impl MergeField {
         }
         self.unverified
             .borrow_mut()
-            .retain(|id| !engine.applied(id));
+            .retain(|at| !engine.applied(&self.groups[*at].id));
         *self.engine.borrow_mut() = Some((kind, engine));
         Ok(())
     }
@@ -779,9 +776,6 @@ impl AuthorHistory {
                     after_position_id.as_deref(),
                 );
                 self.placements.insert(id.clone(), node_id.clone());
-                self.tree_orders
-                    .entry((container_id.clone(), Some(node_id.clone())))
-                    .or_default();
             }
             _ => {}
         }
