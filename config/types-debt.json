@@ -279,7 +279,7 @@
     "as": 1
   },
   "packages/embedded/tests/runtime/embedded.ts": {
-    "as": 3
+    "as": 2
   },
   "packages/embedded/tests/runtime/schema.ts": {
     "nonNull": 3,

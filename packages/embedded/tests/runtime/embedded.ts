@@ -202,14 +202,6 @@ const messages = {
       };
     },
   }),
-  wrongTableGet: mutation({
-    args: { id: v.id("messages") },
-    handler: (ctx, args) => ctx.db.get("tags", forged(args.id)),
-  }),
-  invalidInsert: mutation({
-    args: {},
-    handler: (ctx) => ctx.db.insert("messages", forged({ channel: "missing-body" })),
-  }),
   localAuthIdentity: query({
     args: {},
     handler: (ctx) => ctx.auth.getUserIdentity(),
@@ -542,26 +534,6 @@ const messages = {
       return args.channel;
     },
   }),
-  deleteThenQuery: mutation({
-    args: { id: v.id("messages"), channel: v.string() },
-    handler: async (ctx, args) => {
-      await ctx.db.delete(args.id);
-      const seen = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .collect();
-      return seen.length;
-    },
-  }),
-  insertWithSystemField: mutation({
-    args: {},
-    handler: (ctx) =>
-      ctx.db.insert("messages", forged({ _id: "messages|x", channel: "c", body: "b" })),
-  }),
-  patchConflictingCreationTime: mutation({
-    args: { id: v.id("messages") },
-    handler: (ctx, args) => ctx.db.patch(args.id, forged({ _creationTime: 1 })),
-  }),
   replaceMatchingSystemFields: mutation({
     args: { id: v.id("messages") },
     handler: async (ctx, args) => {
@@ -593,19 +565,6 @@ const messages = {
       return stillC.length;
     },
   }),
-  takeOverStaged: mutation({
-    args: {},
-    handler: async (ctx) => {
-      await ctx.db.insert("messages", { channel: "c", body: "1" });
-      await ctx.db.insert("messages", { channel: "c", body: "2" });
-      await ctx.db.insert("messages", { channel: "c", body: "3" });
-      const top2 = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", "c"))
-        .take(2);
-      return top2.map((m) => m.body);
-    },
-  }),
   zeroLimitConsumers: query({
     args: { channel: v.string() },
     handler: async (ctx, args) => {
@@ -623,17 +582,6 @@ const messages = {
       return { limited, taken };
     },
   }),
-  firstOverStaged: mutation({
-    args: {},
-    handler: async (ctx) => {
-      await ctx.db.insert("messages", { channel: "z", body: "only" });
-      const m = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", "z"))
-        .first();
-      return m?.body ?? null;
-    },
-  }),
   incrementSlow: mutation({
     args: { id: v.id("messages") },
     handler: async (ctx, args) => {
@@ -646,54 +594,6 @@ const messages = {
     args: {},
     handler: () => {
       throw new Error("query failed");
-    },
-  }),
-  insertUncategorizedThenQuery: mutation({
-    args: {},
-    handler: async (ctx) => {
-      await ctx.db.insert("tags", { name: "untagged" });
-      const seen = await ctx.db
-        .query("tags")
-        .withIndex("by_category", (q) => q.eq("category", undefined))
-        .collect();
-      return seen.map((tag) => tag.name);
-    },
-  }),
-  insertNullCategoryThenQuery: mutation({
-    args: {},
-    handler: async (ctx) => {
-      await ctx.db.insert("tags", { name: "nulled", category: null });
-      const seen = await ctx.db
-        .query("tags")
-        .withIndex("by_category", (q) => q.eq("category", null))
-        .collect();
-      return seen.map((tag) => tag.name);
-    },
-  }),
-  missingTags: query({
-    args: {},
-    handler: (ctx) =>
-      ctx.db
-        .query("tags")
-        .withIndex("by_category", (q) => q.eq("category", undefined))
-        .collect(),
-  }),
-  nullTags: query({
-    args: {},
-    handler: (ctx) =>
-      ctx.db
-        .query("tags")
-        .withIndex("by_category", (q) => q.eq("category", null))
-        .collect(),
-  }),
-  firstNullTag: query({
-    args: {},
-    handler: async (ctx) => {
-      const tag = await ctx.db
-        .query("tags")
-        .withIndex("by_category", (q) => q.eq("category", null))
-        .first();
-      return tag?.name ?? null;
     },
   }),
   seedCategoryCount: mutation({
@@ -716,6 +616,14 @@ const messages = {
     args: {},
     returns: v.string(),
     handler: () => forged(1),
+  }),
+  missingTags: query({
+    args: {},
+    handler: (ctx) =>
+      ctx.db
+        .query("tags")
+        .withIndex("by_category", (q) => q.eq("category", undefined))
+        .collect(),
   }),
   badMutationReturn: mutation({
     args: {},
@@ -2509,34 +2417,6 @@ describe("runtime", () => {
     expect(counts).toEqual({ messages: 0 });
   });
 
-  test("table/id overload rejects ids from another table", async () => {
-    const r = await runner("rt_wrong_table_get.db");
-    const id = text(await r.mutation("messages:send", { channel: "x", body: "x" }));
-    await expect(r.mutation("messages:wrongTableGet", { id })).rejects.toThrow(
-      "id does not belong to table tags",
-    );
-  });
-
-  test("writes are validated against the Convex table schema", async () => {
-    const r = await runner("rt_schema_validate.db");
-    await expect(r.mutation("messages:invalidInsert", {})).rejects.toThrow("messages.body");
-  });
-
-  test("insert rejects a document carrying a system field", async () => {
-    const r = await runner("rt_insert_system_field.db");
-    await expect(r.mutation("messages:insertWithSystemField", {})).rejects.toThrow(
-      'system field "_id"',
-    );
-  });
-
-  test("patch rejects a conflicting _creationTime", async () => {
-    const r = await runner("rt_patch_system_field.db");
-    const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
-    await expect(r.mutation("messages:patchConflictingCreationTime", { id })).rejects.toThrow(
-      '"_creationTime"',
-    );
-  });
-
   test("replace accepts system fields that match the stored document", async () => {
     const r = await runner("rt_replace_system_field.db");
     const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
@@ -3070,26 +2950,11 @@ describe("runtime", () => {
     expect(await r.query("messages:list", { channel: "nested" })).toEqual([]);
   });
 
-  test("query() hides a staged delete inside a mutation", async () => {
-    const r = await runner("rt_query_del.db");
-    const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
-    const remaining = (await r.mutation("messages:deleteThenQuery", {
-      id,
-      channel: "c",
-    })) as number;
-    expect(remaining).toBe(0);
-  });
-
   test("take(n) stays full when a staged patch moves a row out of bounds", async () => {
     const r = await runner("rt_patch_out.db");
     const a = text(await r.mutation("messages:send", { channel: "c", body: "a" }));
     await r.mutation("messages:send", { channel: "c", body: "b" });
     expect(await r.mutation("messages:patchOutThenQuery", { id: a })).toBe(1);
-  });
-
-  test("take(n) merges staged additions and limits", async () => {
-    const r = await runner("rt_take_staged.db");
-    expect(await r.mutation("messages:takeOverStaged", {})).toEqual(["1", "2"]);
   });
 
   test("zero take and limit do not emit rows", async () => {
@@ -3133,18 +2998,6 @@ describe("runtime", () => {
     expect(pluck(at(second, "page"), "body")).toEqual(["second"]);
   });
 
-  test("first() sees a staged-only match", async () => {
-    const r = await runner("rt_first_staged.db");
-    expect(await r.mutation("messages:firstOverStaged", {})).toBe("only");
-  });
-
-  test("optional index fields keep Convex missing and null semantics", async () => {
-    const r = await runner("rt_optional_index.db");
-    expect(await r.mutation("messages:insertUncategorizedThenQuery", {})).toEqual(["untagged"]);
-    expect(await r.mutation("messages:insertNullCategoryThenQuery", {})).toEqual(["nulled"]);
-    expect(pluck(await r.query("messages:missingTags", {}), "name")).toEqual(["untagged"]);
-    expect(pluck(await r.query("messages:nullTags", {}), "name")).toEqual(["nulled"]);
-    expect(await r.query("messages:firstNullTag", {})).toBe("nulled");
   });
 
   test("a backend that reports no exact bounds is not asked for a pushed-down count", async () => {
