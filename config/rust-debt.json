@@ -74,11 +74,26 @@
   "crates/mobile/src/wire.rs": {
     "unwrap": 1
   },
+  "crates/node/src/batch.rs": {
+    "waiver": 1
+  },
+  "crates/node/src/lane.rs": {
+    "clone": 1,
+    "waiver": 1
+  },
   "crates/node/src/lib.rs": {
-    "clone": 20,
-    "waiver": 12,
-    "cast": 4,
-    "unwrap": 1
+    "clone": 3,
+    "waiver": 1
+  },
+  "crates/node/src/merge.rs": {
+    "clone": 3
+  },
+  "crates/node/src/remote.rs": {
+    "clone": 8,
+    "waiver": 1
+  },
+  "crates/node/src/remote/browser.rs": {
+    "clone": 1
   },
   "crates/remote/src/client.rs": {
     "clone": 1

@@ -20,7 +20,6 @@ use storage::{EmbeddedStore, StorageError};
 
 use crate::remote::Resident;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type Job = Box<dyn FnOnce(&EmbeddedStore) + Send>;
 
 pub(crate) struct Inner {
