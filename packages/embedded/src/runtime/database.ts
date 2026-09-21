@@ -22,6 +22,7 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { hashDocument } from "../lib/hash";
+import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
 import {
   disclosedFields,
@@ -781,7 +782,7 @@ export class Writer<DM extends GenericDataModel> {
   ): Promise<void> {
     if (owner(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
     const current = await this.read(id);
-    if (!current) throw new Error(`patch: document not found: ${id}`);
+    if (!current) throw new Error(`Update on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
@@ -873,7 +874,7 @@ export class Writer<DM extends GenericDataModel> {
     }
     if (owner(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
     const current = await this.read(id);
-    if (!current) throw new Error(`delete: document not found: ${id}`);
+    if (!current) throw new Error(`Delete on nonexistent document ID ${id}`);
     const existingMapping =
       view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
     const convexId =
@@ -984,7 +985,7 @@ export class Writer<DM extends GenericDataModel> {
         const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
         if (owner(id) !== table) throw new Error(`replace: id does not belong to table ${table}`);
         const current = await this.read(id);
-        if (!current) throw new Error(`replace: document not found: ${id}`);
+        if (!current) throw new Error(`Replace on nonexistent document ID ${id}`);
         assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
         const def = tableDef(schema, table, view);
         if (view === "device" && def.placement === "replicated") {
@@ -1106,13 +1107,8 @@ class System<DM extends GenericDataModel> implements DatabaseReader<DM> {
     }
     const metadata = await this.store.file.read(id);
     if (!metadata) return null;
-    return typed<DM, T>({
-      _id: metadata.storageId,
-      _creationTime: metadata.createdTime,
-      contentType: metadata.contentType,
-      sha256: metadata.sha256,
-      size: metadata.size,
-    });
+    const { storageId: _id, ...file } = fileMetadata(metadata);
+    return typed<DM, T>({ _id, _creationTime: metadata.createdTime, ...file });
   }
 
   normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {

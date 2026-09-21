@@ -53,6 +53,11 @@ export class Scheduler {
     ref: FunctionReference,
     args?: Record<string, unknown>,
   ): Promise<string> {
+    if (typeof delayMs !== "number") return Promise.reject(new Error("`delayMs` must be a number"));
+    if (!Number.isFinite(delayMs)) {
+      return Promise.reject(new Error("`delayMs` must be a finite number"));
+    }
+    if (delayMs < 0) return Promise.reject(new Error("`delayMs` must be non-negative"));
     return this.insert(delayMs, ref, args, false);
   }
 
@@ -61,7 +66,11 @@ export class Scheduler {
     ref: FunctionReference,
     args?: Record<string, unknown>,
   ): Promise<string> {
-    return this.insert(timeMs instanceof Date ? timeMs.getTime() : timeMs, ref, args, true);
+    const at = timeMs instanceof Date ? timeMs.getTime() : timeMs;
+    if (typeof at !== "number" || !Number.isFinite(at)) {
+      return Promise.reject(new Error("The invoke time must be a Date or a finite timestamp"));
+    }
+    return this.insert(at, ref, args, true);
   }
 
   async cancel(jobId: string): Promise<void> {

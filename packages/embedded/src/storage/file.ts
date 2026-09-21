@@ -1,3 +1,27 @@
+import { base64 } from "../lib/base64";
+import type { FileMetadata } from "./types";
+
+/** The stored digest as Convex's `_storage` rows carry it: the same bytes, base64 rather than hex. */
+export function sha256Base64(hex: string): string {
+  return base64(Uint8Array.from(hex.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16)));
+}
+
+/** A stored file as a function reads it: the four fields Convex's `FileMetadata` declares. */
+export function fileMetadata(metadata: FileMetadata): {
+  storageId: string;
+  sha256: string;
+  size: number;
+  contentType?: string;
+} {
+  const { storageId, size, contentType } = metadata;
+  return {
+    storageId,
+    sha256: sha256Base64(metadata.sha256),
+    size,
+    ...(contentType === undefined ? {} : { contentType }),
+  };
+}
+
 export function localStorageId(): string {
   return `_storage|${hex(globalThis.crypto.getRandomValues(new Uint8Array(16)))}`;
 }

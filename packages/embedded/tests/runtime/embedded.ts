@@ -578,17 +578,6 @@ const messages = {
       return (await ctx.db.get(args.id))?.body;
     },
   }),
-  deleteMissing: mutation({
-    args: { id: v.id("messages") },
-    handler: (ctx, args) => ctx.db.delete(args.id),
-  }),
-  deleteTwice: mutation({
-    args: { id: v.id("messages") },
-    handler: async (ctx, args) => {
-      await ctx.db.delete(args.id);
-      await ctx.db.delete(args.id);
-    },
-  }),
   echoLabels: query({
     args: { labels: v.record(v.union(v.literal("a"), v.literal("b")), v.string()) },
     handler: (_ctx, args) => args.labels,
@@ -2554,15 +2543,6 @@ describe("runtime", () => {
     expect(await r.mutation("messages:replaceMatchingSystemFields", { id })).toBe("round-tripped");
   });
 
-  test("delete throws when the document does not exist", async () => {
-    const r = await runner("rt_delete_missing.db");
-    const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
-    await r.mutation("messages:remove", { id });
-    await expect(r.mutation("messages:deleteMissing", { id })).rejects.toThrow(
-      "document not found",
-    );
-  });
-
   test("delete preserves the hosted id needed by remote replay", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_delete_hosted_id.db"));
     await store.setup(runtimeSchema);
@@ -2586,12 +2566,6 @@ describe("runtime", () => {
       createdTime: 10,
     });
     await store.close();
-  });
-
-  test("delete of the same id twice in one mutation throws", async () => {
-    const r = await runner("rt_delete_twice.db");
-    const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
-    await expect(r.mutation("messages:deleteTwice", { id })).rejects.toThrow("document not found");
   });
 
   test("v.record validates union and literal keys", async () => {

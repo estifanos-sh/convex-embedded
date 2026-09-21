@@ -253,7 +253,7 @@ export class Mutations {
     }
     phaseAt = getTimerTime();
     let validated: unknown;
-    const pendingSchedules: Array<() => Promise<void>> = [];
+    const pendingEffects: Array<() => Promise<void>> = [];
     const pendingScheduleRows: ScheduledJob[] = [];
     const scheduledJobs: string[] = [];
     const generatedUploadUrls: string[] = [];
@@ -293,7 +293,7 @@ export class Mutations {
           },
           {
             wake: wake.scheduler,
-            pending: tx ? undefined : pendingSchedules,
+            pending: tx ? undefined : pendingEffects,
             scheduled: scheduledJobs,
             pendingRows: core.remoteEnabled ? undefined : pendingScheduleRows,
           },
@@ -332,7 +332,12 @@ export class Mutations {
               if (fn.placement === "local") {
                 throw new Error("Local functions cannot access file storage.");
               }
-              return (storageService ??= new FileWriter(core, store, generatedUploadUrls));
+              return (storageService ??= new FileWriter(
+                core,
+                store,
+                generatedUploadUrls,
+                tx ? undefined : pendingEffects,
+              ));
             },
           },
           checked,
@@ -541,7 +546,7 @@ export class Mutations {
       if (pushEnvelopeJson !== undefined) wake.remote();
       if (batchInfo?.change) watch.invalidate(batchInfo.change);
       phase("notify_ms");
-      for (const apply of pendingSchedules) await apply().catch(() => undefined);
+      for (const apply of pendingEffects) await apply().catch(() => undefined);
       return resolvedResult;
     } catch (error) {
       if (snapshot) root.restore(snapshot);

@@ -260,6 +260,7 @@
     "@vitest/browser-playwright": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",
+    "convex-test": "catalog:",
     "expo": "catalog:",
     "expo-crypto": "catalog:",
     "fast-check": "catalog:",

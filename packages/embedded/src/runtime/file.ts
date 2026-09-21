@@ -3,7 +3,7 @@ import type { Core } from "./core";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
-import { copyArrayBuffer, localStorageId, sha256Hex } from "../storage/file";
+import { copyArrayBuffer, fileMetadata, localStorageId, sha256Hex } from "../storage/file";
 import { fullStore, type ServiceStore } from "./service";
 
 export interface UploadUrl {
@@ -28,11 +28,12 @@ export class FileReader {
     this.service = fullStore(store);
   }
 
-  async getMetadata(storageId: string): Promise<FileMetadata | null> {
+  async getMetadata(storageId: string): Promise<ReturnType<typeof fileMetadata> | null> {
     if (!this.service.file) {
       throw new Error("Convex embedded runtime storage backend does not support file metadata.");
     }
-    return (await this.service.file.read(storageId)) ?? null;
+    const metadata = await this.service.file.read(storageId);
+    return metadata === undefined ? null : fileMetadata(metadata);
   }
 
   async getUrl(storageId: string): Promise<string | null> {
@@ -76,15 +77,35 @@ export class FileReader {
   }
 }
 
-/** `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `generated`. */
+/**
+ * `ctx.storage` as a mutation sees it: upload URLs it mints are recorded in `generated`, and a
+ * delete waits in `pending` until the mutation commits, so a handler that throws deletes nothing.
+ */
 export class FileWriter extends FileReader {
+  constructor(
+    core: Core,
+    store: RuntimeStorageWriter = core.store,
+    generated?: string[],
+    private readonly pending?: Array<() => Promise<void>>,
+  ) {
+    super(core, store, generated);
+  }
+
   async delete(storageId: string): Promise<void> {
     if (!this.service.file) throw new Error(NO_FILES);
-    const url = this.core.objects.get(storageId);
-    if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
-    this.core.objects.delete(storageId);
-    await this.service.file.delete(storageId);
-    this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
+    if ((await this.service.file.read(storageId)) === undefined) {
+      throw new Error(`File ${storageId} not found`);
+    }
+    const apply = async (): Promise<void> => {
+      if (!this.service.file) throw new Error(NO_FILES);
+      const url = this.core.objects.get(storageId);
+      if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+      this.core.objects.delete(storageId);
+      await this.service.file.delete(storageId);
+      this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
+    };
+    if (this.pending) this.pending.push(apply);
+    else await apply();
   }
 
   async generateUploadUrl(): Promise<string> {
