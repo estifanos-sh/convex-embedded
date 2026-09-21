@@ -949,6 +949,11 @@ function boundsHavePendingCommitTs(bounds: Bound[] | undefined): boolean {
 const END = Symbol("end-cursor");
 const PAGE_CURSOR_END = base64url(JSON.stringify({ e: true }));
 
+interface CursorBoundary {
+  rowId: string;
+  values: Array<{ field: string; value?: JSONValue; missing?: true }>;
+}
+
 /** A page's continuation: the order key of its last row, or the end of the range. */
 class PageCursor {
   constructor(
@@ -1007,10 +1012,7 @@ class PageCursor {
     return this.keys.map((value, i) => (this.missing.has(i) ? undefined : jsonToConvex(value)));
   }
 
-  get boundary(): {
-    rowId: string;
-    values: Array<{ field: string; value?: JSONValue; missing?: true }>;
-  } {
+  get boundary(): CursorBoundary {
     const rowId = this.keys.at(-1);
     if (typeof rowId !== "string" || this.missing.has(this.keys.length - 1)) {
       throw new Error("pagination cursor has no document boundary");
@@ -1030,12 +1032,7 @@ export function pageCursor(value: unknown): string | undefined {
   return value === PAGE_CURSOR_END || PageCursor.decode(value) !== undefined ? value : undefined;
 }
 
-export function pageCursorBoundary(cursor: string):
-  | {
-      rowId: string;
-      values: Array<{ field: string; value?: JSONValue; missing?: true }>;
-    }
-  | undefined {
+export function pageCursorBoundary(cursor: string): CursorBoundary | undefined {
   const read = PageCursor.read(cursor);
   return read === END || read === undefined ? undefined : read.boundary;
 }
@@ -1087,49 +1084,17 @@ class Expression<T> {
 
 /** The receiver of a `filter` callback, answering Convex's filter-builder calls with expressions. */
 class Filter {
-  eq(l: unknown, r: unknown): Expression<boolean> {
-    return this.compared("eq", l, r);
-  }
-
-  neq(l: unknown, r: unknown): Expression<boolean> {
-    return this.compared("neq", l, r);
-  }
-
-  lt(l: unknown, r: unknown): Expression<boolean> {
-    return this.compared("lt", l, r);
-  }
-
-  lte(l: unknown, r: unknown): Expression<boolean> {
-    return this.compared("lte", l, r);
-  }
-
-  gt(l: unknown, r: unknown): Expression<boolean> {
-    return this.compared("gt", l, r);
-  }
-
-  gte(l: unknown, r: unknown): Expression<boolean> {
-    return this.compared("gte", l, r);
-  }
-
-  add(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("add", l, r);
-  }
-
-  sub(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("sub", l, r);
-  }
-
-  mul(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("mul", l, r);
-  }
-
-  div(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("div", l, r);
-  }
-
-  mod(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("mod", l, r);
-  }
+  readonly eq = compared("eq");
+  readonly neq = compared("neq");
+  readonly lt = compared("lt");
+  readonly lte = compared("lte");
+  readonly gt = compared("gt");
+  readonly gte = compared("gte");
+  readonly add = arithmetic("add");
+  readonly sub = arithmetic("sub");
+  readonly mul = arithmetic("mul");
+  readonly div = arithmetic("div");
+  readonly mod = arithmetic("mod");
 
   neg(x: unknown): Expression<unknown> {
     return new Expression((doc) => negate(Expression.read(x, doc)));
@@ -1151,22 +1116,16 @@ class Filter {
     const segments = compileFieldPath(fieldPath);
     return new Expression((doc) => readFieldPath(doc, segments));
   }
+}
 
-  private compared(
-    op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte",
-    l: unknown,
-    r: unknown,
-  ): Expression<boolean> {
-    return new Expression((doc) => compare(op, Expression.read(l, doc), Expression.read(r, doc)));
-  }
+function compared(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte") {
+  return (l: unknown, r: unknown): Expression<boolean> =>
+    new Expression((doc) => compare(op, Expression.read(l, doc), Expression.read(r, doc)));
+}
 
-  private arithmetic(
-    op: "add" | "sub" | "mul" | "div" | "mod",
-    l: unknown,
-    r: unknown,
-  ): Expression<unknown> {
-    return new Expression((doc) => numeric(op, Expression.read(l, doc), Expression.read(r, doc)));
-  }
+function arithmetic(op: "add" | "sub" | "mul" | "div" | "mod") {
+  return (l: unknown, r: unknown): Expression<unknown> =>
+    new Expression((doc) => numeric(op, Expression.read(l, doc), Expression.read(r, doc)));
 }
 
 function compare(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte", l: unknown, r: unknown): boolean {

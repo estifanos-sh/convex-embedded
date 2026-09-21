@@ -517,76 +517,74 @@ function analyzePlacement(
   tables: GenericSchema,
   placementOf: (table: TableDefinition) => EmbeddedTablePlacement | "remote",
 ): EmbeddedSchemaPlacements {
-  {
-    const placements: EmbeddedSchemaPlacements = {
-      fields: {},
-      indexes: {},
-      localTables: [],
-      remoteTables: [],
-      replicatedTables: [],
-      validators: {},
+  const placements: EmbeddedSchemaPlacements = {
+    fields: {},
+    indexes: {},
+    localTables: [],
+    remoteTables: [],
+    replicatedTables: [],
+    validators: {},
+  };
+  for (const [name, table] of Object.entries(tables)) {
+    const placement = placementOf(table);
+    if (placement === "local") placements.localTables.push(name);
+    else if (placement === "replicated") placements.replicatedTables.push(name);
+    else placements.remoteTables.push(name);
+
+    const fields = placement === "remote" ? {} : (tryObjectFields(table) ?? {});
+    const fieldPlacement: EmbeddedFieldPlacements = {
+      merge: [],
+      local: [],
+      remote: [],
+      replicated: [],
     };
-    for (const [name, table] of Object.entries(tables)) {
-      const placement = placementOf(table);
-      if (placement === "local") placements.localTables.push(name);
-      else if (placement === "replicated") placements.replicatedTables.push(name);
-      else placements.remoteTables.push(name);
-
-      const fields = placement === "remote" ? {} : (tryObjectFields(table) ?? {});
-      const fieldPlacement: EmbeddedFieldPlacements = {
-        merge: [],
-        local: [],
-        remote: [],
-        replicated: [],
-      };
-      const validators: Record<string, ValidatorJSON> = {};
-      for (const [field, validator] of Object.entries(fields)) {
-        const meta = fieldMeta.decode(validator);
-        if (meta?.placement === "replicated") fieldPlacement.merge.push(field);
-        else fieldPlacement[meta?.placement ?? "replicated"].push(field);
-        validators[field] = validatorJson(validator);
-      }
-      fieldPlacement.merge = mergeFieldsForValidator(table.validator).map(({ field }) => field);
-      for (const values of Object.values(fieldPlacement)) values.sort();
-      placements.fields[name] = fieldPlacement;
-      placements.validators[name] = validators;
-
-      const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
-      const classifyIndex = (name: string, paths: readonly string[]) => {
-        if (placement === "local") indexes.local.push(name);
-        else if (placement === "remote") indexes.remote.push(name);
-        else {
-          const roots = paths.map((field) => field.split(".")[0] ?? field);
-          const indexPlacement: EmbeddedFieldPlacement = roots.some((field) =>
-            fieldPlacement.remote.includes(field),
-          )
-            ? "remote"
-            : "replicated";
-          indexes[indexPlacement].push(name);
-        }
-      };
-      const exported = exportDefinition<ExportedTableDefinition>(table);
-      for (const index of [...exported.indexes, ...exported.stagedDbIndexes]) {
-        classifyIndex(index.indexDescriptor, index.fields);
-      }
-      for (const index of [...exported.searchIndexes, ...exported.stagedSearchIndexes]) {
-        classifyIndex(index.indexDescriptor, [index.searchField, ...index.filterFields]);
-      }
-      for (const index of [...exported.vectorIndexes, ...exported.stagedVectorIndexes]) {
-        classifyIndex(index.indexDescriptor, [index.vectorField, ...index.filterFields]);
-      }
-      for (const names of Object.values(indexes)) names.sort();
-      placements.indexes[name] = indexes;
+    const validators: Record<string, ValidatorJSON> = {};
+    for (const [field, validator] of Object.entries(fields)) {
+      const meta = fieldMeta.decode(validator);
+      if (meta?.placement === "replicated") fieldPlacement.merge.push(field);
+      else fieldPlacement[meta?.placement ?? "replicated"].push(field);
+      validators[field] = validatorJson(validator);
     }
-    for (const list of [
-      placements.localTables,
-      placements.remoteTables,
-      placements.replicatedTables,
-    ]) {
-      list.sort();
+    fieldPlacement.merge = mergeFieldsForValidator(table.validator).map(({ field }) => field);
+    for (const values of Object.values(fieldPlacement)) values.sort();
+    placements.fields[name] = fieldPlacement;
+    placements.validators[name] = validators;
+
+    const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
+    const classifyIndex = (name: string, paths: readonly string[]) => {
+      if (placement === "local") indexes.local.push(name);
+      else if (placement === "remote") indexes.remote.push(name);
+      else {
+        const roots = paths.map((field) => field.split(".")[0] ?? field);
+        const indexPlacement: EmbeddedFieldPlacement = roots.some((field) =>
+          fieldPlacement.remote.includes(field),
+        )
+          ? "remote"
+          : "replicated";
+        indexes[indexPlacement].push(name);
+      }
+    };
+    const exported = exportDefinition<ExportedTableDefinition>(table);
+    for (const index of [...exported.indexes, ...exported.stagedDbIndexes]) {
+      classifyIndex(index.indexDescriptor, index.fields);
     }
-    return placements;
+    for (const index of [...exported.searchIndexes, ...exported.stagedSearchIndexes]) {
+      classifyIndex(index.indexDescriptor, [index.searchField, ...index.filterFields]);
+    }
+    for (const index of [...exported.vectorIndexes, ...exported.stagedVectorIndexes]) {
+      classifyIndex(index.indexDescriptor, [index.vectorField, ...index.filterFields]);
+    }
+    for (const names of Object.values(indexes)) names.sort();
+    placements.indexes[name] = indexes;
   }
+  for (const list of [
+    placements.localTables,
+    placements.remoteTables,
+    placements.replicatedTables,
+  ]) {
+    list.sort();
+  }
+  return placements;
 }
 
 function analyze(

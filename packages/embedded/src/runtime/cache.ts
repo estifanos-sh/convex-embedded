@@ -72,6 +72,7 @@ export interface IdScope {
 export class Retained {
   readonly rows: ResultRow[];
   private readonly members: ReadonlyMap<string, string>;
+  private readonly locals = new Map<string, Promise<LocalIds>>();
 
   constructor(
     readonly entry: ResultEntry,
@@ -92,24 +93,9 @@ export class Retained {
 
   /** The hosted result with every referenced row and id translated to its local counterpart. */
   async reconstruct(scope: IdScope): Promise<unknown> {
-    const localByTable = new Map<string, Map<string, string>>();
-    const readTable = async (table: string): Promise<ReadonlyMap<string, string>> => {
-      const loaded = localByTable.get(table);
-      if (loaded !== undefined) return loaded;
-      const reverse = new Map<string, string>();
-      for (const mapping of await this.store.id.page.read(table)) {
-        const convexId =
-          mapping.mapping === "mapped" || mapping.mapping === "deleted"
-            ? mapping.convexId
-            : undefined;
-        if (convexId !== undefined) reverse.set(convexId, mapping.localId);
-      }
-      localByTable.set(table, reverse);
-      return reverse;
-    };
     let root = Retained.skeleton(this.entry.skeleton);
     for (const row of this.rows) {
-      const localId = (await readTable(row.table)).get(row.rowId);
+      const localId = (await this.local(row.table)).get(row.rowId)?.localId;
       if (localId === undefined) {
         throw new Error(
           `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
@@ -118,7 +104,7 @@ export class Retained {
       const value = await resolveReferencedRow(this.store, row.table, localId);
       root = splicePointer(root, row.path, value);
     }
-    return await localizeIds(root, scope, this.members, readTable);
+    return await localizeIds(root, scope, this.members, (table) => this.local(table));
   }
 
   /** Which referenced rows the local store maps, and whether the skeleton names any it does not. */
@@ -126,25 +112,8 @@ export class Retained {
     const members = new Set<string>();
     const deletedMembers = new Set<string>();
     let unmapped = 0;
-    const localByTable = new Map<string, Map<string, { localId: string; deleted: boolean }>>();
     for (const row of this.rows) {
-      if (!localByTable.has(row.table)) {
-        const reverse = new Map<string, { localId: string; deleted: boolean }>();
-        for (const mapping of await this.store.id.page.read(row.table)) {
-          const convexId =
-            mapping.mapping === "mapped" || mapping.mapping === "deleted"
-              ? mapping.convexId
-              : undefined;
-          if (convexId !== undefined) {
-            reverse.set(convexId, {
-              localId: mapping.localId,
-              deleted: mapping.mapping === "deleted",
-            });
-          }
-        }
-        localByTable.set(row.table, reverse);
-      }
-      const local = localByTable.get(row.table)?.get(row.rowId);
+      const local = (await this.local(row.table)).get(row.rowId);
       if (local === undefined) {
         unmapped += 1;
         continue;
@@ -160,7 +129,30 @@ export class Retained {
       !uncoveredId(Retained.skeleton(this.entry.skeleton), "", covered),
     );
   }
+
+  // A table's hosted ids by local id, read once per result: the mappings the store holds now.
+  private local(table: string): Promise<LocalIds> {
+    let loading = this.locals.get(table);
+    if (loading === undefined) {
+      loading = this.store.id.page.read(table).then((mappings) => {
+        const reverse = new Map<string, { localId: string; deleted: boolean }>();
+        for (const mapping of mappings) {
+          if (mapping.mapping !== "mapped" && mapping.mapping !== "deleted") continue;
+          if (mapping.convexId === undefined) continue;
+          reverse.set(mapping.convexId, {
+            localId: mapping.localId,
+            deleted: mapping.mapping === "deleted",
+          });
+        }
+        return reverse;
+      });
+      this.locals.set(table, loading);
+    }
+    return loading;
+  }
 }
+
+type LocalIds = ReadonlyMap<string, { localId: string; deleted: boolean }>;
 
 export class UnattributableIdError extends Error {}
 
@@ -168,7 +160,7 @@ async function localizeIds(
   root: unknown,
   scope: IdScope,
   members: ReadonlyMap<string, string>,
-  readTable: (table: string) => Promise<ReadonlyMap<string, string>>,
+  readTable: (table: string) => Promise<LocalIds>,
 ): Promise<unknown> {
   const positions = collectIdPositions(root);
   for (const reference of validatorIdReferences(scope.returns, root)) {
@@ -184,7 +176,7 @@ async function localizeIds(
   const localById = new Map<string, string>();
   for (const table of scope.tables) {
     if (pending.size === 0) break;
-    for (const [convexId, localId] of await readTable(table)) {
+    for (const [convexId, { localId }] of await readTable(table)) {
       if (pending.delete(convexId)) localById.set(convexId, localId);
     }
   }
