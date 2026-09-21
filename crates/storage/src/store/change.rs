@@ -1056,8 +1056,7 @@ impl Txn<'_> {
             if materialized.holds(frame)? {
                 continue;
             }
-            let before =
-                crate::field::ChangeBefore::Kept(materialized.change_baseline(target.kind, frame)?);
+            let before = materialized.change_baseline(target.kind, frame)?;
             materialized.admit(frame)?;
             manifest.advance()?;
             manifest.accepted_frontier = materialized.frontier_without(pending);

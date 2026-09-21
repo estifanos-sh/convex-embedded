@@ -484,13 +484,6 @@ impl MergeField {
         self.materialized(kind).map(drop)
     }
 
-    /// A copy of this field's engine alone, for comparing against after a change whose update is
-    /// not known ahead of admitting it. The groups and frames behind it are not what a change is
-    /// derived from, and copying them is what made a keystroke's commit grow with the document.
-    pub(crate) fn engine_snapshot(&self, kind: MergeFieldKind) -> Result<Engine, StorageError> {
-        self.with_materialized_engine(kind, |engine| Ok(engine.clone()))
-    }
-
     /// What deriving the change of admitting `update` reads of this field, kept before it is
     /// admitted: the containers the update touches, not the field.
     pub(crate) fn change_baseline(
@@ -499,7 +492,28 @@ impl MergeField {
         update: &[u8],
     ) -> Result<merge::engine::ChangeBaseline, StorageError> {
         let groups = super::change::update_groups(update)?;
-        self.with_materialized_engine(kind, |engine| Ok(engine.changes().baseline(&groups)))
+        self.with_materialized_engine(kind, |engine| {
+            engine
+                .changes()
+                .baseline(&groups)
+                .map_err(StorageError::Unsatisfiable)
+        })
+    }
+
+    /// Every container of this field kept, for a change whose update is not known ahead of
+    /// admitting it. What a change is derived from is the materialized state, not the groups
+    /// and frames behind it, and copying those is what made a keystroke's commit grow with the
+    /// document.
+    pub(crate) fn change_baseline_whole(
+        &self,
+        kind: MergeFieldKind,
+    ) -> Result<merge::engine::ChangeBaseline, StorageError> {
+        self.with_materialized_engine(kind, |engine| {
+            engine
+                .changes()
+                .whole()
+                .map_err(StorageError::Unsatisfiable)
+        })
     }
 
     pub(crate) fn with_materialized_engine<T>(
@@ -584,24 +598,29 @@ impl MergeField {
     /// An index-addressed edit — "splice at 3" — has to become a causal anchor before it can be
     /// authored, because an index means something different on every replica within one round trip.
     /// This is where that translation gets its input.
-    pub fn text_scalars(&self) -> Vec<String> {
+    pub fn text_scalars(&self) -> Result<Vec<[u8; 27]>, StorageError> {
         if self.groups.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(observed) = self.observation(MergeFieldKind::Text) else {
-            return Vec::new();
-        };
-        observed
-            .get(ROOT)
-            .and_then(|root| root.get("scalars"))
-            .and_then(JsonValue::as_array)
-            .map(|scalars| {
-                scalars
-                    .iter()
-                    .filter_map(|scalar| scalar.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.with_materialized_engine(MergeFieldKind::Text, |engine| {
+            engine
+                .materialized()
+                .plain_text(ROOT)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|scalar| {
+                    let id = scalar.production_scalar_id.ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "CRDT text scalar has no production identity".to_owned(),
+                        )
+                    })?;
+                    let mut raw = [0; 27];
+                    raw[..25].copy_from_slice(id.operation_id.as_bytes());
+                    raw[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+                    Ok(raw)
+                })
+                .collect()
+        })
     }
 
     /// Materialize this field's one root container as the value its kind reads as.
@@ -837,22 +856,6 @@ pub(crate) fn actor_id_bytes(actor_id: &str) -> Option<[u8; 16]> {
     }
     let actor = decode_hex16(actor_id)?;
     (actor != [0; 16]).then_some(actor)
-}
-
-/// A scalar identity's twenty-seven bytes from its `actor:counter:ordinal/offset` spelling.
-pub(crate) fn scalar_bytes(text: &str) -> Option<[u8; 27]> {
-    let (operation, offset) = text.rsplit_once('/')?;
-    let mut parts = operation.split(':');
-    let actor = decode_hex16(parts.next()?)?;
-    let counter: u64 = parts.next()?.parse().ok()?;
-    let ordinal: u8 = parts.next()?.parse().ok()?;
-    let offset: u16 = offset.parse().ok()?;
-    let mut out = [0u8; 27];
-    out[..16].copy_from_slice(&actor);
-    out[16..24].copy_from_slice(&counter.to_be_bytes());
-    out[24] = ordinal;
-    out[25..27].copy_from_slice(&offset.to_be_bytes());
-    Some(out)
 }
 
 fn decode_hex16(text: &str) -> Option<[u8; 16]> {

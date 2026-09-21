@@ -9,12 +9,12 @@ use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
-use crate::field::state::{actor_id_bytes, empty_value, hex, scalar_bytes, MergeField, SEED_ACTOR};
+use crate::field::state::{actor_id_bytes, empty_value, hex, MergeField, SEED_ACTOR};
 use crate::types::{
     MergeCheckpoint, MergeEffectRecord, MergeEffectStatus, MergeFieldKind, MergeFieldManifest,
     MergeOperation, MergeRepositoryIntentKind,
 };
-use merge::{protocol::CanonicalValue, AuthoredOperation};
+use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation};
 
 /// Rebuild a field from its checkpoint and the effects after it.
 ///
@@ -249,7 +249,7 @@ fn text_splice(
     delete: i64,
     insert: &str,
 ) -> Result<Vec<AuthoredOperation>, StorageError> {
-    let scalars = field.text_scalars();
+    let scalars = field.text_scalars()?;
     let index = usize::try_from(index).map_err(|_| StorageError::Decode {
         expected: "nonnegative text splice index",
         index: 0,
@@ -268,27 +268,15 @@ fn text_splice(
 
     let mut operations = Vec::new();
     if delete > 0 {
-        let retracted = scalars[index..index + delete]
-            .iter()
-            .filter_map(|scalar| scalar_bytes(scalar))
-            .collect::<Vec<_>>();
-        if retracted.len() != delete {
-            return Err(StorageError::Unsatisfiable(
-                "text splice names a scalar this field does not hold".to_owned(),
-            ));
-        }
         operations.push(AuthoredOperation::TextRetract {
             container: None,
-            scalars: retracted,
+            scalars: scalars[index..index + delete].to_vec(),
         });
     }
     if !insert.is_empty() {
         // Anchored to the scalar the insertion follows, so concurrent edits elsewhere in the text
         // cannot move where this one lands.
-        let after = index
-            .checked_sub(1)
-            .and_then(|at| scalars.get(at))
-            .and_then(|scalar| scalar_bytes(scalar));
+        let after = index.checked_sub(1).map(|at| scalars[at]);
         operations.push(AuthoredOperation::TextInsert {
             container: None,
             after,
@@ -296,19 +284,6 @@ fn text_splice(
         });
     }
     Ok(operations)
-}
-
-/// Frames as one self-describing byte string, each behind its `u32` length.
-///
-/// The same shape `MergeField::checkpoint_bytes` writes and `admit` accepts beside a bare frame.
-fn container(frames: &[&[u8]]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for frame in frames {
-        let length = u32::try_from(frame.len()).unwrap_or(0);
-        out.extend_from_slice(&length.to_be_bytes());
-        out.extend_from_slice(frame);
-    }
-    out
 }
 
 fn parse_json(text: &str) -> Result<JsonValue, StorageError> {
@@ -403,7 +378,7 @@ pub(crate) fn apply_repository_intent(
             // so a peer handed only the second frame cannot place it and reads the field as empty.
             Ok(Some(match seed_frame {
                 None => frame,
-                Some(seed_frame) => container(&[&seed_frame, &frame]),
+                Some(seed_frame) => Checkpoint::new(vec![&seed_frame, &frame]).encode(),
             }))
         }
     }
@@ -925,7 +900,8 @@ mod field_tests {
             splice(3, 0, "two"),
         )
         .expect("author two");
-        let actor = update_actor(&container(&[&one, &two])).expect("attribute the container");
+        let actor = update_actor(&Checkpoint::new(vec![&one, &two]).encode())
+            .expect("attribute the container");
         assert_eq!(actor, update_actor(&one).expect("attribute one frame"));
     }
 
@@ -946,7 +922,8 @@ mod field_tests {
             splice(4, 0, "theirs"),
         )
         .expect("author theirs");
-        let error = update_actor(&container(&[&mine, &theirs])).expect_err("refuse two authors");
+        let error = update_actor(&Checkpoint::new(vec![&mine, &theirs]).encode())
+            .expect_err("refuse two authors");
         assert!(format!("{error:?}").contains("more than one actor"));
     }
 

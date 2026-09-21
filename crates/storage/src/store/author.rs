@@ -68,16 +68,12 @@ impl EmbeddedStore {
 fn change_before(
     doc: &MergeField,
     request: &crate::types::MergeRepositoryIntent,
-) -> Result<crate::field::ChangeBefore, StorageError> {
+) -> Result<merge::engine::ChangeBaseline, StorageError> {
     match &request.intent {
         crate::types::MergeRepositoryIntentKind::Operation(
             crate::types::MergeOperation::FieldMerge { update },
-        ) => Ok(crate::field::ChangeBefore::Kept(
-            doc.change_baseline(request.kind, update)?,
-        )),
-        _ => Ok(crate::field::ChangeBefore::Whole(Box::new(
-            doc.engine_snapshot(request.kind)?,
-        ))),
+        ) => doc.change_baseline(request.kind, update),
+        _ => doc.change_baseline_whole(request.kind),
     }
 }
 

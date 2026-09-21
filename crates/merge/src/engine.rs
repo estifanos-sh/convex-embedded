@@ -25,7 +25,7 @@ use crate::{ContainerId, GroupId, OperationId};
 
 mod bind;
 mod change;
-pub use change::{touched_containers, ChangeBaseline, ChangeBefore, Changes};
+pub use change::{touched_containers, ChangeBaseline, Changes};
 mod container;
 mod context;
 pub use context::empty_context_root;

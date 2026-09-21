@@ -21,7 +21,7 @@
     "clone": 7
   },
   "crates/merge/src/engine/change.rs": {
-    "clone": 42,
+    "clone": 43,
     "unwrap": 1
   },
   "crates/merge/src/engine/context.rs": {
@@ -172,7 +172,7 @@
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
-    "clone": 16,
+    "clone": 15,
     "unwrap": 1
   },
   "crates/storage/src/opfs.rs": {

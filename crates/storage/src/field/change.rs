@@ -222,13 +222,6 @@ pub struct MergeTokenizedChangePage {
     pub continue_cursor: String,
 }
 
-/// The field before a delivery, as a change is derived against it: what the delivery can read
-/// of it, kept when the delivery is known ahead — or the whole engine, when it is not.
-pub(crate) enum ChangeBefore {
-    Kept(merge::engine::ChangeBaseline),
-    Whole(Box<merge::Engine>),
-}
-
 pub(crate) fn update_groups(update: &[u8]) -> Result<Vec<merge::protocol::Group>, StorageError> {
     crate::field::update_frames(update)?
         .into_iter()
@@ -281,18 +274,12 @@ impl MergeChangeVersion {
         let version_u64 = u64::try_from(version).map_err(|_| {
             StorageError::Unsatisfiable("merge change version exceeds u64".to_owned())
         })?;
-        let items = before.with_materialized_engine(kind, |before_engine| {
-            after.with_materialized_engine(kind, |after_engine| {
-                after_engine
-                    .changes()
-                    .since(
-                        merge::engine::ChangeBefore::Engine(before_engine),
-                        origin,
-                        version_u64,
-                        None,
-                    )
-                    .map_err(StorageError::Unsatisfiable)
-            })
+        let before = before.change_baseline_whole(kind)?;
+        let items = after.with_materialized_engine(kind, |after_engine| {
+            after_engine
+                .changes()
+                .since(&before, origin, version_u64, None)
+                .map_err(StorageError::Unsatisfiable)
         })?;
         Self::from_items(epoch, version, items)
     }
@@ -328,7 +315,7 @@ impl MergeChangeVersion {
     /// activity is still compared. An update that changes another group's visibility touches
     /// anything, so it compares everything.
     pub(crate) fn derive_delivery(
-        before: &ChangeBefore,
+        before: &merge::engine::ChangeBaseline,
         after: &MergeField,
         update: &[u8],
         kind: MergeFieldKind,
@@ -360,10 +347,6 @@ impl MergeChangeVersion {
                 .collect::<std::collections::BTreeSet<String>>()
         });
         let items = after.with_materialized_engine(kind, |after_engine| {
-            let before = match before {
-                ChangeBefore::Kept(kept) => merge::engine::ChangeBefore::Kept(kept),
-                ChangeBefore::Whole(whole) => merge::engine::ChangeBefore::Engine(whole),
-            };
             after_engine
                 .changes()
                 .since(before, origin, version_u64, touched.as_ref())
