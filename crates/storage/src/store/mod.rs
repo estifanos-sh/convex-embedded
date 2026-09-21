@@ -740,7 +740,6 @@ use codec::{
 };
 use writer_state::MergeWriterState;
 
-#[cfg(any(debug_assertions, test, feature = "testkit"))]
 pub(crate) use helpers::Ident;
 pub(crate) use helpers::{append_f64, append_json_string, changed_tables, row_changes};
 use helpers::{
