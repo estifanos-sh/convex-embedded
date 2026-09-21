@@ -40,7 +40,7 @@
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/tests/browser/demo.setup.ts",
     "packages/embedded/tests/browser/artifact.ts",
-    "packages/embedded/tests/browser/devtools-performance.tsx",
+    "packages/embedded/tests/browser/devtools.ts",
     "packages/embedded/tests/browser/{coordination,demo,field-author,memory,protocol,recovery,runtime,stress,webkit}.ts",
     "packages/embedded/tests/unit/bench-tooling.ts",
     "packages/embedded/tests/bench/{runtime,scale,crossing,causal,runtime.bench,seed}.ts",

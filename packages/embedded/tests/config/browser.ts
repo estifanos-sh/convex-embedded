@@ -50,6 +50,7 @@ export const browserProject = {
     include: [
       "tests/browser/artifact.ts",
       "tests/browser/coordination.ts",
+      "tests/browser/devtools.ts",
       "tests/browser/memory.ts",
       "tests/browser/field-author.ts",
       "tests/browser/protocol.ts",

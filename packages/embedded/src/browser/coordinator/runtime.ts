@@ -87,6 +87,9 @@ export class Coordinator {
   /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
   static open(bundle: BundleIdentity): void {
     const global: WorkerGlobalLike = typeof self === "undefined" ? {} : self;
+    // A shared chunk imports back into the worker entry, so a dev server that serves the entry
+    // under a worker query evaluates it twice; the handler that opened first keeps the realm.
+    if (global.onmessage) return;
     let runtime: Coordinator | undefined;
     const answer = (id: number, error: Error) =>
       global.postMessage?.({ error: serializeError(error), id, op: "result" });

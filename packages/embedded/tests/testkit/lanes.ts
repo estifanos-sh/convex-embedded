@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const laneTestCounts = {
-  browser: 51,
+  browser: 52,
   bun: 8,
   demo: 10,
   remote: 39,
