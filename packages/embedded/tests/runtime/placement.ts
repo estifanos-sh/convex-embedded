@@ -4,6 +4,7 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import { defineLocal, Local } from "../../src/local/internal";
 import { tables, Writer } from "../../src/runtime/database";
+import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
@@ -44,27 +45,28 @@ const schema: StoreSchema = {
 
 test("device writer merges and stages local fields without touching the wire row", async () => {
   const store = fakeStore();
-  const writer = new Writer(store, tables(schema), new Ids(), undefined, "device");
+  const staged = new Staged();
+  const writer = new Writer(store, tables(schema), new Ids(), staged, undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
-  await expect(writer.db.get("documents", branded("documents", id))).resolves.toMatchObject({
+  await expect(writer.get("documents", branded("documents", id))).resolves.toMatchObject({
     _id: id,
     title: "wire",
     expanded: true,
   });
-  await writer.db.patch("documents", branded("documents", id), { expanded: false });
+  await writer.patch("documents", branded("documents", id), { expanded: false });
 
-  const batch = writer.batch();
+  const batch = staged.batch();
   expect(batch.docWrites).toEqual([]);
   expect(batch.localFieldWrites).toEqual([
     { table: "documents", id, field: "expanded", value: false },
   ]);
   expect(batch.localFieldDeletes).toEqual([]);
   await expect(
-    writer.db.patch("documents", branded("documents", id), { title: "forbidden" }),
+    writer.patch("documents", branded("documents", id), { title: "forbidden" }),
   ).rejects.toThrow(/cannot write replicated field documents\.title/);
   await expect(
-    writer.db.patch("documents", branded("documents", id), { expanded: "not boolean" }),
+    writer.patch("documents", branded("documents", id), { expanded: "not boolean" }),
   ).rejects.toThrow(/documents\.expanded/);
 });
 
@@ -85,23 +87,25 @@ test("setup patches a local field the source manifest recorded without a validat
     ...schema,
     tables: schema.tables.filter((table) => table.name !== "documents"),
   });
-  const writer = new Writer(fakeStore(), tables(workspace), new Ids(), undefined, "device");
+  const staged = new Staged();
+  const writer = new Writer(fakeStore(), tables(workspace), new Ids(), staged, undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
-  await writer.db.patch("documents", branded("documents", id), { expanded: false });
+  await writer.patch("documents", branded("documents", id), { expanded: false });
 
-  expect(writer.batch().localFieldWrites).toEqual([
+  expect(staged.batch().localFieldWrites).toEqual([
     { table: "documents", id, field: "expanded", value: false },
   ]);
   await expect(
-    writer.db.patch("documents", branded("documents", id), { title: "forbidden" }),
+    writer.patch("documents", branded("documents", id), { title: "forbidden" }),
   ).rejects.toThrow(/cannot write replicated field documents\.title/);
 });
 
 test("device writer uses ordinary document batches for local tables", async () => {
-  const writer = new Writer(fakeStore(), tables(schema), new Ids(), undefined, "device");
-  const id = await writer.db.insert("preferences", { compact: true });
-  const batch = writer.batch();
+  const staged = new Staged();
+  const writer = new Writer(fakeStore(), tables(schema), new Ids(), staged, undefined, "device");
+  const id = await writer.insert("preferences", { compact: true });
+  const batch = staged.batch();
   expect(batch.docWrites).toHaveLength(1);
   expect(batch.docWrites[0]).toMatchObject({ table: "preferences", id, data: { compact: true } });
   expect(batch.freshIds).toEqual([]);
@@ -109,14 +113,15 @@ test("device writer uses ordinary document batches for local tables", async () =
 });
 
 test("replicated writer rejects device fields before staging a base row", async () => {
-  const writer = new Writer(fakeStore(), tables(schema), new Ids());
+  const staged = new Staged();
+  const writer = new Writer(fakeStore(), tables(schema), new Ids(), staged);
 
   await expect(
     Promise.resolve().then(() =>
-      writer.db.insert("documents", { expanded: true, title: "must stay local" }),
+      writer.insert("documents", { expanded: true, title: "must stay local" }),
     ),
   ).rejects.toThrow(/device-only field documents\.expanded/);
-  expect(writer.batch().docWrites).toEqual([]);
+  expect(staged.batch().docWrites).toEqual([]);
 });
 
 test("routes a remote function from the trusted manifest without loading a device module", async () => {

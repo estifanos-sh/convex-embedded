@@ -2,6 +2,7 @@ import { emptyMergeStorage, idStorage } from "../testkit/storage";
 import { expect, test } from "vitest";
 
 import { tables, Writer } from "../../src/runtime/database";
+import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
 import { branded } from "../testkit/id";
@@ -40,12 +41,13 @@ function fractionalStore(): RuntimeStorageWriter {
 }
 
 test("an id mapping carries whole-millisecond stamps whatever the clock reads", async () => {
-  const writer = new Writer(fractionalStore(), tables(schema), new Ids());
-  await writer.db.insert("documents", { title: "fresh" });
-  await writer.db.patch("documents", branded("documents", existing), { title: "patched" });
-  await writer.db.delete("documents", branded("documents", existing));
+  const staged = new Staged();
+  const writer = new Writer(fractionalStore(), tables(schema), new Ids(), staged);
+  await writer.insert("documents", { title: "fresh" });
+  await writer.patch("documents", branded("documents", existing), { title: "patched" });
+  await writer.delete("documents", branded("documents", existing));
 
-  const { idMappings = [] } = writer.batch();
+  const { idMappings = [] } = staged.batch();
   expect(idMappings).toHaveLength(2);
   for (const mapping of idMappings) {
     expect(Number.isInteger(mapping.createdTime), `${mapping.mapping} createdTime`).toBe(true);

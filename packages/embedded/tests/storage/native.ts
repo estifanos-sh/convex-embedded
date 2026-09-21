@@ -6,6 +6,7 @@ import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import { tables, Writer } from "../../src/runtime/database";
+import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { NativeField } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
@@ -252,9 +253,10 @@ describe("native storage details", () => {
         { table: "roots", rowId, field, kind },
         async (update) => {
           published.push(update.slice(0));
-          const writer = new Writer(store, tables(rootSchema), new Ids());
-          await writer.db.field.merge("roots", branded("roots", rowId), field, { update });
-          const result = await store.commit(writer.batch());
+          const staged = new Staged();
+          const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+          await writer.field.merge("roots", branded("roots", rowId), field, { update });
+          const result = await store.commit(staged.batch());
           committed.push(
             ...(result.mergeOps ?? []).map((operation) => ({
               kind: operation.kind,
@@ -333,9 +335,10 @@ describe("native storage details", () => {
     await commitRoot(store, rowId, "roots:observation");
 
     const apply = async (update: ArrayBuffer) => {
-      const writer = new Writer(store, tables(rootSchema), new Ids());
-      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
-      await store.commit(writer.batch());
+      const staged = new Staged();
+      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+      await store.commit(staged.batch());
     };
     const doc = new Field(
       await NativeField.open(
@@ -410,9 +413,10 @@ describe("native storage details", () => {
       { table: "roots", rowId, field: "doc", kind: "doc" },
       async (update) => {
         published.push(update.slice(0));
-        const writer = new Writer(store, tables(rootSchema), new Ids());
-        await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
-        const result = await store.commit(writer.batch());
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        const result = await store.commit(staged.batch());
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
     );
@@ -497,9 +501,10 @@ describe("native storage details", () => {
     const committed: string[] = [];
     const apply = async (update: ArrayBuffer) => {
       published.push(update.slice(0));
-      const writer = new Writer(store, tables(rootSchema), new Ids());
-      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
-      const result = await store.commit(writer.batch());
+      const staged = new Staged();
+      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+      const result = await store.commit(staged.batch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
     const doc = new Field(

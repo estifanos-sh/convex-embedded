@@ -1,6 +1,6 @@
 import type { GenericDataModel, GenericQueryCtx, SystemDataModel } from "convex/server";
 
-import type { DatabaseReader } from "../../src/runtime/database";
+import type { Reader } from "../../src/runtime/database";
 import type { FileActions } from "../../src/runtime/file";
 import type { Scheduler } from "../../src/runtime/scheduler";
 
@@ -21,5 +21,5 @@ export const scheduler = (ctx: { scheduler: unknown }): Scheduler => ctx.schedul
 
 export const files = (ctx: { storage: unknown }): FileActions => ctx.storage as FileActions;
 
-export const system = (db: { system: unknown }): DatabaseReader<SystemDataModel> =>
-  db.system as DatabaseReader<SystemDataModel>;
+export const system = (db: { system: unknown }): Reader<SystemDataModel> =>
+  db.system as Reader<SystemDataModel>;

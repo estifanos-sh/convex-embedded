@@ -1,22 +1,47 @@
 import type { GenericDataModel } from "convex/server";
-import type { OneDocWriteCommit, WriteBatch } from "../storage/types";
+import type {
+  DeleteIn,
+  DocWrite,
+  IdMapping,
+  MergeOp,
+  MergeRestore,
+  OneDocWriteCommit,
+  StoredDoc,
+  WriteBatch,
+} from "../storage/types";
 import type { DisclosureMap } from "../schema/disclosure";
 import { Value } from "./value";
 import { Change } from "./change";
 import type { Core } from "./core";
-import { Writer, type RevisionRestore, type WriterSnapshot } from "./database";
+import { Writer } from "./database";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
+
+export interface StagedWrite {
+  mergeOnly: boolean;
+  dataOnly: boolean;
+  input: DocWrite;
+}
+
+export interface LocalFieldWrite {
+  table: string;
+  id: string;
+  field: string;
+  value: unknown;
+  pendingCommitTs?: true;
+}
+
+export interface RevisionRestore {
+  table: string;
+  rowId: string;
+  deleted: boolean;
+  value?: Record<string, unknown>;
+}
 
 export interface ScopedMutationBatch {
   batch: WriteBatch;
   change: Change | undefined;
   rootBatch: WriteBatch;
-}
-
-export interface TransactionSnapshot {
-  revisionRestores: number;
-  writers: Map<string, WriterSnapshot>;
 }
 
 export interface TransactionOptions {
@@ -38,15 +63,103 @@ const LISTS = [
   "docWrites",
 ] as const;
 
-function joined(batch: WriteBatch, list: (typeof LISTS)[number]): object[] {
-  const rows: object[] = (batch[list] ??= []);
-  return rows;
+/** Everything one scope's writer has staged; the batch the store commits is read from it. */
+export class Staged {
+  docWrites = new Map<string, Map<string, StagedWrite>>();
+  deletes = new Map<string, Set<string>>();
+  mergeOps: MergeOp[] = [];
+  mergeRestores: MergeRestore[] = [];
+  freshIds: DeleteIn[] = [];
+  idMappings: IdMapping[] = [];
+  localFieldWrites = new Map<string, LocalFieldWrite>();
+  localFieldDeletes = new Map<string, { table: string; id: string; field: string }>();
+  deviceViews = new Map<string, Map<string, StoredDoc>>();
+  revisionRestores = new Map<string, RevisionRestore>();
+  pendingCommitTsCount = 0;
+
+  clone(): Staged {
+    const copy = new Staged();
+    copy.docWrites = new Map([...this.docWrites].map(([table, map]) => [table, new Map(map)]));
+    copy.deletes = new Map([...this.deletes].map(([table, ids]) => [table, new Set(ids)]));
+    copy.mergeOps = [...this.mergeOps];
+    copy.mergeRestores = [...this.mergeRestores];
+    copy.freshIds = [...this.freshIds];
+    copy.idMappings = [...this.idMappings];
+    copy.localFieldWrites = new Map(this.localFieldWrites);
+    copy.localFieldDeletes = new Map(this.localFieldDeletes);
+    copy.deviceViews = new Map(
+      [...this.deviceViews].map(([table, docs]) => [table, new Map(docs)]),
+    );
+    copy.revisionRestores = new Map(this.revisionRestores);
+    copy.pendingCommitTsCount = this.pendingCommitTsCount;
+    return copy;
+  }
+
+  batch(): WriteBatch {
+    const docWrites: DocWrite[] = [];
+    const mergeOnlyIds: DeleteIn[] = [];
+    const dataOnlyIds: DeleteIn[] = [];
+    for (const map of this.docWrites.values()) {
+      for (const entry of map.values()) {
+        docWrites.push(entry.input);
+        const row = { table: entry.input.table, id: entry.input.id };
+        if (entry.mergeOnly) mergeOnlyIds.push(row);
+        if (entry.dataOnly) dataOnlyIds.push(row);
+      }
+    }
+    const deletes: DeleteIn[] = [];
+    for (const [table, ids] of this.deletes) {
+      for (const id of ids) deletes.push({ table, id });
+    }
+    return {
+      mergeOps: [...this.mergeOps],
+      mergeOnlyIds,
+      mergeRestores: [...this.mergeRestores],
+      dataOnlyIds,
+      deletes,
+      freshIds: [...this.freshIds],
+      idMappings: [...this.idMappings],
+      localFieldDeletes: [...this.localFieldDeletes.values()],
+      localFieldWrites: [...this.localFieldWrites.values()],
+      docWrites,
+      ...(this.pendingCommitTsCount > 0 ? { pendingCommitTs: true } : {}),
+    };
+  }
+
+  oneDocWrite(): OneDocWriteCommit | undefined {
+    if (
+      this.mergeOps.length > 0 ||
+      this.mergeRestores.length > 0 ||
+      this.idMappings.length > 0 ||
+      this.localFieldWrites.size > 0 ||
+      this.localFieldDeletes.size > 0 ||
+      this.deletes.size > 0 ||
+      this.docWrites.size !== 1
+    ) {
+      return undefined;
+    }
+    const [entries] = this.docWrites.values();
+    if (entries?.size !== 1) return undefined;
+    const [entry] = entries.values();
+    if (!entry || entry.input.pendingCommitTs === true) return undefined;
+    const { freshIds } = this;
+    const fresh =
+      freshIds.length === 0
+        ? false
+        : freshIds.length === 1 &&
+            freshIds[0]?.table === entry.input.table &&
+            freshIds[0].id === entry.input.id
+          ? true
+          : undefined;
+    if (fresh === undefined) return undefined;
+    return { dataOnly: entry.dataOnly, fresh, docWrite: entry.input };
+  }
 }
 
 /** One mutation's writes across every scope it touched, joined into a single commit. */
 export class Transaction {
   private readonly writers = new Map<string, Writer<GenericDataModel>>();
-  private readonly revisionRestores: RevisionRestore[] = [];
+  private readonly scopes = new Map<string, Staged>();
 
   constructor(
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
@@ -69,6 +182,7 @@ export class Transaction {
         this.core.store,
         scope.schema,
         this.core.registry.ids,
+        this.staged(scope),
         root ? this.options.tracker : undefined,
         this.options.placement === "local" ? "device" : "replicated",
         root ? this.options.disclosure : undefined,
@@ -78,30 +192,27 @@ export class Transaction {
     return existing;
   }
 
+  staged(scope: RuntimeScope): Staged {
+    let existing = this.scopes.get(scope.instancePath);
+    if (!existing) this.scopes.set(scope.instancePath, (existing = new Staged()));
+    return existing;
+  }
+
   oneDocWrite(): OneDocWriteCommit | undefined {
-    if (this.writers.size !== 1) return undefined;
-    return this.writers.get(ROOT_INSTANCE)?.oneDocWrite();
+    if (this.scopes.size !== 1) return undefined;
+    return this.scopes.get(ROOT_INSTANCE)?.oneDocWrite();
   }
 
-  revisionRestore(expectation: RevisionRestore): void {
-    this.revisionRestores.push(expectation);
-  }
-
-  restore(snapshot: TransactionSnapshot): void {
-    for (const instancePath of this.writers.keys()) {
-      if (!snapshot.writers.has(instancePath)) this.writers.delete(instancePath);
+  restore(snapshot: Map<string, Staged>): void {
+    for (const [instancePath, staged] of this.scopes) {
+      Object.assign(staged, (snapshot.get(instancePath) ?? new Staged()).clone());
     }
-    for (const [instancePath, writerSnapshot] of snapshot.writers) {
-      this.writers.get(instancePath)?.restore(writerSnapshot);
-    }
-    this.revisionRestores.length = snapshot.revisionRestores;
   }
 
-  snapshot(): TransactionSnapshot {
-    return {
-      revisionRestores: this.revisionRestores.length,
-      writers: new Map([...this.writers].map(([instancePath, w]) => [instancePath, w.snapshot()])),
-    };
+  snapshot(): Map<string, Staged> {
+    return new Map(
+      [...this.scopes].map(([instancePath, staged]) => [instancePath, staged.clone()]),
+    );
   }
 
   /** Every scope's writes as one batch; the store's table names already tell the scopes apart. */
@@ -109,37 +220,28 @@ export class Transaction {
     const change = watching ? new Change() : undefined;
     const batch: WriteBatch = { deletes: [], docWrites: [] };
     let rootBatch = batch;
-    for (const [instancePath, w] of this.writers) {
-      const scoped = w.batch();
+    for (const [instancePath, staged] of this.scopes) {
+      const scoped = staged.batch();
       if (instancePath === ROOT_INSTANCE) rootBatch = scoped;
       change?.add(Change.batch(scoped));
       if (scoped.pendingCommitTs === true) batch.pendingCommitTs = true;
       for (const list of LISTS) {
         const rows: readonly object[] | undefined = scoped[list];
-        if (rows?.length) joined(batch, list).push(...rows);
+        if (rows?.length) {
+          const joined: object[] = (batch[list] ??= []);
+          joined.push(...rows);
+        }
       }
     }
     return { batch, change, rootBatch };
   }
 
-  async validateRevisionRestores(): Promise<void> {
-    if (this.revisionRestores.length === 0) return;
-    const rows = this.writer(this.core.scope).rows;
-    for (const expectation of this.revisionRestores) {
-      const current = await rows.get(expectation.rowId);
-      if (expectation.deleted) {
-        if (current !== null) {
-          throw new Error("rev.restore must be followed by the matching document delete.");
-        }
-        continue;
-      }
-      if (current === null) {
-        throw new Error("rev.restore must be followed by the matching document replace.");
-      }
-      const { _id, _creationTime, ...value } = current;
-      if (!Value.equal(value, expectation.value)) {
-        throw new Error("rev.restore must be followed by the matching document replace.");
-      }
+  /** A restore commits only once the row was replaced or deleted to match the revision. */
+  validateRevisionRestores(): void {
+    for (const unmet of this.scopes.get(ROOT_INSTANCE)?.revisionRestores.values() ?? []) {
+      throw new Error(
+        `rev.restore must be followed by the matching document ${unmet.deleted ? "delete" : "replace"}.`,
+      );
     }
   }
 }

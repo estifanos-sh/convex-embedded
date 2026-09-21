@@ -9,7 +9,7 @@ import {
 } from "../contract/revision";
 import { deleteResultValidator, snapshotValidator } from "./model";
 import { Revisions } from "./revision";
-import { internalMutation, internalQuery, mutation, query } from "./server";
+import { internalQuery, mutation, query } from "./server";
 
 const at = { table: v.string(), rowId: v.string(), revId: v.string() };
 
@@ -42,19 +42,6 @@ export const retain = mutation({
   args: { ...row, origin: revisionOriginValidator },
   returns: revisionValidator,
   handler: (ctx, args) => new Revisions(ctx).create(args),
-});
-
-/** A replica's own record of a revision it took, snapshots included; never folded or deduped here. */
-export const record = internalMutation({
-  args: {
-    ...row,
-    origin: v.optional(revisionOriginValidator),
-    replay: v.optional(replay),
-    snapshots: v.array(snapshotValidator),
-  },
-  returns: revisionValidator,
-  handler: (ctx, args) =>
-    new Revisions(ctx).create({ ...args, origin: args.origin ?? "savepoint" }),
 });
 
 export const restoreRead = internalQuery({

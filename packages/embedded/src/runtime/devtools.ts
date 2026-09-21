@@ -1,11 +1,13 @@
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
-import type { ValidatorJSON } from "convex/values";
+import type { GenericId, ValidatorJSON } from "convex/values";
 import type { MergeEffectPage, ScheduledJob, TableDef, WriteBatch } from "../storage/types";
 import { errorMessage } from "../lib/error";
 import { Frame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { Writer } from "./database";
+import { Staged } from "./transaction";
+import { known } from "./doc";
 import { STORAGE_TABLES } from "./file";
 import { Change } from "./change";
 import type { Core } from "./core";
@@ -190,9 +192,9 @@ export class Devtools implements RunnerDevtools {
       if ("_id" in fields || "_creationTime" in fields) {
         throw new Error("devtools patch cannot change system fields.");
       }
-      const root = this.writer(table);
-      await root.rows.patch(table, id, Value.object(fields));
-      await this.commit(table, root.batch());
+      const staged = new Staged();
+      await this.writer(table, staged).patch(table, rowId(table, id), Value.object(fields));
+      await this.commit(table, staged.batch());
     });
   }
 
@@ -234,10 +236,11 @@ export class Devtools implements RunnerDevtools {
     if (!this.core.scope.schema.has(table)) {
       throw new Error(`document delete only supports app table rows: ${table}`);
     }
-    const root = this.writer(table);
-    if ((await root.rows.get(id)) === null) return;
-    await root.rows.delete(table, id);
-    await this.commit(table, root.batch());
+    const staged = new Staged();
+    const root = this.writer(table, staged);
+    if ((await root.get(table, rowId(table, id))) === null) return;
+    await root.delete(table, rowId(table, id));
+    await this.commit(table, staged.batch());
   }
 
   private inspect<T>(request: string, run: () => Promise<T>): Promise<T> {
@@ -248,12 +251,13 @@ export class Devtools implements RunnerDevtools {
     return this.core.queue(() => this.inspect(request, run));
   }
 
-  private writer(table: string): Writer<GenericDataModel> {
+  private writer(table: string, staged: Staged): Writer<GenericDataModel> {
     const { schema } = this.core.scope;
     return new Writer<GenericDataModel>(
       this.core.store,
       schema,
       this.core.ids,
+      staged,
       undefined,
       schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
@@ -598,4 +602,10 @@ function placeholderForValidator(validator: ValidatorJSON): unknown {
     default:
       return null;
   }
+}
+
+function rowId(table: string, id: string): GenericId<string> {
+  const rowId = known(table, id);
+  if (rowId === null) throw new Error(`id does not belong to table ${table}: ${id}`);
+  return rowId;
 }

@@ -177,28 +177,13 @@ const messages = {
       const byTable = await ctx.db.get("messages", id);
       await ctx.db.patch("messages", id, { body: "patched" });
       await ctx.db.replace("messages", id, { channel: args.channel, body: "replaced" });
-      const viaTable = await ctx.db.table("messages").get(id);
-      const tableId = await ctx.db.table("messages").insert({
-        channel: args.channel,
-        body: "table",
-      });
-      await ctx.db.table("messages").patch(tableId, { body: "table-patched" });
-      const tablePatched = await ctx.db.table("messages").get(tableId);
-      await ctx.db.table("messages").replace(tableId, {
-        channel: args.channel,
-        body: "table-replaced",
-      });
-      const tableReplaced = await ctx.db.table("messages").get(tableId);
-      await ctx.db.table("messages").delete(tableId);
+      const replaced = await ctx.db.get("messages", id);
       await ctx.db.delete("messages", id);
       return {
         byTable: byTable?.body,
         normalized,
         removed: (await ctx.db.get("messages", id)) === null,
-        tablePatched: tablePatched?.body,
-        tableRemoved: (await ctx.db.get("messages", tableId)) === null,
-        tableReplaced: tableReplaced?.body,
-        viaTable: viaTable?.body,
+        replaced: replaced?.body,
       };
     },
   }),
@@ -2138,10 +2123,7 @@ describe("runtime", () => {
     const result = fields(await r.mutation("messages:modernDbSurface", { channel: "modern" }));
     expect(result.byTable).toBe("old");
     expect(result.normalized).toMatch(/^messages\|/);
-    expect(result.tablePatched).toBe("table-patched");
-    expect(result.tableReplaced).toBe("table-replaced");
-    expect(result.tableRemoved).toBe(true);
-    expect(result.viaTable).toBe("replaced");
+    expect(result.replaced).toBe("replaced");
     expect(result.removed).toBe(true);
   });
 

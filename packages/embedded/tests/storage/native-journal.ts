@@ -2,6 +2,7 @@ import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
 import { tables, Writer } from "../../src/runtime/database";
+import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { NativeField } from "../../src/runtime/field";
 import { Field } from "../../src/merge/binding";
@@ -47,9 +48,10 @@ describe("native change journal", () => {
       ],
     });
     const apply = async (update: ArrayBuffer) => {
-      const writer = new Writer(store, tables(rootSchema), new Ids());
-      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
-      await store.commit(writer.batch());
+      const staged = new Staged();
+      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+      await store.commit(staged.batch());
     };
     const doc = new Field(
       await NativeField.open(
@@ -121,9 +123,10 @@ describe("native change journal", () => {
       ],
     });
     const apply = async (update: ArrayBuffer) => {
-      const writer = new Writer(store, tables(rootSchema), new Ids());
-      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
-      await store.commit(writer.batch());
+      const staged = new Staged();
+      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+      await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+      await store.commit(staged.batch());
     };
     const doc = new Field(
       await NativeField.open(

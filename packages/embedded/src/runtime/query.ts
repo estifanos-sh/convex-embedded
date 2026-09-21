@@ -9,7 +9,7 @@ import type {
   NamedTableInfo,
   PaginationOptions,
   PaginationResult,
-  Query as ConvexQuery,
+  QueryInitializer,
   TableNamesInDataModel,
 } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
@@ -33,6 +33,7 @@ import {
   guardDisclosure,
   hidesMergeFields,
   omitHiddenFields,
+  type DisclosureMap,
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
@@ -107,20 +108,14 @@ export interface QueryOverlay {
   deleted: ReadonlySet<string>;
 }
 
-type FilterPredicate<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> = Parameters<
-  ConvexQuery<NamedTableInfo<DM, T>>["filter"]
->[0];
+type TableInfo<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> = NamedTableInfo<
+  DM,
+  T
+>;
 
-export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> {
-  filter(predicate: FilterPredicate<DM, T>): OrderedQuery<DM, T>;
-  limit(n: number): OrderedQuery<DM, T>;
-  paginate(options: PaginationOptions): Promise<PaginationResult<Doc<DM, T>>>;
-  take(n: number): Promise<Doc<DM, T>[]>;
-  collect(): Promise<Doc<DM, T>[]>;
-  first(): Promise<Doc<DM, T> | null>;
-  unique(): Promise<Doc<DM, T> | null>;
-  [Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>>;
-}
+type FilterPredicate<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> = Parameters<
+  QueryInitializer<TableInfo<DM, T>>["filter"]
+>[0];
 
 type RangeType = "eq" | "gt" | "gte" | "lt" | "lte";
 
@@ -227,115 +222,102 @@ class Range {
   }
 }
 
-interface QueryPlan {
-  bounds?: Bound[];
-  indexName?: string;
-  initializer?: boolean;
-  limit?: number;
-  orderSet?: boolean;
-  orderDir?: "asc" | "desc";
-  predicates?: readonly ((doc: StoredDoc) => boolean)[];
-}
-
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
 const MAX_COMMIT_TS = (1n << 63n) - 1n;
 const MIN_PAGE = 16;
 
-export class Query<
-  DM extends GenericDataModel,
-  T extends TableNamesInDataModel<DM>,
-> implements OrderedQuery<DM, T> {
-  private readonly bounds: Bound[] | undefined;
+/**
+ * One table read as Convex's `QueryInitializer`, which `Reader.query` answers with: the source is
+ * fixed first, then the chain narrows it, and one terminal call consumes it.
+ */
+export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> {
+  private bounds: Bound[] | undefined;
+  private indexName: string | undefined;
+  private indexFields: string[] = [];
   private consumed = false;
-  private readonly indexName: string | undefined;
-  private readonly indexFields: string[];
-  private readonly initializer: boolean;
-  private readonly limitCount: number | undefined;
-  private readonly orderDir: "asc" | "desc";
-  private readonly orderSet: boolean;
-  private readonly predicates: readonly ((doc: StoredDoc) => boolean)[];
+  private limitCount: number | undefined;
+  private orderDir: "asc" | "desc" = "asc";
+  private ordered = false;
+  private readonly predicates: ((doc: StoredDoc) => boolean)[] = [];
 
   constructor(
     private readonly store: RuntimeStorageReader,
     private readonly def: TableDef,
-    private readonly overlay?: () => QueryOverlay,
+    private readonly overlay: () => QueryOverlay | undefined,
     private readonly tracker?: ReadTracker,
-    plan: QueryPlan = {},
     private readonly view: "replicated" | "device" = "replicated",
-    private readonly disclosure?: Readonly<Record<string, readonly string[]>>,
-  ) {
-    this.bounds = plan.bounds;
-    this.indexName = plan.indexName;
-    this.indexFields = def.indexes.find((i) => i.name === plan.indexName)?.fields ?? [];
-    this.initializer = plan.initializer ?? true;
-    this.limitCount = plan.limit;
-    this.orderDir = plan.orderDir ?? "asc";
-    this.orderSet = plan.orderSet ?? false;
-    this.predicates = plan.predicates ?? [];
-  }
+    private readonly disclosure?: DisclosureMap,
+    private readonly initializer = true,
+  ) {}
 
   fullTableScan(): Query<DM, T> {
-    if (!this.initializer) {
-      throw new Error("fullTableScan can only be called on a table query initializer.");
-    }
-    return this.withPlan({ bounds: undefined, indexName: undefined });
+    return this.source("fullTableScan");
   }
 
-  withIndex<I extends IndexNames<NamedTableInfo<DM, T>>>(
+  withIndex<I extends IndexNames<TableInfo<DM, T>>>(
     index: I,
     range?: (
-      q: ConvexIndexRangeBuilder<Doc<DM, T>, NamedIndex<NamedTableInfo<DM, T>, I>>,
+      q: ConvexIndexRangeBuilder<Doc<DM, T>, NamedIndex<TableInfo<DM, T>, I>>,
     ) => ConvexIndexRange,
   ): Query<DM, T> {
-    if (!this.initializer) {
-      throw new Error("withIndex can only be called on a table query initializer.");
-    }
+    const query = this.source("withIndex");
     const declared = this.def.indexes.find((i) => i.name === index);
     if (!declared) throw new Error(`unknown index ${String(index)} on table ${this.def.name}`);
-    let bounds: Bound[] | undefined;
     if (range) {
       // The callback is typed by Convex's own index-range builder; `Range` answers the same calls.
       const builder = range(
         new Range() as unknown as ConvexIndexRangeBuilder<
           Doc<DM, T>,
-          NamedIndex<NamedTableInfo<DM, T>, I>
+          NamedIndex<TableInfo<DM, T>, I>
         >,
       );
       if (!(builder instanceof Range)) {
         throw new Error("Index range callback must return a range builder.");
       }
-      bounds = builder.bounds(declared);
+      query.bounds = builder.bounds(declared);
     }
-    return this.withPlan({ bounds, indexName: String(index) });
+    query.indexName = String(index);
+    query.indexFields = declared.fields;
+    return query;
   }
 
-  order(dir: "asc" | "desc"): OrderedQuery<DM, T> {
-    const query = this.consumeForUse();
-    if (query.orderSet) throw new Error("order can only be specified once");
-    return query.withPlan({ orderDir: dir, orderSet: true });
+  withSearchIndex(): never {
+    throw new Error("withSearchIndex is unsupported locally.");
+  }
+
+  order(dir: "asc" | "desc"): Query<DM, T> {
+    const query = this.chain();
+    if (query.ordered) throw new Error("order can only be specified once");
+    query.orderDir = dir;
+    query.ordered = true;
+    return query;
   }
 
   filter(predicate: FilterPredicate<DM, T>): Query<DM, T> {
-    const query = this.consumeForUse();
+    const query = this.chain();
     // The callback is typed by Convex's own filter builder; `Filter` answers the same calls.
-    const expression = predicate(
-      new Filter() as unknown as ConvexFilterBuilder<NamedTableInfo<DM, T>>,
-    );
-    return query.withPlan({
-      predicates: [...query.predicates, (doc) => truth(Expression.read(expression, doc))],
-    });
+    const expression = predicate(new Filter() as unknown as ConvexFilterBuilder<TableInfo<DM, T>>);
+    query.predicates.push((doc) => truth(Expression.read(expression, doc)));
+    return query;
+  }
+
+  limit(n: number): Query<DM, T> {
+    integer(n, "limit", 0);
+    const query = this.chain();
+    query.limitCount = query.limitCount === undefined ? n : Math.min(query.limitCount, n);
+    return query;
   }
 
   take(n: number): Promise<Doc<DM, T>[]> {
     integer(n, "take", 0);
     if (n === 0) return Promise.resolve([]);
-    return this.consumeForUse().withPlan({ limit: n }).collect();
+    return this.limit(n).collect();
   }
 
   async collect(): Promise<Doc<DM, T>[]> {
-    const query = this.consumeForUse();
+    const query = this.use();
     const docs: StoredDoc[] = [];
     for await (const batch of query.batches()) docs.push(...batch);
     // A plain index read is served from the store's frozen rows and shared as it is; staged rows
@@ -347,16 +329,15 @@ export class Query<
   }
 
   async count(): Promise<number> {
-    const query = this.consumeForUse();
+    const query = this.use();
     query.tracker?.table(query.def.name);
     query.tracker?.authority?.readCount();
-    const overlay = query.activeOverlay();
     if (
       query.store.capabilities?.hasExactBounds === true &&
       !query.predicates.length &&
+      query.activeOverlay() === undefined &&
       boundsExact(query.bounds)
     ) {
-      if (overlay) return query.countWithOverlay(overlay);
       const pushed = await query.store.doc.count.read({
         table: query.def.name,
         index: query.indexName,
@@ -370,7 +351,7 @@ export class Query<
   }
 
   async first(): Promise<Doc<DM, T> | null> {
-    const [first] = await this.consumeForUse().withPlan({ limit: 1 }).collect();
+    const [first] = await this.limit(1).collect();
     return first ?? null;
   }
 
@@ -384,17 +365,9 @@ export class Query<
     return first ?? null;
   }
 
-  limit(n: number): OrderedQuery<DM, T> {
-    integer(n, "limit", 0);
-    const query = this.consumeForUse();
-    return query.withPlan({
-      limit: query.limitCount === undefined ? n : Math.min(query.limitCount, n),
-    });
-  }
-
   async paginate(options: PaginationOptions): Promise<PaginationResult<Doc<DM, T>>> {
     integer(options.numItems, "paginate", 1);
-    const query = this.consumeForUse();
+    const query = this.use();
     const orderFields = query.orderFields();
     const signature = query.signature();
     const start = PageCursor.read(options.cursor, signature);
@@ -444,9 +417,43 @@ export class Query<
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>> {
-    for await (const batch of this.consumeForUse().batches()) {
+    for await (const batch of this.use().batches()) {
       for (const doc of batch) yield typed<DM, T>(doc);
     }
+  }
+
+  private source(method: string): Query<DM, T> {
+    if (!this.initializer) {
+      throw new Error(`${method} can only be called on a table query initializer.`);
+    }
+    return this.chain();
+  }
+
+  /** The query a step narrows: the initializer stays reusable, anything else is used in place. */
+  private chain(): Query<DM, T> {
+    if (this.initializer) {
+      return new Query(
+        this.store,
+        this.def,
+        this.overlay,
+        this.tracker,
+        this.view,
+        this.disclosure,
+        false,
+      );
+    }
+    if (this.consumed) {
+      throw new Error(
+        "A query can only be chained once and can't be chained after iteration begins.",
+      );
+    }
+    return this;
+  }
+
+  private use(): Query<DM, T> {
+    const query = this.chain();
+    query.consumed = true;
+    return query;
   }
 
   // Every stored row passed schema validation on write, so a raw row is the table's document.
@@ -527,37 +534,42 @@ export class Query<
     firstPage: number,
     after: KeyTuple | undefined,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
-    const { bounds } = this;
+    const { bounds, def } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
     const pendingBound = boundsPending(bounds);
+    const hidden = this.hidden();
     let cursor: string | undefined;
     let pageSize = firstPage;
     while (true) {
       const page = await this.store.doc.page.read({
-        table: this.def.name,
+        table: def.name,
         index: this.indexName,
         bounds,
         order: this.orderDir,
         pageSize,
         cursor,
         resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
-        merge: this.disclosedMergeFields(),
+        merge:
+          this.disclosure === undefined
+            ? undefined
+            : disclosedFields(this.disclosure, def.name, this.mergeFields()),
       });
       await this.recordPage(
         page,
         pendingBound ? page.docs.filter((doc) => this.matchesBounds(doc)) : page.docs,
       );
-      const docs = this.deviceDocs(page.docs, page.deviceFields);
+      const local =
+        this.view === "device" && def.placement === "replicated" ? page.deviceFields : undefined;
+      let docs = page.docs;
+      if (local !== undefined || hidden) {
+        docs = page.docs.map((doc) => shown(def, doc, local?.[doc._id], this.disclosure));
+        if (!hidden) Value.freeze(docs);
+      }
       if (docs.length) yield docs;
       if (page.cursor === null) return;
       cursor = page.cursor;
       pageSize = Math.min(pageSize * 2, DEFAULT_READ_PAGE);
     }
-  }
-
-  private disclosedMergeFields(): string[] | undefined {
-    if (this.disclosure === undefined) return undefined;
-    return disclosedFields(this.disclosure, this.def.name, this.mergeFields());
   }
 
   private mergeFields(): string[] {
@@ -570,52 +582,9 @@ export class Query<
     return hidesMergeFields(all, disclosedFields(this.disclosure, this.def.name, all));
   }
 
-  private deviceDocs(
-    docs: StoredDoc[],
-    fields: Record<string, Record<string, unknown>> | undefined,
-  ): StoredDoc[] {
-    const all = this.mergeFields();
-    const selected = disclosedFields(this.disclosure, this.def.name, all);
-    const hidden = this.hidden();
-    const overlay =
-      this.view === "device" && this.def.placement === "replicated" ? fields : undefined;
-    if (overlay === undefined && !hidden) return docs;
-    const projected = docs.map((doc) => {
-      const local =
-        overlay === undefined ? undefined : omitHiddenFields(overlay[doc._id], all, selected);
-      // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
-      const withFields: StoredDoc = local === undefined && !hidden ? doc : { ...doc, ...local };
-      return guardDisclosure(this.def.name, withFields, all, selected);
-    });
-    if (!hidden) Value.freeze(projected);
-    return projected;
-  }
-
   private activeOverlay(): QueryOverlay | undefined {
-    const overlay = this.overlay?.();
+    const overlay = this.overlay();
     return overlay && (overlay.staged.length || overlay.deleted.size) ? overlay : undefined;
-  }
-
-  private async countWithOverlay(overlay: QueryOverlay): Promise<number> {
-    const overridden = new Set(overlay.staged.map((d) => d._id));
-    let n = overlay.staged.filter(
-      (d) => !overlay.deleted.has(d._id) && this.matchesBounds(d),
-    ).length;
-    let cursor: string | undefined;
-    do {
-      const page = await this.store.key.page.read({
-        table: this.def.name,
-        index: this.indexName,
-        bounds: this.bounds,
-        order: this.orderDir,
-        cursor,
-      });
-      for (const id of page.ids) {
-        if (!overlay.deleted.has(id) && !overridden.has(id)) n += 1;
-      }
-      cursor = page.cursor ?? undefined;
-    } while (cursor !== undefined);
-    return n;
   }
 
   private orderFields(): string[] {
@@ -739,37 +708,22 @@ export class Query<
       );
     });
   }
+}
 
-  private withPlan(plan: QueryPlan): Query<DM, T> {
-    return new Query(
-      this.store,
-      this.def,
-      this.overlay,
-      this.tracker,
-      {
-        bounds: Object.hasOwn(plan, "bounds") ? plan.bounds : this.bounds,
-        indexName: plan.indexName ?? this.indexName,
-        initializer: plan.initializer ?? false,
-        limit: Object.hasOwn(plan, "limit") ? plan.limit : this.limitCount,
-        orderDir: plan.orderDir ?? this.orderDir,
-        orderSet: plan.orderSet ?? this.orderSet,
-        predicates: plan.predicates ?? this.predicates,
-      },
-      this.view,
-      this.disclosure,
-    );
-  }
-
-  private consumeForUse(): Query<DM, T> {
-    if (this.initializer) return this.withPlan({ initializer: false });
-    if (this.consumed) {
-      throw new Error(
-        "A query can only be chained once and can't be chained after iteration begins.",
-      );
-    }
-    this.consumed = true;
-    return this;
-  }
+/** The stored row as the function sees it: device fields laid over, undisclosed fields hidden. */
+export function shown(
+  def: TableDef,
+  stored: StoredDoc,
+  fields: Record<string, unknown> | undefined,
+  disclosure: DisclosureMap | undefined,
+): StoredDoc {
+  const all = (def.mergeFields ?? []).map(({ field }) => field);
+  const selected = disclosedFields(disclosure, def.name, all);
+  const local = omitHiddenFields(fields, all, selected);
+  // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
+  const doc: StoredDoc =
+    local === undefined && !hidesMergeFields(all, selected) ? stored : { ...stored, ...local };
+  return guardDisclosure(def.name, doc, all, selected);
 }
 
 function integer(value: number, method: string, min: number): void {

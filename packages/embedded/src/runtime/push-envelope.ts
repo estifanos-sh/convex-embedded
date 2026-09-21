@@ -5,55 +5,8 @@ import { hashValue } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
-import type { BaseVersion, ReadBound, ReadRange, ReadTracker } from "./query";
+import type { BaseVersion, ReadRange, ReadTracker } from "./query";
 import type { Runnable } from "./registry";
-
-export type ReadWitness =
-  | {
-      kind: "point";
-      table: string;
-      rowId: string;
-      plainHash: string;
-      merge: Extract<BaseVersion, { id: string }>["merge"];
-    }
-  | {
-      kind: "range";
-      table: string;
-      index: string;
-      equality: Extract<BaseVersion, { index: string }>["equality"];
-      limit?: number;
-      lower?: ReadBound;
-      upper?: ReadBound;
-      order: "asc" | "desc";
-      membersHash: string;
-      members: string[];
-      memberHashes: string[];
-    };
-
-export function readWitness(base: BaseVersion): ReadWitness {
-  if ("id" in base) {
-    return {
-      kind: "point",
-      table: base.table,
-      rowId: base.id,
-      plainHash: base.contentHash,
-      merge: base.merge,
-    };
-  }
-  return {
-    kind: "range",
-    table: base.table,
-    index: base.index,
-    equality: base.equality,
-    limit: base.limit,
-    lower: base.lower,
-    upper: base.upper,
-    order: base.order,
-    membersHash: base.membersHash,
-    members: base.members,
-    memberHashes: base.memberHashes,
-  };
-}
 
 export async function resultHash(
   store: RuntimeStorageWriter,
@@ -184,7 +137,17 @@ export class ReadSet implements ReadTracker {
     this.ranges.push({ ...range, members, memberHashes, membersHash, version });
   }
 
-  bases(): BaseVersion[] {
-    return [...this.points.values(), ...this.ranges];
+  /** Every base as the push envelope carries it: one point per row, then every range. */
+  witnesses(): unknown[] {
+    return [
+      ...[...this.points.values()].map(({ table, id, contentHash, merge }) => ({
+        kind: "point",
+        table,
+        rowId: id,
+        plainHash: contentHash,
+        merge,
+      })),
+      ...this.ranges.map((range) => ({ kind: "range", ...range })),
+    ];
   }
 }

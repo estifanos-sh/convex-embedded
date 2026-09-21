@@ -1,13 +1,13 @@
 import type { GenericDataModel } from "convex/server";
 import type { UserIdentity } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
-import type { DatabaseReader, DatabaseWriter } from "./database";
+import type { Reader, Writer } from "./database";
 
 export type FunctionPlacement = "replicated" | "remote" | "local";
 
 export interface QueryCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
-  db: DatabaseReader<DM>;
+  db: Reader<DM>;
   meta: Record<string, never>;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   storage: Record<string, unknown>;
@@ -15,7 +15,7 @@ export interface QueryCtx<DM extends GenericDataModel> {
 
 export interface MutationCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
-  db: DatabaseWriter<DM>;
+  db: Writer<DM>;
   meta: Record<string, never>;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runMutation: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;

@@ -10,22 +10,19 @@ import type {
   MergeRevisionSnapshot,
   ScheduledFunctionKind,
   ScheduledJob,
-  TableDef,
 } from "../storage/types";
-import type { RevisionRestore, Writer } from "./database";
+import type { Writer } from "./database";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { FileWriter } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
-import { afterImages, ReadSet, readWitness, resultHash } from "./push-envelope";
+import { afterImages, ReadSet, resultHash } from "./push-envelope";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
 import { functionName } from "./service";
-import { Transaction } from "./transaction";
+import { Transaction, type RevisionRestore } from "./transaction";
 import type { Live } from "./trace";
 import type { Watch } from "./watch";
-
-type Rows = Writer<GenericDataModel>["rows"];
 
 interface RevisionReplay {
   createdAt: number;
@@ -74,14 +71,10 @@ export interface MutationDeps {
 
 /** Runs mutations: each one in its own transaction, nested ones inside the parent's. */
 export class Mutations {
-  private readonly tables: Map<string, TableDef>;
-
   constructor(
     private readonly core: Core,
     private readonly deps: MutationDeps,
-  ) {
-    this.tables = new Map(core.schema.tables.map((table) => [table.name, table]));
-  }
+  ) {}
 
   run(ref: FunctionReference, args: Record<string, unknown>, options: MutationRun = {}) {
     return options.tx
@@ -100,7 +93,7 @@ export class Mutations {
     options: MutationRun,
     live?: Live,
   ): Promise<unknown> {
-    const { core, deps, tables } = this;
+    const { core, deps } = this;
     const { store } = core;
     const { query, watch, wake } = deps;
     const { scope = core.scope, tx, argsChecked = false } = options;
@@ -128,101 +121,78 @@ export class Mutations {
         disclosure: fn.mergeDisclosure,
       });
     const snapshot = tx?.snapshot();
-    const revisionReplaySnapshot = options.revisionReplay
-      ? {
-          checkpointCount: options.revisionReplay.checkpoints.length,
-          nextCheckpointOrdinal: options.revisionReplay.nextCheckpointOrdinal,
-          nextOrdinal: options.revisionReplay.nextOrdinal,
-        }
-      : undefined;
-    const resolvedWriter = root.writer(resolved.scope);
-    const componentRevision =
+    const replay = options.revisionReplay;
+    const replayMark = replay && {
+      checkpointCount: replay.checkpoints.length,
+      nextCheckpointOrdinal: replay.nextCheckpointOrdinal,
+      nextOrdinal: replay.nextOrdinal,
+    };
+    const db = root.writer(resolved.scope);
+    const nested = { ...options, scope: core.scope, tx: root, allowInternal: true };
+    // The component's revision functions run over the local store's native merge state: the
+    // runtime folds the snapshots they retain and applies the ones they restore.
+    const revision =
       resolved.scope.instancePath === "embedded" && resolved.name.startsWith("rev:")
         ? resolved.name.slice(4)
         : undefined;
-    const captureRevisionSnapshots = async (
-      revision: Record<string, unknown>,
-    ): Promise<MergeRevisionSnapshot[]> => {
-      const table = String(revision.table);
-      const rowId = String(revision.rowId);
-      const batch = root.batch().rootBatch;
-      return await store.merge.materialize.read(table, rowId, batch.mergeOps ?? []);
-    };
-    const checkpoint = (
-      operation: "create" | "retain",
-      row: Record<string, unknown>,
-      snapshots: MergeRevisionSnapshot[],
-    ): void => {
-      const replay = options.revisionReplay;
-      if (!replay) return;
-      replay.checkpoints.push({
-        ordinal: replay.nextCheckpointOrdinal,
-        operation,
-        rowId: String(row.rowId),
-        table: String(row.table),
-        snapshots,
-      });
-      replay.nextCheckpointOrdinal += 1;
-    };
-    if (componentRevision === "create" && options.revisionReplay) {
-      await validateRevisionCreate(root.writer(core.scope).rows, args);
-      const ordinal = options.revisionReplay.nextOrdinal;
-      const snapshots = await captureRevisionSnapshots(args);
-      checkpoint("create", args, snapshots);
-      const replay = {
-        createdAt: options.revisionReplay.createdAt,
-        mutationId: options.revisionReplay.mutationId,
-        ordinal,
-      };
-      options.revisionReplay.nextOrdinal += 1;
-      return await this.run(
-        embeddedComponentReference("rev/record"),
-        { ...args, replay, snapshots },
-        { ...options, scope: core.scope, allowInternal: true },
+    const snapshots = async (row: Record<string, unknown>): Promise<MergeRevisionSnapshot[]> =>
+      await store.merge.materialize.read(
+        String(row.table),
+        String(row.rowId),
+        root.batch().rootBatch.mergeOps ?? [],
       );
-    }
-    const checked = await fn.resolve(store, args, {
+    let checked = await fn.resolve(store, args, {
       checked: argsChecked,
       pending: tx !== undefined,
     });
-    if (componentRevision === "create") {
-      await validateRevisionCreate(root.writer(core.scope).rows, checked);
-      const snapshots = await captureRevisionSnapshots(checked);
-      return await this.run(
-        embeddedComponentReference("rev/record"),
-        { ...checked, snapshots },
-        { ...options, scope: core.scope, allowInternal: true, argsChecked: false },
-      );
-    } else if (componentRevision === "retain") {
-      const snapshots = await captureRevisionSnapshots(checked);
-      checkpoint("retain", checked, snapshots);
-      return await this.run(
-        embeddedComponentReference("rev/record"),
-        { ...checked, snapshots },
-        { ...options, scope: core.scope, allowInternal: true, argsChecked: false },
-      );
-    }
-    const displaced =
-      componentRevision === "restore"
-        ? await revisionCurrent(root.writer(core.scope).rows, checked)
-        : undefined;
-    if (componentRevision === "restore" && displaced !== undefined) {
-      const target = revision(
-        await query.run(embeddedComponentReference("rev/get"), checked, {
-          ...options,
-          scope: core.scope,
-          tx: root,
-          allowInternal: true,
-        }),
+    if (revision === "create" || revision === "retain") {
+      const taken = await snapshots(checked);
+      if (revision === "create") {
+        const current = await revisionCurrent(root.writer(core.scope), checked);
+        const expected = revisionRestore(checked);
+        if (
+          current.deleted !== expected.deleted ||
+          (!expected.deleted && !Value.equal(current.value, expected.value))
+        ) {
+          throw new Error("rev.create must match the document visible in the current transaction.");
+        }
+      }
+      if (replay) {
+        replay.checkpoints.push({
+          ordinal: replay.nextCheckpointOrdinal,
+          operation: revision,
+          rowId: String(checked.rowId),
+          table: String(checked.table),
+          snapshots: taken,
+        });
+        replay.nextCheckpointOrdinal += 1;
+      }
+      checked = {
+        ...checked,
+        snapshots: taken,
+        ...(replay && revision === "create"
+          ? {
+              replay: {
+                createdAt: replay.createdAt,
+                mutationId: replay.mutationId,
+                ordinal: replay.nextOrdinal++,
+              },
+            }
+          : {}),
+      };
+    } else if (revision === "restore") {
+      const displaced = await revisionCurrent(root.writer(core.scope), checked);
+      const target = revisionRestore(
+        record(await query.run(embeddedComponentReference("rev/get"), checked, nested)) ?? {},
       );
       if (
-        target &&
+        target.table !== "" &&
         (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
       ) {
         await this.run(
           embeddedComponentReference("rev/retain"),
           { ...displaced, origin: "displaced" },
-          { ...options, scope: core.scope, tx: root, allowInternal: true, argsChecked: false },
+          { ...nested, argsChecked: false },
         );
       }
     }
@@ -261,7 +231,7 @@ export class Mutations {
     let storageService: FileWriter | undefined;
     const pushEnvelopeTimeHlc = options.pushCall ? store.clock.read() : undefined;
     const revisionReplay =
-      options.revisionReplay ??
+      replay ??
       (pushEnvelopeTimeHlc !== undefined && options.mutationId
         ? {
             createdAt: pushEnvelopeTimeHlc,
@@ -272,14 +242,14 @@ export class Mutations {
           }
         : undefined);
     try {
-      const nested = {
+      const child = {
         ...options,
         scope: resolved.scope,
         allowInternal: true,
         callerPlacement: fn.placement,
       };
       const runQuery = (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-        query.run(childRef, childArgs, { ...nested, db: resolvedWriter.db, tx: root });
+        query.run(childRef, childArgs, { ...child, db, tx: root });
       const scheduler = (): Scheduler =>
         (schedulerService ??= new Scheduler(
           core,
@@ -287,7 +257,7 @@ export class Mutations {
             kind: deps.kind,
             mutation: (childRef, childArgs = {}) =>
               core.queue(() =>
-                this.run(childRef, childArgs, { ...nested, tx: undefined, argsChecked: false }),
+                this.run(childRef, childArgs, { ...child, tx: undefined, argsChecked: false }),
               ),
             query: runQuery,
           },
@@ -302,13 +272,13 @@ export class Mutations {
         fn.handler(
           {
             auth: { getUserIdentity: async () => options.auth ?? null },
-            db: resolvedWriter.db,
+            db,
             meta: {},
             runQuery,
             runSnapshotQuery: (
               childRef: FunctionReference,
               childArgs: Record<string, unknown> = {},
-            ) => query.run(childRef, childArgs, { ...nested, tx: root }),
+            ) => query.run(childRef, childArgs, { ...child, tx: root }),
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
               fn.placement === "replicated" && Registry.path(childRef) === null
                 ? Promise.reject(
@@ -317,7 +287,7 @@ export class Mutations {
                     ),
                   )
                 : this.run(childRef, childArgs, {
-                    ...nested,
+                    ...child,
                     tx: root,
                     argsChecked: false,
                     revisionReplay,
@@ -346,28 +316,20 @@ export class Mutations {
         ? core.entropy(pushEnvelopeTimeHlc, options.pushCall.rngSeed, runHandler)
         : runHandler());
       validated = fn.result(result, true);
-      if (componentRevision === "restore") {
-        const restored = revision(validated);
-        if (restored === undefined) throw new Error("rev.restore must return the revision.");
-        const snapshots = revisionSnapshots(
-          await query.run(embeddedComponentReference("rev/restoreRead"), checked, {
-            ...options,
-            scope: core.scope,
-            tx: root,
-            allowInternal: true,
-          }),
+      if (revision === "restore") {
+        const restored = revisionRestore(record(validated) ?? {});
+        if (restored.table === "") throw new Error("rev.restore must return the revision.");
+        const taken = revisionSnapshots(
+          await query.run(embeddedComponentReference("rev/restoreRead"), checked, nested),
         );
-        const restoredFields = new Set(snapshots.map((snapshot) => snapshot.field));
-        for (const snapshot of snapshots) {
-          root.writer(core.scope).mergeRestore({
-            table: restored.table,
-            id: restored.rowId,
-            ...snapshot,
-          });
+        const staged = root.staged(core.scope);
+        const restoredFields = new Set(taken.map((snapshot) => snapshot.field));
+        for (const snapshot of taken) {
+          staged.mergeRestores.push({ table: restored.table, id: restored.rowId, ...snapshot });
         }
-        for (const field of tables.get(restored.table)?.mergeFields ?? []) {
+        for (const field of core.scope.schema.get(restored.table)?.mergeFields ?? []) {
           if (restoredFields.has(field.field)) continue;
-          root.writer(core.scope).mergeRestore({
+          staged.mergeRestores.push({
             table: restored.table,
             id: restored.rowId,
             field: field.field,
@@ -375,8 +337,7 @@ export class Mutations {
             clear: true,
           });
         }
-        root.writer(core.scope).revisionRestore(restored);
-        root.revisionRestore(restored);
+        staged.revisionRestores.set(restored.rowId, restored);
       }
       phase("handler_ms");
     } catch (error) {
@@ -402,7 +363,7 @@ export class Mutations {
     }
     if (tx) return validated;
     try {
-      await root.validateRevisionRestores();
+      root.validateRevisionRestores();
       const watching = watch.observed;
       const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
       const canCommitOneDocWrite =
@@ -427,7 +388,7 @@ export class Mutations {
         batched().rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
       const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
       phase("batch_ms");
-      const record =
+      const recordedResult =
         recorded === undefined ? undefined : { ...recorded, result: Value.encode(validated) };
       phase("result_encode_ms");
       let pushEnvelopeJson: string | undefined;
@@ -468,12 +429,12 @@ export class Mutations {
             ordinal,
             table: fresh.table,
           })),
-          reads: reads.bases().map(readWitness),
+          reads: reads.witnesses(),
           mutationTime: pushEnvelopeNowMs,
           randomSeed: options.pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
-          afterImages: afterImages(batched().rootBatch, tables),
+          afterImages: afterImages(batched().rootBatch, core.scope.schema),
           merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
@@ -505,16 +466,16 @@ export class Mutations {
                 source: "local",
                 commitTs,
               }
-            : record === undefined
+            : recordedResult === undefined
               ? { changes: "omit", mutation: "none", source: "local", commitTs }
               : {
                   changes: "omit",
                   mutation: "terminal",
-                  mutationArgs: record.args,
+                  mutationArgs: recordedResult.args,
                   mutationIsFresh: options.mutationIsFresh === true,
-                  mutationId: record.mutationId,
+                  mutationId: recordedResult.mutationId,
                   mutationName: resolved.name,
-                  mutationResult: record.result,
+                  mutationResult: recordedResult.result,
                   ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
                   ...(push === undefined ? {} : { push }),
                   source: "local",
@@ -550,50 +511,39 @@ export class Mutations {
       return resolvedResult;
     } catch (error) {
       if (snapshot) root.restore(snapshot);
-      if (revisionReplaySnapshot && options.revisionReplay) {
-        options.revisionReplay.nextCheckpointOrdinal = revisionReplaySnapshot.nextCheckpointOrdinal;
-        options.revisionReplay.nextOrdinal = revisionReplaySnapshot.nextOrdinal;
-        options.revisionReplay.checkpoints.length = revisionReplaySnapshot.checkpointCount;
+      if (replayMark && replay) {
+        replay.nextCheckpointOrdinal = replayMark.nextCheckpointOrdinal;
+        replay.nextOrdinal = replayMark.nextOrdinal;
+        replay.checkpoints.length = replayMark.checkpointCount;
       }
       throw error;
     }
   }
 }
 
-async function validateRevisionCreate(rows: Rows, args: Record<string, unknown>): Promise<void> {
-  const current = await revisionCurrent(rows, args);
-  const expected: RevisionRestore = {
-    table: String(args.table),
-    rowId: String(args.rowId),
-    deleted: args.deleted === true,
-    ...(args.deleted === true ? {} : { value: Value.plain(args.value) }),
-  };
-  if (
-    current.deleted !== expected.deleted ||
-    (!expected.deleted && !Value.equal(current.value, expected.value))
-  ) {
-    throw new Error("rev.create must match the document visible in the current transaction.");
-  }
-}
-
+/** The row a revision names as the transaction sees it now: its plain value, or its absence. */
 async function revisionCurrent(
-  rows: Rows,
+  db: Writer<GenericDataModel>,
   args: Record<string, unknown>,
 ): Promise<RevisionRestore> {
   const table = String(args.table);
   const rowId = String(args.rowId);
-  const current = await rows.get(rowId);
-  return current === null
-    ? { table, rowId, deleted: true }
-    : { table, rowId, deleted: false, value: documentValue(current) };
+  const current = await db.get(rowId);
+  if (current === null) return { table, rowId, deleted: true };
+  const { _id, _creationTime, ...value } = current;
+  return { table, rowId, deleted: false, value };
 }
 
-// What the component's `rev` functions return, as their `returns` validators shape it.
-function revision(value: unknown): RevisionRestore | undefined {
-  const fields = record(value) ?? {};
+// What the component's `rev` functions take and return, as their validators shape it; an empty
+// table names no revision.
+function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
   const deleted = fields.deleted === true;
-  const named = shaped({ table: text(fields.table), rowId: text(fields.rowId) });
-  return named && { ...named, deleted, ...(!deleted && { value: Value.plain(fields.value) }) };
+  return {
+    table: text(fields.table) ?? "",
+    rowId: text(fields.rowId) ?? "",
+    deleted,
+    ...(!deleted && { value: Value.plain(fields.value) }),
+  };
 }
 
 function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
@@ -612,8 +562,3 @@ function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
 }
 
 const MERGE_KINDS: readonly MergeRevisionSnapshot["kind"][] = ["text", "count", "doc", "set"];
-
-function documentValue(document: Record<string, unknown>): Record<string, unknown> {
-  const { _id, _creationTime, ...value } = document;
-  return value;
-}

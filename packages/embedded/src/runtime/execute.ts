@@ -1,6 +1,6 @@
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import type { Core } from "./core";
-import { Reader, type DatabaseReader } from "./database";
+import { Reader } from "./database";
 import { FileReader } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
@@ -17,7 +17,7 @@ export interface RunOptions {
 export interface QueryRun extends RunOptions {
   scope?: RuntimeScope;
   tracker?: ReadTracker;
-  db?: DatabaseReader<GenericDataModel>;
+  db?: Reader<GenericDataModel>;
   tx?: Transaction;
 }
 
@@ -36,7 +36,7 @@ export class Queries {
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "query", options);
-    const txDb = tx?.writer(resolved.scope).db;
+    const txDb = tx?.writer(resolved.scope);
     const activeDb =
       txDb ??
       (db && resolved.scope.instancePath === scope.instancePath
