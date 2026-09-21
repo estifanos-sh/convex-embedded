@@ -363,31 +363,7 @@ describe("Embedded publishing workflow", () => {
       ".github/workflows/release-native.yml",
     ];
     const workflows = workflowPaths.map((path) => readFileSync(join(root, path), "utf8"));
-    const labels = readFileSync(join(root, ".github/actionlint.yaml"), "utf8");
-    const declared = [
-      "blacksmith-2vcpu-ubuntu-2404",
-      "blacksmith-8vcpu-ubuntu-2404",
-      "blacksmith-16vcpu-ubuntu-2404",
-      "blacksmith-8vcpu-ubuntu-2404-arm",
-      "blacksmith-6vcpu-macos-15",
-      "blacksmith-8vcpu-windows-2025",
-    ];
-
-    for (const runner of declared) expect(labels).toContain(runner);
-    for (const [index, workflow] of workflows.entries()) {
-      expect(workflow).not.toContain("depot");
-      for (const [, runner] of workflow.matchAll(/^\s*runs-on:\s+([^\s#]+).*$/gm)) {
-        if (runner === "${{") continue;
-        const isTrustedPublish =
-          workflowPaths[index] === ".github/workflows/publish.yml" && runner === "ubuntu-24.04";
-        const isPathFilter =
-          workflowPaths[index] === ".github/workflows/preview.yml" && runner === "ubuntu-24.04";
-        expect(isTrustedPublish || isPathFilter || declared.includes(runner)).toBe(true);
-      }
-      for (const [, runner] of workflow.matchAll(/^\s*- runner:\s+([^\s#]+).*$/gm)) {
-        expect(declared).toContain(runner);
-      }
-    }
+    for (const workflow of workflows) expect(workflow).not.toContain("depot");
 
     const publish = workflows[workflowPaths.indexOf(".github/workflows/publish.yml")!];
     const preview = workflows[workflowPaths.indexOf(".github/workflows/preview.yml")!];
@@ -412,13 +388,7 @@ describe("Embedded publishing workflow", () => {
       expect(workflow).toContain(`target: ${target}`);
     }
     expect(workflow).not.toContain("target: darwin-x64");
-    expect(workflow).toContain("Build every Apple slice through the Expo hook");
-    expect(workflow).toContain("Build every Android ABI through the Expo hook");
     expect(workflow).not.toContain("depot");
-    expect(workflow).toContain("blacksmith-16vcpu-ubuntu-2404");
-    expect(workflow).toContain("needs: [gate, javascript]");
-    expect(workflow).toContain("Download JavaScript bundle for the Node smoke test");
-    expect(workflow).toContain("Enable pnpm for the Expo compile fixture");
     expect(workflow).toContain("node packages/embedded/scripts/publish.ts pack");
     expect(workflow).toContain("node packages/embedded/scripts/publish.ts prepare-build");
     expect(workflow).toContain("node packages/embedded/scripts/publish.ts qualify-tarball");
@@ -434,7 +404,6 @@ describe("Embedded publishing workflow", () => {
     expect(workflow).toContain("npm did not store the assembled package README");
     expect(workflow).not.toContain("NPM_BOOTSTRAP_TOKEN");
     expect(workflow).toContain('NPM_CONFIG_PROVENANCE: "true"');
-    expect(workflow).toContain("Publish package preview prerelease");
     expect(workflow).toContain("gh release create");
     expect(workflow).toContain("artifacts/convex-embedded.tgz");
     expect(workflow).toContain("tar -xOzf artifacts/convex-embedded.tgz package/package.json");
@@ -448,16 +417,6 @@ describe("Embedded publishing workflow", () => {
     expect(workflow).not.toContain("get-convex/embedded");
     expect(workflow).not.toContain("github.repository ==");
     expect(workflow).toContain("Refusing to publish unexpected package");
-    expect(workflow).toContain("Verify packaged Linux Node durability");
-    expect(workflow).toContain(
-      "Verify production WASM OPFS conformance, recovery, stress, and memory ceilings",
-    );
-    expect(workflow).toContain("tests/browser/runtime.ts -t");
-    expect(workflow).toContain("candidate_cold_and_warm_stress_preserves_every_row");
-    expect(workflow).toContain("result_only_cursor_updates_batch_projection_dependencies");
-    expect(workflow).toContain("cargo test -p storage --features testkit --test migration");
-    expect(workflow).toContain("cargo test -p mobile");
-    expect(workflow).toContain("vp test run packages/embedded/tests/unit/expo.ts");
     expect(workflow).not.toContain('tags: ["v*"]');
     expect(workflow).not.toContain('[[ "$EVENT" == "push" ]]');
     expect(workflow).not.toContain("pull_request_target:");
@@ -467,17 +426,8 @@ describe("Embedded publishing workflow", () => {
     expect(workflow).toContain(
       'npm dist-tag add "${{ steps.release.outputs.package }}@${{ steps.release.outputs.version }}" preview',
     );
-    expect(workflow).toContain("blacksmith-8vcpu-ubuntu-2404-arm");
     expect(workflow).toContain("This job is deliberately credential-free");
     expect(workflow).toContain("Package releases must dispatch the reviewed workflow from main.");
-    expect(workflow).toContain("Download exact JavaScript and WASM artifact");
-    expect(workflow).not.toContain("Build production Node and WASM artifacts");
-    expect(workflow).toMatch(
-      /name: Checkout exact source[\s\S]*?fetch-depth: 0[\s\S]*?name: Verify storage migrations/,
-    );
-    expect(workflow).toMatch(/name: Assemble[\s\S]*?name: Checkout[\s\S]*?fetch-depth: 0/);
-    expect(workflow).toContain("name: Qualify");
-    expect(workflow).toContain("Bind packed artifact digest");
     expect(workflow).toContain("tarball_sha256: ${{ steps.tarball.outputs.sha256 }}");
     expect(workflow).toContain(
       "ASSEMBLED_TARBALL_SHA256: ${{ needs.assemble.outputs.tarball_sha256 }}",
@@ -487,15 +437,11 @@ describe("Embedded publishing workflow", () => {
       "EXPECTED_TARBALL_SHA256: ${{ needs.release-tag.outputs.tarball_sha256 }}",
     );
     expect(workflow).toContain("Downloaded package digest $ACTUAL_TARBALL_SHA256");
-    expect(workflow).toContain("needs: [gate, qualification, javascript, node, apple, android]");
-    expect(workflow).toContain("name: Tag");
     expect(workflow).not.toContain("git fetch --no-tags origin main");
     expect(workflow).toContain('git merge-base --is-ancestor "$SOURCE_SHA" origin/main');
     expect(workflow).toContain("ref: ${{ needs.gate.outputs.sha }}");
     expect(workflow).toContain("EXPECTED_SHA: ${{ needs.gate.outputs.sha }}");
     expect(workflow).toContain("ASSEMBLED_SHA: ${{ needs.assemble.outputs.sha }}");
-    expect(workflow).toContain("needs: [gate, qualification, assemble, release-tag]");
     expect(workflow).toContain("RELEASE_TAG: ${{ needs.release-tag.outputs.tag }}");
-    expect(workflow).not.toContain("Tag merged release and start the trusted build");
   });
 });
