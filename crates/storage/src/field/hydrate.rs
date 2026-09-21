@@ -206,11 +206,14 @@ fn field_operations(
             let delta = whole(*delta, "count delta")?;
             // The sum, not just the delta: two deltas that are each representable can still leave
             // the range together, and a count that cannot be read back as a number is a field the
-            // application can no longer see.
-            let current = merge_doc_value(field, MergeFieldKind::Count)?
-                .as_f64()
-                .unwrap_or(0.0);
-            whole(current + crate::clock::float(delta), "count result")?;
+            // application can no longer see. Summed exactly: at the edge a float sum rounds the
+            // step past it back onto it.
+            let current = field.count()?;
+            if i64::try_from(current + i128::from(delta)).is_err() {
+                return Err(StorageError::Unsatisfiable(
+                    "count result is outside the representable range".to_owned(),
+                ));
+            }
             Ok(vec![AuthoredOperation::CountAdd {
                 container: None,
                 delta: format!("{delta}"),
@@ -726,6 +729,30 @@ mod field_tests {
             },
         );
         assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
+    }
+
+    #[test]
+    fn a_count_at_the_edge_of_i64_refuses_the_step_that_leaves_it() {
+        let mut field = MergeField::default();
+        let edge = -9_223_372_036_854_775_808.0;
+        apply(
+            &mut field,
+            MergeFieldKind::Count,
+            ACTOR_A,
+            MergeOperation::CountAdd { delta: edge },
+        )
+        .expect("i64::MIN is a representable count");
+        assert_eq!(field.count().expect("exact count"), i128::from(i64::MIN));
+        // The sum is checked exactly: at the edge, a float check would round -2^63 - 1 back to
+        // -2^63 and admit a count the application can no longer read as a number.
+        let refused = apply(
+            &mut field,
+            MergeFieldKind::Count,
+            ACTOR_A,
+            MergeOperation::CountAdd { delta: -1.0 },
+        );
+        assert!(matches!(refused, Err(StorageError::Unsatisfiable(_))));
+        assert_eq!(field.count().expect("exact count"), i128::from(i64::MIN));
     }
 
     #[test]

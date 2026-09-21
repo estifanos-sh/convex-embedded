@@ -623,6 +623,23 @@ impl MergeField {
         })
     }
 
+    /// The exact sum a count field holds.
+    pub fn count(&self) -> Result<i128, StorageError> {
+        if self.groups.is_empty() {
+            return Ok(0);
+        }
+        self.with_materialized_engine(MergeFieldKind::Count, |engine| {
+            engine
+                .materialized()
+                .count(ROOT)
+                .unwrap_or_else(|| "0".to_owned())
+                .parse()
+                .map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT count exceeds its exact range".to_owned())
+                })
+        })
+    }
+
     /// Materialize this field's one root container as the value its kind reads as.
     ///
     /// A field holding no causal state reads as its kind's empty value rather than as absent: the
@@ -651,6 +668,10 @@ impl MergeField {
     }
 }
 
+/// Every container ever created and, for the ordered kinds, every placement ever authored in
+/// them — retracted and hidden ones included, since a later group may still anchor on them. An
+/// element or node is named by the placement that last placed it, which is what a reader hands
+/// out as its position.
 #[derive(Clone)]
 pub(crate) struct AuthorHistory {
     kinds: BTreeMap<String, ContainerKind>,
@@ -658,6 +679,8 @@ pub(crate) struct AuthorHistory {
     scalars: BTreeMap<String, Vec<merge::RawScalar>>,
     tree_nodes: BTreeMap<String, BTreeSet<String>>,
     tree_orders: BTreeMap<(String, Option<String>), Vec<String>>,
+    /// The element or node each sequence and tree placement stands for.
+    placements: BTreeMap<String, String>,
 }
 
 impl AuthorHistory {
@@ -668,6 +691,7 @@ impl AuthorHistory {
             scalars: BTreeMap::new(),
             tree_nodes: BTreeMap::new(),
             tree_orders: BTreeMap::new(),
+            placements: BTreeMap::new(),
         };
         for group in groups {
             for operation in &group.operations {
@@ -683,21 +707,24 @@ impl AuthorHistory {
                 self.kinds.insert(id.clone(), *kind);
             }
             ProtocolOperation::SequenceInsert {
+                id,
                 container_id,
                 element_id,
                 after_position_id,
                 ..
             }
             | ProtocolOperation::SequenceMove {
+                id,
                 container_id,
                 element_id,
                 after_position_id,
                 ..
-            } => historical_place(
-                self.sequences.entry(container_id.clone()).or_default(),
-                element_id,
-                after_position_id.as_deref(),
-            ),
+            } => {
+                let order = self.sequences.entry(container_id.clone()).or_default();
+                order.retain(|placement| self.placements.get(placement) != Some(element_id));
+                historical_place(order, id, after_position_id.as_deref());
+                self.placements.insert(id.clone(), element_id.clone());
+            }
             ProtocolOperation::TextInsert {
                 id,
                 container_id,
@@ -720,6 +747,7 @@ impl AuthorHistory {
                 entry.splice(index..index, inserted);
             }
             ProtocolOperation::TreeInsert {
+                id,
                 container_id,
                 node_id,
                 parent_node_id,
@@ -727,6 +755,7 @@ impl AuthorHistory {
                 ..
             }
             | ProtocolOperation::TreeMove {
+                id,
                 container_id,
                 node_id,
                 parent_node_id,
@@ -739,16 +768,17 @@ impl AuthorHistory {
                     .insert(node_id.clone());
                 for ((candidate_container, _), order) in &mut self.tree_orders {
                     if candidate_container == container_id {
-                        order.retain(|candidate| candidate != node_id);
+                        order.retain(|placement| self.placements.get(placement) != Some(node_id));
                     }
                 }
                 historical_place(
                     self.tree_orders
                         .entry((container_id.clone(), parent_node_id.clone()))
                         .or_default(),
-                    node_id,
+                    id,
                     after_position_id.as_deref(),
                 );
+                self.placements.insert(id.clone(), node_id.clone());
                 self.tree_orders
                     .entry((container_id.clone(), Some(node_id.clone())))
                     .or_default();
@@ -767,12 +797,12 @@ impl merge::AuthorSource for AuthorHistory {
         self.scalars.get(container).cloned()
     }
 
-    fn sequence(&self, container: &str) -> Option<Vec<merge::RawPosition>> {
-        let elements = self.sequences.get(container)?;
+    fn sequence(&self, container: &str) -> Option<Vec<(merge::RawPosition, merge::RawPosition)>> {
+        let placements = self.sequences.get(container)?;
         Some(
-            elements
+            placements
                 .iter()
-                .filter_map(|element| merge::raw_position(element))
+                .filter_map(|placement| self.placed(placement))
                 .collect(),
         )
     }
@@ -798,8 +828,23 @@ impl merge::AuthorSource for AuthorHistory {
                 .iter()
                 .filter_map(|node| merge::raw_position(node))
                 .collect(),
+            placements: self
+                .tree_orders
+                .iter()
+                .filter(|((candidate, _), _)| candidate == container)
+                .flat_map(|(_, order)| order.iter().filter_map(|placement| self.placed(placement)))
+                .collect(),
             children,
         })
+    }
+}
+
+impl AuthorHistory {
+    fn placed(&self, placement: &str) -> Option<(merge::RawPosition, merge::RawPosition)> {
+        Some((
+            merge::raw_position(placement)?,
+            merge::raw_position(self.placements.get(placement)?)?,
+        ))
     }
 }
 

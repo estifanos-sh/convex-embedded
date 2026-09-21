@@ -60,15 +60,19 @@ pub struct AuthoredGroup {
 pub trait AuthorSource: Send + Sync {
     fn container_kind(&self, container: &str) -> Option<ContainerKind>;
     fn scalars(&self, container: &str) -> Option<Vec<RawScalar>>;
-    fn sequence(&self, container: &str) -> Option<Vec<RawPosition>>;
+    /// Every placement in order, each with the element it places: a moved element is anchored
+    /// by the placement its move authored, which is what a reader names it by.
+    fn sequence(&self, container: &str) -> Option<Vec<(RawPosition, RawPosition)>>;
     fn tree(&self, container: &str) -> Option<AuthorTree>;
 }
 
-/// A tree container as an author sees it: its nodes and the order of children under each parent.
+/// A tree container as an author sees it: its nodes, the order of placements under each parent,
+/// and the node each placement stands for.
 #[derive(Default)]
 pub struct AuthorTree {
     pub nodes: HashSet<RawPosition>,
     pub children: HashMap<Option<RawPosition>, Vec<RawPosition>>,
+    pub placements: HashMap<RawPosition, RawPosition>,
 }
 
 /// One container as the group's author holds it: its kind, and for an ordered kind every
@@ -102,6 +106,7 @@ impl Container {
                 tree: AuthorTree {
                     nodes: HashSet::new(),
                     children: HashMap::from([(None, Vec::new())]),
+                    placements: HashMap::new(),
                 },
                 placements: HashMap::new(),
             },
@@ -112,10 +117,10 @@ impl Container {
     fn loaded(kind: ContainerKind, source: &dyn AuthorSource, id: &str) -> Self {
         match kind {
             ContainerKind::Sequence => {
-                let order = source.sequence(id).unwrap_or_default();
+                let placed = source.sequence(id).unwrap_or_default();
                 Self::Sequence {
-                    placements: order.iter().map(|at| (*at, *at)).collect(),
-                    order,
+                    order: placed.iter().map(|(placement, _)| *placement).collect(),
+                    placements: placed.into_iter().collect(),
                 }
             }
             ContainerKind::Text => Self::Text {
@@ -125,12 +130,7 @@ impl Container {
                 let mut tree = source.tree(id).unwrap_or_default();
                 tree.children.entry(None).or_default();
                 Self::Tree {
-                    placements: tree
-                        .children
-                        .values()
-                        .flatten()
-                        .map(|at| (*at, *at))
-                        .collect(),
+                    placements: std::mem::take(&mut tree.placements),
                     tree,
                 }
             }

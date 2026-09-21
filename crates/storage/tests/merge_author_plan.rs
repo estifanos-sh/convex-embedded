@@ -461,41 +461,53 @@ fn stateless_plan_exposes_moved_sequence_and_tree_placements() {
     assert_eq!(operation_types(&execution).len(), 12);
     commit_update(&store, execution.update, "moved-placements");
 
-    let sequence = materialized(
-        &store,
-        json!({
-            "address": {"kind": "sequence", "ref": {"id": execution.result["sequence"], "kind": "sequence"}},
-            "method": "list",
-            "args": {"paginationOpts": {"numItems": 64, "cursor": null}},
-        }),
-    );
-    assert_eq!(
-        sequence["page"]
-            .as_array()
-            .expect("sequence page")
-            .iter()
-            .map(|entry| entry["value"]["value"].as_str().expect("sequence value"))
-            .collect::<Vec<_>>(),
-        ["first", "second", "third"]
-    );
+    let (sequence, sequence_positions) = listed(&store, "sequence", &execution.result["sequence"]);
+    let (tree, tree_positions) = listed(&store, "tree", &execution.result["tree"]);
+    assert_eq!(sequence, ["first", "second", "third"]);
+    assert_eq!(tree, ["first", "second", "third"]);
 
-    let tree = materialized(
+    // The reader names a moved element by the placement its move authored, and a later group
+    // anchors after exactly that token: the placement, not the element's first insertion.
+    assert_eq!(sequence_positions[1], execution.result["sequencePosition"]);
+    assert_eq!(tree_positions[1], execution.result["treePosition"]);
+    let later = execute(
         &store,
+        MergeFieldKind::Doc,
+        json!({"commands": [
+            {"type": "sequenceInsert", "slot": 0, "target": {"type": "external", "token": execution.result["sequence"]}, "anchor": {"type": "after", "ref": {"type": "external", "token": sequence_positions[1]}}, "value": {"type": "string", "value": "after moved"}},
+            {"type": "treeInsert", "slot": 1, "target": {"type": "external", "token": execution.result["tree"]}, "parent": null, "anchor": {"type": "after", "ref": {"type": "external", "token": tree_positions[1]}}, "value": {"type": "string", "value": "after moved"}}
+        ]}),
+    );
+    commit_update(&store, later.update, "after-moved-placements");
+    let (sequence, _) = listed(&store, "sequence", &execution.result["sequence"]);
+    let (tree, _) = listed(&store, "tree", &execution.result["tree"]);
+    assert_eq!(sequence, ["first", "second", "after moved", "third"]);
+    assert_eq!(tree, ["first", "second", "after moved", "third"]);
+}
+
+/// The values and position tokens of one ordered container's root listing.
+fn listed(store: &EmbeddedStore, kind: &str, container: &Value) -> (Vec<String>, Vec<Value>) {
+    let mut args = json!({"paginationOpts": {"numItems": 64, "cursor": null}});
+    if kind == "tree" {
+        args["parentNodeId"] = Value::Null;
+    }
+    let page = materialized(
+        store,
         json!({
-            "address": {"kind": "tree", "ref": {"id": execution.result["tree"], "kind": "tree"}},
+            "address": {"kind": kind, "ref": {"id": container, "kind": kind}},
             "method": "list",
-            "args": {"parentNodeId": null, "paginationOpts": {"numItems": 64, "cursor": null}},
+            "args": args,
         }),
     );
-    assert_eq!(
-        tree["page"]
-            .as_array()
-            .expect("tree page")
-            .iter()
-            .map(|entry| entry["value"]["value"].as_str().expect("tree value"))
-            .collect::<Vec<_>>(),
-        ["first", "second", "third"]
-    );
+    let page = page["page"].as_array().expect("listed page");
+    (
+        page.iter()
+            .map(|entry| entry["value"]["value"].as_str().expect("value").to_owned())
+            .collect(),
+        page.iter()
+            .map(|entry| entry["positionId"].clone())
+            .collect(),
+    )
 }
 
 #[test]

@@ -19,8 +19,9 @@ impl AuthorSource for Observed {
         None
     }
 
-    fn sequence(&self, container: &str) -> Option<Vec<RawPosition>> {
-        self.sequences.get(container).cloned()
+    fn sequence(&self, container: &str) -> Option<Vec<(RawPosition, RawPosition)>> {
+        let elements = self.sequences.get(container)?;
+        Some(elements.iter().map(|at| (*at, *at)).collect())
     }
 
     fn tree(&self, _: &str) -> Option<AuthorTree> {
