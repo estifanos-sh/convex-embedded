@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use super::mutation::CommitResult;
 
 /// Durable remote work retained by the local store.
@@ -176,4 +178,57 @@ pub enum RemoteSettlementOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteSettlementWriteResult {
     pub projection: AuthoritativeApplyResult,
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) enum RecordOrder {
+    Adopt,
+    Known,
+    Stale,
+}
+
+impl AuthoritativeRow {
+    /// The clock a projection of this row carries: the row's own when it is finite, else the
+    /// existing head's, else zero.
+    pub(crate) fn clock(&self, existing: Option<&RowHead>) -> f64 {
+        self.logical_clock
+            .filter(|clock| clock.is_finite())
+            .or_else(|| existing.map(|state| RowHead::finite_clock(state.logical_clock)))
+            .unwrap_or(0.0)
+    }
+
+    // Persisted logical clocks are bit-identical when they are the same clock, so a total order fits.
+    pub(crate) fn order(&self, existing: Option<&RowHead>) -> RecordOrder {
+        let Some(existing) = existing else {
+            return RecordOrder::Adopt;
+        };
+        let known = || {
+            if self.projection_hash == existing.projection_hash {
+                RecordOrder::Known
+            } else {
+                RecordOrder::Adopt
+            }
+        };
+        let Some(clock) = self.logical_clock.filter(|clock| clock.is_finite()) else {
+            return known();
+        };
+        if existing.server_base.is_none() {
+            return RecordOrder::Adopt;
+        }
+        match clock.total_cmp(&RowHead::finite_clock(existing.logical_clock)) {
+            Ordering::Greater => RecordOrder::Adopt,
+            Ordering::Equal => known(),
+            Ordering::Less => RecordOrder::Stale,
+        }
+    }
+}
+
+impl RowHead {
+    fn finite_clock(clock: f64) -> f64 {
+        if clock.is_finite() {
+            clock
+        } else {
+            0.0
+        }
+    }
 }

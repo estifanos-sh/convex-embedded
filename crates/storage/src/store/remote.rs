@@ -1,18 +1,18 @@
 use super::{
     cols_are_in_table_order, count, durable_doc_data, hex, json_array_values_mut, json_bytes,
     json_decode, json_map_str, json_str, merge_effect_reference_encode, merge_hydrated_field_key,
-    origin_key, projection_logical_clock, record_order, remote_cursor_key_encode,
-    remote_doc_encode, remote_doc_id_encode, remote_member_projection_hash, result_disclosed_rows,
-    result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys,
-    text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue,
-    CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, EmbeddedStore, FieldAt, FxHashSet,
-    IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
-    ProjectionRemoteIdMapping, RecordOrder, RemoteMember, RemotePageWrite, RemotePageWriteResult,
-    RemoteSeedRecord, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    ResultEntry, RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest,
-    TableDef, Txn, Value, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH,
-    REMOTE_SEED_PARAMETER_BUDGET,
+    origin_key, remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
+    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
+    result_paths_encode, revision_checkpoint_blob_keys, text_value, ArchivedRev,
+    AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue, CommitOptions, CommitResult,
+    CommitSource, DeleteIn, Digest, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
+    Ident, LocalEditBase, MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
+    RemotePageWrite, RemotePageWriteResult, RemoteSeedRecord, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
+    RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef, Txn, Value, WriteBatch,
+    REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
 };
+use crate::types::RecordOrder;
 use crate::types::Sha256Hex;
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
@@ -324,7 +324,7 @@ impl Txn<'_> {
             server_document_id: record.server_document_id.clone(),
             table: record.table.clone(),
             updated_time: record.received_time,
-            logical_clock: projection_logical_clock(record, existing),
+            logical_clock: record.clock(existing),
         };
         self.remote_doc_write(&head)?;
         self.origin_remote_projection_write(&head)
@@ -1237,7 +1237,7 @@ impl Txn<'_> {
             let order = if remote_matches_dirty_base {
                 RecordOrder::Stale
             } else {
-                record_order(record, existing.as_ref())
+                record.order(existing.as_ref())
             };
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
@@ -1399,7 +1399,7 @@ impl Txn<'_> {
                 server_document_id: record.server_document_id.clone(),
                 table: record.table.clone(),
                 updated_time: record.received_time,
-                logical_clock: projection_logical_clock(record, None),
+                logical_clock: record.clock(None),
             };
             prepared.push(RemoteSeedRecord { doc, mapping, head });
         }
@@ -2216,7 +2216,7 @@ impl Txn<'_> {
         local_id: &str,
     ) -> Result<(), StorageError> {
         let existing = self.remote_doc_read(&record.table, local_id)?;
-        let logical_clock = projection_logical_clock(record, existing.as_ref());
+        let logical_clock = record.clock(existing.as_ref());
         let head = RowHead {
             table: record.table.clone(),
             local_document_id: local_id.to_owned(),

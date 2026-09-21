@@ -1,7 +1,7 @@
 use super::{
     hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
-    merge_root_kind, merge_wire_op, parse_json_row, read_json_path, Digest, EmbeddedStore, FieldAt,
-    FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
+    merge_wire_op, parse_json_row, read_json_path, Digest, EmbeddedStore, FieldAt, FxHashMap,
+    FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
     MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
 };
 #[cfg(any(test, feature = "testkit"))]
@@ -369,12 +369,12 @@ impl Txn<'_> {
             self.merge_field_current_read(&manifest, |doc| {
                 let view = if retain_capsule {
                     merge::AuthorView::decode(
-                        merge_root_kind(field.kind),
+                        field.kind.root(),
                         &doc.author_observation(field.kind)?,
                     )
                     .map_err(StorageError::from)?
                 } else {
-                    merge::AuthorView::new(merge_root_kind(field.kind), doc.author_source())
+                    merge::AuthorView::new(field.kind.root(), doc.author_source())
                 };
                 let epoch = doc.authoring_epoch(reservation_epoch)?;
                 Ok((view, epoch, doc.author_context(field.kind, epoch)?))

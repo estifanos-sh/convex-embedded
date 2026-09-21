@@ -54,6 +54,7 @@ mod txn;
 mod upload;
 pub mod views;
 mod writer;
+pub(crate) mod writer_state;
 
 pub use txn::Txn;
 pub use views::FieldAt;
@@ -74,10 +75,6 @@ const STORE_META_IDENTITY: &str = "";
 const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
 const REMOTE_PUSH_ENVELOPE_PREFIX_END: &str = "push_envelope;";
 const IDENTITY_STATE_META: &str = "identity_state";
-const MERGE_WRITER_KEY_PREFIX: &str = "merge_writer:";
-const MERGE_WRITER_RECORD_BYTES: usize = 25;
-const MERGE_WRITER_STORED_BYTES: usize = MERGE_WRITER_RECORD_BYTES + 4;
-const MERGE_ACTOR_DRAW_LIMIT: usize = 16;
 const MERGE_MATERIALIZED_CURSOR_KEY: &str = "merge_materialized_cursor_key";
 const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
@@ -90,12 +87,6 @@ const PAGE_READ_BATCH_IDS: usize = 256;
 /// Manifests for one page's rows, keyed by row id then field.
 type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
-
-#[derive(Clone)]
-struct MergeWriterState {
-    actor: [u8; 16],
-    next_counter: Option<u64>,
-}
 
 struct MergeWriterReservation {
     actor_id: String,
@@ -448,15 +439,6 @@ impl MergeGroupDraft {
     }
 }
 
-fn merge_root_kind(kind: crate::types::MergeFieldKind) -> merge::protocol::ContainerKind {
-    match kind {
-        crate::types::MergeFieldKind::Count => merge::protocol::ContainerKind::Count,
-        crate::types::MergeFieldKind::Set => merge::protocol::ContainerKind::Set,
-        crate::types::MergeFieldKind::Doc => merge::protocol::ContainerKind::Map,
-        crate::types::MergeFieldKind::Text => merge::protocol::ContainerKind::Text,
-    }
-}
-
 #[cfg(any(test, feature = "testkit"))]
 std::thread_local! {
     static FAIL_NEXT_MERGE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -475,114 +457,6 @@ pub(crate) fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {
 
 fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
-}
-
-fn merge_writer_key(identity_key: &str, at: &FieldAt<'_>, epoch: i64) -> String {
-    let mut hasher = Sha256::new();
-    for part in [
-        identity_key.as_bytes(),
-        at.table.as_bytes(),
-        at.row_id.as_bytes(),
-        at.field.as_bytes(),
-    ] {
-        hasher.update((part.len() as u64).to_be_bytes());
-        hasher.update(part);
-    }
-    hasher.update(epoch.to_be_bytes());
-    format!("{MERGE_WRITER_KEY_PREFIX}{}", hex(&hasher.finalize()))
-}
-
-fn merge_actor_draw() -> [u8; 16] {
-    #[cfg(any(test, feature = "testkit"))]
-    if let Some(actor) = MERGE_ACTOR_DRAWS.with(|slot| {
-        slot.borrow_mut()
-            .as_mut()
-            .map(|draws| draws.pop_front().unwrap_or([0; 16]))
-    }) {
-        return actor;
-    }
-    *uuid::Uuid::new_v4().as_bytes()
-}
-
-fn create_merge_actor() -> Result<[u8; 16], StorageError> {
-    for _ in 0..MERGE_ACTOR_DRAW_LIMIT {
-        let actor = merge_actor_draw();
-        if actor != [0u8; 16] && actor != crate::field::SEED_ACTOR {
-            return Ok(actor);
-        }
-    }
-    Err(StorageError::Unsatisfiable(
-        "merge actor entropy exhausted".to_owned(),
-    ))
-}
-
-fn merge_writer_crc32(bytes: &[u8]) -> u32 {
-    let mut checksum = u32::MAX;
-    for byte in bytes {
-        checksum ^= u32::from(*byte);
-        for _ in 0..8 {
-            checksum = (checksum >> 1) ^ if checksum & 1 == 1 { 0xedb8_8320 } else { 0 };
-        }
-    }
-    checksum ^ u32::MAX
-}
-
-fn encode_merge_writer_record(state: &MergeWriterState) -> [u8; MERGE_WRITER_STORED_BYTES] {
-    let mut encoded = [0; MERGE_WRITER_STORED_BYTES];
-    encoded[..16].copy_from_slice(&state.actor);
-    let counter = if let Some(counter) = state.next_counter {
-        counter
-    } else {
-        encoded[16] = 1;
-        u64::MAX
-    };
-    encoded[17..25].copy_from_slice(&counter.to_be_bytes());
-    let checksum = merge_writer_crc32(&encoded[..MERGE_WRITER_RECORD_BYTES]);
-    encoded[MERGE_WRITER_RECORD_BYTES..].copy_from_slice(&checksum.to_be_bytes());
-    encoded
-}
-
-fn decode_merge_writer_record(encoded: &[u8]) -> Result<MergeWriterState, StorageError> {
-    let corrupt = || StorageError::Unsatisfiable("merge writer state is corrupt".to_owned());
-    if encoded.len() != MERGE_WRITER_STORED_BYTES {
-        return Err(corrupt());
-    }
-    let actor: [u8; 16] = encoded[..16].try_into().map_err(|_| corrupt())?;
-    if actor == [0; 16] || actor == crate::field::SEED_ACTOR {
-        return Err(corrupt());
-    }
-    let checksum = u32::from_be_bytes(
-        encoded[MERGE_WRITER_RECORD_BYTES..]
-            .try_into()
-            .map_err(|_| corrupt())?,
-    );
-    if checksum != merge_writer_crc32(&encoded[..MERGE_WRITER_RECORD_BYTES]) {
-        return Err(corrupt());
-    }
-    let counter = u64::from_be_bytes(encoded[17..25].try_into().map_err(|_| corrupt())?);
-    let next_counter = match (encoded[16], counter) {
-        (0, counter) => Some(counter),
-        (1, u64::MAX) => None,
-        _ => return Err(corrupt()),
-    };
-    Ok(MergeWriterState {
-        actor,
-        next_counter,
-    })
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(crate) fn merge_writer_record_encode(
-    actor: [u8; 16],
-    next_counter: Option<u64>,
-) -> (Vec<u8>, String) {
-    let encoded = encode_merge_writer_record(&MergeWriterState {
-        actor,
-        next_counter,
-    });
-    let [record @ .., c0, c1, c2, c3] = encoded;
-    let checksum = u32::from_be_bytes([c0, c1, c2, c3]);
-    (record.to_vec(), format!("{checksum:08x}"))
 }
 
 fn merge_intent_needs_writer(intent: &crate::types::MergeRepositoryIntentKind) -> bool {
@@ -864,16 +738,16 @@ use codec::{
     remote_member_projection_hash, remote_result_content_hash, resolve_pending_commit_ts,
     revision_checkpoint_blob_keys,
 };
+use writer_state::MergeWriterState;
 
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 pub(crate) use helpers::Ident;
-pub(crate) use helpers::{append_f64, append_json_string};
+pub(crate) use helpers::{append_f64, append_json_string, changed_tables, row_changes};
 use helpers::{
-    changed_tables, cols_are_in_table_order, combine_rollback, commit_seq_key, count,
-    create_replica_id, hex, key_positions, lock_key, materialized_row, max_commit_seq_params,
-    path_lock, projection_logical_clock, record_order, remote_doc_encode, remote_doc_id_encode,
-    replica_id_from_bytes, require_terminal_mutation_call, row_changes, schedule_lease_params,
-    text_value, RecordOrder,
+    cols_are_in_table_order, combine_rollback, commit_seq_key, count, create_replica_id, hex,
+    key_positions, lock_key, materialized_row, max_commit_seq_params, path_lock, remote_doc_encode,
+    remote_doc_id_encode, replica_id_from_bytes, require_terminal_mutation_call,
+    schedule_lease_params, text_value,
 };
 
 fn bootstrap_i64_read(driver: &Driver, key: &str) -> Result<Option<i64>, StorageError> {

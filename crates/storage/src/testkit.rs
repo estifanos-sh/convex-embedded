@@ -628,7 +628,7 @@ pub fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {
 }
 
 pub fn merge_writer_record_encode(actor: [u8; 16], next_counter: Option<u64>) -> (Vec<u8>, String) {
-    crate::store::merge_writer_record_encode(actor, next_counter)
+    crate::store::writer_state::MergeWriterState::record_encode(actor, next_counter)
 }
 
 pub fn merge_writer_record_read(

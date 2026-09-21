@@ -7,13 +7,11 @@ use crate::store::{
 use sha2::Digest;
 
 #[cfg(any(test, feature = "testkit"))]
-use crate::store::decode_merge_writer_record;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::lineage::InsertProvenance;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::merge_hydration_effects;
 #[cfg(any(test, feature = "testkit"))]
-use crate::store::merge_writer_key;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeField;
 #[cfg(any(test, feature = "testkit"))]
@@ -23,7 +21,6 @@ use crate::store::MergePublishedGroup;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeWriterState;
 #[cfg(any(test, feature = "testkit"))]
-use crate::store::MERGE_WRITER_RECORD_BYTES;
 #[cfg(any(test, feature = "testkit"))]
 use merge::checkpoint::CausalScope;
 
@@ -1126,11 +1123,11 @@ impl Writer<'_> {
         epoch: i64,
     ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
         self.scope.run(|txn| {
-            txn.bootstrap_read(&merge_writer_key(&txn.identity_key.read(), at, epoch))?
+            txn.bootstrap_read(&MergeWriterState::key(&txn.identity_key.read(), at, epoch))?
                 .map(|encoded| {
-                    decode_merge_writer_record(&encoded)?;
+                    MergeWriterState::decode(&encoded)?;
                     let checksum = u32::from_be_bytes(
-                        encoded[MERGE_WRITER_RECORD_BYTES..]
+                        encoded[crate::store::writer_state::RECORD_BYTES..]
                             .try_into()
                             .map_err(|_| {
                                 StorageError::Unsatisfiable(
@@ -1139,7 +1136,7 @@ impl Writer<'_> {
                             })?,
                     );
                     Ok((
-                        encoded[..MERGE_WRITER_RECORD_BYTES].to_vec(),
+                        encoded[..crate::store::writer_state::RECORD_BYTES].to_vec(),
                         format!("{checksum:08x}"),
                     ))
                 })
@@ -1175,8 +1172,9 @@ impl Writer<'_> {
         at: &FieldAt<'_>,
         epoch: i64,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.scope
-            .run(|txn| txn.bootstrap_read(&merge_writer_key(&txn.identity_key.read(), at, epoch)))
+        self.scope.run(|txn| {
+            txn.bootstrap_read(&MergeWriterState::key(&txn.identity_key.read(), at, epoch))
+        })
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -1187,7 +1185,7 @@ impl Writer<'_> {
         encoded: &[u8],
     ) -> Result<(), StorageError> {
         self.scope.run(|txn| {
-            let key = merge_writer_key(&txn.identity_key.read(), at, epoch);
+            let key = MergeWriterState::key(&txn.identity_key.read(), at, epoch);
             // Bytes written under the store stand for what a restart would read; the reserved state
             // yields to them the way it would to a reopen.
             txn.store().merge_writer_reserved.lock().remove(&key);

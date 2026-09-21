@@ -243,9 +243,6 @@
     "clone": 6,
     "cast": 5
   },
-  "crates/storage/src/store/mod.rs": {
-    "cast": 1
-  },
   "crates/storage/src/store/mutation.rs": {
     "clone": 2
   },

@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::sync::{Arc, Weak};
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,63 +11,11 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::sql::documents::Projection;
 use crate::types::{
-    AuthoritativeRow, CommitOptions, DocWrite, RowChange, RowChangeOp, RowHead, ScheduledState,
-    TableDef, WriteBatch,
+    CommitOptions, DocWrite, RowChange, RowChangeOp, ScheduledState, TableDef, WriteBatch,
 };
 pub(crate) use merge::bytes::hex;
 
 use super::{documents::TableRuntime, PATH_LOCKS};
-
-fn finite_clock(clock: f64) -> f64 {
-    if clock.is_finite() {
-        clock
-    } else {
-        0.0
-    }
-}
-
-pub(crate) fn projection_logical_clock(
-    record: &AuthoritativeRow,
-    existing: Option<&RowHead>,
-) -> f64 {
-    record
-        .logical_clock
-        .filter(|clock| clock.is_finite())
-        .or_else(|| existing.map(|state| finite_clock(state.logical_clock)))
-        .unwrap_or(0.0)
-}
-
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-pub(crate) enum RecordOrder {
-    Adopt,
-    Known,
-    Stale,
-}
-
-// Persisted logical clocks are bit-identical when they are the same clock, so a total order fits.
-pub(crate) fn record_order(record: &AuthoritativeRow, existing: Option<&RowHead>) -> RecordOrder {
-    let Some(existing) = existing else {
-        return RecordOrder::Adopt;
-    };
-    let known = || {
-        if record.projection_hash == existing.projection_hash {
-            RecordOrder::Known
-        } else {
-            RecordOrder::Adopt
-        }
-    };
-    let Some(clock) = record.logical_clock.filter(|clock| clock.is_finite()) else {
-        return known();
-    };
-    if existing.server_base.is_none() {
-        return RecordOrder::Adopt;
-    }
-    match clock.total_cmp(&finite_clock(existing.logical_clock)) {
-        Ordering::Greater => RecordOrder::Adopt,
-        Ordering::Equal => known(),
-        Ordering::Less => RecordOrder::Stale,
-    }
-}
 
 pub(crate) fn path_lock(path: &str) -> Arc<Guarded<()>> {
     let key = lock_key(path);
@@ -90,6 +37,7 @@ pub(crate) fn count(value: Option<i64>) -> usize {
     usize::try_from(value.unwrap_or(0)).unwrap_or(0)
 }
 
+/// The tables this batch touches, each once, in first-touch order.
 pub(crate) fn changed_tables(batch: &WriteBatch) -> Vec<String> {
     if batch.local_field_writes.is_empty()
         && batch.local_field_deletes.is_empty()
@@ -120,6 +68,27 @@ pub(crate) fn changed_tables(batch: &WriteBatch) -> Vec<String> {
         }
     }
     tables
+}
+
+pub(crate) fn row_changes(batch: &WriteBatch) -> Result<Vec<RowChange>, StorageError> {
+    let mut changes = Vec::with_capacity(batch.doc_writes.len() + batch.deletes.len());
+    for doc_write in &batch.doc_writes {
+        changes.push(RowChange {
+            op: RowChangeOp::Write,
+            table: doc_write.table.clone(),
+            id: doc_write.id.clone(),
+            row: Some(doc_write_row(doc_write)?),
+        });
+    }
+    for delete in &batch.deletes {
+        changes.push(RowChange {
+            op: RowChangeOp::Delete,
+            table: delete.table.clone(),
+            id: delete.id.clone(),
+            row: None,
+        });
+    }
+    Ok(changes)
 }
 
 pub(crate) fn require_terminal_mutation_call(
@@ -169,27 +138,6 @@ pub(crate) fn create_replica_id() -> Result<[u8; 16], StorageError> {
     Err(StorageError::Unsatisfiable(
         "durable replica identity entropy exhausted".to_owned(),
     ))
-}
-
-pub(crate) fn row_changes(batch: &WriteBatch) -> Result<Vec<RowChange>, StorageError> {
-    let mut changes = Vec::with_capacity(batch.doc_writes.len() + batch.deletes.len());
-    for doc_write in &batch.doc_writes {
-        changes.push(RowChange {
-            op: RowChangeOp::Write,
-            table: doc_write.table.clone(),
-            id: doc_write.id.clone(),
-            row: Some(doc_write_row(doc_write)?),
-        });
-    }
-    for delete in &batch.deletes {
-        changes.push(RowChange {
-            op: RowChangeOp::Delete,
-            table: delete.table.clone(),
-            id: delete.id.clone(),
-            row: None,
-        });
-    }
-    Ok(changes)
 }
 
 pub(crate) fn doc_write_row(doc_write: &crate::types::DocWrite) -> Result<String, StorageError> {

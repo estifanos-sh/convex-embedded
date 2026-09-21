@@ -468,6 +468,16 @@ pub struct MergeRemoteWrite {
 }
 
 impl MergeFieldKind {
+    /// The container kind at the root of a field of this kind.
+    pub(crate) fn root(self) -> merge::protocol::ContainerKind {
+        match self {
+            Self::Count => merge::protocol::ContainerKind::Count,
+            Self::Set => merge::protocol::ContainerKind::Set,
+            Self::Doc => merge::protocol::ContainerKind::Map,
+            Self::Text => merge::protocol::ContainerKind::Text,
+        }
+    }
+
     /// The `merge` `RowChange` / `mergeOps` wire spelling.
     #[must_use]
     pub fn as_wire(self) -> &'static str {
