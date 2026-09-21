@@ -11,7 +11,8 @@ use super::{
 };
 use crate::codec;
 use crate::{
-    protocol, push,
+    protocol,
+    push::{PushEnvelopeWire as _, PushResponseWire as _, ReplicaId},
     store::{RemoteClock, RemoteStore},
     transport::RemoteTransport,
     upload::RemoteUploader,
@@ -84,8 +85,9 @@ where
     /// Re-send a failed direct replay through the push endpoint, which settles the failure. The
     /// re-sent request keeps its place at the window's front and its original dispatch time.
     fn settle_through_push(&mut self, inflight: InflightRemotePush) -> RemoteResult<()> {
-        let replica_id = push::replica_id_hex(self.store.replica().id()?);
-        let args = push::mutation_args(&inflight.envelope, &replica_id, inflight.consumed_seq)?;
+        let args = inflight
+            .envelope
+            .args(&self.replica()?, inflight.consumed_seq)?;
         let (request_id, result) = self
             .base
             .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
@@ -248,7 +250,7 @@ where
             .envelope()
             .list(REPLAY_INFLIGHT_LIMIT)?
             .into_iter()
-            .map(|json| push::decode_envelope(&json))
+            .map(|json| PushEnvelope::decode(&json))
             .collect::<RemoteResult<Vec<_>>>()?;
         for (queued, (mutation_id, commit_seq)) in queued.iter().zip(&hosted) {
             if queued.mutation_id != *mutation_id || queued.commit_seq != *commit_seq {
@@ -282,14 +284,14 @@ where
             }
             PushDispatch::Send(ready) => ready,
         };
-        let replica_id = push::replica_id_hex(self.store.replica().id()?);
+        let replica = self.replica()?;
         let consumed_seq = self.store.remote().consumed_seq()?;
         tick.sent += self.ensure_connected().await?;
         for mut envelope in ready {
             if !self.prepare_pending_envelope(&mut envelope)? {
                 break;
             }
-            let (path, args) = push::direct_args(&envelope, &replica_id, consumed_seq)?;
+            let (path, args) = envelope.direct_args(&replica, consumed_seq)?;
             let (request_id, result) = self.base.mutation_with_request_id(path, args);
             self.inflight_remote_push.push_back(InflightRemotePush {
                 envelope: Box::new(envelope),
@@ -449,7 +451,7 @@ where
             .list(1)?
             .into_iter()
             .next()
-            .map(|json| push::decode_envelope(&json))
+            .map(|json| PushEnvelope::decode(&json))
             .transpose()
     }
 
@@ -490,6 +492,11 @@ where
             .id()
             .read(table, text)?
             .and_then(|mapping| mapping.convex_id().map(str::to_owned)))
+    }
+
+    pub(super) fn replica(&self) -> RemoteResult<ReplicaId> {
+        ReplicaId::decode(self.store.replica().id()?)
+            .ok_or_else(|| RemoteError::Protocol("the store has no replica identity".to_owned()))
     }
 
     fn local_id_of(&self, table: &str, text: &str) -> RemoteResult<String> {
@@ -607,7 +614,7 @@ pub(super) fn mutation_push_response(
     result: &FunctionResult,
 ) -> RemoteResult<PushResponse> {
     match result {
-        FunctionResult::Value(value) => push::decode_push_response(value),
+        FunctionResult::Value(value) => PushResponse::decode(value),
         FunctionResult::ConvexError(_) | FunctionResult::ErrorMessage(_) => {
             Err(function_result_error(&envelope.function, result))
         }

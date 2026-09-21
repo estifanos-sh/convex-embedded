@@ -1,8 +1,19 @@
 use convex::Value;
 use serde_json::Value as JsonValue;
-use storage::{PendingUpload, RuntimeWireIdentity, UploadLease, CURRENT_WIRE_CONTRACT_ID};
+use storage::{
+    PendingUpload, PushEnvelope, PushResponse, RuntimeWireIdentity, UploadLease,
+    CURRENT_WIRE_CONTRACT_ID,
+};
 
-use crate::{driver, protocol, pull, push, upload};
+use crate::{
+    driver, protocol, pull,
+    push::{PushEnvelopeWire as _, PushResponseWire as _, ReplicaId},
+    upload,
+};
+
+fn replica() -> ReplicaId {
+    ReplicaId::decode([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).unwrap()
+}
 
 fn corpus() -> JsonValue {
     serde_json::from_str(include_str!("../../../protocol/remote/envelopes.json"))
@@ -165,10 +176,11 @@ fn remote_corpus_covers_and_matches_request_encoders() {
     );
 
     let mutation = request_vector(&corpus, "push", "mutation");
-    let envelope = push::decode_envelope(&field(mutation, "envelope").to_string())
+    let envelope = PushEnvelope::decode(&field(mutation, "envelope").to_string())
         .expect("mutation envelope should decode");
     let mutation = as_json(Value::Object(
-        push::mutation_args(&envelope, "00000000000000000000000000000001", 0)
+        envelope
+            .args(&replica(), 0)
             .expect("mutation request should encode"),
     ));
     let mutation_request = field(&mutation, "request");
@@ -188,7 +200,8 @@ fn remote_corpus_covers_and_matches_request_encoders() {
     assert!(mutation_request.get("acknowledgeReplayId").is_none());
 
     let progress = as_json(Value::Object(
-        push::progress_args("00000000000000000000000000000001", 7, &runtime)
+        replica()
+            .progress(7, &runtime)
             .expect("progress request should encode"),
     ));
     let progress_request = field(&progress, "request");
@@ -251,7 +264,7 @@ fn remote_corpus_decodes_every_response_variant() {
         .as_array()
         .expect("push responses should be an array")
     {
-        assert!(push::decode_push_response(&as_convex(response.clone())).is_ok());
+        assert!(PushResponse::decode(&as_convex(response.clone())).is_ok());
     }
     assert_eq!(
         upload::decode_upload_url(as_convex(field(responses, "upload").clone()))
@@ -287,8 +300,9 @@ fn remote_corpus_rejections_fail_closed() {
                 "cursor" => {
                     pull::decode_cursor(as_convex(field(rejection, "json").clone())).map(|_| ())
                 }
-                "push" => push::decode_push_response(&as_convex(field(rejection, "json").clone()))
-                    .map(|_| ()),
+                "push" => {
+                    PushResponse::decode(&as_convex(field(rejection, "json").clone())).map(|_| ())
+                }
                 "upload" => upload::decode_upload_url(as_convex(field(rejection, "json").clone()))
                     .map(|_| ()),
                 "upload-request" => upload::args(
@@ -306,7 +320,7 @@ fn remote_corpus_rejections_fail_closed() {
                     &runtime(&corpus),
                 )
                 .map(|_| ()),
-                "envelope" => push::decode_envelope(
+                "envelope" => PushEnvelope::decode(
                     field(rejection, "json")
                         .as_str()
                         .expect("envelope rejection should be a string"),
@@ -415,7 +429,7 @@ fn remote_corpus_mutation_envelope_rejects_required_and_unknown_fields() {
             _ => panic!("mutation path should end in an object"),
         }
         assert!(
-            push::decode_envelope(&mutated.to_string()).is_err(),
+            PushEnvelope::decode(&mutated.to_string()).is_err(),
             "missing {} was accepted",
             path.join("/")
         );
@@ -428,7 +442,7 @@ fn remote_corpus_mutation_envelope_rejects_required_and_unknown_fields() {
             .expect("envelope is an object")
             .insert(field.to_owned(), JsonValue::Bool(true));
         assert!(
-            push::decode_envelope(&unknown.to_string()).is_err(),
+            PushEnvelope::decode(&unknown.to_string()).is_err(),
             "push envelope accepted {field}"
         );
     }

@@ -6,7 +6,7 @@ use tokio::sync::oneshot;
 
 use super::{session::function_result_error, InflightProgress, RemoteDriver, PROGRESS_IDLE_MS};
 use crate::{
-    protocol, push,
+    protocol,
     store::{RemoteClock, RemoteStore},
     transport::RemoteTransport,
     upload::RemoteUploader,
@@ -43,8 +43,9 @@ where
         {
             return Ok(());
         }
-        let replica_id = push::replica_id_hex(self.store.replica().id()?);
-        let args = push::progress_args(&replica_id, consumed_seq, &self.config.runtime)?;
+        let args = self
+            .replica()?
+            .progress(consumed_seq, &self.config.runtime)?;
         let (request_id, result) = self
             .base
             .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);

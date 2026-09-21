@@ -8,7 +8,7 @@ use storage::{IdMappingContent, PendingUpload, UploadLeaseWrite, WIRE_ENDPOINT_U
 use super::{session::function_result_error, RemoteDriver, UPLOAD_DRAIN_LIMIT};
 use crate::codec;
 use crate::{
-    protocol, push,
+    protocol,
     store::{RemoteClock, RemoteStore},
     transport::RemoteTransport,
     upload,
@@ -197,10 +197,7 @@ where
     }
 
     fn upload_owner(&self) -> RemoteResult<String> {
-        Ok(format!(
-            "remote:{}",
-            push::replica_id_hex(self.store.replica().id()?)
-        ))
+        Ok(format!("remote:{}", self.replica()?.as_str()))
     }
 }
 

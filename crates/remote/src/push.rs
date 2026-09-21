@@ -15,43 +15,129 @@ use convex_sync_types::UdfPath;
 
 use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
-pub fn mutation_args(
-    envelope: &PushEnvelope,
-    replica_id: &str,
-    consumed_seq: i64,
-) -> RemoteResult<ConvexArgs> {
-    let replica_id = exact_replica_id(replica_id)?;
-    if envelope.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= envelope.commit_seq {
-        return Err(RemoteError::Protocol(
-            "replica progress does not precede the mutation commit sequence".to_owned(),
-        ));
+/// A replica's delivery identity as the wire carries it: 32 lowercase hex digits, nonzero.
+pub struct ReplicaId(String);
+
+impl ReplicaId {
+    /// The store's 16-byte identity; `None` for the zero identity no replica owns.
+    #[must_use]
+    pub fn decode(bytes: [u8; 16]) -> Option<Self> {
+        bytes
+            .iter()
+            .any(|byte| *byte != 0)
+            .then(|| Self(codec::hex(&bytes)))
     }
-    let args = codec::json_to_convex(envelope.args.clone())?;
-    if !matches!(args, Value::Object(_)) {
-        return Err(RemoteError::Protocol(
-            "Embedded mutation arguments must be an object".to_owned(),
-        ));
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
-    let mut request = BTreeMap::from([
-        entry("kind", Value::String("mutation".to_owned())),
-        entry("replicaId", Value::String(replica_id)),
-        entry("commitSeq", Value::Int64(envelope.commit_seq)),
-        entry("consumedSeq", Value::Int64(consumed_seq)),
-        entry("functionName", Value::String(envelope.function.clone())),
-        entry("args", args),
-        entry("mutationId", Value::String(envelope.mutation_id.clone())),
-        entry("replayId", Value::String(envelope.replay_id.clone())),
-        entry(
-            "logicalFingerprint",
-            Value::String(envelope.logical_fingerprint.clone()),
-        ),
-        entry("runtime", encode_runtime(&envelope.runtime)),
-        entry("resultHash", Value::String(envelope.result_hash.clone())),
-        entry("mutationTime", Value::Float64(envelope.mutation_time_hlc)),
-        entry("randomSeed", Value::String(envelope.rng_seed.clone())),
-    ]);
-    request.extend(effects(envelope)?);
-    Ok(BTreeMap::from([entry("request", Value::Object(request))]))
+
+    /// A standalone consumed-progress report, sent when no push carries the sequence.
+    pub(crate) fn progress(
+        &self,
+        consumed_seq: i64,
+        runtime: &RuntimeWireIdentity,
+    ) -> RemoteResult<ConvexArgs> {
+        if consumed_seq < 0 {
+            return Err(RemoteError::Protocol(
+                "replica consumed sequence must be non-negative".to_owned(),
+            ));
+        }
+        let request = BTreeMap::from([
+            text("kind", "progress"),
+            text("replicaId", &self.0),
+            entry("consumedSeq", Value::Int64(consumed_seq)),
+            entry("runtime", encode_runtime(runtime)),
+        ]);
+        Ok(BTreeMap::from([entry("request", Value::Object(request))]))
+    }
+}
+
+/// The wire forms of a queued push envelope: how it is read back from the store and how it is
+/// sent, either to the push endpoint or straight to the replicated mutation it replays.
+pub trait PushEnvelopeWire: Sized {
+    fn decode(json: &str) -> RemoteResult<Self>;
+    fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs>;
+    /// The replay as the replicated mutation itself takes it: the mutation's own arguments with
+    /// the replay request under the reserved argument, addressed to the mutation, not the push.
+    fn direct_args(
+        &self,
+        replica: &ReplicaId,
+        consumed_seq: i64,
+    ) -> RemoteResult<(UdfPath, ConvexArgs)>;
+}
+
+impl PushEnvelopeWire for PushEnvelope {
+    fn decode(json: &str) -> RemoteResult<Self> {
+        decode_envelope(json)
+    }
+
+    fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
+        if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
+            return Err(RemoteError::Protocol(
+                "replica progress does not precede the mutation commit sequence".to_owned(),
+            ));
+        }
+        let args = codec::json_to_convex(self.args.clone())?;
+        if !matches!(args, Value::Object(_)) {
+            return Err(RemoteError::Protocol(
+                "Embedded mutation arguments must be an object".to_owned(),
+            ));
+        }
+        let mut request = BTreeMap::from([
+            text("kind", "mutation"),
+            text("replicaId", &replica.0),
+            entry("commitSeq", Value::Int64(self.commit_seq)),
+            entry("consumedSeq", Value::Int64(consumed_seq)),
+            text("functionName", &self.function),
+            entry("args", args),
+            text("mutationId", &self.mutation_id),
+            text("replayId", &self.replay_id),
+            text("logicalFingerprint", &self.logical_fingerprint),
+            entry("runtime", encode_runtime(&self.runtime)),
+            text("resultHash", &self.result_hash),
+            entry("mutationTime", Value::Float64(self.mutation_time_hlc)),
+            text("randomSeed", &self.rng_seed),
+        ]);
+        request.extend(effects(self)?);
+        Ok(BTreeMap::from([entry("request", Value::Object(request))]))
+    }
+
+    fn direct_args(
+        &self,
+        replica: &ReplicaId,
+        consumed_seq: i64,
+    ) -> RemoteResult<(UdfPath, ConvexArgs)> {
+        let mut args = self.args(replica, consumed_seq)?;
+        let Some(Value::Object(mut request)) = args.remove("request") else {
+            unreachable!("args wraps its request in an object")
+        };
+        request.remove("kind");
+        request.remove("functionName");
+        let Some(Value::Object(mut authored)) = request.remove("args") else {
+            unreachable!("args checked the arguments are an object")
+        };
+        if authored.contains_key(REPLAY_FIELD) {
+            return Err(RemoteError::Protocol(format!(
+                "Embedded mutation argument {REPLAY_FIELD} is reserved"
+            )));
+        }
+        authored.insert(REPLAY_FIELD.to_owned(), Value::Object(request));
+        let path = crate::config::RemoteFunction::parse(&self.function)?.into_udf_path();
+        Ok((path, authored))
+    }
+}
+
+/// The hosted verdict on one push, as the push endpoint and the replicated mutation return it.
+pub trait PushResponseWire: Sized {
+    fn decode(value: &Value) -> RemoteResult<Self>;
+}
+
+impl PushResponseWire for PushResponse {
+    fn decode(value: &Value) -> RemoteResult<Self> {
+        decode_push_response(value)
+    }
 }
 
 /// Everything the mutation did that the hosted replay must reproduce or verify.
@@ -116,91 +202,36 @@ fn entry(name: &str, value: Value) -> (String, Value) {
     (name.to_owned(), value)
 }
 
-/// The replay as the replicated mutation itself takes it: the mutation's own arguments with the
-/// replay request under the reserved argument, addressed to the mutation rather than the push.
-pub fn direct_args(
-    envelope: &PushEnvelope,
-    replica_id: &str,
-    consumed_seq: i64,
-) -> RemoteResult<(UdfPath, ConvexArgs)> {
-    let mut args = mutation_args(envelope, replica_id, consumed_seq)?;
-    let Some(Value::Object(mut request)) = args.remove("request") else {
-        unreachable!("mutation_args wraps its request in an object")
-    };
-    request.remove("kind");
-    request.remove("functionName");
-    let Some(Value::Object(mut authored)) = request.remove("args") else {
-        unreachable!("mutation_args checked the arguments are an object")
-    };
-    if authored.contains_key(REPLAY_FIELD) {
-        return Err(RemoteError::Protocol(format!(
-            "Embedded mutation argument {REPLAY_FIELD} is reserved"
-        )));
+fn text(name: &str, value: &str) -> (String, Value) {
+    entry(name, Value::String(value.to_owned()))
+}
+
+fn merge_kind(kind: MergeFieldKind) -> &'static str {
+    match kind {
+        MergeFieldKind::Text => "text",
+        MergeFieldKind::Count => "count",
+        MergeFieldKind::Doc => "doc",
+        MergeFieldKind::Set => "set",
     }
-    authored.insert(REPLAY_FIELD.to_owned(), Value::Object(request));
-    let path = crate::config::RemoteFunction::parse(&envelope.function)?.into_udf_path();
-    Ok((path, authored))
 }
 
 /// The reserved argument a replicated mutation reads its replay from.
 const REPLAY_FIELD: &str = "embeddedReplay";
 
-pub(crate) fn progress_args(
-    replica_id: &str,
-    consumed_seq: i64,
-    runtime: &RuntimeWireIdentity,
-) -> RemoteResult<ConvexArgs> {
-    let replica_id = exact_replica_id(replica_id)?;
-    if consumed_seq < 0 {
-        return Err(RemoteError::Protocol(
-            "replica consumed sequence must be non-negative".to_owned(),
-        ));
-    }
-    let request = BTreeMap::from([
-        entry("kind", Value::String("progress".to_owned())),
-        entry("replicaId", Value::String(replica_id)),
-        entry("consumedSeq", Value::Int64(consumed_seq)),
-        entry("runtime", encode_runtime(runtime)),
-    ]);
-    Ok(BTreeMap::from([entry("request", Value::Object(request))]))
-}
-
-pub(crate) fn replica_id_hex(replica_id: [u8; 16]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(32);
-    for byte in replica_id {
-        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    encoded
-}
-
-fn exact_replica_id(value: &str) -> RemoteResult<String> {
-    let replica = value.len() == 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        && value.bytes().any(|byte| byte != b'0');
-    if !replica {
-        return Err(RemoteError::Protocol(
-            "replicaId must be a nonzero lowercase 32-hex value".to_owned(),
-        ));
-    }
-    Ok(value.to_owned())
-}
-
 fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
-        entry("table", Value::String(candidate.table.clone())),
-        entry("rowId", Value::String(candidate.row_id.clone())),
+        text("table", &candidate.table),
+        text("rowId", &candidate.row_id),
     ]);
     match &candidate.content {
         RevisionContent::Value(value) => {
-            fields.insert("content".to_owned(), Value::String("value".to_owned()));
-            fields.insert("value".to_owned(), codec::json_to_convex(value.clone())?);
+            fields.extend([
+                text("content", "value"),
+                entry("value", codec::json_to_convex(value.clone())?),
+            ]);
         }
         RevisionContent::Deleted => {
-            fields.insert("content".to_owned(), Value::String("deleted".to_owned()));
+            fields.extend([text("content", "deleted")]);
         }
     }
     Ok(Value::Object(fields))
@@ -209,18 +240,15 @@ fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Valu
 fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
     Value::Object(BTreeMap::from([
         entry("ordinal", codec::number(checkpoint.ordinal)),
-        entry(
+        text(
             "operation",
-            Value::String(
-                match checkpoint.operation {
-                    RevisionCheckpointOperation::Create => "create",
-                    RevisionCheckpointOperation::Retain => "retain",
-                }
-                .to_owned(),
-            ),
+            match checkpoint.operation {
+                RevisionCheckpointOperation::Create => "create",
+                RevisionCheckpointOperation::Retain => "retain",
+            },
         ),
-        entry("table", Value::String(checkpoint.table.clone())),
-        entry("rowId", Value::String(checkpoint.row_id.clone())),
+        text("table", &checkpoint.table),
+        text("rowId", &checkpoint.row_id),
         entry(
             "snapshots",
             Value::Array(
@@ -229,21 +257,10 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                     .iter()
                     .map(|snapshot| {
                         Value::Object(BTreeMap::from([
-                            entry("field", Value::String(snapshot.field.clone())),
-                            entry(
-                                "kind",
-                                Value::String(
-                                    match snapshot.kind {
-                                        MergeFieldKind::Text => "text",
-                                        MergeFieldKind::Count => "count",
-                                        MergeFieldKind::Doc => "doc",
-                                        MergeFieldKind::Set => "set",
-                                    }
-                                    .to_owned(),
-                                ),
-                            ),
+                            text("field", &snapshot.field),
+                            text("kind", merge_kind(snapshot.kind)),
                             entry("bytes", Value::Bytes(snapshot.bytes.clone())),
-                            entry("hash", Value::String(snapshot.hash.clone())),
+                            text("hash", &snapshot.hash),
                         ]))
                     })
                     .collect(),
@@ -254,33 +271,30 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
 
 fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {
     Value::Object(BTreeMap::from([
-        entry("schemaHash", Value::String(runtime.schema_hash.clone())),
-        entry(
-            "moduleGraphHash",
-            Value::String(runtime.module_graph_hash.clone()),
-        ),
-        entry("contractId", Value::String(runtime.contract_id.clone())),
+        text("schemaHash", &runtime.schema_hash),
+        text("moduleGraphHash", &runtime.module_graph_hash),
+        text("contractId", &runtime.contract_id),
     ]))
 }
 
 fn encode_insert_ref(insert: &InsertRef) -> Value {
     Value::Object(BTreeMap::from([
-        entry("mutationId", Value::String(insert.mutation_id.clone())),
+        text("mutationId", &insert.mutation_id),
         entry("ordinal", codec::number(insert.ordinal)),
-        entry("table", Value::String(insert.table.clone())),
+        text("table", &insert.table),
     ]))
 }
 
 fn encode_schedule_ref(reference: &ScheduleRef) -> Value {
     Value::Object(BTreeMap::from([
-        entry("mutationId", Value::String(reference.mutation_id.clone())),
+        text("mutationId", &reference.mutation_id),
         entry("ordinal", codec::number(reference.ordinal)),
     ]))
 }
 
 fn encode_upload_ref(reference: &UploadRef) -> Value {
     Value::Object(BTreeMap::from([
-        entry("mutationId", Value::String(reference.mutation_id.clone())),
+        text("mutationId", &reference.mutation_id),
         entry("ordinal", codec::number(reference.ordinal)),
     ]))
 }
@@ -294,10 +308,10 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
             content_hash,
             merge,
         } => BTreeMap::from([
-            entry("kind", Value::String("point".to_owned())),
-            entry("table", Value::String(table.clone())),
-            entry("rowId", Value::String(id.clone())),
-            entry("plainHash", Value::String(content_hash.clone())),
+            text("kind", "point"),
+            text("table", table),
+            text("rowId", id),
+            text("plainHash", content_hash),
             entry(
                 "merge",
                 Value::Array(merge.iter().map(encode_merge_read_witness).collect()),
@@ -305,9 +319,9 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
         ]),
         BaseVersion::Range(range) => {
             let mut fields = BTreeMap::from([
-                entry("kind", Value::String("range".to_owned())),
-                entry("table", Value::String(range.table.clone())),
-                entry("index", Value::String(range.index.clone())),
+                text("kind", "range"),
+                text("table", &range.table),
+                text("index", &range.index),
                 entry(
                     "equality",
                     Value::Array(
@@ -318,17 +332,14 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
                             .collect::<RemoteResult<Vec<_>>>()?,
                     ),
                 ),
-                entry(
+                text(
                     "order",
-                    Value::String(
-                        match range.order {
-                            Order::Asc => "asc",
-                            Order::Desc => "desc",
-                        }
-                        .to_owned(),
-                    ),
+                    match range.order {
+                        Order::Asc => "asc",
+                        Order::Desc => "desc",
+                    },
                 ),
-                entry("membersHash", Value::String(range.members_hash.clone())),
+                text("membersHash", &range.members_hash),
             ]);
             if let Some(lower) = &range.lower {
                 fields.insert("lower".to_owned(), encode_bound(lower)?);
@@ -349,21 +360,21 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
 /// `{ field, epoch, cursor }`; an explicit null `cursor` is rejected.
 fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
     let mut fields = BTreeMap::from([
-        entry("field", Value::String(witness.field.clone())),
+        text("field", &witness.field),
         entry(
             "epoch",
             Value::Float64(codec::Number::encode(witness.epoch)),
         ),
     ]);
     if let Some(cursor) = &witness.cursor {
-        fields.insert("cursor".to_owned(), Value::String(cursor.clone()));
+        fields.insert("cursor".to_owned(), Value::String(cursor.to_owned()));
     }
     Value::Object(fields)
 }
 
 fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
-        entry("field", Value::String(equality.field.clone())),
+        text("field", &equality.field),
         entry("value", codec::json_to_convex(equality.value.clone())?),
     ]);
     if equality.commit_ts {
@@ -375,7 +386,7 @@ fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
 fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
         entry("value", codec::json_to_convex(bound.value.clone())?),
-        entry("field", Value::String(bound.field.clone())),
+        text("field", &bound.field),
         entry("inclusive", Value::Boolean(bound.inclusive)),
     ]);
     if bound.commit_ts {
@@ -386,31 +397,20 @@ fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
 
 fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
     let fields = BTreeMap::from([
-        entry("effectId", Value::String(effect.effect_id.clone())),
-        entry("actorId", Value::String(effect.actor_id.clone())),
-        entry("table", Value::String(effect.table.clone())),
-        entry("rowId", Value::String(effect.row_id.clone())),
-        entry("field", Value::String(effect.field.clone())),
-        entry(
-            "kind",
-            Value::String(
-                match effect.kind {
-                    MergeFieldKind::Text => "text",
-                    MergeFieldKind::Count => "count",
-                    MergeFieldKind::Doc => "doc",
-                    MergeFieldKind::Set => "set",
-                }
-                .to_owned(),
-            ),
-        ),
+        text("effectId", &effect.effect_id),
+        text("actorId", &effect.actor_id),
+        text("table", &effect.table),
+        text("rowId", &effect.row_id),
+        text("field", &effect.field),
+        text("kind", merge_kind(effect.kind)),
         entry("payload", Value::Bytes(effect.payload.clone())),
-        entry("hash", Value::String(effect.hash.clone())),
+        text("hash", &effect.hash),
         entry("intent", codec::json_to_convex(effect.intent.clone())?),
     ]);
     Ok(Value::Object(fields))
 }
 
-pub fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
+fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
     let value: serde_json::Value = serde_json::from_str(json)
         .map_err(|error| RemoteError::Protocol(format!("push envelope was not JSON: {error}")))?;
     let fields = json_object(&value, "push envelope")?;
@@ -848,7 +848,7 @@ fn exact_actor_id(value: String) -> RemoteResult<String> {
     Ok(value)
 }
 
-pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
+fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
     let Value::Object(fields) = value else {
         return Err(RemoteError::Protocol(
             "embedded:push result must be an object".to_owned(),
@@ -1259,7 +1259,15 @@ mod tests {
     use convex::Value;
     use storage::{BaseVersion, MergeReadWitness, PushVerdict, RejectionCode, RuntimeWireIdentity};
 
-    use super::{decode_envelope, decode_push_response, mutation_args, progress_args, RemoteError};
+    use super::{
+        decode_envelope, decode_push_response, PushEnvelopeWire as _, RemoteError, ReplicaId,
+    };
+
+    const REPLICA_ONE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+    fn replica() -> ReplicaId {
+        ReplicaId::decode(REPLICA_ONE).unwrap()
+    }
 
     fn envelope_with_after_images(after_images: &serde_json::Value) -> String {
         serde_json::json!({
@@ -1368,7 +1376,7 @@ mod tests {
             "creationTime": 1,
         }]));
         let envelope = decode_envelope(&json).unwrap();
-        let args = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
+        let args = envelope.args(&replica(), 0).unwrap();
         let Value::Object(request) = &args["request"] else {
             panic!("request must be an object");
         };
@@ -1385,7 +1393,7 @@ mod tests {
     fn mutation_request_carries_only_replica_progress_identity() {
         let envelope =
             decode_envelope(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        let args = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
+        let args = envelope.args(&replica(), 0).unwrap();
         let Value::Object(request) = &args["request"] else {
             panic!("request must be an object");
         };
@@ -1408,14 +1416,9 @@ mod tests {
     fn mutation_request_refuses_noncanonical_replica_progress() {
         let envelope =
             decode_envelope(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        assert!(mutation_args(&envelope, "01", 0).is_err());
-        assert!(mutation_args(&envelope, "00000000000000000000000000000001", -1).is_err());
-        assert!(mutation_args(
-            &envelope,
-            "00000000000000000000000000000001",
-            envelope.commit_seq,
-        )
-        .is_err());
+        assert!(ReplicaId::decode([0; 16]).is_none());
+        assert!(envelope.args(&replica(), -1).is_err());
+        assert!(envelope.args(&replica(), envelope.commit_seq).is_err());
     }
 
     #[test]
@@ -1425,7 +1428,7 @@ mod tests {
             module_graph_hash: "local".to_owned(),
             contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
         };
-        let args = progress_args("00000000000000000000000000000001", 7, &runtime).unwrap();
+        let args = replica().progress(7, &runtime).unwrap();
         let Value::Object(request) = &args["request"] else {
             panic!("request must be an object");
         };
@@ -1503,7 +1506,7 @@ mod tests {
         assert!(range.equality[0].commit_ts);
         assert!(range.lower.as_ref().unwrap().commit_ts);
 
-        let encoded = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
+        let encoded = envelope.args(&replica(), 0).unwrap();
         let Value::Object(request) = &encoded["request"] else {
             panic!("request must be an object");
         };
@@ -1567,7 +1570,7 @@ mod tests {
             ]
         );
 
-        let encoded = mutation_args(&envelope, "00000000000000000000000000000001", 0).unwrap();
+        let encoded = envelope.args(&replica(), 0).unwrap();
         let Value::Object(request) = &encoded["request"] else {
             panic!("request must be an object");
         };

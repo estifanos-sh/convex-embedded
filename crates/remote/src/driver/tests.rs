@@ -32,7 +32,9 @@ use crate::{
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 use convex::{base_client::FunctionResult, ConvexError, Value};
-use storage::PushOutcome;
+use storage::{PushEnvelope, PushOutcome};
+
+use crate::push::PushEnvelopeWire as _;
 
 fn active_write(
     future: crate::RemoteStoreFuture<storage::RemotePageWriteResult>,
@@ -135,7 +137,7 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
-    let mut queued = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     queued.after_images.push(storage::RevisionCandidate {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
@@ -209,7 +211,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
-    let mut queued = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     queued.after_images.push(storage::RevisionCandidate {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
@@ -2040,8 +2042,8 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         transport,
         SystemRemoteClock::default(),
     );
-    let first = crate::push::decode_envelope(&replay_envelope_json("first", 1)).unwrap();
-    let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
+    let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
+    let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
     let (first_send, first_result) = oneshot::channel();
     let (second_send, second_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
@@ -2071,9 +2073,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     let queued = store.remote().envelope().list(2).unwrap();
     assert_eq!(queued.len(), 2);
     assert_eq!(
-        crate::push::decode_envelope(&queued[0])
-            .unwrap()
-            .mutation_id,
+        PushEnvelope::decode(&queued[0]).unwrap().mutation_id,
         "first"
     );
     first_send.send(applied_push_result("first")).unwrap();
@@ -2099,7 +2099,7 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
         .envelope()
         .write("applied", 1, &replay_envelope_json("applied", 1), 1)
         .unwrap();
-    let envelope = crate::push::decode_envelope(&replay_envelope_json("applied", 1)).unwrap();
+    let envelope = PushEnvelope::decode(&replay_envelope_json("applied", 1)).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(Arc::clone(&store)),
@@ -2152,7 +2152,7 @@ fn rejected_settlement_keeps_only_its_closed_code() {
         .envelope()
         .write("rejected", 1, &replay_envelope_json("rejected", 1), 1)
         .unwrap();
-    let envelope = crate::push::decode_envelope(&replay_envelope_json("rejected", 1)).unwrap();
+    let envelope = PushEnvelope::decode(&replay_envelope_json("rejected", 1)).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(store),
@@ -2206,7 +2206,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
 
     // `second` models the window sent before a same-sequence insertion changed the
     // durable prefix to `first, second`.
-    let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
+    let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
     let (second_send, second_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
@@ -2265,7 +2265,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
     );
     driver.connected = true;
 
-    let second = crate::push::decode_envelope(&replay_envelope_json("second", 2)).unwrap();
+    let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
     let (second_send, second_result) = oneshot::channel::<FunctionResult>();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
@@ -2541,7 +2541,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
     );
     driver.connected = true;
 
-    let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
@@ -2593,7 +2593,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     );
     driver.connected = true;
 
-    let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
@@ -2630,7 +2630,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     // The re-dispatched envelope earns the same verdict a second time, which retires it. Drive
     // that verdict by hand: the base client's receiver is not reachable from the test transport.
     driver.inflight_remote_push.clear();
-    let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let (send, result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
@@ -2671,7 +2671,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
     driver.connected = true;
 
     for attempt in 0..2 {
-        let staged = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+        let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
         let (send, result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             request_id: 0,
@@ -2728,7 +2728,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
         SystemRemoteClock::default(),
     );
     let (_result_sender, result) = oneshot::channel();
-    let envelope = crate::push::decode_envelope(&replay_envelope_json("inflight", 1)).unwrap();
+    let envelope = PushEnvelope::decode(&replay_envelope_json("inflight", 1)).unwrap();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(envelope),
@@ -3336,8 +3336,8 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         SystemRemoteClock::default(),
     );
 
-    let edit = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
-    let suffix = crate::push::decode_envelope(&replay_envelope_json("suffix", 2)).unwrap();
+    let edit = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
+    let suffix = PushEnvelope::decode(&replay_envelope_json("suffix", 2)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
@@ -3379,7 +3379,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
 
     let durable = store.remote().envelope().list(10).unwrap();
     assert_eq!(durable.len(), 2);
-    let front = crate::push::decode_envelope(&durable[0]).unwrap();
+    let front = PushEnvelope::decode(&durable[0]).unwrap();
     assert_eq!(front.mutation_id, "edit");
     assert_eq!(front.commit_seq, 1);
 }
@@ -3409,11 +3409,11 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
     );
     driver.connected = true;
 
-    let first = crate::push::decode_envelope(&replay_envelope_json("first", 1)).unwrap();
+    let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
     // This suffix models the already-sent merge request whose speculative base depended on
     // the front mutation. Its durable form remains authoritative and is intentionally not
     // rewritten while the original response is still in flight.
-    let suffix = crate::push::decode_envelope(&merge_envelope_json("suffix", 2, 1)).unwrap();
+    let suffix = PushEnvelope::decode(&merge_envelope_json("suffix", 2, 1)).unwrap();
     let (first_send, first_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
@@ -3483,9 +3483,9 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
         .envelope()
         .write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
         .unwrap();
-    let front = crate::push::decode_envelope(&front_json).unwrap();
+    let front = PushEnvelope::decode(&front_json).unwrap();
     let logical_fingerprint = front.logical_fingerprint.clone();
-    let suffix = crate::push::decode_envelope(&replay_envelope_json("suffix", 2)).unwrap();
+    let suffix = PushEnvelope::decode(&replay_envelope_json("suffix", 2)).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(Arc::clone(&store)),
@@ -3522,7 +3522,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
 
     let durable = store.remote().envelope().list(10).unwrap();
     assert_eq!(durable.len(), 2);
-    let rotated_front = crate::push::decode_envelope(&durable[0]).unwrap();
+    let rotated_front = PushEnvelope::decode(&durable[0]).unwrap();
     assert_eq!(rotated_front.mutation_id, "edit");
     assert_ne!(rotated_front.replay_id, "edit");
     assert!(rotated_front.replay_id.starts_with("replay:"));
@@ -3556,7 +3556,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
         .envelope()
         .write("edit", 1, &envelope_json, 1)
         .unwrap();
-    let envelope = crate::push::decode_envelope(&envelope_json).unwrap();
+    let envelope = PushEnvelope::decode(&envelope_json).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(Arc::clone(&store)),
@@ -3579,10 +3579,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
         Err(RemoteError::Protocol(message)) if message.contains("Mutation ID was reused")
     ));
     let durable = store.remote().envelope().list(1).unwrap();
-    assert_eq!(
-        crate::push::decode_envelope(&durable[0]).unwrap().replay_id,
-        "edit"
-    );
+    assert_eq!(PushEnvelope::decode(&durable[0]).unwrap().replay_id, "edit");
 }
 
 fn documents_merge_schema() -> storage::StoreSchema {
@@ -3892,7 +3889,9 @@ async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_w
         ]
     );
 
-    let args = crate::push::mutation_args(prepared, "00000000000000000000000000000001", 0).unwrap();
+    let args = prepared
+        .args(&crate::push::ReplicaId::decode([1; 16]).unwrap(), 0)
+        .unwrap();
     let Value::Object(request) = &args["request"] else {
         panic!("the request is an object");
     };
@@ -4256,8 +4255,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         SystemRemoteClock::default(),
     );
 
-    let staged =
-        crate::push::decode_envelope(&store.remote().envelope().list(1).unwrap()[0]).unwrap();
+    let staged = PushEnvelope::decode(&store.remote().envelope().list(1).unwrap()[0]).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
@@ -6135,10 +6133,9 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         "a member edge keeps its projection even when the change repeats the accepted plain hash",
     );
 
-    driver.store.embedded.remote().page().write(&pull).unwrap();
+    store.remote().page().write(&pull).unwrap();
     assert!(
-        driver
-            .store
+        store
             .id()
             .local()
             .read("documents", "srv1")
@@ -6154,16 +6151,13 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         "once the member is disclosed locally the unchanged projection stays filtered",
     );
 
-    let local_id = driver
-        .store
+    let local_id = store
         .id()
         .local()
         .read("documents", "srv1")
         .unwrap()
         .expect("the member keeps its local id mapping");
-    driver
-        .store
-        .embedded
+    store
         .commit(
             storage::WriteBatch {
                 deletes: vec![storage::DeleteIn {
@@ -6331,9 +6325,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         senders.push(send);
         driver.inflight_remote_push.push_back(InflightRemotePush {
             request_id: 0,
-            envelope: Box::new(
-                crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
-            ),
+            envelope: Box::new(PushEnvelope::decode(&replay_envelope_json(&id, seq)).unwrap()),
             direct: false,
             result,
             sent_at: 0,
@@ -6813,7 +6805,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
         },
         SystemRemoteClock::default(),
     );
-    let queued = crate::push::decode_envelope(&replay_envelope_json("edit", 1)).unwrap();
+    let queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let response = storage::PushResponse {
         mutation_id: "edit".to_owned(),
         verdict: storage::PushVerdict::Applied,

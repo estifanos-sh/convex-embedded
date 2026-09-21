@@ -118,7 +118,7 @@
     "waiver": 2
   },
   "crates/remote/src/push.rs": {
-    "clone": 45
+    "clone": 10
   },
   "crates/remote/src/store.rs": {
     "clone": 1,
