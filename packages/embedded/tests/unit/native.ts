@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { actorFromId, FieldEngine } from "../../src/component/merge/engine";
+import { actor, FieldEngine } from "../../src/component/merge/engine";
 import { ContextClock } from "../../src/merge/context";
 import { encodeGroup } from "../../src/merge/author";
 import { contextRoot, type ClockEntry } from "../../src/merge/clock";
@@ -111,7 +111,7 @@ const textInsert = (after: Uint8Array | null, text: string): AuthoredOperation =
 
 describe("native merge actor identity", () => {
   test("accepts one canonical nonzero actor id", () => {
-    expect(actorFromId(ACTOR)).toEqual(unhex(ACTOR));
+    expect(actor(ACTOR)).toEqual(unhex(ACTOR));
   });
 
   test.each([
@@ -120,7 +120,7 @@ describe("native merge actor identity", () => {
     "00000000000000000000000000000000",
     "not-an-actor",
   ])("rejects noncanonical actor id %s", (actorId) => {
-    expect(actorFromId(actorId)).toBeNull();
+    expect(actor(actorId)).toBeUndefined();
   });
 });
 

@@ -1,17 +1,13 @@
-import type { DataModelFromSchemaDefinition, MutationBuilder, QueryBuilder } from "convex/server";
-import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { identityKey } from "./identity";
-import { deleteResult, deleteResultValidator } from "./model";
+import { Ledger } from "./ledger";
+import { deleteResultValidator } from "./model";
 import { componentPaginationOptsValidator, pageOptions } from "./pagination";
+import { Replicas } from "./replica";
 import schema from "./schema";
-import { assertReplicaId, reclaimable, settlementsPrune } from "./settlement";
-
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const query: QueryBuilder<DataModel, "public"> = queryGeneric;
-const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
+import { mutation, query } from "./server";
 
 const identitySelectorValidator = v.union(
   v.object({ tokenIdentifier: v.string() }),
@@ -38,16 +34,9 @@ export const read = query({
     continueCursor: v.string(),
   }),
   handler: async (ctx, args) => {
-    assertReplicaId(args.replicaId);
     const identity = await identityKey(args.identity);
-    const replica = await ctx.db
-      .query("replicas")
-      .withIndex("by_identity_and_replicaid", (q) =>
-        q.eq("identity", identity).eq("replicaId", args.replicaId),
-      )
-      .unique();
-    const database = paginator(ctx.db, schema);
-    const rows = await database
+    const replica = await new Replicas(ctx).read(identity, args.replicaId);
+    const rows = await paginator(ctx.db, schema)
       .query("mutations")
       .withIndex("by_identity_and_replica_and_commitseq", (q) =>
         q.eq("identity", identity).eq("replicaId", args.replicaId),
@@ -57,8 +46,8 @@ export const read = query({
         mutationId: row.mutationId,
         replicaId: row.replicaId,
         commitSeq: row.commitSeq,
-        outcome: row.settlement.outcome as "applied" | "conflict" | "rejected",
-        reclaimable: reclaimable(row, replica),
+        outcome: outcome(row.settlement.outcome),
+        reclaimable: Ledger.reclaimable(row, replica),
       }))
       .paginate(pageOptions(args.paginationOpts, clamp(args.paginationOpts.numItems)));
     return { page: rows.page, isDone: rows.isDone, continueCursor: rows.continueCursor };
@@ -73,22 +62,24 @@ const deletion = mutation({
   },
   returns: deleteResultValidator,
   handler: async (ctx, args) => {
-    assertReplicaId(args.replicaId);
     const identity = await identityKey(args.identity);
-    const replica = await ctx.db
-      .query("replicas")
-      .withIndex("by_identity_and_replicaid", (q) =>
-        q.eq("identity", identity).eq("replicaId", args.replicaId),
-      )
-      .unique();
-    if (replica === null) return deleteResult(0, true);
+    const replica = await new Replicas(ctx).read(identity, args.replicaId);
+    if (replica === null) return { deleted: 0, isDone: true };
     const limit = clamp(args.numItems);
-    const deleted = await settlementsPrune(ctx, replica, limit);
-    return deleteResult(deleted, deleted < limit);
+    const deleted = await new Ledger(ctx).prune(replica, limit);
+    return { deleted, isDone: deleted < limit };
   },
 });
 
 export { deletion as delete };
+
+/** A rebase never reaches the ledger: a listed settlement is one of the other three. */
+function outcome(
+  value: "applied" | "conflict" | "rejected" | "rebase",
+): "applied" | "conflict" | "rejected" {
+  if (value === "rebase") throw new Error("A rebase settlement is not retained in the ledger.");
+  return value;
+}
 
 function clamp(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1) {

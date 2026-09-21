@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+
 export const mergeKindValidator = v.union(
   v.literal("text"),
   v.literal("count"),
@@ -7,22 +9,23 @@ export const mergeKindValidator = v.union(
   v.literal("set"),
 );
 
-export const publicMergeKindValidator = v.union(
-  v.literal("text"),
-  v.literal("count"),
-  v.literal("doc"),
-  v.literal("set"),
-);
-
-export function publicMergeKind(kind: "text" | "count" | "doc" | "set") {
-  return kind === "doc" ? ("doc" as const) : kind;
-}
-
 export const deleteResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });
 
-export function deleteResult(deleted: number, isDone: boolean) {
-  return { deleted, isDone };
-}
+const compactionValidator = v.union(
+  v.object({ state: v.literal("pending") }),
+  v.object({ state: v.literal("complete"), bytes: v.number() }),
+  v.object({ state: v.literal("failed"), failure: v.string() }),
+);
+
+export const mergeValueValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: mergeKindValidator,
+  epoch: v.number(),
+  detached: v.boolean(),
+  compaction: v.optional(compactionValidator),
+});
 
 const settlementInputFields = {
   mutationId: v.string(),
@@ -328,3 +331,62 @@ export const pointReadWitnessValidator = v.object({
     }),
   ),
 });
+
+export const runtimeValidator = v.object({
+  schemaHash: v.string(),
+  moduleGraphHash: v.string(),
+  contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+});
+
+const witnessValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  epoch: v.number(),
+  cursor: v.optional(v.string()),
+  genesis: v.boolean(),
+});
+
+const correctionTargetValidator = v.object({ table: v.string(), rowId: v.string() });
+
+const verificationValidator = v.union(
+  v.object({ kind: v.literal("ready"), witnesses: v.array(witnessValidator) }),
+  v.object({
+    kind: v.literal("conflict"),
+    targets: v.array(correctionTargetValidator),
+    reason: v.optional(v.string()),
+  }),
+  v.object({ kind: v.literal("unsupported") }),
+);
+
+const commitFields = {
+  replicaId: v.string(),
+  commitSeq: v.int64(),
+  consumedSeq: v.int64(),
+  replayId: v.string(),
+  fingerprint: v.string(),
+  logicalFingerprint: v.string(),
+  runtime: runtimeValidator,
+  identity: v.optional(v.string()),
+  /** The request this push arrived on; a later push on the same request must carry the same mutation. */
+  tokenHash: v.string(),
+};
+
+export const commitRequestValidator = v.union(
+  v.object({
+    ...commitFields,
+    kind: v.literal("apply"),
+    verification: verificationValidator,
+    settlement: appliedSettlementInputValidator,
+    changes: v.array(changeInputValidator),
+    merge: v.array(mergeEffectValidator),
+    files: v.array(fileInputValidator),
+  }),
+  v.object({
+    ...commitFields,
+    kind: v.literal("failure"),
+    settlement: failureSettlementInputValidator,
+    changes: v.array(changeInputValidator),
+    revisions: v.array(revisionInputValidator),
+  }),
+);

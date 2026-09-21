@@ -1,14 +1,9 @@
-import type { DataModelFromSchemaDefinition, MutationBuilder, QueryBuilder } from "convex/server";
-import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
-import schema from "./schema";
 import { componentPaginationOptsValidator, pageOptions } from "./pagination";
-
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const query: QueryBuilder<DataModel, "public"> = queryGeneric;
-const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
+import schema from "./schema";
+import { mutation, query } from "./server";
 
 export const read = query({
   args: {

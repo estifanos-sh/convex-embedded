@@ -1,27 +1,12 @@
 import { paginationOptsValidator } from "convex/server";
-import type {
-  DataModelFromSchemaDefinition,
-  GenericMutationCtx,
-  GenericQueryCtx,
-  MutationBuilder,
-  QueryBuilder,
-} from "convex/server";
-import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
-import { checkpointRemove, mergeValue, mergeValueValidator } from "./merge/field";
-import { lineageEnsure } from "./merge/lineage";
-import { deleteResult, deleteResultValidator } from "./model";
+import { Fields } from "./merge/field";
+import { deleteResultValidator, mergeValueValidator } from "./model";
 import schema from "./schema";
+import { mutation, query } from "./server";
 
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-type QueryCtx = GenericQueryCtx<DataModel>;
-type MutationCtx = GenericMutationCtx<DataModel>;
-type Field = DataModel["fields"]["document"];
-type Checkpoint = DataModel["checkpoints"]["document"];
-const query: QueryBuilder<DataModel, "public"> = queryGeneric;
-const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
 const MAX_REMOVE = 1_024;
 
 const mergeWhereValidator = v.union(
@@ -34,13 +19,9 @@ export const get = query({
   args: { table: v.string(), rowId: v.string(), field: v.string() },
   returns: v.union(mergeValueValidator, v.null()),
   handler: async (ctx, args) => {
-    const field = await ctx.db
-      .query("fields")
-      .withIndex("by_table_and_rowid_and_field", (q) =>
-        q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
-      )
-      .unique();
-    return field ? await mergeValue(ctx, field) : null;
+    const fields = new Fields(ctx);
+    const field = await fields.read(args);
+    return field ? await fields.value(field) : null;
   },
 });
 
@@ -52,42 +33,25 @@ export const list = query({
     continueCursor: v.string(),
   }),
   handler: async (ctx, args) => {
-    if (args.where === undefined) {
-      return await pageResult(
-        ctx,
-        await paginator(ctx.db, schema).query("fields").paginate(args.paginationOpts),
-      );
-    }
-    if ("detached" in args.where) {
-      const where = args.where as { detached: boolean };
-      return await pageResult(
-        ctx,
-        await paginator(ctx.db, schema)
-          .query("fields")
-          .withIndex("by_detached_and_updatedat", (q) => q.eq("detached", where.detached))
-          .paginate(args.paginationOpts),
-      );
-    }
-    if ("rowId" in args.where) {
-      const where = args.where as { table: string; rowId: string };
-      return await pageResult(
-        ctx,
-        await paginator(ctx.db, schema)
-          .query("fields")
-          .withIndex("by_table_and_rowid_and_field", (q) =>
-            q.eq("table", where.table).eq("rowId", where.rowId),
-          )
-          .paginate(args.paginationOpts),
-      );
-    }
-    const where = args.where as { table: string };
-    return await pageResult(
-      ctx,
-      await paginator(ctx.db, schema)
-        .query("fields")
-        .withIndex("by_table_and_key", (q) => q.eq("table", where.table))
-        .paginate(args.paginationOpts),
-    );
+    const { where } = args;
+    const table = paginator(ctx.db, schema).query("fields");
+    const stream =
+      where === undefined
+        ? table
+        : "detached" in where
+          ? table.withIndex("by_detached_and_updatedat", (q) => q.eq("detached", where.detached))
+          : "rowId" in where
+            ? table.withIndex("by_table_and_rowid_and_field", (q) =>
+                q.eq("table", where.table).eq("rowId", where.rowId),
+              )
+            : table.withIndex("by_table_and_key", (q) => q.eq("table", where.table));
+    const fields = new Fields(ctx);
+    const rows = await stream.paginate(args.paginationOpts);
+    return {
+      page: await Promise.all(rows.page.map((field) => fields.value(field))),
+      isDone: rows.isDone,
+      continueCursor: rows.continueCursor,
+    };
   },
 });
 
@@ -101,78 +65,12 @@ export const remove = mutation({
   },
   returns: deleteResultValidator,
   handler: async (ctx, args) => {
-    const field = await ctx.db
-      .query("fields")
-      .withIndex("by_table_and_rowid_and_field", (q) =>
-        q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
-      )
-      .unique();
-    if (!field) return deleteResult(0, true);
-    const historical = args.expectedEpoch < field.epoch;
-    if (!historical && (!field.detached || field.epoch !== args.expectedEpoch)) {
-      throw new Error("Only the expected detached merge epoch can be removed.");
+    if (!Number.isSafeInteger(args.numItems) || args.numItems < 1) {
+      throw new Error("numItems must be a positive integer.");
     }
-    const epoch = args.expectedEpoch;
-
-    const limit = removeLimit(args.numItems);
-    const payloads = await ctx.db
-      .query("effects")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", epoch),
-      )
-      .take(limit + 1);
-    const payloadPage = payloads.slice(0, limit);
-    for (const payload of payloadPage) await ctx.db.delete("effects", payload._id);
-    if (payloads.length > limit) return deleteResult(payloadPage.length, false);
-
-    let deleted = payloadPage.length;
-    while (deleted < limit) {
-      const [checkpoint] = await ctx.db
-        .query("checkpoints")
-        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", epoch),
-        )
-        .take(1);
-      if (!checkpoint) {
-        if (historical) return deleteResult(deleted, true);
-        await lineageEnsure(ctx, field, field.epoch + 1);
-        await ctx.db.delete("fields", field._id);
-        return deleteResult(deleted + 1, true);
-      }
-      const result = await removeCheckpoint(ctx, checkpoint, limit - deleted);
-      deleted += result.deleted;
-      if (!result.isDone) return deleteResult(deleted, false);
-    }
-    return deleteResult(deleted, false);
+    const fields = new Fields(ctx);
+    const field = await fields.read(args);
+    if (!field) return { deleted: 0, isDone: true };
+    return await fields.remove(field, args.expectedEpoch, Math.min(args.numItems, MAX_REMOVE));
   },
 });
-
-async function removeCheckpoint(
-  ctx: MutationCtx,
-  checkpoint: Checkpoint,
-  limit: number,
-): Promise<{ deleted: number; isDone: boolean }> {
-  const result = await checkpointRemove(ctx, checkpoint, limit);
-  if (!result) {
-    throw new Error("Cannot remove a merge checkpoint referenced by a retained revision.");
-  }
-  return result;
-}
-
-async function pageResult(
-  ctx: QueryCtx,
-  rows: { page: Field[]; isDone: boolean; continueCursor: string },
-) {
-  return {
-    page: await Promise.all(rows.page.map((field) => mergeValue(ctx, field))),
-    isDone: rows.isDone,
-    continueCursor: rows.continueCursor,
-  };
-}
-
-function removeLimit(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error("numItems must be a positive integer.");
-  }
-  return Math.min(value, MAX_REMOVE);
-}

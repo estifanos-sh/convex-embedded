@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { commit, progress, replaySweep, replayTokenHash } from "../../src/component/protocol";
+import { commit, progress, replaySweep } from "../../src/component/protocol";
+import { hashValue } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { read as readTime } from "../testkit/time";
 
@@ -110,7 +111,7 @@ async function envelope(mutationId: string, requestId: string) {
     replayId: mutationId,
     fingerprint: mutationId,
     logicalFingerprint: mutationId,
-    tokenHash: await replayTokenHash(requestId, "documents:write"),
+    tokenHash: await hashValue({ requestId, functionName: "documents:write" }),
     runtime: {
       schemaHash: "schema",
       moduleGraphHash: "modules",
@@ -147,14 +148,14 @@ describe("the request ledger", () => {
     const state = memory();
     const ctx = { db: state.db };
     await state.db.insert("replays", {
-      tokenHash: await replayTokenHash("request:expired", "documents:write"),
+      tokenHash: await hashValue({ requestId: "request:expired", functionName: "documents:write" }),
       fingerprint: "expired",
       replicaId: "0123456789abcdef0123456789abcdef",
       mutationId: "expired",
       expiresAt: 0,
     });
     await state.db.insert("replays", {
-      tokenHash: await replayTokenHash("request:live", "documents:write"),
+      tokenHash: await hashValue({ requestId: "request:live", functionName: "documents:write" }),
       fingerprint: "live",
       replicaId: "0123456789abcdef0123456789abcdef",
       mutationId: "live",

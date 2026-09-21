@@ -100,10 +100,11 @@ const checkpointFrames = (source: Uint8Array): Uint8Array[] => {
   return frames;
 };
 
-export const actorFromId = (actorId: string): Uint8Array | null => {
-  if (!/^[0-9a-f]{32}$/.test(actorId)) return null;
-  const actor = unhex(actorId);
-  return actor.some((byte) => byte !== 0) ? actor : null;
+/** The actor bytes an id names, or `undefined` for one that is not canonical and nonzero. */
+export const actor = (actorId: string): Uint8Array | undefined => {
+  if (!/^[0-9a-f]{32}$/.test(actorId)) return undefined;
+  const bytes = unhex(actorId);
+  return bytes.some((byte) => byte !== 0) ? bytes : undefined;
 };
 
 /**
@@ -493,8 +494,8 @@ export class FieldEngine {
     const request = record(parsed);
     if (request === undefined) return false;
     const kind = mergeKind(request.kind);
-    const actor = typeof request.actorId === "string" ? actorFromId(request.actorId) : null;
-    if (kind === undefined || actor === null) return false;
+    const author = typeof request.actorId === "string" ? actor(request.actorId) : undefined;
+    if (kind === undefined || author === undefined) return false;
     const declared: Intent = record(request.intent) ?? {};
 
     if (declared.op === "merge") {
@@ -524,12 +525,12 @@ export class FieldEngine {
       // group this field has never held is an author whose earlier push is still outstanding,
       // and `#validateUpdate` defers that as an unresolved context rather than admitting a group
       // the clock would then hold at a height no replica agrees on.
-      if (sameBytes(actor, SEED_ACTOR)) return false;
+      if (sameBytes(author, SEED_ACTOR)) return false;
       return frames.every(
         (each) =>
           each.decoded.group.epoch === this.#epoch() &&
           !this.#delivery.has(each.decoded.group.id) &&
-          sameBytes(actor, each.decoded.actor),
+          sameBytes(author, each.decoded.actor),
       );
     }
 
@@ -561,10 +562,10 @@ export class FieldEngine {
       if (seeded.length > 0) working.#author(SEED_ACTOR, seeded);
     }
 
-    if (sameBytes(actor, SEED_ACTOR)) return false;
+    if (sameBytes(author, SEED_ACTOR)) return false;
     const operations = await working.#intentOperations(kind, declared);
     if (operations === null || operations.length === 0) return false;
-    return this.#placedBy(working, working.#authored(actor, operations, frame));
+    return this.#placedBy(working, working.#authored(author, operations, frame));
   }
 
   #placedBy(working: FieldEngine, admitted: boolean): boolean {

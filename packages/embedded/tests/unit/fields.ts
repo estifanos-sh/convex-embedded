@@ -53,8 +53,8 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => ({
 }));
 
 import { remove } from "../../src/component/merge";
-import { mergeValue } from "../../src/component/merge/field";
-import { lineageEnsure } from "../../src/component/merge/lineage";
+import { Fields } from "../../src/component/merge/field";
+import { Lineage } from "../../src/component/merge/lineage";
 import {
   create as revisionCreate,
   createReplay as revisionCreateReplay,
@@ -64,6 +64,7 @@ import {
   restoreRead as revisionRestoreRead,
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
+import type { QueryCtx } from "../../src/component/server";
 import { embeddedComponentModules } from "../../src/component/local";
 import {
   causalRead,
@@ -403,8 +404,8 @@ const args = {
 
 describe("merge maintenance", () => {
   test("keeps replication cursors out of public merge metadata", async () => {
-    const result = await mergeValue(
-      forged({
+    const result = await new Fields(
+      forged<QueryCtx>({
         db: {
           query: () => ({
             withIndex: () => ({
@@ -422,6 +423,7 @@ describe("merge maintenance", () => {
           get: async () => ({ bytes: 128 }),
         },
       }),
+    ).value(
       forged({
         _id: "field:1",
         table: "documents",
@@ -1136,7 +1138,7 @@ describe("merge maintenance", () => {
       isDone: true,
     });
 
-    expect(await mergeValue(forged(state.ctx), forged(field))).toEqual({
+    expect(await new Fields(forged<QueryCtx>(state.ctx)).value(forged(field))).toEqual({
       table: "documents",
       rowId: "documents:1",
       field: "body",
@@ -2167,10 +2169,10 @@ describe("merge verification engine", () => {
     const store = database({ lineages: [lineage] });
     const address = { table: fixture.table, rowId: fixture.rowId, field: fixture.field };
     await expect(
-      lineageEnsure(forged({ db: store.db }), address, fixture.restoredEpoch - 1),
+      new Lineage(forged({ db: store.db })).ensure(address, fixture.restoredEpoch - 1),
     ).rejects.toThrow("cannot go backwards");
     await expect(
-      lineageEnsure(forged({ db: store.db }), address, Number.MAX_SAFE_INTEGER + 1),
+      new Lineage(forged({ db: store.db })).ensure(address, Number.MAX_SAFE_INTEGER + 1),
     ).rejects.toThrow("epoch is invalid");
     expect(store.table("lineages")).toEqual([lineage]);
     expect(store.patched).toEqual([]);

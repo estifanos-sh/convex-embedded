@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { reclaimable } from "../../src/component/settlement";
+import { Ledger } from "../../src/component/ledger";
 import { namespaceBatch, namespaceStore } from "../../src/runtime/components";
 import { NativeStore, type NativeBinding } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
@@ -64,15 +64,15 @@ describe("namespaceStore", () => {
 
 describe("settlement retention", () => {
   test("requires the matching replica watermark without a hosted bypass", () => {
-    expect(reclaimable({ replicaId: "hosted", commitSeq: 3n }, undefined)).toBe(false);
+    expect(Ledger.reclaimable({ replicaId: "hosted", commitSeq: 3n }, undefined)).toBe(false);
     expect(
-      reclaimable(
+      Ledger.reclaimable(
         { replicaId: "replica-a", commitSeq: 3n },
         { replicaId: "replica-b", consumedSeq: 9n },
       ),
     ).toBe(false);
     expect(
-      reclaimable(
+      Ledger.reclaimable(
         { replicaId: "replica-a", commitSeq: 3n },
         { replicaId: "replica-a", consumedSeq: 3n },
       ),

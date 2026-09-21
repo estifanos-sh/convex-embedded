@@ -8,7 +8,7 @@ import {
 } from "convex/server";
 
 import { authoritativeChange, settlementValidator } from "../component/model";
-import { assertReplicaId } from "../component/settlement";
+import { ReplicaId } from "../component/replica";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
@@ -74,7 +74,7 @@ export class Push {
   ): Promise<Settlement | null> {
     const { component, manifest, placements } = this.installation;
     if (args.kind === "progress") {
-      assertReplicaId(args.replicaId);
+      if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
       currentRuntime(args.runtime);
       const identity = await identityAttribute(ctx);
       await ctx.runMutation(component.protocol.progress, {
@@ -86,7 +86,7 @@ export class Push {
     }
     const runtime = currentRuntime(args.runtime);
     if (args.kind === "mutation") {
-      assertReplicaId(args.replicaId);
+      if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
       const identity = await identityAttribute(ctx);
       const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
       const { requestId } = await ctx.meta.getRequestMetadata();
@@ -233,6 +233,10 @@ export class Push {
         .map(authoritativeChange),
     };
   }
+}
+
+function replicaIdRefused(): Error {
+  return new Error("Replica ID must be a nonzero lowercase 32-hex value.");
 }
 
 function failureSettlement(

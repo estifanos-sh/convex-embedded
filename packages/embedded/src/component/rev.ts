@@ -1,20 +1,5 @@
 import { paginationOptsValidator } from "convex/server";
-import type {
-  DataModelFromSchemaDefinition,
-  GenericMutationCtx,
-  GenericQueryCtx,
-  IndexRange,
-  MutationBuilder,
-  QueryBuilder,
-} from "convex/server";
-import {
-  internalMutationGeneric,
-  internalQueryGeneric,
-  mutationGeneric,
-  queryGeneric,
-} from "convex/server";
 import { v } from "convex/values";
-import { paginator } from "convex-helpers/server/pagination";
 
 import {
   revisionOriginValidator,
@@ -22,37 +7,9 @@ import {
   revisionStatusValidator,
   revisionValidator,
 } from "../contract/revision";
-import { inlineBlobInsert } from "./blob";
-import { clockEncode, FieldEngine } from "./merge/engine";
-import { fieldStateFold } from "./merge/field";
-import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
-import { lineageEnsure, lineageRead } from "./merge/lineage";
-import { rekeyUpdate } from "../merge/rekey";
-import {
-  mergeKindValidator,
-  deleteResult,
-  deleteResultValidator,
-  publicMergeKind,
-  revisionKey,
-} from "./model";
-import schema from "./schema";
-import { read as readTime } from "./time";
-import { bytesHash, hashValue } from "../lib/hash";
-
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-type QueryCtx = GenericQueryCtx<DataModel>;
-type MutationCtx = GenericMutationCtx<DataModel>;
-type Revision = DataModel["revisions"]["document"];
-type Id<Table extends keyof DataModel> = DataModel[Table]["document"]["_id"];
-const query: QueryBuilder<DataModel, "public"> = queryGeneric;
-const mutation: MutationBuilder<DataModel, "public"> = mutationGeneric;
-const internalQuery: QueryBuilder<DataModel, "internal"> = internalQueryGeneric;
-const internalMutation: MutationBuilder<DataModel, "internal"> = internalMutationGeneric;
-const MAX_MERGE_FIELDS = 64;
-/** A revision folds a field's whole tail; the bound matches what one push may verify. */
-const MAX_SNAPSHOT_EFFECTS = 8_191;
-const MAX_DELETE = 1024;
-const MAX_LINEAGE = 256;
+import { deleteResultValidator, mergeKindValidator } from "./model";
+import { Revisions } from "./revision";
+import { internalMutation, internalQuery, mutation, query } from "./server";
 
 const snapshot = v.object({
   field: v.string(),
@@ -60,105 +17,60 @@ const snapshot = v.object({
   bytes: v.bytes(),
   hash: v.string(),
 });
+const row = {
+  table: v.string(),
+  rowId: v.string(),
+  value: v.optional(v.any()),
+  deleted: v.boolean(),
+};
+const retainedOrigin = v.union(
+  v.literal("conflict"),
+  v.literal("rejected"),
+  v.literal("displaced"),
+  v.literal("delete"),
+);
 
 export const create = mutation({
-  args: { table: v.string(), rowId: v.string(), value: v.optional(v.any()), deleted: v.boolean() },
+  args: row,
   returns: revisionValidator,
-  handler: (ctx, args) => insert(ctx, { ...args, origin: "savepoint", retryIdempotent: true }),
+  handler: (ctx, args) =>
+    new Revisions(ctx).create({ ...args, origin: "savepoint", idempotent: true }),
 });
 export const createReplay = mutation({
   args: {
-    table: v.string(),
-    rowId: v.string(),
-    value: v.optional(v.any()),
-    deleted: v.boolean(),
+    ...row,
     replay: v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() }),
     snapshots: v.optional(v.array(snapshot)),
   },
   returns: revisionValidator,
-  handler: (ctx, args) => insert(ctx, { ...args, origin: "savepoint" }),
+  handler: (ctx, args) => new Revisions(ctx).create({ ...args, origin: "savepoint" }),
 });
 export const createLocal = internalMutation({
-  args: {
-    table: v.string(),
-    rowId: v.string(),
-    value: v.optional(v.any()),
-    deleted: v.boolean(),
-    snapshots: v.array(snapshot),
-  },
+  args: { ...row, snapshots: v.array(snapshot) },
   returns: revisionValidator,
-  handler: (ctx, args) => insert(ctx, { ...args, origin: "savepoint" }),
+  handler: (ctx, args) => new Revisions(ctx).create({ ...args, origin: "savepoint" }),
 });
 export const retain = mutation({
-  args: {
-    table: v.string(),
-    rowId: v.string(),
-    value: v.optional(v.any()),
-    deleted: v.boolean(),
-    origin: v.union(
-      v.literal("conflict"),
-      v.literal("rejected"),
-      v.literal("displaced"),
-      v.literal("delete"),
-    ),
-    snapshots: v.optional(v.array(snapshot)),
-  },
+  args: { ...row, origin: retainedOrigin, snapshots: v.optional(v.array(snapshot)) },
   returns: revisionValidator,
-  handler: (ctx, args) => insert(ctx, args),
+  handler: (ctx, args) => new Revisions(ctx).create(args),
 });
 export const retainLocal = internalMutation({
-  args: {
-    table: v.string(),
-    rowId: v.string(),
-    value: v.optional(v.any()),
-    deleted: v.boolean(),
-    origin: v.union(
-      v.literal("conflict"),
-      v.literal("rejected"),
-      v.literal("displaced"),
-      v.literal("delete"),
-    ),
-    snapshots: v.array(snapshot),
-  },
+  args: { ...row, origin: retainedOrigin, snapshots: v.array(snapshot) },
   returns: revisionValidator,
-  handler: (ctx, args) => insert(ctx, args),
+  handler: (ctx, args) => new Revisions(ctx).create(args),
 });
 
 export const restoreRead = internalQuery({
   args: { table: v.string(), rowId: v.string(), revId: v.string() },
   returns: v.array(snapshot),
-  handler: async (ctx, args) => {
-    const row = await rowRead(ctx, args.table, args.rowId, args.revId);
-    if (!row) throw new Error("Revision not found.");
-    const links = await ctx.db
-      .query("snapshots")
-      .withIndex("by_revid", (q) => q.eq("revId", row.revId))
-      .take(MAX_MERGE_FIELDS + 1);
-    if (links.length > MAX_MERGE_FIELDS) throw new Error("Revision has too many merge fields.");
-    return await Promise.all(
-      links.map(async (link) => {
-        if (link.blobId) {
-          const bytes = await blobBytes(ctx, link.blobId);
-          return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
-        }
-        if (!link.checkpointId) throw new Error("Revision merge link is incomplete.");
-        const checkpoint = await ctx.db.get("checkpoints", link.checkpointId);
-        if (!checkpoint?.blobId || checkpoint.state !== "ready")
-          throw new Error("Revision merge checkpoint is unavailable.");
-        const bytes = await blobBytes(ctx, checkpoint.blobId);
-        return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
-      }),
-    );
-  },
+  handler: (ctx, args) => new Revisions(ctx).snapshots(args.table, args.rowId, args.revId),
 });
 
 export const get = query({
   args: { table: v.string(), rowId: v.string(), revId: v.string() },
   returns: v.union(revisionValidator, v.null()),
-  handler: async (ctx, args) => {
-    const row = await rowRead(ctx, args.table, args.rowId, args.revId);
-    return row ? value(ctx, row) : null;
-  },
+  handler: (ctx, args) => new Revisions(ctx).get(args.table, args.rowId, args.revId),
 });
 export const list = query({
   args: {
@@ -174,460 +86,18 @@ export const list = query({
     paginationOpts: paginationOptsValidator,
   },
   returns: revisionPageValidator,
-  handler: async (ctx, args) => {
-    const where = args.where ?? {};
-    const stream = revisionListStream(ctx, where);
-    const page = await stream.paginate(args.paginationOpts);
-    return {
-      page: await Promise.all(page.page.map((row) => value(ctx, row))),
-      isDone: page.isDone,
-      continueCursor: page.continueCursor,
-    };
-  },
+  handler: (ctx, args) => new Revisions(ctx).list(args.where ?? {}, args.paginationOpts),
 });
-
-type RevisionWhere = {
-  table?: string;
-  rowId?: string;
-  origin?: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
-  status?: "active" | "retained";
-  createdBefore?: number;
-};
-
-function revisionListStream(ctx: QueryCtx, where: RevisionWhere) {
-  const revisions = paginator(ctx.db, schema).query("revisions");
-  // Narrowed consts stay narrowed inside the index callbacks; the fields of `where` would not.
-  const { table, rowId, status, origin, createdBefore: before } = where;
-  if (table !== undefined && rowId !== undefined) {
-    if (status !== undefined && origin !== undefined)
-      return revisions
-        .withIndex("by_table_rowid_status_origin_createdat", (q) =>
-          createdBefore(
-            q.eq("table", table).eq("rowId", rowId).eq("status", status).eq("origin", origin),
-            before,
-          ),
-        )
-        .order("desc");
-    if (status !== undefined)
-      return revisions
-        .withIndex("by_table_and_rowid_and_status_and_createdat", (q) =>
-          createdBefore(q.eq("table", table).eq("rowId", rowId).eq("status", status), before),
-        )
-        .order("desc");
-    if (origin !== undefined)
-      return revisions
-        .withIndex("by_table_and_rowid_and_origin_and_createdat", (q) =>
-          createdBefore(q.eq("table", table).eq("rowId", rowId).eq("origin", origin), before),
-        )
-        .order("desc");
-    return revisions
-      .withIndex("by_table_and_rowid_and_createdat", (q) =>
-        createdBefore(q.eq("table", table).eq("rowId", rowId), before),
-      )
-      .order("desc");
-  }
-  if (table !== undefined) {
-    if (status !== undefined && origin !== undefined)
-      return revisions
-        .withIndex("by_table_and_status_and_origin_and_createdat", (q) =>
-          createdBefore(q.eq("table", table).eq("status", status).eq("origin", origin), before),
-        )
-        .order("desc");
-    if (status !== undefined)
-      return revisions
-        .withIndex("by_table_and_status_and_createdat", (q) =>
-          createdBefore(q.eq("table", table).eq("status", status), before),
-        )
-        .order("desc");
-    if (origin !== undefined)
-      return revisions
-        .withIndex("by_table_and_origin_and_createdat", (q) =>
-          createdBefore(q.eq("table", table).eq("origin", origin), before),
-        )
-        .order("desc");
-    return revisions
-      .withIndex("by_table_and_createdat", (q) => createdBefore(q.eq("table", table), before))
-      .order("desc");
-  }
-  if (status !== undefined && origin !== undefined)
-    return revisions
-      .withIndex("by_status_and_origin_and_createdat", (q) =>
-        createdBefore(q.eq("status", status).eq("origin", origin), before),
-      )
-      .order("desc");
-  if (status !== undefined)
-    return revisions
-      .withIndex("by_status_and_createdat", (q) => createdBefore(q.eq("status", status), before))
-      .order("desc");
-  if (origin !== undefined)
-    return revisions
-      .withIndex("by_origin_and_createdat", (q) => createdBefore(q.eq("origin", origin), before))
-      .order("desc");
-  return revisions.withIndex("by_createdat", (q) => createdBefore(q, before)).order("desc");
-}
-
-function createdBefore(
-  range: IndexRange & { lt(field: "createdAt", value: number): IndexRange },
-  before: number | undefined,
-): IndexRange {
-  return before === undefined ? range : range.lt("createdAt", before);
-}
 
 export const restore = mutation({
   args: { table: v.string(), rowId: v.string(), revId: v.string() },
   returns: revisionValidator,
-  handler: async (ctx, args) => {
-    const target = await rowRead(ctx, args.table, args.rowId, args.revId);
-    if (!target) throw new Error("Revision not found.");
-    if (target.status === "active") return value(ctx, target);
-    const links = await ctx.db
-      .query("snapshots")
-      .withIndex("by_revid", (q) => q.eq("revId", target.revId))
-      .take(MAX_MERGE_FIELDS + 1);
-    for (const link of links) {
-      const kept = link.blobId
-        ? await blobBytes(ctx, link.blobId)
-        : link.checkpointId
-          ? await checkpointBytes(ctx, link.checkpointId)
-          : undefined;
-      if (!kept) throw new Error("Revision CRDT state is unavailable.");
-      let field = await fieldRead(ctx, args.table, args.rowId, link.field);
-      const address = { table: args.table, rowId: args.rowId, field: link.field };
-      const lineage = await lineageRead(ctx, address);
-      const nextEpoch = field ? field.epoch + 1 : lineage ? lineage.epoch + 1 : 0;
-      await lineageEnsure(ctx, address, nextEpoch);
-      const bytes =
-        kept.byteLength > 0 ? rekeyUpdate(new Uint8Array(kept), BigInt(nextEpoch)).buffer : kept;
-      const hash = await bytesHash(bytes);
-      if (!field) {
-        const id = await ctx.db.insert("fields", {
-          key: JSON.stringify([args.table, args.rowId, link.field]),
-          table: args.table,
-          rowId: args.rowId,
-          field: link.field,
-          kind: link.kind,
-          epoch: nextEpoch,
-          detached: false,
-          createdAt: readTime(),
-          updatedAt: readTime(),
-        });
-        field = await ctx.db.get("fields", id);
-      } else
-        await ctx.db.patch("fields", field._id, {
-          epoch: nextEpoch,
-          detached: false,
-          updatedAt: readTime(),
-        });
-      if (!field) throw new Error("merge revision field is unavailable.");
-      const epoch = nextEpoch;
-      const blobId = await inlineBlob(ctx, bytes, hash);
-      const engine = new FieldEngine();
-      if (bytes.byteLength > 0) engine.import(bytes);
-      await ctx.db.insert("checkpoints", {
-        fieldId: field._id,
-        epoch,
-        state: "ready",
-        blobId,
-        bytes: bytes.byteLength,
-        hash,
-        clock: clockEncode(engine.exportClock()),
-        createdAt: readTime(),
-        updatedAt: readTime(),
-      });
-      // The restored groups are the new epoch's clock: the next group any replica authors
-      // stands on them, and a push proves that by reading their rows.
-      for (const placed of engine.groupHeights()) {
-        await ctx.db.insert("groups", {
-          fieldId: field._id,
-          epoch,
-          groupId: placed.groupId,
-          effectId: `restore:${args.revId}`,
-          height: placed.height,
-        });
-      }
-    }
-    const active = await ctx.db
-      .query("revisions")
-      .withIndex("by_table_and_rowid_and_status", (q) =>
-        q.eq("table", args.table).eq("rowId", args.rowId).eq("status", "active"),
-      )
-      .take(2);
-    if (active.length > 1 && active.some((row) => row._id !== target._id))
-      throw new Error("Revision active state is inconsistent.");
-    let prior: (typeof active)[number] | undefined;
-    for (const row of active)
-      if (row._id !== target._id) {
-        await ctx.db.patch("revisions", row._id, { status: "retained" });
-        prior = row;
-      }
-    const parentRevId =
-      prior && (await revisionLineage(ctx, prior.parentRevId, target.revId)) === "unreached"
-        ? prior.revId
-        : target.parentRevId;
-    await ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
-    return value(ctx, { ...target, status: "active", parentRevId });
-  },
+  handler: (ctx, args) => new Revisions(ctx).restore(args.table, args.rowId, args.revId),
 });
 
 export const remove = mutation({
   args: { table: v.string(), rowId: v.string(), revId: v.string(), numItems: v.number() },
   returns: deleteResultValidator,
-  handler: async (ctx, args) => {
-    const row = await ctx.db
-      .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", args.revId))
-      .unique();
-    if (row && (row.table !== args.table || row.rowId !== args.rowId)) return deleteResult(0, true);
-    if (row?.status === "active") throw new Error("The active revision cannot be removed.");
-    let removed = 0;
-    if (row) {
-      await ctx.db.delete("revisions", row._id);
-      removed = 1;
-    }
-    const limit = Math.min(MAX_DELETE, Math.max(1, args.numItems));
-    let deleted = 0;
-    while (deleted < limit) {
-      const [link] = await ctx.db
-        .query("snapshots")
-        .withIndex("by_revid", (q) => q.eq("revId", args.revId))
-        .take(1);
-      if (!link) return deleteResult(removed + deleted, true);
-      const result = await removeRevisionLink(ctx, link, limit - deleted);
-      deleted += result.deleted;
-      if (!result.isDone) return deleteResult(removed + deleted, false);
-    }
-    const [remaining] = await ctx.db
-      .query("snapshots")
-      .withIndex("by_revid", (q) => q.eq("revId", args.revId))
-      .take(1);
-    return deleteResult(removed + deleted, remaining === undefined);
-  },
+  handler: (ctx, args) =>
+    new Revisions(ctx).remove(args.table, args.rowId, args.revId, args.numItems),
 });
-
-async function removeRevisionLink(
-  ctx: MutationCtx,
-  link: DataModel["snapshots"]["document"],
-  limit: number,
-): Promise<{ deleted: number; isDone: boolean }> {
-  const { blobId } = link;
-  if (!blobId) {
-    await ctx.db.delete("snapshots", link._id);
-    return deleteResult(1, true);
-  }
-  const [checkpoints, revisions] = await Promise.all([
-    ctx.db
-      .query("checkpoints")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .take(1),
-    ctx.db
-      .query("snapshots")
-      .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-      .take(2),
-  ]);
-  if (checkpoints[0] || revisions.some((reference) => reference._id !== link._id)) {
-    await ctx.db.delete("snapshots", link._id);
-    return deleteResult(1, true);
-  }
-  const blob = await ctx.db.get(blobId);
-  if (blob) await ctx.db.delete("blobs", blob._id);
-  const chunks = await ctx.db
-    .query("chunks")
-    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-    .take(limit + 1);
-  const page = chunks.slice(0, limit);
-  for (const chunk of page) await ctx.db.delete("chunks", chunk._id);
-  if (chunks.length > page.length) return deleteResult(page.length + (blob ? 1 : 0), false);
-  await ctx.db.delete("snapshots", link._id);
-  return deleteResult(page.length + (blob ? 2 : 1), true);
-}
-
-async function insert(
-  ctx: MutationCtx,
-  args: {
-    table: string;
-    rowId: string;
-    value?: unknown;
-    deleted: boolean;
-    origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
-    replay?: { mutationId: string; ordinal: number; createdAt: number };
-    retryIdempotent?: boolean;
-    snapshots?: Array<{
-      field: string;
-      kind: "text" | "count" | "doc" | "set";
-      bytes: ArrayBuffer;
-      hash: string;
-    }>;
-  },
-) {
-  const snapshots = args.snapshots ?? (await liveSnapshots(ctx, args.table, args.rowId));
-  if (snapshots.length > MAX_MERGE_FIELDS) throw new Error("Revision has too many merge fields.");
-  for (const item of snapshots) await assertSnapshot(item);
-  const fingerprint = await hashValue({
-    deleted: args.deleted,
-    value: args.deleted ? null : args.value,
-    merge: snapshots.map(({ field, kind, hash }) => ({ field, kind, hash })),
-  });
-  if (args.retryIdempotent) {
-    const existing = await ctx.db
-      .query("revisions")
-      .withIndex("by_table_and_rowid_and_fingerprint", (q) =>
-        q.eq("table", args.table).eq("rowId", args.rowId).eq("fingerprint", fingerprint),
-      )
-      .unique();
-    if (existing) return value(ctx, existing);
-  }
-  const revId = crypto.randomUUID();
-  const createdAt = args.replay?.createdAt ?? readTime();
-  await ctx.db.insert("revisions", {
-    key: revisionKey(createdAt, revId),
-    revId,
-    groupId: crypto.randomUUID(),
-    table: args.table,
-    rowId: args.rowId,
-    origin: args.origin,
-    status: "retained",
-    ...(args.value === undefined ? {} : { value: args.value }),
-    deleted: args.deleted,
-    fingerprint,
-    createdAt,
-  });
-  for (const item of snapshots) {
-    const blobId = await inlineBlob(ctx, item.bytes, item.hash);
-    await ctx.db.insert("snapshots", { revId, field: item.field, kind: item.kind, blobId });
-  }
-  const row = await rowRead(ctx, args.table, args.rowId, revId);
-  if (!row) throw new Error("Created revision was not readable.");
-  return value(ctx, row);
-}
-
-async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
-  const fields = await ctx.db
-    .query("fields")
-    .withIndex("by_table_and_rowid_and_field", (q) => q.eq("table", table).eq("rowId", rowId))
-    .take(MAX_MERGE_FIELDS + 1);
-  if (fields.length > MAX_MERGE_FIELDS) throw new Error("Revision has too many merge fields.");
-  return await Promise.all(
-    fields
-      .filter((field) => !field.detached)
-      .map(async (field) => {
-        const folded = await fieldStateFold(ctx, field, {
-          chunks: WIRE_CHECKPOINT_MAX_BYTES / WIRE_BLOB_CHUNK_BYTES,
-          effects: MAX_SNAPSHOT_EFFECTS,
-        });
-        const bytes = folded.bytes === null ? new ArrayBuffer(0) : folded.bytes.buffer;
-        return { field: field.field, kind: field.kind, bytes, hash: await bytesHash(bytes) };
-      }),
-  );
-}
-async function value(ctx: QueryCtx, row: Revision) {
-  const merge = await ctx.db
-    .query("snapshots")
-    .withIndex("by_revid", (q) => q.eq("revId", row.revId))
-    .take(MAX_MERGE_FIELDS + 1);
-  return {
-    revId: row.revId,
-    groupId: row.groupId,
-    table: row.table,
-    rowId: row.rowId,
-    origin: row.origin,
-    status: row.status,
-    parentRevId: row.parentRevId,
-    createdAt: row.createdAt,
-    deleted: row.deleted,
-    value: row.value,
-    merge: await Promise.all(
-      merge.map(async (link) => ({
-        field: link.field,
-        kind: publicMergeKind(link.kind),
-        hash: link.blobId
-          ? await blobHash(ctx, link.blobId)
-          : await checkpointHash(ctx, link.checkpointId),
-      })),
-    ),
-  };
-}
-async function revisionLineage(
-  ctx: QueryCtx | MutationCtx,
-  parentRevId: string | undefined,
-  targetRevId: string,
-): Promise<"reaches" | "unreached" | "unknown"> {
-  const seen = new Set<string>();
-  let cursor = parentRevId;
-  while (cursor !== undefined && !seen.has(cursor)) {
-    const revId = cursor;
-    if (revId === targetRevId) return "reaches";
-    if (seen.size >= MAX_LINEAGE) return "unknown";
-    seen.add(revId);
-    const row = await ctx.db
-      .query("revisions")
-      .withIndex("by_revid", (q) => q.eq("revId", revId))
-      .unique();
-    cursor = row?.parentRevId;
-  }
-  return "unreached";
-}
-
-async function rowRead(ctx: QueryCtx | MutationCtx, table: string, rowId: string, revId: string) {
-  const row = await ctx.db
-    .query("revisions")
-    .withIndex("by_revid", (q) => q.eq("revId", revId))
-    .unique();
-  return row?.table === table && row.rowId === rowId ? row : null;
-}
-async function fieldRead(ctx: QueryCtx | MutationCtx, table: string, rowId: string, field: string) {
-  return await ctx.db
-    .query("fields")
-    .withIndex("by_table_and_rowid_and_field", (q) =>
-      q.eq("table", table).eq("rowId", rowId).eq("field", field),
-    )
-    .unique();
-}
-async function assertSnapshot(item: { bytes: ArrayBuffer; hash: string }) {
-  if ((await bytesHash(item.bytes)) !== item.hash)
-    throw new Error("merge revision snapshot hash does not match its bytes.");
-}
-async function inlineBlob(ctx: MutationCtx, bytes: ArrayBuffer, hash: string) {
-  const existing = await ctx.db
-    .query("blobs")
-    .withIndex("by_hash", (q) => q.eq("hash", hash))
-    .unique();
-  if (existing) {
-    if (existing.state !== "ready") throw new Error("Revision blob is unavailable.");
-    return existing._id;
-  }
-  return await inlineBlobInsert(ctx, bytes, hash);
-}
-async function blobBytes(ctx: QueryCtx | MutationCtx, blobId: Id<"blobs">): Promise<ArrayBuffer> {
-  const blob = await ctx.db.get("blobs", blobId);
-  if (!blob || blob.state !== "ready") throw new Error("Revision checkpoint blob is unavailable.");
-  const chunks = await ctx.db
-    .query("chunks")
-    .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blobId))
-    .take(blob.chunks + 1);
-  const out = new Uint8Array(blob.bytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(new Uint8Array(chunk.bytes), offset);
-    offset += chunk.bytes.byteLength;
-  }
-  if (chunks.length !== blob.chunks || (await bytesHash(out.buffer)) !== blob.hash)
-    throw new Error("Revision checkpoint blob is corrupt.");
-  return out.buffer;
-}
-async function checkpointBytes(ctx: MutationCtx, checkpointId: Id<"checkpoints">) {
-  const checkpoint = await ctx.db.get("checkpoints", checkpointId);
-  if (!checkpoint?.blobId || checkpoint.state !== "ready") return undefined;
-  return blobBytes(ctx, checkpoint.blobId);
-}
-async function checkpointHash(ctx: QueryCtx, checkpointId: Id<"checkpoints"> | undefined) {
-  const checkpoint = checkpointId ? await ctx.db.get("checkpoints", checkpointId) : null;
-  if (!checkpoint?.blobId) throw new Error("Revision checkpoint is unavailable.");
-  const blob = await ctx.db.get("blobs", checkpoint.blobId);
-  if (!blob) throw new Error("Revision checkpoint blob is unavailable.");
-  return blob.hash;
-}
-async function blobHash(ctx: QueryCtx, blobId: Id<"blobs">) {
-  const blob = await ctx.db.get("blobs", blobId);
-  if (!blob || blob.state !== "ready") throw new Error("Revision blob is unavailable.");
-  return blob.hash;
-}

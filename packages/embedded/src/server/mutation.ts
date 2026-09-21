@@ -9,7 +9,7 @@ import type {
   RegisteredMutation,
 } from "convex/server";
 
-import { assertReplicaId } from "../component/settlement";
+import { ReplicaId } from "../component/replica";
 import { settlementValidator } from "../component/model";
 import { canonicalResult } from "../contract/result";
 import { currentRuntime } from "../contract/wire";
@@ -130,7 +130,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         }
         return result;
       }
-      assertReplicaId(replay.replicaId);
+      if (ReplicaId.decode(replay.replicaId) === undefined) {
+        throw new Error("Replica ID must be a nonzero lowercase 32-hex value.");
+      }
       assertReplicatedTarget(manifest, functionName, "mutation");
       assertWireAfterImages(replay.afterImages, placements);
       const runtime = currentRuntime(replay.runtime);
