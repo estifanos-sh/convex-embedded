@@ -1,3 +1,4 @@
+import { Value } from "../../src/runtime/value";
 import { makeFunctionReference } from "convex/server";
 import { describe } from "vitest";
 
@@ -33,7 +34,6 @@ import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { Runner, RunMutationOptions } from "../../src/runtime/runner";
 import type { ArtifactModule } from "../../src/storage/artifact";
-import { freezeChecked, freezeCheckedWithEstimate, reviveDoc } from "../../src/runtime/codec";
 
 type NativeStoreFactory = ArtifactModule["Store"];
 
@@ -625,7 +625,7 @@ function registerBindingScenarios(): void {
     let sequence = 0;
     return bindingCase(harness, () => {
       const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
-      freezeCheckedWithEstimate({ cursor: null, docs });
+      Value.freeze({ cursor: null, docs });
       return docs.length;
     });
   });
@@ -635,7 +635,7 @@ function registerBindingScenarios(): void {
     let sequence = 0;
     return bindingCase(harness, () => {
       const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
-      freezeChecked({ cursor: null, docs });
+      Value.freeze({ cursor: null, docs });
       return docs.length;
     });
   });
@@ -1093,9 +1093,9 @@ function bindingCommitOneDocWrite(
 }
 
 /**
- * The same traversal `freezeChecked` performs, minus `Object.freeze` and
+ * The same traversal `Value.freeze` performs, minus `Object.freeze` and
  * the shareable bookkeeping. Subtracting this from the freeze scenarios says
- * how much of their cost is the walk — which folding into `reviveDoc` could
+ * how much of their cost is the walk — which folding into `Value.revive` could
  * remove — and how much is the freeze itself, which folding cannot.
  */
 function walkTouchingEveryNode(value: unknown): number {
@@ -1114,7 +1114,7 @@ function walkTouchingEveryNode(value: unknown): number {
 
 function parseReviveDocs(text: string): Record<string, unknown>[] {
   const docs = JSON.parse(text) as Record<string, unknown>[];
-  for (const doc of docs) reviveDoc(doc);
+  for (const doc of docs) Value.revive(doc);
   return docs;
 }
 

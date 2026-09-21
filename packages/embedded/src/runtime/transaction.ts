@@ -1,25 +1,12 @@
 import type { GenericDataModel } from "convex/server";
 import type { OneDocWriteCommit, WriteBatch } from "../storage/types";
 import type { DisclosureMap } from "../schema/disclosure";
-import { equals } from "./codec";
+import { Value } from "./value";
 import { Change } from "./change";
-import {
-  namespaceBatch,
-  namespaceStore,
-  ROOT_INSTANCE,
-  type ComponentInstancePath,
-} from "./components";
 import type { Core } from "./core";
-import { Writer, type WriterSnapshot } from "./database";
+import { Writer, type RevisionRestore, type WriterSnapshot } from "./database";
 import type { ReadTracker } from "./query";
-import type { RuntimeScope } from "./registry";
-
-export interface RevisionRestoreExpectation {
-  deleted: boolean;
-  rowId: string;
-  table: string;
-  value?: Record<string, unknown>;
-}
+import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
 
 export interface ScopedMutationBatch {
   batch: WriteBatch;
@@ -29,7 +16,7 @@ export interface ScopedMutationBatch {
 
 export interface TransactionSnapshot {
   revisionRestores: number;
-  writers: Map<ComponentInstancePath, WriterSnapshot>;
+  writers: Map<string, WriterSnapshot>;
 }
 
 export interface TransactionOptions {
@@ -38,23 +25,50 @@ export interface TransactionOptions {
   disclosure?: DisclosureMap;
 }
 
+const LISTS = [
+  "mergeOps",
+  "mergeOnlyIds",
+  "mergeRestores",
+  "dataOnlyIds",
+  "deletes",
+  "freshIds",
+  "idMappings",
+  "localFieldWrites",
+  "localFieldDeletes",
+  "docWrites",
+] as const;
+
+function joined(batch: WriteBatch, list: (typeof LISTS)[number]): object[] {
+  const rows: object[] = (batch[list] ??= []);
+  return rows;
+}
+
 /** One mutation's writes across every scope it touched, joined into a single commit. */
 export class Transaction {
-  private readonly writers = new Map<ComponentInstancePath, Writer<GenericDataModel>>();
-  private readonly revisionRestores: RevisionRestoreExpectation[] = [];
+  private readonly writers = new Map<string, Writer<GenericDataModel>>();
+  private readonly revisionRestores: RevisionRestore[] = [];
 
   constructor(
-    private readonly core: Pick<Core, "store" | "scope">,
+    private readonly core: Pick<Core, "store" | "scope" | "registry">,
     private readonly options: TransactionOptions,
   ) {}
+
+  /** The batch with every pending commit timestamp settled to the one the commit assigned. */
+  static resolve(batch: WriteBatch, timestamp: bigint): void {
+    for (const write of batch.docWrites) write.data = Value.resolve(write.data, timestamp);
+    for (const write of batch.localFieldWrites ?? []) {
+      write.value = Value.resolve(write.value, timestamp);
+    }
+  }
 
   writer(scope: RuntimeScope): Writer<GenericDataModel> {
     let existing = this.writers.get(scope.instancePath);
     if (!existing) {
       const root = scope.instancePath === ROOT_INSTANCE;
       existing = new Writer<GenericDataModel>(
-        namespaceStore(this.core.store, scope.instancePath),
+        this.core.store,
         scope.schema,
+        this.core.registry.ids,
         root ? this.options.tracker : undefined,
         this.options.placement === "local" ? "device" : "replicated",
         root ? this.options.disclosure : undefined,
@@ -69,7 +83,7 @@ export class Transaction {
     return this.writers.get(ROOT_INSTANCE)?.oneDocWrite();
   }
 
-  revisionRestore(expectation: RevisionRestoreExpectation): void {
+  revisionRestore(expectation: RevisionRestore): void {
     this.revisionRestores.push(expectation);
   }
 
@@ -90,65 +104,22 @@ export class Transaction {
     };
   }
 
+  /** Every scope's writes as one batch; the store's table names already tell the scopes apart. */
   batch(watching = false): ScopedMutationBatch {
-    if (this.writers.size === 1) {
-      const rootWriter = this.writers.get(ROOT_INSTANCE);
-      if (rootWriter) {
-        const batch = rootWriter.batch();
-        return {
-          batch,
-          change: watching ? Change.batch(ROOT_INSTANCE, batch) : undefined,
-          rootBatch: batch,
-        };
+    const change = watching ? new Change() : undefined;
+    const batch: WriteBatch = { deletes: [], docWrites: [] };
+    let rootBatch = batch;
+    for (const [instancePath, w] of this.writers) {
+      const scoped = w.batch();
+      if (instancePath === ROOT_INSTANCE) rootBatch = scoped;
+      change?.add(Change.batch(scoped));
+      if (scoped.pendingCommitTs === true) batch.pendingCommitTs = true;
+      for (const list of LISTS) {
+        const rows: readonly object[] | undefined = scoped[list];
+        if (rows?.length) joined(batch, list).push(...rows);
       }
     }
-    const change = watching ? new Change() : undefined;
-    const mergeOps: NonNullable<WriteBatch["mergeOps"]> = [];
-    const mergeOnlyIds: NonNullable<WriteBatch["mergeOnlyIds"]> = [];
-    const mergeRestores: NonNullable<WriteBatch["mergeRestores"]> = [];
-    const docWrites: WriteBatch["docWrites"] = [];
-    const deletes: WriteBatch["deletes"] = [];
-    const freshIds: NonNullable<WriteBatch["freshIds"]> = [];
-    const dataOnlyIds: NonNullable<WriteBatch["dataOnlyIds"]> = [];
-    const idMappings: NonNullable<WriteBatch["idMappings"]> = [];
-    const localFieldWrites: NonNullable<WriteBatch["localFieldWrites"]> = [];
-    const localFieldDeletes: NonNullable<WriteBatch["localFieldDeletes"]> = [];
-    let pendingCommitTs = false;
-    let rootBatch: WriteBatch = { deletes: [], docWrites: [] };
-    for (const [instancePath, w] of this.writers) {
-      const batch = w.batch();
-      pendingCommitTs ||= batch.pendingCommitTs === true;
-      if (instancePath === ROOT_INSTANCE) rootBatch = batch;
-      change?.add(Change.batch(instancePath, batch));
-      const namespaced = namespaceBatch(instancePath, batch);
-      docWrites.push(...namespaced.docWrites);
-      deletes.push(...namespaced.deletes);
-      mergeOps.push(...(namespaced.mergeOps ?? []));
-      mergeOnlyIds.push(...(namespaced.mergeOnlyIds ?? []));
-      mergeRestores.push(...(namespaced.mergeRestores ?? []));
-      freshIds.push(...(namespaced.freshIds ?? []));
-      dataOnlyIds.push(...(namespaced.dataOnlyIds ?? []));
-      idMappings.push(...(namespaced.idMappings ?? []));
-      localFieldWrites.push(...(namespaced.localFieldWrites ?? []));
-      localFieldDeletes.push(...(namespaced.localFieldDeletes ?? []));
-    }
-    return {
-      batch: {
-        mergeOnlyIds,
-        mergeOps,
-        mergeRestores,
-        dataOnlyIds,
-        deletes,
-        freshIds,
-        idMappings,
-        localFieldWrites,
-        localFieldDeletes,
-        docWrites,
-        pendingCommitTs,
-      },
-      change,
-      rootBatch,
-    };
+    return { batch, change, rootBatch };
   }
 
   async validateRevisionRestores(): Promise<void> {
@@ -162,14 +133,13 @@ export class Transaction {
         }
         continue;
       }
-      if (current === null || !equals(documentValue(current), expectation.value)) {
+      if (current === null) {
+        throw new Error("rev.restore must be followed by the matching document replace.");
+      }
+      const { _id, _creationTime, ...value } = current;
+      if (!Value.equal(value, expectation.value)) {
         throw new Error("rev.restore must be followed by the matching document replace.");
       }
     }
   }
-}
-
-function documentValue(document: Record<string, unknown>): Record<string, unknown> {
-  const { _id, _creationTime, ...value } = document;
-  return value;
 }

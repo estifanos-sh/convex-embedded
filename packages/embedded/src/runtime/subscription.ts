@@ -1,18 +1,18 @@
+import { Value } from "./value";
 import { record } from "../lib/record";
 import type { JSONValue } from "convex/values";
-import { jsonValue } from "./codec";
 
 import { canonicalJson } from "../lib/hash";
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
 import { owner } from "./doc";
-import { pageCursor, pageCursorBoundary } from "./query";
+import { PageCursor } from "./query";
 
 export async function hostedPullArgs(
   store: RuntimeStorageWriter,
   idPaths: readonly string[],
   args: Record<string, unknown>,
 ): Promise<Pick<RemoteSubscription, "args" | "cursor"> | undefined> {
-  const encoded = jsonValue(args);
+  const encoded = Value.json(args);
   for (const pointer of idPaths) {
     const slot = jsonPointerSlot(encoded, pointer);
     if (!slot || typeof slot.value !== "string") {
@@ -33,7 +33,7 @@ export async function hostedPullArgs(
   }
   const cursor = cursors[0];
   if (!cursor) return { args: encoded };
-  const localBoundary = pageCursorBoundary(cursor.value);
+  const localBoundary = PageCursor.decode(cursor.value)?.boundary;
   if (localBoundary === undefined) return undefined;
   const table = owner(localBoundary.rowId);
   if (!table) throw new Error("Local pagination cursor boundary is not an Embedded document ID.");
@@ -75,7 +75,7 @@ function paginationCursors(value: unknown, path = ""): Array<{ path: string; val
   }
   const fields = record(value);
   if (fields === undefined) return [];
-  const cursor = pageCursor(fields.cursor);
+  const cursor = PageCursor.decode(fields.cursor)?.text;
   const found =
     cursor !== undefined && typeof fields.numItems === "number"
       ? [{ path: `${path}/cursor`, value: cursor }]

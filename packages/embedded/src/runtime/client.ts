@@ -1,3 +1,4 @@
+import { Value as RuntimeValue } from "./value";
 import { convexToJson, type Value } from "convex/values";
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import type { StorageBackend } from "../storage/binding";
@@ -8,7 +9,6 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
-import { check, checkObject, equals, freezeChecked } from "./codec";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import {
@@ -988,7 +988,7 @@ export class EmbeddedClient {
       local: Object.freeze(local),
       replication: Object.freeze(replication),
     });
-    if (!equals(current, next)) this.state.write(next);
+    if (!RuntimeValue.equal(current, next)) this.state.write(next);
   }
 
   private failLocalStart(cause: unknown): void {
@@ -1163,8 +1163,8 @@ export class EmbeddedClient {
 }
 
 function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
-  const checked = checkObject(args ?? {});
-  freezeChecked(checked);
+  const checked = RuntimeValue.object(args ?? {});
+  RuntimeValue.freeze(checked);
   return checked;
 }
 
@@ -1206,7 +1206,7 @@ export function stamp(setup: LocalSetupAction): { reference: string; graphHash: 
 
 function debugValue(value: unknown): unknown {
   try {
-    return JSON.parse(JSON.stringify(convexToJson(check(value))));
+    return JSON.parse(JSON.stringify(convexToJson(RuntimeValue.check(value))));
   } catch {
     return String(value);
   }

@@ -1,3 +1,5 @@
+import { Value, commitTsPlaceholder } from "../../src/runtime/value";
+import { Failure } from "../../src/runtime/failure";
 import { nextUpdate, reported, temporaryPath as tmp } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
@@ -43,13 +45,6 @@ import type {
   WriteBatch,
   FieldRef,
 } from "../../src/storage/types";
-import { decode, decodeError, encode, encodeError } from "../../src/runtime/codec";
-import {
-  commitTsPlaceholder,
-  hasPendingCommitTs,
-  knownPendingCommitTsRead,
-  pendingCommitTsRead,
-} from "../../src/runtime/pending";
 import { defineFunctions } from "../testkit/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
@@ -1009,8 +1004,8 @@ class FakeStorage implements RuntimeStorage {
     const commitTs = options?.commitTs === true ? (this.commitTs += 1n) : undefined;
     if (commitTs !== undefined && options !== undefined) {
       for (const write of batch.docWrites) {
-        if (write.pendingCommitTs !== true && !hasPendingCommitTs(write.data)) continue;
-        write.data = knownPendingCommitTsRead(write.data, commitTs);
+        if (write.pendingCommitTs !== true && !Value.pending(write.data)) continue;
+        write.data = Value.resolve(write.data, commitTs);
         const entries = Array.isArray(write.cols) ? write.cols : Object.entries(write.cols);
         for (const [name, value] of entries) {
           if (typeof value !== "object" || value?.kind !== "commitTs") continue;
@@ -1023,8 +1018,8 @@ class FakeStorage implements RuntimeStorage {
         }
       }
       for (const write of batch.localFieldWrites ?? []) {
-        if (write.pendingCommitTs !== true && !hasPendingCommitTs(write.value)) continue;
-        write.value = knownPendingCommitTsRead(write.value, commitTs);
+        if (write.pendingCommitTs !== true && !Value.pending(write.value)) continue;
+        write.value = Value.resolve(write.value, commitTs);
       }
       if (
         options.source === "local" &&
@@ -1033,8 +1028,8 @@ class FakeStorage implements RuntimeStorage {
         options.mutationResultCommitTs === true &&
         options.mutationResult !== undefined
       ) {
-        options.mutationResult = encode(
-          pendingCommitTsRead(decode(options.mutationResult), commitTs),
+        options.mutationResult = Value.encode(
+          Value.resolve(Value.decode(options.mutationResult), commitTs),
         );
       }
       if (
@@ -2614,18 +2609,20 @@ describe("runtime", () => {
     expect(await r.query("messages:anyEcho", { payload })).toEqual({ ok: true });
   });
 
-  test("encodeError/decodeError preserves ConvexError data and plain error names", () => {
-    const convexError = decodeError(encodeError(new ConvexError({ code: 42, reason: "nope" })));
+  test("Failure.encode/Failure.decode preserves ConvexError data and plain error names", () => {
+    const convexError = Failure.decode(
+      Failure.encode(new ConvexError({ code: 42, reason: "nope" })),
+    );
     expect(convexError).toBeInstanceOf(ConvexError);
     expect(at(convexError, "data")).toEqual({ code: 42, reason: "nope" });
 
     const named = new Error("boom");
     named.name = "CustomError";
-    const plain = decodeError(encodeError(named));
+    const plain = Failure.decode(Failure.encode(named));
     expect(plain.name).toBe("CustomError");
     expect(plain.message).toBe("boom");
 
-    expect(decodeError("mutation failed: x").message).toBe("mutation failed: x");
+    expect(Failure.decode("mutation failed: x").message).toBe("mutation failed: x");
   });
 
   test("local auth identity is null when unauthenticated", async () => {
@@ -2889,7 +2886,7 @@ describe("runtime", () => {
     await store.setup(runtimeSchema);
     const now = Math.trunc(store.clock.read());
     await store.schedule.write({
-      args: encode({ body: "scheduled", channel: "resume" }),
+      args: Value.encode({ body: "scheduled", channel: "resume" }),
       createdTime: now - 2,
       dueTime: now - 1,
       jobId: "job:resume",
@@ -2912,7 +2909,7 @@ describe("runtime", () => {
     await store.setup(runtimeSchema);
     const now = Math.trunc(store.clock.read());
     await store.schedule.write({
-      args: encode({ body: "scheduled", channel: "future-resume" }),
+      args: Value.encode({ body: "scheduled", channel: "future-resume" }),
       createdTime: now,
       dueTime: now + 30,
       jobId: "job:future-resume",
@@ -2965,7 +2962,7 @@ describe("runtime", () => {
     await store.setup(runtimeSchema);
     const now = Math.trunc(store.clock.read());
     await store.schedule.write({
-      args: encode({ body: "scheduled", channel: "running-resume" }),
+      args: Value.encode({ body: "scheduled", channel: "running-resume" }),
       createdTime: now - 10,
       dueTime: now - 10,
       jobId: "job:running-resume",
@@ -3371,7 +3368,7 @@ describe("runtime", () => {
       }),
     );
     store.precommitMutation({
-      args: encode({ id, body: "after" }),
+      args: Value.encode({ id, body: "after" }),
       mutationId: "mutation:old-void",
       name: "messages:rename",
     });

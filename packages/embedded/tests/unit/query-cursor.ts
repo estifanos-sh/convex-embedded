@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { pageCursor, pageCursorBoundary } from "../../src/runtime/query";
+import { PageCursor } from "../../src/runtime/query";
 
 describe("page cursors", () => {
   test("accepts structural cursor payloads and ignores ordinary strings", () => {
@@ -8,14 +8,14 @@ describe("page cursors", () => {
       .replaceAll("+", "-")
       .replaceAll("/", "_")
       .replaceAll("=", "");
-    expect(pageCursor(cursor)).toBe(cursor);
-    expect(pageCursor("ordinary argument")).toBeUndefined();
-    expect(pageCursor("not-base64")).toBeUndefined();
-    expect(pageCursorBoundary(cursor)?.rowId).toBe("id");
+    expect(PageCursor.decode(cursor)?.text).toBe(cursor);
+    expect(PageCursor.decode("ordinary argument")).toBeUndefined();
+    expect(PageCursor.decode("not-base64")).toBeUndefined();
+    expect(PageCursor.decode(cursor)?.boundary?.rowId).toBe("id");
   });
 
   test("recognizes the opaque end payload", () => {
-    expect(pageCursor("eyJlIjp0cnVlfQ")).toBe("eyJlIjp0cnVlfQ");
-    expect(pageCursorBoundary("eyJlIjp0cnVlfQ")).toBeUndefined();
+    expect(PageCursor.decode("eyJlIjp0cnVlfQ")?.text).toBe("eyJlIjp0cnVlfQ");
+    expect(PageCursor.decode("eyJlIjp0cnVlfQ")?.boundary).toBeUndefined();
   });
 });

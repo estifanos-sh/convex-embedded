@@ -1,33 +1,33 @@
+import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
-import { check } from "../../src/runtime/codec";
 import { validateJson, validateValue } from "../../src/runtime/validate";
 
 describe("convex value limits", () => {
   test("rejects reserved and empty field names", () => {
-    expect(() => check({ $x: 1 })).toThrow(/'\$'/);
-    expect(() => check({ "": 1 })).toThrow(/nonempty/);
+    expect(() => Value.check({ $x: 1 })).toThrow(/'\$'/);
+    expect(() => Value.check({ "": 1 })).toThrow(/nonempty/);
   });
 
   test("rejects arrays longer than 8192 values", () => {
-    expect(() => check({ a: Array.from({ length: 8193 }, () => 0) })).toThrow(/8192/);
-    expect(() => check({ a: Array.from({ length: 8192 }, () => 0) })).not.toThrow();
+    expect(() => Value.check({ a: Array.from({ length: 8193 }, () => 0) })).toThrow(/8192/);
+    expect(() => Value.check({ a: Array.from({ length: 8192 }, () => 0) })).not.toThrow();
   });
 
   test("rejects objects with more than 1024 fields", () => {
     const wide = Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`f${i}`, i]));
-    expect(() => check(wide)).toThrow(/1024/);
+    expect(() => Value.check(wide)).toThrow(/1024/);
   });
 
   test("rejects values nested deeper than 16 levels", () => {
     let deep: unknown = 1;
     for (let i = 0; i < 18; i += 1) deep = { n: deep };
-    expect(() => check(deep)).toThrow(/nests deeper/);
+    expect(() => Value.check(deep)).toThrow(/nests deeper/);
   });
 
   test("rejects strings with unpaired surrogates", () => {
-    expect(() => check({ s: "\uD800" })).toThrow(/Unicode/);
-    expect(() => check({ s: "ok" })).not.toThrow();
+    expect(() => Value.check({ s: "\uD800" })).toThrow(/Unicode/);
+    expect(() => Value.check({ s: "ok" })).not.toThrow();
   });
 });
 

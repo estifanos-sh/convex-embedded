@@ -1,3 +1,4 @@
+import { commitTsPlaceholder } from "../../src/runtime/value";
 import { Update } from "../../src/merge/checkpoint";
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -76,7 +77,6 @@ import {
   materialize,
   pull,
 } from "../../src/component/protocol";
-import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { GroupAuthor } from "../testkit/merge/author";
 import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";

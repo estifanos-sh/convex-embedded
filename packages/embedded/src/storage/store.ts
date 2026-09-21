@@ -1,4 +1,4 @@
-import { hasPendingCommitTs, knownPendingCommitTsRead } from "../runtime/pending";
+import { Value } from "../runtime/value";
 import { remoteTickTables } from "../runtime/rev";
 import type { StorageBackend, StoreBinding } from "./binding";
 import { ReadCache, type ReadCacheStats } from "./cache";
@@ -66,7 +66,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
       base: binding.doc.base,
       commit: async (commit: OneDocWriteCommit, options?: CommitOptions) => {
         const { docWrite } = commit;
-        if (docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data)) {
+        if (docWrite.pendingCommitTs === true || Value.pending(docWrite.data)) {
           const row = { table: docWrite.table, id: docWrite.id };
           return this.commit(
             {
@@ -212,8 +212,8 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
 
 function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   for (const write of batch.docWrites) {
-    if (write.pendingCommitTs !== true && !hasPendingCommitTs(write.data)) continue;
-    write.data = knownPendingCommitTsRead(write.data, timestamp);
+    if (write.pendingCommitTs !== true && !Value.pending(write.data)) continue;
+    write.data = Value.resolve(write.data, timestamp);
     if (Array.isArray(write.cols)) {
       for (const entry of write.cols) {
         if (pendingColumn(entry[1])) entry[1] = timestamp;
@@ -226,8 +226,8 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
     delete write.pendingCommitTs;
   }
   for (const write of batch.localFieldWrites ?? []) {
-    if (write.pendingCommitTs !== true && !hasPendingCommitTs(write.value)) continue;
-    write.value = knownPendingCommitTsRead(write.value, timestamp);
+    if (write.pendingCommitTs !== true && !Value.pending(write.value)) continue;
+    write.value = Value.resolve(write.value, timestamp);
     delete write.pendingCommitTs;
   }
   delete batch.pendingCommitTs;

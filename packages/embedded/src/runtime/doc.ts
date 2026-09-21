@@ -1,36 +1,30 @@
 import type { GenericId } from "convex/values";
-import { record } from "../lib/record";
+import { fieldValue } from "../schema/field";
 import {
   PENDING_COMMIT_TS,
   type ColEntries,
   type ColValue,
+  type DocWrite,
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
-import { checkObject } from "./codec";
-import { commitTsPlaceholder } from "./pending";
-
-export type RawDoc = StoredDoc;
-
-export interface StagedDoc {
-  _id: string;
-  _creationTime: number;
-  data: Record<string, unknown>;
-}
+import { commitTsPlaceholder, Value } from "./value";
 
 const ID_SEP = "|";
-let localIdPrefix: string | undefined;
-let localIdCounter = 0;
-
-// Minting is the one place a local id string becomes a branded id for its table.
-export function freshId<T extends string>(table: T): GenericId<T> {
-  localIdPrefix ??= randomHex64();
-  const counter = localIdCounter;
-  localIdCounter += 1;
-  return `${table}${ID_SEP}${localIdPrefix}${counter.toString(16).padStart(16, "0")}` as GenericId<T>;
-}
-
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
+
+/** Mints this runtime's local document ids: one random prefix, then a counter. */
+export class Ids {
+  private readonly prefix = randomHex64();
+  private counter = 0;
+
+  // Minting is the one place a local id string becomes a branded id for its table.
+  fresh<T extends string>(table: T): GenericId<T> {
+    const counter = this.counter;
+    this.counter += 1;
+    return `${table}${ID_SEP}${this.prefix}${counter.toString(16).padStart(16, "0")}` as GenericId<T>;
+  }
+}
 
 /** The table a local id was minted for, or `undefined` for anything that is not a local id. */
 export function owner(id: string): string | undefined {
@@ -58,19 +52,13 @@ function randomHex64(): string {
     .slice(0, 16);
 }
 
-export function materialize(staged: StagedDoc): RawDoc {
-  return {
-    ...staged.data,
-    _id: staged._id,
-    _creationTime: staged._creationTime,
-  };
+/** The document a staged write reads back as. */
+export function materialize(write: DocWrite): StoredDoc {
+  return { ...write.data, _id: write.id, _creationTime: write.creationTime };
 }
 
 export function extractColEntries(def: TableDef, data: Record<string, unknown>): ColEntries {
-  return def.columns.map((col) => [
-    col.name,
-    column(readFieldPath(data, compileFieldPath(col.field ?? col.name))),
-  ]);
+  return def.columns.map((col) => [col.name, column(fieldValue(data, col.field ?? col.name))]);
 }
 
 export function assertNoSystemFieldConflict(
@@ -97,11 +85,8 @@ export function assertNoSystemFieldConflict(
 }
 
 export function data(value: Record<string, unknown>): Record<string, unknown> {
-  const data: Record<string, unknown> = {};
-  for (const [key, v] of Object.entries(value)) {
-    if (key !== "_id" && key !== "_creationTime") data[key] = v;
-  }
-  return checkObject(data);
+  const { _id, _creationTime, ...fields } = value;
+  return Value.object(fields);
 }
 
 /** A value as a column holds it; `what` names the value in the refusal. */
@@ -115,29 +100,6 @@ export function column(value: unknown, what = "indexed column value"): ColValue 
     case "boolean":
       return value;
     default:
-      throw new Error(`${what} is not supported: ${describeValue(value)}`);
+      throw new Error(`${what} is not supported: ${JSON.stringify(value) ?? typeof value}`);
   }
-}
-
-const fieldPaths = new Map<string, readonly string[]>();
-
-export function compileFieldPath(fieldPath: string): readonly string[] {
-  let segments = fieldPaths.get(fieldPath);
-  if (!segments) {
-    segments = Object.freeze(fieldPath.split("."));
-    fieldPaths.set(fieldPath, segments);
-  }
-  return segments;
-}
-
-export function readFieldPath(doc: Record<string, unknown>, segments: readonly string[]): unknown {
-  let current: unknown = doc;
-  for (const segment of segments) current = record(current)?.[segment];
-  return current;
-}
-
-function describeValue(value: unknown): string {
-  if (typeof value === "number") return Number.isNaN(value) ? "NaN" : String(value);
-  if (typeof value === "undefined") return "undefined";
-  return JSON.stringify(value) ?? typeof value;
 }

@@ -4,6 +4,7 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import { defineLocal, Local } from "../../src/local/internal";
 import { tables, Writer } from "../../src/runtime/database";
+import { Ids } from "../../src/runtime/doc";
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
 import {
@@ -43,7 +44,7 @@ const schema: StoreSchema = {
 
 test("device writer merges and stages local fields without touching the wire row", async () => {
   const store = fakeStore();
-  const writer = new Writer(store, tables(schema), undefined, "device");
+  const writer = new Writer(store, tables(schema), new Ids(), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
   await expect(writer.db.get("documents", branded("documents", id))).resolves.toMatchObject({
@@ -84,7 +85,7 @@ test("setup patches a local field the source manifest recorded without a validat
     ...schema,
     tables: schema.tables.filter((table) => table.name !== "documents"),
   });
-  const writer = new Writer(fakeStore(), tables(workspace), undefined, "device");
+  const writer = new Writer(fakeStore(), tables(workspace), new Ids(), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
   await writer.db.patch("documents", branded("documents", id), { expanded: false });
@@ -98,7 +99,7 @@ test("setup patches a local field the source manifest recorded without a validat
 });
 
 test("device writer uses ordinary document batches for local tables", async () => {
-  const writer = new Writer(fakeStore(), tables(schema), undefined, "device");
+  const writer = new Writer(fakeStore(), tables(schema), new Ids(), undefined, "device");
   const id = await writer.db.insert("preferences", { compact: true });
   const batch = writer.batch();
   expect(batch.docWrites).toHaveLength(1);
@@ -108,7 +109,7 @@ test("device writer uses ordinary document batches for local tables", async () =
 });
 
 test("replicated writer rejects device fields before staging a base row", async () => {
-  const writer = new Writer(fakeStore(), tables(schema));
+  const writer = new Writer(fakeStore(), tables(schema), new Ids());
 
   await expect(
     Promise.resolve().then(() =>

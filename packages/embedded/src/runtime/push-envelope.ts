@@ -1,12 +1,12 @@
+import { Value } from "./value";
 import { record } from "../lib/record";
-import { jsonValue } from "./codec";
 import { readPointer } from "../lib/pointer";
 import { hashValue } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
 import type { BaseVersion, ReadBound, ReadRange, ReadTracker } from "./query";
-import type { RunnableFunction } from "./registry";
+import type { Runnable } from "./registry";
 
 export type ReadWitness =
   | {
@@ -57,7 +57,7 @@ export function readWitness(base: BaseVersion): ReadWitness {
 
 export async function resultHash(
   store: RuntimeStorageWriter,
-  fn: RunnableFunction,
+  fn: Runnable,
   args: unknown,
   value: unknown,
   mutationId: string,
@@ -101,10 +101,10 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
     ...(table?.mergeFields ?? []).map(({ field }) => field),
     ...(table?.localFields ?? []).map(({ field }) => field),
   ];
-  if (omitted.length === 0) return jsonValue(data);
+  if (omitted.length === 0) return Value.json(data);
   const projected = { ...data };
   for (const field of omitted) deleteFieldPath(projected, field.split("."));
-  return jsonValue(projected);
+  return Value.json(projected);
 }
 
 function deleteFieldPath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {

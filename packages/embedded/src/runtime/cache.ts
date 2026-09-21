@@ -1,7 +1,7 @@
+import { Value } from "./value";
 import { record } from "../lib/record";
 import { readPointer } from "../lib/pointer";
 import { jsonToConvex } from "convex/values";
-import { json } from "./codec";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { capability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
@@ -20,7 +20,7 @@ interface ResultPaths {
 }
 
 function decodeResultPaths(bytes: Uint8Array): ResultPaths {
-  const parsed: unknown = json(new TextDecoder().decode(bytes));
+  const parsed: unknown = Value.parse(new TextDecoder().decode(bytes));
   const paths = fields(parsed, "retained result paths");
   const rows = array(paths.rows, "retained result paths.rows");
   const shipped = array(paths.members, "retained result paths.members");
@@ -84,7 +84,7 @@ export class Retained {
   }
 
   static skeleton(bytes: Uint8Array): unknown {
-    return jsonToConvex(json(new TextDecoder().decode(bytes)));
+    return jsonToConvex(Value.parse(new TextDecoder().decode(bytes)));
   }
 
   static paths(bytes: Uint8Array): ResultRow[] {

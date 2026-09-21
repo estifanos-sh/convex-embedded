@@ -1,17 +1,17 @@
+import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
 import type { MergeEffectPage, ScheduledJob, TableDef, WriteBatch } from "../storage/types";
 import { errorMessage } from "../lib/error";
 import { Frame } from "../merge/frame";
 import { hex } from "../merge/identity";
-import { checkObject } from "./codec";
 import { Writer } from "./database";
 import { STORAGE_TABLES } from "./file";
 import { Change } from "./change";
 import type { Core } from "./core";
 import type { Watch } from "./watch";
 import { fullStore, type ServiceStore } from "./service";
-import { SYSTEM_MODULES, runnable, type RunnableFunction } from "./registry";
+import { SYSTEM_MODULES, Runnable } from "./registry";
 
 export interface RunnerDevtoolsTable {
   name: string;
@@ -161,14 +161,14 @@ export class Devtools implements RunnerDevtools {
         return {
           cursor: page.cursor,
           isDone: page.cursor === null,
-          rows: page.docs.map((doc) => checkObject(doc)),
+          rows: page.docs.map((doc) => Value.object(doc)),
           table,
         };
       }
       const rows =
         table === "_scheduled_jobs"
           ? ((await fullStore(this.core.store).schedule?.read()) ?? []).map((job) =>
-              checkObject(job),
+              Value.object(job),
             )
           : table === "_storage"
             ? (await this.storage()).files
@@ -191,7 +191,7 @@ export class Devtools implements RunnerDevtools {
         throw new Error("devtools patch cannot change system fields.");
       }
       const root = this.writer(table);
-      await root.rows.patch(table, id, checkObject(fields));
+      await root.rows.patch(table, id, Value.object(fields));
       await this.commit(table, root.batch());
     });
   }
@@ -253,6 +253,7 @@ export class Devtools implements RunnerDevtools {
     return new Writer<GenericDataModel>(
       this.core.store,
       schema,
+      this.core.ids,
       undefined,
       schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
@@ -312,7 +313,7 @@ export class Devtools implements RunnerDevtools {
           (async () => {
             const module = await registry.module(scope, moduleId);
             return Object.entries(module).flatMap(([name, value]) => {
-              const fn = runnable(value);
+              const fn = Runnable.decode(value);
               if (!fn) return [];
               return [
                 {
@@ -354,11 +355,11 @@ export class Devtools implements RunnerDevtools {
       .map((def) => def.name);
     for (const table of [...mapped, "_storage"]) {
       for (const mapping of await service.id.page.read(table)) {
-        idMappings.push(checkObject(mapping));
+        idMappings.push(Value.object(mapping));
       }
     }
     const uploads = service.upload
-      ? (await service.upload.read()).map((upload) => checkObject(upload))
+      ? (await service.upload.read()).map((upload) => Value.object(upload))
       : [];
     const storageIds = new Set<string>();
     for (const mapping of idMappings) {
@@ -373,7 +374,7 @@ export class Devtools implements RunnerDevtools {
     if (service.file) {
       for (const storageId of storageIds) {
         const metadata = await service.file.read(storageId);
-        if (metadata) files.push(checkObject(metadata));
+        if (metadata) files.push(Value.object(metadata));
       }
     }
     return { files, idMappings, uploads };
@@ -437,7 +438,7 @@ export class Devtools implements RunnerDevtools {
   }
 }
 
-function functionArgs(fn: RunnableFunction): RunnerDevtoolsFunctionArg[] {
+function functionArgs(fn: Runnable): RunnerDevtoolsFunctionArg[] {
   if (fn.argsJson?.type !== "object") return [];
   return Object.entries(fn.argsJson.value).map(([name, field]) => ({
     name,

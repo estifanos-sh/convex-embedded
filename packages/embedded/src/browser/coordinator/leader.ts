@@ -1,3 +1,4 @@
+import { Value } from "../../runtime/value";
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
 import { convexToJson } from "convex/values";
@@ -14,7 +15,6 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
-import { checkObject } from "../../runtime/codec";
 import type { RunnerPath, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import type { Worker } from "../runtime";
 import type { Peer } from "./peer";
@@ -455,7 +455,7 @@ export class Leader {
 
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({
-    args: convexToJson(checkObject(args)),
+    args: convexToJson(Value.object(args)),
     context: "auth:null",
     name,
   });

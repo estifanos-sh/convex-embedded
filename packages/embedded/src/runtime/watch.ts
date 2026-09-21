@@ -1,20 +1,17 @@
+import { Value } from "./value";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import type { RemoteScope, RemoteSubscription } from "../storage/types";
+import type { RemoteScope, RemoteSubscription, StoredDoc } from "../storage/types";
 import { gateDesyncReport, ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { callSafely } from "./call";
 import { Change, type Commit, type CommitSource } from "./change";
-import { checkObject, equals, jsonValue } from "./codec";
-import { invalidationKey } from "./components";
 import type { Core, InvalidationKey, Stop } from "./core";
-import type { RawDoc } from "./doc";
 import type { Queries, RunOptions } from "./execute";
 import type { FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
-import { idPathsForArgs, type RuntimeScope } from "./registry";
 import { functionName } from "./service";
 import { compareSubscription, hostedPullArgs } from "./subscription";
 
@@ -30,7 +27,7 @@ interface Subscriber {
   onError: OnUpdateErrorCallback | undefined;
 }
 
-type Matcher = (doc: RawDoc) => boolean;
+type Matcher = (doc: StoredDoc) => boolean;
 
 /**
  * The read set one evaluation of a watched query produced, keyed by invalidation key. A table
@@ -176,7 +173,7 @@ export class Watch {
     options: RunOptions = {},
   ): Stop {
     const { watchers } = this;
-    const detached = checkObject(args);
+    const detached = Value.object(args);
     const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
     const subscriber: Subscriber = { callback, onError };
     let watcher = watchers.get(key);
@@ -268,7 +265,7 @@ export class Watch {
             watcher.reads = reads;
             void this.publish();
             if (served.cache) core.trace.change("cache", [...reads.tables]);
-            if (watcher.last?.kind !== "value" || !equals(watcher.last.value, served.value)) {
+            if (watcher.last?.kind !== "value" || !Value.equal(watcher.last.value, served.value)) {
               watcher.last = { kind: "value", value: served.value };
               for (const subscriber of watcher.subscribers) {
                 callSafely(() => subscriber.callback(served.value, { changedDocIds }));
@@ -322,7 +319,7 @@ export class Watch {
       if (watched.placement === "local") return undefined;
       const subscription = await hostedPullArgs(
         core.store,
-        idPathsForArgs(watched, watcher.args),
+        watched.idPaths(watcher.args),
         watcher.args,
       );
       if (subscription === undefined) return undefined;
@@ -468,7 +465,7 @@ export class Watch {
 }
 
 function watchKey(name: string, args: Record<string, unknown>): string {
-  return JSON.stringify({ name, args: jsonValue(args) });
+  return JSON.stringify({ name, args: Value.json(args) });
 }
 
 function visibleDocIds(value: unknown): Set<string> {
@@ -487,20 +484,4 @@ function visibleDocIds(value: unknown): Set<string> {
   };
   walk(value);
   return out;
-}
-
-export function scopedTracker(
-  scope: RuntimeScope,
-  tracker: ReadTracker | undefined,
-): ReadTracker | undefined {
-  if (!tracker) return undefined;
-  return {
-    doc: (table, id) => tracker.doc?.(invalidationKey(scope.instancePath, table), id),
-    table: (table) => tracker.table(invalidationKey(scope.instancePath, table)),
-    scan: (table, match) => tracker.scan?.(invalidationKey(scope.instancePath, table), match),
-    range: (range, members, memberHashes, membersHash, version) =>
-      tracker.range?.(range, members, memberHashes, membersHash, version),
-    point: (base) => tracker.point?.(base),
-    ...(tracker.authority === undefined ? {} : { authority: tracker.authority }),
-  };
 }

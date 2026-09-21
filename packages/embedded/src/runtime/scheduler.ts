@@ -1,10 +1,9 @@
+import { Value } from "./value";
 import { EmbeddedUnsupportedError } from "../lib/error";
 import type { Core } from "./core";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
-import { checkObject, decode, encode, plain } from "./codec";
-import { assertNoPendingCommitTs } from "./pending";
-import { freshId } from "./doc";
+import type { Ids } from "./doc";
 import type { FunctionReference } from "./functions";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import type { Trace } from "./trace";
@@ -14,6 +13,7 @@ type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
 };
 
 export interface SchedulerHost {
+  readonly ids: Ids;
   readonly store: SchedulerStore;
   readonly remoteEnabled: boolean;
   readonly trace: Trace;
@@ -32,8 +32,8 @@ const SCHEDULER_RETRY_MS = 1_000;
 const NO_SCHEDULER = "Convex embedded runtime storage backend does not support scheduler.";
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
-  const checked = checkObject(args);
-  assertNoPendingCommitTs(checked, "scheduled function arguments");
+  const checked = Value.object(args);
+  Value.settled(checked, "scheduled function arguments");
   return checked;
 }
 
@@ -95,10 +95,10 @@ export class Scheduler {
       );
     }
     const job: ScheduledJob = {
-      jobId: freshId("_scheduled_functions"),
+      jobId: host.ids.fresh("_scheduled_functions"),
       kind,
       name: functionName(ref),
-      args: encode(scheduleArgs(args)),
+      args: Value.encode(scheduleArgs(args)),
       dueTime: Math.trunc(absolute ? delayOrTime : now + delayOrTime),
       state: "pending",
       createdTime: now,
@@ -201,7 +201,7 @@ export class Pump {
       if (!job) break;
       jobSpan(core.trace);
       try {
-        const args = plain(decode(job.args));
+        const args = Value.plain(Value.decode(job.args));
         if (args === undefined) throw new Error("scheduled job arguments must be an object");
         if (job.kind === "mutation") {
           await calls.mutation(job.name, args);

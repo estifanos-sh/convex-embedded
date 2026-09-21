@@ -1,7 +1,7 @@
+import { Failure } from "../runtime/failure";
 import type { UserIdentity } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
 
@@ -125,7 +125,7 @@ export type WatchPatch = {
 
 export function deserializeError(error: SerializedError): Error {
   if (error.convex !== undefined) {
-    const out = decodeError(error.convex);
+    const out = Failure.decode(error.convex);
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
   }
@@ -143,7 +143,7 @@ export function deserializeError(error: SerializedError): Error {
 export function serializeError(error: unknown): SerializedError {
   if (error instanceof ConvexError) {
     return {
-      convex: encodeError(error),
+      convex: Failure.encode(error),
       message: error.message,
       name: error.name,
       stack: error.stack,

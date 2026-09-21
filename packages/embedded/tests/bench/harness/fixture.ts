@@ -1,3 +1,4 @@
+import { Value as RuntimeValue } from "../../../src/runtime/value";
 import {
   committedBatch,
   emptyMergeStorage,
@@ -40,7 +41,6 @@ import { NativeStore as NativeStoreClass } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
 import { recordCrossings, type CrossingRecorder } from "./crossing";
-import { encode } from "../../../src/runtime/codec";
 import { defineFunctions } from "../../testkit/functions";
 import { getTimerTime } from "../../../src/lib/time";
 import { LocalRunner, type Runner } from "../../../src/runtime/runner";
@@ -551,7 +551,7 @@ export function bindingWrite(
   return {
     table: "messages",
     id,
-    data: encode({ body, channel, sequence }),
+    data: RuntimeValue.encode({ body, channel, sequence }),
     cols: [bindingCol("idx_channel", channel), bindingCol("idx_sequence", sequence)],
     creationTime: sequence + 1,
   };

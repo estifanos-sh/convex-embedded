@@ -1,9 +1,9 @@
+import type { Ids } from "./doc";
 import type { RuntimeStorageWriter, StoreSchema } from "../storage/types";
 import type { RunnerMode } from "../storage/setup";
 import { withEntropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
-import { invalidationKey } from "./components";
 import type { UploadUrl } from "./file";
 import {
   Registry,
@@ -35,6 +35,7 @@ export interface CoreOptions {
 export class Core {
   readonly scope: RuntimeScope;
   readonly registry: Registry;
+  readonly ids: Ids;
   readonly mode: RunnerMode;
   readonly remoteEnabled: boolean;
   readonly moduleGraphHash: string;
@@ -58,14 +59,13 @@ export class Core {
     options: CoreOptions,
   ) {
     this.registry = new Registry(modules, schema, options.localModules);
+    this.ids = this.registry.ids;
     this.scope = this.registry.root;
     this.mode = options.mode ?? "active";
     this.remoteEnabled = options.remote === true;
     this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";
     this.manifest = options.manifest;
-    this.tables = new Set(
-      [...this.scope.schema.keys()].map((table) => invalidationKey(this.scope.instancePath, table)),
-    );
+    this.tables = new Set(this.scope.schema.keys());
     this.replicated = schema.tables
       .filter((table) => table.placement === "replicated")
       .map((table) => table.name);

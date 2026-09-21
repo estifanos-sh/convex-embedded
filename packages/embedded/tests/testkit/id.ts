@@ -13,9 +13,14 @@
  */
 import type { GenericId } from "convex/values";
 
-import { freshId, owner } from "../../src/runtime/doc";
+import { Ids, owner } from "../../src/runtime/doc";
 
-export { freshId };
+const ids = new Ids();
+
+/** A fresh local id from the production minter. */
+export function freshId<T extends string>(table: T): GenericId<T> {
+  return ids.fresh(table);
+}
 
 /**
  * A local id that is stable for `index`, for fixtures that must name the same row twice.

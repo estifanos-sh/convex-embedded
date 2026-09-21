@@ -1,8 +1,6 @@
 import type { WriteBatch } from "../storage/types";
-import type { ComponentInstancePath } from "./components";
-import { invalidationKey } from "./components";
 import type { InvalidationKey } from "./core";
-import type { RawDoc } from "./doc";
+import type { StoredDoc } from "../storage/types";
 
 export type CommitSource = "local" | "remote" | "cache";
 
@@ -19,7 +17,7 @@ export interface Commit {
  */
 export class Change {
   readonly tables = new Set<InvalidationKey>();
-  readonly rows = new Map<InvalidationKey, Map<string, RawDoc | undefined>>();
+  readonly rows = new Map<InvalidationKey, Map<string, StoredDoc | undefined>>();
 
   static wholesale(keys: Iterable<InvalidationKey>): Change {
     const change = new Change();
@@ -27,10 +25,10 @@ export class Change {
     return change;
   }
 
-  static batch(instancePath: ComponentInstancePath, batch: WriteBatch): Change {
+  static batch(batch: WriteBatch): Change {
     const change = new Change();
     for (const write of batch.docWrites) {
-      change.row(invalidationKey(instancePath, write.table), write.id, {
+      change.row(write.table, write.id, {
         ...write.data,
         _id: write.id,
         _creationTime: write.creationTime,
@@ -42,7 +40,7 @@ export class Change {
       ...(batch.localFieldDeletes ?? []),
       ...(batch.mergeRestores ?? []),
     ]) {
-      change.row(invalidationKey(instancePath, row.table), row.id, undefined);
+      change.row(row.table, row.id, undefined);
     }
     return change;
   }
@@ -64,7 +62,7 @@ export class Change {
 
   // A known after image is kept over a later imageless change to the same row: testing a stale
   // image against a scan can only over-approximate, dropping it could miss the scan entirely.
-  private row(key: InvalidationKey, id: string, doc: RawDoc | undefined): void {
+  private row(key: InvalidationKey, id: string, doc: StoredDoc | undefined): void {
     let rows = this.rows.get(key);
     if (!rows) {
       rows = new Map();

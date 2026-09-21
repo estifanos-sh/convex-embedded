@@ -1,3 +1,4 @@
+import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -6,7 +7,6 @@ import type {
   BindingFieldAuthorRequest,
   NativeBinding,
 } from "../../src/storage/native";
-import { decode } from "../../src/runtime/codec";
 import type { ColValue, MergeChangePage, MergeToken, StoreSchema } from "../../src/storage/types";
 import { fixture } from "../testkit/fixture";
 import { adapter, native as nativeSurface } from "../testkit/native";
@@ -143,7 +143,11 @@ describe("storage binding parity corpus", () => {
       deletes: [],
       mergeOps: corpus.commit.batch.mergeOps.map((op) => {
         const { seedJson, ...operation } = fields(hydrated(op));
-        return forged({ ...operation, seed: decode(text(seedJson)), update: hydrated(op.update) });
+        return forged({
+          ...operation,
+          seed: Value.decode(text(seedJson)),
+          update: hydrated(op.update),
+        });
       }),
       mergeRestores: corpus.commit.batch.mergeRestores.map((restore) => hydrate(restore)),
     });

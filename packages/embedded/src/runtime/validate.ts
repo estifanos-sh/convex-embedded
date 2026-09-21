@@ -1,9 +1,8 @@
+import { Value, commitTsPlaceholder } from "./value";
 import { jsonToConvex } from "convex/values";
 import type { GenericValidator, ValidatorJSON } from "convex/values";
 import { errorMessage } from "../lib/error";
 import { validatorJson } from "../schema/meta";
-import { assertValueWalk, equals, checked, plain } from "./codec";
-import { commitTsPlaceholder } from "./pending";
 import { owner } from "./doc";
 
 export function validateValue(value: unknown, validator: GenericValidator, path: string): void {
@@ -62,7 +61,7 @@ const checkJsonByType: JsonValidatorHandlers = {
     return undefined;
   },
   literal(value, validator, path) {
-    return equals(value, jsonToConvex(validator.value))
+    return Value.equal(value, jsonToConvex(validator.value))
       ? undefined
       : `${path} must be the literal value${received(value)}`;
   },
@@ -70,7 +69,7 @@ const checkJsonByType: JsonValidatorHandlers = {
     return checkArray(value, validator.value, path, checkJson);
   },
   object(value, validator, path) {
-    const fields = plain(value);
+    const fields = Value.plain(value);
     return fields === undefined
       ? checkRecordObject(value, path)
       : checkJsonFields(fields, validator.value, path);
@@ -107,7 +106,7 @@ function checkRecord<Validator>(
   path: string,
   check: (value: unknown, validator: Validator, path: string) => string | undefined,
 ): string | undefined {
-  const fields = plain(value);
+  const fields = Value.plain(value);
   if (fields === undefined) return checkRecordObject(value, path);
   for (const [key, entry] of Object.entries(fields)) {
     const nameError = recordKeyError(key, path);
@@ -141,9 +140,8 @@ function checkJsonFields(
 }
 
 function checkAnyValue(value: unknown, path: string): string | undefined {
-  if (checked(value) !== undefined) return undefined;
   try {
-    assertValueWalk(value, path);
+    Value.verify(value, path);
     return undefined;
   } catch (error) {
     return errorMessage(error);
@@ -151,7 +149,7 @@ function checkAnyValue(value: unknown, path: string): string | undefined {
 }
 
 function checkRecordObject(value: unknown, path: string): string | undefined {
-  return plain(value) ? undefined : `${path} must be an object${received(value)}`;
+  return Value.plain(value) ? undefined : `${path} must be an object${received(value)}`;
 }
 
 function recordKeyError(key: string, path: string): string | undefined {

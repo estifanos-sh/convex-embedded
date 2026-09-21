@@ -1,3 +1,5 @@
+import { Value } from "./value";
+import { Failure } from "./failure";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -10,31 +12,16 @@ import type {
   ScheduledJob,
   TableDef,
 } from "../storage/types";
-import { decode, decodeError, encode, encodeError, equals, jsonValue, plain } from "./codec";
-import { namespaceStore } from "./components";
-import type { Writer } from "./database";
+import type { RevisionRestore, Writer } from "./database";
 import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { FileWriter } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
-import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
 import { afterImages, ReadSet, readWitness, resultHash } from "./push-envelope";
-import {
-  describeRef,
-  embeddedComponentReference,
-  ensureSamePlacement,
-  ensureVisible,
-  extractReferencePath,
-  idPathsForArgs,
-  kindMismatch,
-  resolveBatchCommitTs,
-  resolveMutationArgs,
-  validateReturn,
-  type RuntimeScope,
-} from "./registry";
+import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
 import { functionName } from "./service";
-import { Transaction, type RevisionRestoreExpectation } from "./transaction";
+import { Transaction } from "./transaction";
 import type { Live } from "./trace";
 import type { Watch } from "./watch";
 
@@ -126,12 +113,10 @@ export class Mutations {
     };
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
-    if (fn.kind !== "mutation") throw kindMismatch(fn, ref, "mutation");
-    ensureVisible(fn, ref, options);
-    ensureSamePlacement(fn, ref, options.callerPlacement);
+    fn.callable(ref, "mutation", options);
     if (fn.placement === "remote") {
       throw new Error(
-        `${describeRef(ref)} is remote-only and cannot execute in the local runtime.`,
+        `${Registry.describe(ref)} is remote-only and cannot execute in the local runtime.`,
       );
     }
     const reads = !tx && options.pushCall ? new ReadSet() : undefined;
@@ -196,13 +181,7 @@ export class Mutations {
         { ...options, scope: core.scope, allowInternal: true },
       );
     }
-    const checked = await resolveMutationArgs(
-      namespaceStore(store, resolved.scope.instancePath),
-      fn,
-      args,
-      argsChecked,
-      tx !== undefined,
-    );
+    const checked = await fn.resolve(store, args, argsChecked, tx !== undefined);
     if (componentRevision === "create") {
       await validateRevisionCreate(root.writer(core.scope).rows, checked);
       const snapshots = await captureRevisionSnapshots(checked);
@@ -235,7 +214,7 @@ export class Mutations {
       );
       if (
         target &&
-        (target.deleted !== displaced.deleted || !equals(target.value, displaced.value))
+        (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
       ) {
         await this.run(
           embeddedComponentReference("rev/retain"),
@@ -249,7 +228,7 @@ export class Mutations {
     const recorded =
       options.mutationId !== undefined &&
       !(options.mutationIsFresh && options.pushCall !== undefined)
-        ? { mutationId: options.mutationId, args: encode(checked) }
+        ? { mutationId: options.mutationId, args: Value.encode(checked) }
         : undefined;
     phase("args_encode_ms");
     if (!tx && recorded !== undefined && store.mutation && !options.mutationIsFresh) {
@@ -261,10 +240,10 @@ export class Mutations {
       phase("begin_ms");
       options.onAccepted?.(recorded.mutationId);
       if (existing.status === "committed") {
-        return existing.result === undefined ? null : decode(existing.result);
+        return existing.result === undefined ? null : Value.decode(existing.result);
       }
       if (existing.status === "failed") {
-        throw decodeError(existing.error ?? `mutation failed: ${options.mutationId}`);
+        throw Failure.decode(existing.error ?? `mutation failed: ${options.mutationId}`);
       }
     } else if (!tx && options.mutationId !== undefined) {
       options.onAccepted?.(options.mutationId);
@@ -328,7 +307,7 @@ export class Mutations {
               childArgs: Record<string, unknown> = {},
             ) => query.run(childRef, childArgs, { ...nested, tx: root }),
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-              fn.placement === "replicated" && extractReferencePath(childRef) === null
+              fn.placement === "replicated" && Registry.path(childRef) === null
                 ? Promise.reject(
                     new Error(
                       "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
@@ -350,11 +329,7 @@ export class Mutations {
               if (fn.placement === "local") {
                 throw new Error("Local functions cannot access file storage.");
               }
-              return (storageService ??= new FileWriter(
-                core,
-                namespaceStore(store, resolved.scope.instancePath),
-                generatedUploadUrls,
-              ));
+              return (storageService ??= new FileWriter(core, store, generatedUploadUrls));
             },
           },
           checked,
@@ -362,7 +337,7 @@ export class Mutations {
       const result = await (!tx && options.pushCall && pushEnvelopeTimeHlc !== undefined
         ? core.entropy(pushEnvelopeTimeHlc, options.pushCall.rngSeed, runHandler)
         : runHandler());
-      validated = validateReturn(fn, result, true);
+      validated = fn.result(result, true);
       if (componentRevision === "restore") {
         const restored = revision(validated);
         if (restored === undefined) throw new Error("rev.restore must return the revision.");
@@ -411,7 +386,9 @@ export class Mutations {
             )
             .catch(() => undefined);
         }
-        await store.mutation.fail(recorded.mutationId, encodeError(error)).catch(() => undefined);
+        await store.mutation
+          .fail(recorded.mutationId, Failure.encode(error))
+          .catch(() => undefined);
       }
       throw error;
     }
@@ -426,7 +403,7 @@ export class Mutations {
         !!store.doc.commit &&
         !options.pushCall &&
         !localSchedules &&
-        !hasPendingCommitTs(validated);
+        !Value.pending(validated);
       const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
       const batchInfo = oneDocWrite ? undefined : root.batch(watching);
       // Everything a one-document commit skips reads the batch through here, so a path that
@@ -435,7 +412,7 @@ export class Mutations {
         if (batchInfo === undefined) throw new Error("a one-document commit has no batch");
         return batchInfo;
       };
-      const resultHasCommitTs = hasPendingCommitTs(validated);
+      const resultHasCommitTs = Value.pending(validated);
       const batchHasCommitTs = batchInfo?.batch.pendingCommitTs === true;
       const afterImagesHaveCommitTs =
         batchHasCommitTs &&
@@ -443,7 +420,7 @@ export class Mutations {
       const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
       phase("batch_ms");
       const record =
-        recorded === undefined ? undefined : { ...recorded, result: encode(validated) };
+        recorded === undefined ? undefined : { ...recorded, result: Value.encode(validated) };
       phase("result_encode_ms");
       let pushEnvelopeJson: string | undefined;
       let pushEnvelopeNowMs: number | undefined;
@@ -464,9 +441,9 @@ export class Mutations {
           commitSeq: 0,
           localInserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh) => fresh.id),
           localSchedules: scheduledJobs,
-          idPaths: idPathsForArgs(fn, checked),
+          idPaths: fn.idPaths(checked),
           functionName: options.pushCall.fn,
-          args: jsonValue(checked),
+          args: Value.json(checked),
           resultHash: await resultHash(
             store,
             fn,
@@ -553,9 +530,9 @@ export class Mutations {
         );
       }
       const resolvedResult =
-        commit.commitTs === undefined ? validated : pendingCommitTsRead(validated, commit.commitTs);
+        commit.commitTs === undefined ? validated : Value.resolve(validated, commit.commitTs);
       if (commit.commitTs !== undefined && batchInfo !== undefined) {
-        resolveBatchCommitTs(batchInfo.batch, commit.commitTs);
+        Transaction.resolve(batchInfo.batch, commit.commitTs);
       }
       phase("commit_ms");
       if (pushEnvelopeJson !== undefined) wake.remote();
@@ -577,15 +554,15 @@ export class Mutations {
 
 async function validateRevisionCreate(rows: Rows, args: Record<string, unknown>): Promise<void> {
   const current = await revisionCurrent(rows, args);
-  const expected: RevisionRestoreExpectation = {
+  const expected: RevisionRestore = {
     table: String(args.table),
     rowId: String(args.rowId),
     deleted: args.deleted === true,
-    ...(args.deleted === true ? {} : { value: plain(args.value) }),
+    ...(args.deleted === true ? {} : { value: Value.plain(args.value) }),
   };
   if (
     current.deleted !== expected.deleted ||
-    (!expected.deleted && !equals(current.value, expected.value))
+    (!expected.deleted && !Value.equal(current.value, expected.value))
   ) {
     throw new Error("rev.create must match the document visible in the current transaction.");
   }
@@ -594,7 +571,7 @@ async function validateRevisionCreate(rows: Rows, args: Record<string, unknown>)
 async function revisionCurrent(
   rows: Rows,
   args: Record<string, unknown>,
-): Promise<RevisionRestoreExpectation> {
+): Promise<RevisionRestore> {
   const table = String(args.table);
   const rowId = String(args.rowId);
   const current = await rows.get(rowId);
@@ -604,11 +581,11 @@ async function revisionCurrent(
 }
 
 // What the component's `rev` functions return, as their `returns` validators shape it.
-function revision(value: unknown): RevisionRestoreExpectation | undefined {
+function revision(value: unknown): RevisionRestore | undefined {
   const fields = record(value) ?? {};
   const deleted = fields.deleted === true;
   const named = shaped({ table: text(fields.table), rowId: text(fields.rowId) });
-  return named && { ...named, deleted, ...(!deleted && { value: plain(fields.value) }) };
+  return named && { ...named, deleted, ...(!deleted && { value: Value.plain(fields.value) }) };
 }
 
 function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {

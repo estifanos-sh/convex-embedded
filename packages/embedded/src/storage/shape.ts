@@ -1,9 +1,8 @@
+import { Value as RuntimeValue } from "../runtime/value";
 import type { UserIdentity } from "convex/server";
 import type { JSONValue } from "convex/values";
 
 import { record } from "../lib/record";
-import { decode as decodeValue, encode, reviveDoc } from "../runtime/codec";
-import { assertNoPendingCommitTs, hasPendingCommitTs } from "../runtime/pending";
 import type { CandidateStep, StoreSetupCandidate } from "./setup";
 import type {
   ObjectFieldType,
@@ -325,8 +324,8 @@ function commitTs(value: string): bigint {
 
 const MAX_DOCUMENT_BYTES = 1024 * 1024;
 
-function docData(data: Parameters<typeof encode>[0]): string {
-  const encoded = encode(data);
+function docData(data: Parameters<typeof RuntimeValue.encode>[0]): string {
+  const encoded = RuntimeValue.encode(data);
   if (encoded.charCodeAt(0) !== 0x7b) {
     throw new Error(`stored document data must be a JSON object, got: ${encoded.slice(0, 32)}`);
   }
@@ -364,15 +363,15 @@ function storedDoc(value: unknown): StoredDoc {
   const { _id, _creationTime } = doc;
   if (typeof _id !== "string" || typeof _creationTime !== "number")
     throw new Error("storage document has no id or creation time");
-  reviveDoc(doc);
-  assertNoPendingCommitTs(doc, "persisted storage document");
+  RuntimeValue.revive(doc);
+  RuntimeValue.settled(doc, "persisted storage document");
   return { ...doc, _id, _creationTime };
 }
 
 function deviceFields(value: unknown, what: string): Record<string, unknown> {
   const local = fields(value, what);
-  reviveDoc(local);
-  assertNoPendingCommitTs(local, what);
+  RuntimeValue.revive(local);
+  RuntimeValue.settled(local, what);
   return local;
 }
 
@@ -499,7 +498,7 @@ export const Doc = {
   decode(payload: unknown): StoredDoc | undefined {
     return absent(payload) ? undefined : storedDoc(JSON.parse(text(payload, "document")));
   },
-  data(data: Parameters<typeof encode>[0]): string {
+  data(data: Parameters<typeof RuntimeValue.encode>[0]): string {
     return docData(data);
   },
 };
@@ -587,21 +586,21 @@ export const Op = {
   encode(op: MergeOp): MergeOpShape {
     switch (op.kind) {
       case "count.add":
-        return { ...op, seedJson: encode(op.seed) };
+        return { ...op, seedJson: RuntimeValue.encode(op.seed) };
       case "field.merge":
-        return { ...op, seedJson: encode(op.seed), update: new Uint8Array(op.update) };
+        return { ...op, seedJson: RuntimeValue.encode(op.seed), update: new Uint8Array(op.update) };
       case "set.add":
       case "set.delete":
         return {
           field: op.field,
           id: op.id,
           kind: op.kind,
-          seedJson: encode(op.seed),
+          seedJson: RuntimeValue.encode(op.seed),
           table: op.table,
-          valueJson: encode(op.value),
+          valueJson: RuntimeValue.encode(op.value),
         };
       case "text.splice":
-        return { ...op, seedJson: encode(op.seed) };
+        return { ...op, seedJson: RuntimeValue.encode(op.seed) };
     }
   },
 };
@@ -613,7 +612,7 @@ export const Batch = {
     const shape: WriteBatchShape = {
       docWrites: batch.docWrites.map((docWrite) => {
         let pendingCommitTs =
-          docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data);
+          docWrite.pendingCommitTs === true || RuntimeValue.pending(docWrite.data);
         const cols = Columns.encode(docWrite.cols, () => {
           pendingCommitTs = true;
         });
@@ -633,13 +632,13 @@ export const Batch = {
       ),
       deletes: batch.deletes,
       localFieldWrites: (batch.localFieldWrites ?? []).map((write) => {
-        const pendingCommitTs = write.pendingCommitTs === true || hasPendingCommitTs(write.value);
+        const pendingCommitTs = write.pendingCommitTs === true || RuntimeValue.pending(write.value);
         if (pendingCommitTs) pending = true;
         return {
           table: write.table,
           id: write.id,
           field: write.field,
-          valueJson: encode(write.value),
+          valueJson: RuntimeValue.encode(write.value),
           ...(pendingCommitTs ? { pendingCommitTs: true as const } : {}),
         };
       }),
@@ -749,8 +748,8 @@ export const Commit = {
       throw new Error(`unknown storage row change op: ${String(change.op)}`);
     const row = record(typeof change.row === "string" ? JSON.parse(change.row) : change.row);
     if (row === undefined) throw new Error(`storage row change for ${table}:${id} is missing row`);
-    reviveDoc(row);
-    assertNoPendingCommitTs(row, "persisted storage row");
+    RuntimeValue.revive(row);
+    RuntimeValue.settled(row, "persisted storage row");
     return { id, op: "write", row, table };
   },
 };
@@ -925,7 +924,7 @@ export const Observation = {
 
 export const Value = {
   decode(payload: unknown): unknown {
-    return absent(payload) ? undefined : decodeValue(text(payload, "merge value"));
+    return absent(payload) ? undefined : RuntimeValue.decode(text(payload, "merge value"));
   },
 };
 

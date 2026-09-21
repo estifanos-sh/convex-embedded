@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { embeddedError } from "../../src/lib/error";
+import { Ids } from "../../src/runtime/doc";
 import { Scheduler, type SchedulerHost } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
 import { Trace } from "../../src/runtime/trace";
@@ -8,6 +9,7 @@ import type { ScheduledFunctionKind } from "../../src/storage/types";
 
 function fakeHost(remoteEnabled: boolean): SchedulerHost {
   return {
+    ids: new Ids(),
     store: {
       clock: { read: () => 1 },
       schedule: { write: async () => undefined, cancel: async () => undefined },

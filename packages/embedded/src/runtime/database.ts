@@ -4,6 +4,7 @@ import type {
   TableNamesInDataModel,
   WithoutSystemFields,
 } from "convex/server";
+import type { CommitTsPlaceholder, GenericId as Id } from "convex/values";
 import type {
   ColEntries,
   MergeOp,
@@ -12,24 +13,23 @@ import type {
   DeleteIn,
   IdMapping,
   OneDocWriteCommit,
+  RuntimeStorage,
   RuntimeStorageReader,
-  RuntimeStorageWriter,
   StoreSchema,
+  StoredDoc,
   TableDef,
   DocWrite,
   WriteBatch,
 } from "../storage/types";
 import { hashDocument } from "../lib/hash";
+import { record } from "../lib/record";
 import {
   disclosedFields,
   guardDisclosure,
   omitHiddenFields,
   type DisclosureMap,
 } from "../schema/disclosure";
-import { cloneTree, equals, plain } from "./codec";
-import { record } from "../lib/record";
 import {
-  assertFiniteDelta,
   assertIntentField,
   assertTextBase,
   emptyMergeValue,
@@ -40,21 +40,18 @@ import {
   validateSetField,
   validateTextSplice,
 } from "../schema/field";
-import type { GenericId as Id } from "convex/values";
-import { Query, type QueryOverlay, type ReadTracker, typedDoc } from "./query";
+import { Query, type QueryOverlay, type ReadTracker, typed } from "./query";
 import { validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
-  freshId,
   data,
   extractColEntries,
+  type Ids,
   known,
   materialize,
-  type RawDoc,
-  type StagedDoc,
   owner,
 } from "./doc";
-import { assertNoPendingCommitTs, commitTsPlaceholder, hasPendingCommitTs } from "./pending";
+import { commitTsPlaceholder, Value } from "./value";
 
 export type Schema = Map<string, TableDef>;
 
@@ -77,7 +74,7 @@ export interface DatabaseReader<DM extends GenericDataModel> {
 }
 
 export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseReader<DM> {
-  vars: { readonly commitTs: import("convex/values").CommitTsPlaceholder };
+  vars: { readonly commitTs: CommitTsPlaceholder };
   count: {
     add<T extends TableNamesInDataModel<DM>>(
       table: T,
@@ -152,75 +149,28 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
   };
 }
 
-function tableDef(schema: Schema, table: string): TableDef {
+type StoreView = "replicated" | "device";
+type ReaderStore = RuntimeStorageReader & Partial<{ file: FileSurface }>;
+type WriterStore = ReaderStore & Pick<RuntimeStorage, "clock">;
+type MergeKind = "count" | "doc" | "set" | "text";
+
+function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
   const def = schema.get(table);
   if (!def) throw new Error(`unknown table: ${table}`);
-  return def;
-}
-
-function assertViewTable(def: TableDef, view: "replicated" | "device"): void {
   if (view === "replicated" && def.placement !== "replicated") {
     throw new Error(`Replicated functions cannot access device table ${def.name}.`);
   }
+  return def;
 }
 
-function assertLocalFieldPatch(def: TableDef, partial: Record<string, unknown>): void {
-  const local = new Map((def.localFields ?? []).map((field) => [field.field, field]));
-  const forbidden = Object.keys(partial).find((field) => !local.has(field));
-  if (forbidden !== undefined) {
-    throw new Error(`Local functions cannot write replicated field ${def.name}.${forbidden}.`);
-  }
-  for (const [field, value] of Object.entries(partial)) {
-    if (value === undefined) continue;
-    const validator = local.get(field)?.validator;
-    // Absent only for a field the target dropped; a throw here fails a store that must open.
-    if (validator === undefined) continue;
-    validateJson(value, validator, `${def.name}.${field}`);
-  }
+function mergeFields(def: TableDef): string[] {
+  return (def.mergeFields ?? []).map(({ field }) => field);
 }
 
-function assertNoLocalFields(def: TableDef, data: Record<string, unknown>): void {
-  if (def.placement !== "replicated") return;
-  const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(data, field));
-  if (forbidden !== undefined) {
-    throw new Error(
-      `Replicated document write contains device-only field ${def.name}.${forbidden.field}.`,
-    );
-  }
-}
-
-function colsEqual(
-  left: readonly [string, unknown][],
-  right: readonly [string, unknown][],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every(([name, value], index) => {
-      const other = right[index];
-      return other !== undefined && other[0] === name && equals(other[1], value);
-    })
-  );
-}
-
-/** The row a merge write targets; a write to a row that is not there is refused here. */
-function present(operation: string, id: string, doc: RawDoc | null): RawDoc {
-  if (doc === null) throw new Error(`${operation}: document not found: ${id}`);
-  return doc;
-}
-
-function explicitMergeField(
-  def: TableDef,
-  field: string,
-): NonNullable<TableDef["mergeFields"]>[number] | undefined {
-  return def.mergeFields?.find((candidate) => candidate.field === field);
-}
-
-function assertMergeField(
-  def: TableDef,
-  field: string,
-  kind: "count" | "doc" | "set" | "text",
-): void {
-  assertIntentField(def.name, field, kind, explicitMergeField(def, field)?.kind);
+/** The top-level field a dotted path starts at. */
+function root(path: string): string {
+  const [top = path] = path.split(".");
+  return top;
 }
 
 function assertNoExplicitMergeWrite(
@@ -244,10 +194,10 @@ function assertNoExplicitMergeWrite(
   }
 }
 
-function patchTouchesIndexedColumn(def: TableDef, partial: Record<string, unknown>): boolean {
-  if (def.columns.length === 0) return false;
-  const patched = new Set(Object.keys(partial));
-  return def.columns.some((column) => patched.has(root(column.field ?? column.name)));
+interface MergeReadWitness {
+  field: string;
+  epoch: number;
+  cursor?: string;
 }
 
 async function mergeReadWitnesses(
@@ -255,12 +205,12 @@ async function mergeReadWitnesses(
   def: TableDef,
   document: Record<string, unknown> | undefined,
   fields?: readonly string[],
-) {
+): Promise<MergeReadWitness[]> {
   if (document === undefined) return [];
   return await Promise.all(
-    (def.mergeFields ?? [])
-      .filter(({ field }) => fields === undefined || fields.includes(field))
-      .map(async ({ field }) => {
+    mergeFields(def)
+      .filter((field) => fields === undefined || fields.includes(field))
+      .map(async (field) => {
         const manifest = await store.merge.manifest.read({
           table: def.name,
           rowId: String(document._id),
@@ -275,8 +225,6 @@ async function mergeReadWitnesses(
   );
 }
 
-type MergeReadWitness = Awaited<ReturnType<typeof mergeReadWitnesses>>[number];
-
 /**
  * What one read commits the mutation to on the document's merge fields.
  *
@@ -286,38 +234,18 @@ type MergeReadWitness = Awaited<ReturnType<typeof mergeReadWitnesses>>[number];
  * against, and an already-authored update records nothing because it merges wherever the field
  * has moved.
  */
-type MergeWitnessing =
-  | { readonly kind: "observed" }
-  | { readonly kind: "base"; readonly field: string }
-  | { readonly kind: "none" };
-
-const OBSERVED: MergeWitnessing = { kind: "observed" };
-const NONE: MergeWitnessing = { kind: "none" };
-const derivedAgainst = (field: string): MergeWitnessing => ({ kind: "base", field });
-
-/** The top-level field a dotted path starts at. */
-function root(path: string): string {
-  const [top = path] = path.split(".");
-  return top;
-}
+type MergeWitnessing = "observed" | "none" | { readonly field: string };
 
 function observeMergeReads(
-  document: RawDoc,
+  document: StoredDoc,
   available: MergeReadWitness[],
   observed: MergeReadWitness[],
-): RawDoc {
-  const roots = new Map<string, MergeReadWitness[]>();
+): StoredDoc {
   const observedFields = new Set(observed.map(({ field }) => field));
-  for (const witness of available) {
-    const top = root(witness.field);
-    const fields = roots.get(top);
-    if (fields) fields.push(witness);
-    else roots.set(top, [witness]);
-  }
   const mark = (property: PropertyKey): void => {
     if (typeof property !== "string") return;
-    for (const witness of roots.get(property) ?? []) {
-      if (observedFields.has(witness.field)) continue;
+    for (const witness of available) {
+      if (root(witness.field) !== property || observedFields.has(witness.field)) continue;
       observedFields.add(witness.field);
       observed.push(witness);
     }
@@ -338,42 +266,18 @@ function observeMergeReads(
   });
 }
 
-async function completePointRead(
-  store: RuntimeStorageReader,
+/** The stored row as the function sees it: device fields laid over, undisclosed fields hidden. */
+function shown(
   def: TableDef,
-  table: string,
-  id: string,
-  stored: RawDoc | undefined,
-  tracker: ReadTracker | undefined,
-  view: "replicated" | "device",
-  disclosure?: DisclosureMap,
-): Promise<RawDoc | null> {
-  const version = stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0;
-  tracker?.point?.({
-    table,
-    id,
-    version,
-    // Causality metadata for the push envelope, not query output: witnesses cover every declared
-    // field regardless of disclosure, or a push for an undisclosed field has no base to rebase on.
-    merge: await mergeReadWitnesses(store, def, stored),
-    contentHash: await hashDocument(
-      stored ?? null,
-      (def.mergeFields ?? []).map(({ field }) => field),
-    ),
-  });
-  if (!stored) return null;
-  const fields =
-    view === "device" && def.placement === "replicated"
-      ? await store.local?.fields.read(table, id)
-      : undefined;
-  const allFields = (def.mergeFields ?? []).map(({ field }) => field);
-  const disclosed = disclosedFields(disclosure, def.name, allFields);
-  const shown: RawDoc = { ...stored, ...omitHiddenFields(fields, allFields, disclosed) };
-  return guardDisclosure(table, shown, allFields, disclosed);
+  stored: StoredDoc,
+  fields: Record<string, unknown> | undefined,
+  disclosure: DisclosureMap | undefined,
+): StoredDoc {
+  const all = mergeFields(def);
+  const selected = disclosedFields(disclosure, def.name, all);
+  const doc: StoredDoc = { ...stored, ...omitHiddenFields(fields, all, selected) };
+  return guardDisclosure(def.name, doc, all, selected);
 }
-
-type StoreView = "replicated" | "device";
-type ReaderStore = RuntimeStorageReader & Partial<{ file: FileSurface }>;
 
 /** `ctx.db` for a query: reads through the store, recording each read with the tracker. */
 export class Reader<DM extends GenericDataModel> implements DatabaseReader<DM> {
@@ -395,39 +299,46 @@ export class Reader<DM extends GenericDataModel> implements DatabaseReader<DM> {
       tracker?.authority?.readPoint(false);
       return null;
     }
-    const def = tableDef(this.schema, table);
-    assertViewTable(def, view);
-    const readPoint = async (localId: string): Promise<Doc<DM, T> | null> => {
-      tracker?.doc?.(table, localId);
-      const stored = await store.doc.read(
-        table,
-        localId,
-        disclosure === undefined
-          ? undefined
-          : disclosedFields(
-              disclosure,
-              def.name,
-              (def.mergeFields ?? []).map(({ field }) => field),
-            ),
-      );
-      tracker?.authority?.readPoint(stored !== undefined && stored !== null, localId);
-      return typedDoc<DM, T>(
-        await completePointRead(store, def, table, localId, stored, tracker, view, disclosure),
-      );
-    };
+    const def = tableDef(this.schema, table, view);
     const minted = owner(id);
-    if (minted === table) return readPoint(id);
-    if (minted !== undefined) {
+    let localId = id;
+    if (minted === undefined) {
+      if (store.remote !== undefined) {
+        const found = await mapped(store, def.name, id);
+        if (found !== undefined) localId = found;
+      }
+      if (localId === id) {
+        // An unmapped hosted id can only be resolved by a later disclosure of the table.
+        tracker?.table(def.name);
+        tracker?.authority?.readPoint(false);
+        return null;
+      }
+    } else if (minted !== table) {
       throw new Error(`get: id does not belong to table ${table}`);
     }
-    if (store.remote !== undefined) {
-      const localId = await mapped(store, table, id);
-      if (localId !== undefined) return readPoint(localId);
-    }
-    // An unmapped hosted id can only be resolved by a later disclosure of the table.
-    tracker?.table(table);
-    tracker?.authority?.readPoint(false);
-    return null;
+    tracker?.doc?.(def.name, localId);
+    const all = mergeFields(def);
+    const stored = await store.doc.read(
+      def.name,
+      localId,
+      disclosure === undefined ? undefined : disclosedFields(disclosure, def.name, all),
+    );
+    tracker?.authority?.readPoint(stored !== undefined && stored !== null, localId);
+    tracker?.point?.({
+      table: def.name,
+      id: localId,
+      version: stored ? ((await store.doc.version.read(def.name, localId)) ?? 0) : 0,
+      // Causality metadata for the push envelope, not query output: witnesses cover every declared
+      // field regardless of disclosure, or a push for an undisclosed field has no base to rebase on.
+      merge: await mergeReadWitnesses(store, def, stored),
+      contentHash: await hashDocument(stored ?? null, all),
+    });
+    if (!stored) return null;
+    const fields =
+      view === "device" && def.placement === "replicated"
+        ? await store.local?.fields.read(def.name, localId)
+        : undefined;
+    return typed<DM, T>(shown(def, stored, fields, disclosure));
   }
 
   normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
@@ -436,17 +347,16 @@ export class Reader<DM extends GenericDataModel> implements DatabaseReader<DM> {
 
   query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
     const { store, tracker, view, disclosure } = this;
-    const def = tableDef(this.schema, table);
-    assertViewTable(def, view);
+    const def = tableDef(this.schema, table, view);
     return new Query<DM, T>(store, def, undefined, tracker, {}, view, disclosure);
   }
 
   get system(): DatabaseReader<DM> {
-    return systemReader<DM>(this.store);
+    return new System<DM>(this.store);
   }
 
   table<T extends TableNamesInDataModel<DM>>(table: T) {
-    assertViewTable(tableDef(this.schema, table), this.view);
+    tableDef(this.schema, table, this.view);
     return {
       get: (id: Id<T>) => this.get(table, id),
       query: () => this.query(table),
@@ -458,7 +368,6 @@ interface StagedWrite {
   mergeOnly: boolean;
   dataOnly: boolean;
   input: DocWrite;
-  doc: StagedDoc;
 }
 
 interface LocalFieldWrite {
@@ -469,12 +378,45 @@ interface LocalFieldWrite {
   pendingCommitTs?: true;
 }
 
-interface RevisionRestore {
+export interface RevisionRestore {
   table: string;
   rowId: string;
   deleted: boolean;
   value?: Record<string, unknown>;
 }
+
+/** Everything a writer has staged; a snapshot is a copy of it. */
+export interface WriterSnapshot {
+  docWrites: Map<string, Map<string, StagedWrite>>;
+  deletes: Map<string, Set<string>>;
+  mergeOps: MergeOp[];
+  mergeRestores: MergeRestore[];
+  freshIds: DeleteIn[];
+  idMappings: IdMapping[];
+  localFieldWrites: Map<string, LocalFieldWrite>;
+  localFieldDeletes: Map<string, { table: string; id: string; field: string }>;
+  deviceViews: Map<string, Map<string, StoredDoc>>;
+  revisionRestores: Map<string, RevisionRestore>;
+  pendingCommitTsCount: number;
+}
+
+function copied(staged: WriterSnapshot): WriterSnapshot {
+  return {
+    docWrites: new Map([...staged.docWrites].map(([table, map]) => [table, new Map(map)])),
+    deletes: new Map([...staged.deletes].map(([table, ids]) => [table, new Set(ids)])),
+    mergeOps: [...staged.mergeOps],
+    mergeRestores: [...staged.mergeRestores],
+    freshIds: [...staged.freshIds],
+    idMappings: [...staged.idMappings],
+    localFieldWrites: new Map(staged.localFieldWrites),
+    localFieldDeletes: new Map(staged.localFieldDeletes),
+    deviceViews: new Map([...staged.deviceViews].map(([table, docs]) => [table, new Map(docs)])),
+    revisionRestores: new Map(staged.revisionRestores),
+    pendingCommitTsCount: staged.pendingCommitTsCount,
+  };
+}
+
+const SEP = "\u0000";
 
 /**
  * One scope's writes inside a mutation: the staged rows a handler sees through `db`, and the
@@ -488,28 +430,28 @@ export class Writer<DM extends GenericDataModel> {
       this.patchRow(table, id, partial),
     delete: (table: string, id: string) => this.deleteRow(table, id),
   };
-  private readonly docWritesByTable = new Map<string, Map<string, StagedWrite>>();
-  private readonly deletesByTable = new Map<string, Set<string>>();
-  private readonly mergeOps: MergeOp[] = [];
-  private readonly mergeRestores: MergeRestore[] = [];
-  private readonly freshIds: DeleteIn[] = [];
-  private readonly idMappings: IdMapping[] = [];
-  private readonly localFieldWrites = new Map<string, LocalFieldWrite>();
-  private readonly localFieldDeletes = new Map<
-    string,
-    { table: string; id: string; field: string }
-  >();
-  private readonly deviceViewsByTable = new Map<string, Map<string, RawDoc>>();
-  private readonly revisionRestores = new Map<string, RevisionRestore>();
-  private pendingCommitTsCount = 0;
+  private staged: WriterSnapshot = {
+    docWrites: new Map(),
+    deletes: new Map(),
+    mergeOps: [],
+    mergeRestores: [],
+    freshIds: [],
+    idMappings: [],
+    localFieldWrites: new Map(),
+    localFieldDeletes: new Map(),
+    deviceViews: new Map(),
+    revisionRestores: new Map(),
+    pendingCommitTsCount: 0,
+  };
   private readonly pointBases = new Map<
     string,
-    Promise<{ contentHash: string; stored: RawDoc | undefined; version: number }>
+    Promise<{ contentHash: string; stored: StoredDoc | undefined; version: number }>
   >();
 
   constructor(
-    private readonly store: RuntimeStorageWriter & Partial<{ file: FileSurface }>,
+    private readonly store: WriterStore,
     private readonly schema: Schema,
+    private readonly ids: Ids,
     private readonly tracker?: ReadTracker,
     private readonly view: StoreView = "replicated",
     private readonly disclosure?: DisclosureMap,
@@ -518,11 +460,11 @@ export class Writer<DM extends GenericDataModel> {
   }
 
   mergeRestore(restore: MergeRestore): void {
-    this.mergeRestores.push(restore);
+    this.staged.mergeRestores.push(restore);
   }
 
   revisionRestore(expectation: RevisionRestore): void {
-    this.revisionRestores.set(`${expectation.table}\u0000${expectation.rowId}`, expectation);
+    this.staged.revisionRestores.set(`${expectation.table}${SEP}${expectation.rowId}`, expectation);
   }
 
   restoreDocument(
@@ -532,75 +474,72 @@ export class Writer<DM extends GenericDataModel> {
     creationTime: number,
     existingMapping?: IdMapping,
   ): void {
-    const def = tableDef(this.schema, table);
+    const def = tableDef(this.schema, table, this.view);
     if (owner(id) !== table) throw new Error(`restore: id does not belong to table ${table}`);
     assertNoSystemFieldConflict("restore", value, { creationTime, id });
     this.stage(def, id, data(value), creationTime);
-    const updatedTime = this.store.clock.read();
     const convexId = existingMapping?.mapping === "mapped" ? existingMapping.convexId : undefined;
-    this.idMappings.push({
-      table,
+    this.staged.idMappings.push({
+      table: def.name,
       localId: id,
       ...(convexId === undefined
         ? { mapping: "local" as const }
         : { mapping: "mapped" as const, convexId }),
       createdTime: existingMapping?.createdTime ?? Math.trunc(creationTime),
-      updatedTime,
+      updatedTime: this.store.clock.read(),
     });
   }
 
   batch(): WriteBatch {
+    const { staged } = this;
     const docWrites: DocWrite[] = [];
     const mergeOnlyIds: DeleteIn[] = [];
     const dataOnlyIds: DeleteIn[] = [];
-    for (const map of this.docWritesByTable.values()) {
+    for (const map of staged.docWrites.values()) {
       for (const entry of map.values()) {
         docWrites.push(entry.input);
-        if (entry.mergeOnly) {
-          mergeOnlyIds.push({ table: entry.input.table, id: entry.input.id });
-        }
-        if (entry.dataOnly) {
-          dataOnlyIds.push({ table: entry.input.table, id: entry.input.id });
-        }
+        const row = { table: entry.input.table, id: entry.input.id };
+        if (entry.mergeOnly) mergeOnlyIds.push(row);
+        if (entry.dataOnly) dataOnlyIds.push(row);
       }
     }
     const deletes: DeleteIn[] = [];
-    for (const [table, ids] of this.deletesByTable) {
+    for (const [table, ids] of staged.deletes) {
       for (const id of ids) deletes.push({ table, id });
     }
     return {
-      mergeOps: [...this.mergeOps],
+      mergeOps: [...staged.mergeOps],
       mergeOnlyIds,
-      mergeRestores: [...this.mergeRestores],
+      mergeRestores: [...staged.mergeRestores],
       dataOnlyIds,
       deletes,
-      freshIds: [...this.freshIds],
-      idMappings: [...this.idMappings],
-      localFieldDeletes: [...this.localFieldDeletes.values()],
-      localFieldWrites: [...this.localFieldWrites.values()],
+      freshIds: [...staged.freshIds],
+      idMappings: [...staged.idMappings],
+      localFieldDeletes: [...staged.localFieldDeletes.values()],
+      localFieldWrites: [...staged.localFieldWrites.values()],
       docWrites,
-      ...(this.pendingCommitTsCount > 0 ? { pendingCommitTs: true } : {}),
+      ...(staged.pendingCommitTsCount > 0 ? { pendingCommitTs: true } : {}),
     };
   }
 
   oneDocWrite(): OneDocWriteCommit | undefined {
+    const { staged } = this;
     if (
-      this.mergeOps.length > 0 ||
-      this.mergeRestores.length > 0 ||
-      this.idMappings.length > 0 ||
-      this.localFieldWrites.size > 0 ||
-      this.localFieldDeletes.size > 0 ||
-      this.deletesByTable.size > 0
+      staged.mergeOps.length > 0 ||
+      staged.mergeRestores.length > 0 ||
+      staged.idMappings.length > 0 ||
+      staged.localFieldWrites.size > 0 ||
+      staged.localFieldDeletes.size > 0 ||
+      staged.deletes.size > 0 ||
+      staged.docWrites.size !== 1
     ) {
       return undefined;
     }
-    if (this.docWritesByTable.size !== 1) return undefined;
-    const entries = [...this.docWritesByTable.values()][0];
-    if (!entries || entries.size !== 1) return undefined;
-    const entry = [...entries.values()][0];
-    if (!entry) return undefined;
-    if (entry.input.pendingCommitTs === true) return undefined;
-    const { freshIds } = this;
+    const [entries] = staged.docWrites.values();
+    if (entries?.size !== 1) return undefined;
+    const [entry] = entries.values();
+    if (!entry || entry.input.pendingCommitTs === true) return undefined;
+    const { freshIds } = staged;
     const fresh =
       freshIds.length === 0
         ? false
@@ -610,75 +549,15 @@ export class Writer<DM extends GenericDataModel> {
           ? true
           : undefined;
     if (fresh === undefined) return undefined;
-    return {
-      dataOnly: entry.dataOnly,
-      fresh,
-      docWrite: entry.input,
-    };
+    return { dataOnly: entry.dataOnly, fresh, docWrite: entry.input };
   }
 
   snapshot(): WriterSnapshot {
-    return {
-      deletes: new Map([...this.deletesByTable].map(([table, ids]) => [table, new Set(ids)])),
-      freshIds: [...this.freshIds],
-      mergeOps: [...this.mergeOps],
-      mergeRestores: [...this.mergeRestores],
-      idMappings: [...this.idMappings],
-      localFieldDeletes: new Map(this.localFieldDeletes),
-      localFieldWrites: new Map(this.localFieldWrites),
-      deviceViews: new Map(
-        [...this.deviceViewsByTable].map(([table, docs]) => [table, new Map(docs)]),
-      ),
-      revisionRestores: new Map(this.revisionRestores),
-      docWrites: new Map([...this.docWritesByTable].map(([table, map]) => [table, new Map(map)])),
-      pendingCommitTsCount: this.pendingCommitTsCount,
-    };
+    return copied(this.staged);
   }
 
   restore(snapshot: WriterSnapshot): void {
-    this.docWritesByTable.clear();
-    for (const [table, map] of snapshot.docWrites) this.docWritesByTable.set(table, new Map(map));
-    this.deletesByTable.clear();
-    for (const [table, ids] of snapshot.deletes) this.deletesByTable.set(table, new Set(ids));
-    this.freshIds.length = 0;
-    this.freshIds.push(...snapshot.freshIds);
-    this.mergeOps.length = 0;
-    this.mergeOps.push(...snapshot.mergeOps);
-    this.mergeRestores.length = 0;
-    this.mergeRestores.push(...snapshot.mergeRestores);
-    this.idMappings.length = 0;
-    this.idMappings.push(...snapshot.idMappings);
-    this.localFieldWrites.clear();
-    for (const [key, value] of snapshot.localFieldWrites) this.localFieldWrites.set(key, value);
-    this.localFieldDeletes.clear();
-    for (const [key, value] of snapshot.localFieldDeletes) this.localFieldDeletes.set(key, value);
-    this.deviceViewsByTable.clear();
-    for (const [table, docs] of snapshot.deviceViews) {
-      this.deviceViewsByTable.set(table, new Map(docs));
-    }
-    this.revisionRestores.clear();
-    for (const [key, expectation] of snapshot.revisionRestores) {
-      this.revisionRestores.set(key, expectation);
-    }
-    this.pendingCommitTsCount = snapshot.pendingCommitTsCount;
-  }
-
-  private tableUpserts(table: string): Map<string, StagedWrite> {
-    let map = this.docWritesByTable.get(table);
-    if (!map) {
-      map = new Map();
-      this.docWritesByTable.set(table, map);
-    }
-    return map;
-  }
-
-  private tableDeletes(table: string): Set<string> {
-    let set = this.deletesByTable.get(table);
-    if (!set) {
-      set = new Set();
-      this.deletesByTable.set(table, set);
-    }
-    return set;
+    this.staged = copied(snapshot);
   }
 
   private stage(
@@ -688,14 +567,22 @@ export class Writer<DM extends GenericDataModel> {
     creationTime: number,
     options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
-    assertNoLocalFields(def, data);
+    if (def.placement === "replicated") {
+      const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(data, field));
+      if (forbidden !== undefined) {
+        throw new Error(
+          `Replicated document write contains device-only field ${def.name}.${forbidden.field}.`,
+        );
+      }
+    }
     if (def.document) validateJson(data, def.document, def.name);
-    this.deletesByTable.get(def.name)?.delete(id);
-    const docWrites = this.tableUpserts(def.name);
+    this.staged.deletes.get(def.name)?.delete(id);
+    let docWrites = this.staged.docWrites.get(def.name);
+    if (!docWrites) this.staged.docWrites.set(def.name, (docWrites = new Map()));
     const previous = docWrites.get(id);
-    const pendingCommitTs = hasPendingCommitTs(data);
-    if (previous?.input.pendingCommitTs === true) this.pendingCommitTsCount -= 1;
-    if (pendingCommitTs) this.pendingCommitTsCount += 1;
+    const pendingCommitTs = Value.pending(data);
+    if (previous?.input.pendingCommitTs === true) this.staged.pendingCommitTsCount -= 1;
+    if (pendingCommitTs) this.staged.pendingCommitTsCount += 1;
     docWrites.set(id, {
       mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
       dataOnly: options.dataOnly === true,
@@ -707,24 +594,20 @@ export class Writer<DM extends GenericDataModel> {
         creationTime,
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       },
-      doc: { _id: id, _creationTime: creationTime, data },
     });
   }
 
-  private pointBase(table: string, id: string, def: TableDef) {
-    const key = `${table}\0${id}`;
+  private pointBase(def: TableDef, id: string) {
+    const key = `${def.name}${SEP}${id}`;
     let pending = this.pointBases.get(key);
     if (pending) return pending;
     const { store } = this;
     pending = (async () => {
-      const stored = await store.doc.read(table, id);
+      const stored = await store.doc.read(def.name, id);
       return {
         stored,
-        version: stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0,
-        contentHash: await hashDocument(
-          stored ?? null,
-          (def.mergeFields ?? []).map((field) => field.field),
-        ),
+        version: stored ? ((await store.doc.version.read(def.name, id)) ?? 0) : 0,
+        contentHash: await hashDocument(stored ?? null, mergeFields(def)),
       };
     })();
     this.pointBases.set(key, pending);
@@ -735,31 +618,31 @@ export class Writer<DM extends GenericDataModel> {
   // whole document, only `db.get` hides what the function did not disclose.
   private async read(
     id: string,
-    witness: MergeWitnessing = OBSERVED,
+    witness: MergeWitnessing = "observed",
     disclosed = false,
-  ): Promise<RawDoc | null> {
-    const { store, tracker, view } = this;
-    const table = owner(id) ?? "";
-    const def = tableDef(this.schema, table);
-    assertViewTable(def, view);
-    if (this.deletesByTable.get(table)?.has(id)) return null;
-    const deviceView = this.deviceViewsByTable.get(table)?.get(id);
-    if (deviceView) return cloneTree(deviceView);
-    const staged = this.docWritesByTable.get(table)?.get(id);
-    if (staged && (tracker === undefined || witness.kind !== "base"))
-      return cloneTree(materialize(staged.doc));
+  ): Promise<StoredDoc | null> {
+    const { store, tracker, view, staged } = this;
+    const def = tableDef(this.schema, owner(id) ?? "", view);
+    const table = def.name;
+    if (staged.deletes.get(table)?.has(id)) return null;
+    const deviceView = staged.deviceViews.get(table)?.get(id);
+    if (deviceView) return Value.clone(deviceView);
+    const write = staged.docWrites.get(table)?.get(id);
+    if (write && (tracker === undefined || typeof witness !== "object")) {
+      return Value.clone(materialize(write.input));
+    }
     tracker?.doc?.(table, id);
-    const base = await this.pointBase(table, id, def);
+    const base = await this.pointBase(def, id);
     const available =
-      witness.kind === "none"
+      witness === "none"
         ? []
         : await mergeReadWitnesses(
             store,
             def,
             base.stored,
-            witness.kind === "base" ? [witness.field] : undefined,
+            typeof witness === "object" ? [witness.field] : undefined,
           );
-    const observed = witness.kind === "base" ? available : [];
+    const observed = typeof witness === "object" ? available : [];
     tracker?.point?.({
       table,
       id,
@@ -767,127 +650,162 @@ export class Writer<DM extends GenericDataModel> {
       contentHash: base.contentHash,
       merge: observed,
     });
-    if (staged) return cloneTree(materialize(staged.doc));
+    if (write) return Value.clone(materialize(write.input));
     if (!base.stored) return null;
     const fields =
       view === "device" && def.placement === "replicated"
         ? await store.local?.fields.read(table, id)
         : undefined;
     const document = disclosed
-      ? this.guardedView(def, table, base.stored, fields)
+      ? shown(def, base.stored, fields, this.disclosure)
       : { ...base.stored, ...fields };
-    return tracker === undefined || witness.kind !== "observed"
+    return tracker === undefined || witness !== "observed"
       ? document
       : observeMergeReads(document, available, observed);
   }
 
-  private guardedView(
-    def: TableDef,
-    table: string,
-    stored: RawDoc,
-    fields: Record<string, unknown> | undefined,
-  ): RawDoc {
-    const allFields = (def.mergeFields ?? []).map(({ field }) => field);
-    const selected = disclosedFields(this.disclosure, def.name, allFields);
-    const shown: RawDoc = { ...stored, ...omitHiddenFields(fields, allFields, selected) };
-    return guardDisclosure(table, shown, allFields, selected);
-  }
-
-  private overlay(table: string): QueryOverlay {
+  private overlay(def: TableDef): QueryOverlay {
+    const { staged } = this;
+    const table = def.name;
     return {
       staged: [
-        ...[...(this.docWritesByTable.get(table)?.values() ?? [])].map((e) =>
-          cloneTree(materialize(e.doc)),
+        ...[...(staged.docWrites.get(table)?.values() ?? [])].map((e) =>
+          Value.clone(materialize(e.input)),
         ),
-        ...[...(this.deviceViewsByTable.get(table)?.values() ?? [])].map((doc) => cloneTree(doc)),
+        ...[...(staged.deviceViews.get(table)?.values() ?? [])].map((doc) => Value.clone(doc)),
       ],
-      deleted: this.deletesByTable.get(table) ?? EMPTY_DELETES,
+      deleted: staged.deletes.get(table) ?? EMPTY_DELETES,
     };
   }
 
-  private writableMergeField(
+  /** The table a merge intent targets, once the row and the field's declared kind admit it. */
+  private mergeTarget(
     operation: string,
-    table: TableNamesInDataModel<DM>,
-    id: Id<TableNamesInDataModel<DM>>,
+    table: string,
+    id: string,
     field: string,
-    kind: "count" | "doc" | "set" | "text",
+    kind?: MergeKind,
   ): TableDef {
     if (this.view === "device") {
       throw new Error("Local functions cannot write replicated merge fields.");
     }
     if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
-    const def = tableDef(this.schema, table);
-    assertMergeField(def, field, kind);
+    const def = tableDef(this.schema, table, this.view);
+    if (kind !== undefined) assertIntentField(table, field, kind, mergeKind(def, field));
     return def;
   }
 
-  private async applyOpaqueUpdate(
-    operation: string,
-    table: TableNamesInDataModel<DM>,
-    id: Id<TableNamesInDataModel<DM>>,
+  /** Stages the field's next projection and records the intent that produced it. */
+  private contribute(
+    def: TableDef,
+    current: StoredDoc,
+    field: string,
+    next: unknown,
+    op: MergeOp,
+  ): void {
+    this.stage(
+      def,
+      current._id,
+      data(withValueAtPath(current, field, next)),
+      current._creationTime,
+      { mergeOnly: true },
+    );
+    this.staged.mergeOps.push(op);
+  }
+
+  private async fieldMerge(
+    table: string,
+    id: string,
     field: string,
     change: { update: ArrayBuffer },
   ): Promise<void> {
-    if (this.view === "device") {
-      throw new Error("Local functions cannot write replicated merge fields.");
-    }
-    if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
-    const def = tableDef(this.schema, table);
-    const declared = explicitMergeField(def, field);
-    if (!declared) throw new Error(`${table}.${field} is not an embedded merge field`);
-    assertMergeField(def, field, declared.kind);
+    const def = this.mergeTarget("field.merge", table, id, field);
+    const kind = mergeKind(def, field);
+    if (kind === undefined) throw new Error(`${table}.${field} is not an embedded merge field`);
     // The update is already-authored causal history: it merges wherever the field has moved, so
     // nothing about this mutation's outcome depends on the base the field is read at here.
-    const current = await this.read(id, NONE);
-    if (!current) throw new Error(`${operation}: document not found: ${id}`);
+    const current = await this.read(id, "none");
+    if (!current) throw new Error(`field.merge: document not found: ${id}`);
     const bytes = new Uint8Array(change.update);
-    if (bytes.byteLength === 0) throw new Error(`${operation}: update must not be empty`);
-    const op = {
-      table,
+    if (bytes.byteLength === 0) throw new Error(`field.merge: update must not be empty`);
+    const op: MergeOp = {
+      table: def.name,
       id,
       field,
-      seed: mergeSeed(current, field, declared.kind),
-      kind: "field.merge" as const,
+      seed: mergeSeed(current, field, kind),
+      kind: "field.merge",
       update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     };
-    const projection = await this.store.merge.value.read({ table, rowId: id, field }, [
-      ...this.mergeOps,
+    const projection = await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
+      ...this.staged.mergeOps,
       op,
     ]);
-    this.stage(def, id, data(withValueAtPath(current, field, projection)), current._creationTime, {
-      mergeOnly: true,
+    this.contribute(def, current, field, projection, op);
+  }
+
+  private async countAdd(table: string, id: string, field: string, delta: number): Promise<void> {
+    const def = this.mergeTarget("count.add", table, id, field, "count");
+    const current = await this.read(id, { field });
+    const decision = validateCountAdd(table, id, field, current, delta);
+    if (!decision.consume || !current) return;
+    this.contribute(def, current, field, decision.next, {
+      table: def.name,
+      id,
+      field,
+      seed: mergeSeed(current, field, "count"),
+      kind: "count.add",
+      delta,
     });
-    this.mergeOps.push(op);
   }
 
   private async updateSet(
     kind: "set.add" | "set.delete",
-    table: TableNamesInDataModel<DM>,
-    id: Id<TableNamesInDataModel<DM>>,
+    table: string,
+    id: string,
     field: string,
     value: unknown,
   ): Promise<void> {
-    const def = this.writableMergeField(kind, table, id, field, "set");
-    assertNoPendingCommitTs(value, "merge set values");
-    const current = present(kind, id, await this.read(id, derivedAgainst(field)));
+    const def = this.mergeTarget(kind, table, id, field, "set");
+    Value.settled(value, "merge set values");
+    const current = await this.read(id, { field });
     const members = validateSetField(kind, table, id, field, current);
-    let next: unknown[];
-    if (kind === "set.delete") {
-      next = members.filter((member) => !equals(member, value));
-    } else {
-      next = [...members];
-      if (!next.some((member) => equals(member, value))) next.push(cloneTree(value));
-    }
-    this.stage(def, id, data(withValueAtPath(current, field, next)), current._creationTime, {
-      mergeOnly: true,
-    });
-    this.mergeOps.push({
-      table,
+    if (!current) return;
+    const next =
+      kind === "set.delete"
+        ? members.filter((member) => !Value.equal(member, value))
+        : members.some((member) => Value.equal(member, value))
+          ? members
+          : [...members, Value.clone(value)];
+    this.contribute(def, current, field, next, {
+      table: def.name,
       id,
       field,
       seed: mergeSeed(current, field, "set"),
       kind,
-      value: cloneTree(value),
+      value: Value.clone(value),
+    });
+  }
+
+  private async textSplice(
+    table: string,
+    id: string,
+    field: string,
+    change: { delete: number; index: number; insert: string; base?: string },
+  ): Promise<void> {
+    const def = this.mergeTarget("text.splice", table, id, field, "text");
+    const current = await this.read(id, { field });
+    const source = validateTextSplice(table, id, field, current, change);
+    if (!current) return;
+    await assertTextBase(table, field, source, change.base);
+    const end = change.index + change.delete;
+    const next = source.slice(0, change.index) + change.insert + source.slice(end);
+    this.contribute(def, current, field, next, {
+      table: def.name,
+      id,
+      field,
+      seed: source,
+      kind: "text.splice",
+      ...textSpliceIntent(source, change),
     });
   }
 
@@ -900,51 +818,16 @@ export class Writer<DM extends GenericDataModel> {
     const current = await this.read(id);
     if (!current) throw new Error(`patch: document not found: ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
-    const def = tableDef(this.schema, table);
-    assertViewTable(def, this.view);
+    const def = tableDef(this.schema, table, this.view);
     if (this.view === "device" && def.placement === "replicated") {
-      assertLocalFieldPatch(def, partial);
-      const local = new Set((def.localFields ?? []).map(({ field }) => field));
-      for (const [field, value] of Object.entries(partial)) {
-        if (!local.has(field)) continue;
-        const key = `${table}\u0000${id}\u0000${field}`;
-        if (value === undefined) {
-          if (this.localFieldWrites.get(key)?.pendingCommitTs === true) {
-            this.pendingCommitTsCount -= 1;
-          }
-          this.localFieldWrites.delete(key);
-          this.localFieldDeletes.set(key, { table, id, field });
-        } else {
-          this.localFieldDeletes.delete(key);
-          const pendingCommitTs = hasPendingCommitTs(value);
-          if (this.localFieldWrites.get(key)?.pendingCommitTs === true) {
-            this.pendingCommitTsCount -= 1;
-          }
-          if (pendingCommitTs) this.pendingCommitTsCount += 1;
-          this.localFieldWrites.set(key, {
-            table,
-            id,
-            field,
-            value: cloneTree(value),
-            ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
-          });
-        }
-      }
-      const next = { ...current, ...partial };
-      for (const [field, value] of Object.entries(partial)) {
-        if (value === undefined) delete next[field];
-      }
-      let views = this.deviceViewsByTable.get(table);
-      if (!views) this.deviceViewsByTable.set(table, (views = new Map()));
-      views.set(id, next);
-      return;
+      return this.patchLocalFields(def, current, partial);
     }
     assertNoExplicitMergeWrite(def, "patch", partial);
-    const merged = { ...current, ...partial };
-    const mergedData = data(merged);
-    const previous = this.docWritesByTable.get(table)?.get(id);
-    if (!patchTouchesIndexedColumn(def, partial)) {
-      const fresh = this.freshIds.some((row) => row.table === table && row.id === id);
+    const mergedData = data({ ...current, ...partial });
+    const patched = new Set(Object.keys(partial));
+    if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
+      const previous = this.staged.docWrites.get(def.name)?.get(id);
+      const fresh = this.staged.freshIds.some((row) => row.table === def.name && row.id === id);
       const previousCols =
         previous && !previous.dataOnly && Array.isArray(previous.input.cols)
           ? previous.input.cols
@@ -956,37 +839,93 @@ export class Writer<DM extends GenericDataModel> {
       return;
     }
     const mergedCols = extractColEntries(def, mergedData);
+    const currentCols = extractColEntries(def, current);
     this.stage(def, id, mergedData, current._creationTime, {
       cols: mergedCols,
-      dataOnly: colsEqual(extractColEntries(def, current), mergedCols),
+      dataOnly:
+        currentCols.length === mergedCols.length &&
+        currentCols.every(([name, value], index) => {
+          const other = mergedCols[index];
+          return other !== undefined && other[0] === name && Value.equal(other[1], value);
+        }),
     });
   }
 
+  /** A device function's patch of a replicated row reaches only its device-only fields. */
+  private patchLocalFields(
+    def: TableDef,
+    current: StoredDoc,
+    partial: Record<string, unknown>,
+  ): void {
+    const { staged } = this;
+    const table = def.name;
+    const id = current._id;
+    const local = new Map((def.localFields ?? []).map((field) => [field.field, field]));
+    for (const [field, value] of Object.entries(partial)) {
+      const declared = local.get(field);
+      if (declared === undefined) {
+        throw new Error(`Local functions cannot write replicated field ${def.name}.${field}.`);
+      }
+      // Absent only for a field the target dropped; a throw here fails a store that must open.
+      if (value !== undefined && declared.validator !== undefined) {
+        validateJson(value, declared.validator, `${def.name}.${field}`);
+      }
+    }
+    const next = { ...current };
+    for (const [field, value] of Object.entries(partial)) {
+      const key = `${table}${SEP}${id}${SEP}${field}`;
+      if (staged.localFieldWrites.get(key)?.pendingCommitTs === true) {
+        staged.pendingCommitTsCount -= 1;
+      }
+      staged.localFieldWrites.delete(key);
+      if (value === undefined) {
+        staged.localFieldDeletes.set(key, { table, id, field });
+        delete next[field];
+        continue;
+      }
+      staged.localFieldDeletes.delete(key);
+      const pendingCommitTs = Value.pending(value);
+      if (pendingCommitTs) staged.pendingCommitTsCount += 1;
+      staged.localFieldWrites.set(key, {
+        table,
+        id,
+        field,
+        value: Value.clone(value),
+        ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
+      });
+      next[field] = value;
+    }
+    let views = staged.deviceViews.get(table);
+    if (!views) staged.deviceViews.set(table, (views = new Map()));
+    views.set(id, next);
+  }
+
   private async deleteRow(table: string, id: string): Promise<void> {
-    const { view } = this;
-    const def = tableDef(this.schema, table);
-    assertViewTable(def, view);
+    const { view, staged } = this;
+    const def = tableDef(this.schema, table, view);
     if (view === "device" && def.placement === "replicated") {
       throw new Error(`Local functions cannot delete replicated table ${table}.`);
     }
     if (owner(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
     const current = await this.read(id);
     if (!current) throw new Error(`delete: document not found: ${id}`);
-    const existingMapping = view === "replicated" ? await this.store.id.read(table, id) : undefined;
+    const existingMapping =
+      view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
     const convexId =
       existingMapping?.mapping === "mapped" || existingMapping?.mapping === "deleted"
         ? existingMapping.convexId
         : undefined;
-    const restore = this.revisionRestores.get(`${table}\u0000${id}`);
-    const deletedWrite = this.docWritesByTable.get(table)?.get(id);
-    if (deletedWrite?.input.pendingCommitTs === true) this.pendingCommitTsCount -= 1;
-    this.docWritesByTable.get(table)?.delete(id);
-    this.tableDeletes(table).add(id);
-    const kept = this.mergeOps.filter((op) => op.table !== table || op.id !== id);
-    this.mergeOps.splice(0, this.mergeOps.length, ...kept);
+    const restoreKey = `${def.name}${SEP}${id}`;
+    const deletedWrite = staged.docWrites.get(def.name)?.get(id);
+    if (deletedWrite?.input.pendingCommitTs === true) staged.pendingCommitTsCount -= 1;
+    staged.docWrites.get(def.name)?.delete(id);
+    let deletes = staged.deletes.get(def.name);
+    if (!deletes) staged.deletes.set(def.name, (deletes = new Set()));
+    deletes.add(id);
+    staged.mergeOps = staged.mergeOps.filter((op) => op.table !== def.name || op.id !== id);
     if (view === "replicated") {
-      this.idMappings.push({
-        table,
+      staged.idMappings.push({
+        table: def.name,
         localId: id,
         ...(convexId === undefined ? {} : { convexId }),
         mapping: "deleted",
@@ -994,82 +933,39 @@ export class Writer<DM extends GenericDataModel> {
         updatedTime: this.store.clock.read(),
       });
     }
-    if (restore?.deleted) this.revisionRestores.delete(`${table}\u0000${id}`);
+    if (staged.revisionRestores.get(restoreKey)?.deleted)
+      staged.revisionRestores.delete(restoreKey);
   }
 
   private database(): DatabaseWriter<DM> {
     const { store, schema, view, tracker, disclosure } = this;
     const db: DatabaseWriter<DM> = {
       vars: { commitTs: commitTsPlaceholder },
-      count: {
-        add: async (
-          table: TableNamesInDataModel<DM>,
-          id: Id<TableNamesInDataModel<DM>>,
-          field: string,
-          delta: number,
-        ): Promise<void> => {
-          const def = this.writableMergeField("count.add", table, id, field, "count");
-          assertFiniteDelta(table, field, delta);
-          const current = present("count.add", id, await this.read(id, derivedAgainst(field)));
-          const decision = validateCountAdd(table, id, field, current, delta);
-          if (!decision.consume) return;
-          this.stage(
-            def,
-            id,
-            data(withValueAtPath(current, field, decision.next)),
-            current._creationTime,
-            {
-              mergeOnly: true,
-            },
-          );
-          this.mergeOps.push({
-            table,
-            id,
-            field,
-            seed: mergeSeed(current, field, "count"),
-            kind: "count.add",
-            delta,
-          });
-        },
-      },
-      field: {
-        merge: async (
-          table: TableNamesInDataModel<DM>,
-          id: Id<TableNamesInDataModel<DM>>,
-          field: string,
-          change: { update: ArrayBuffer },
-        ): Promise<void> => {
-          await this.applyOpaqueUpdate("field.merge", table, id, field, change);
-        },
-      },
+      count: { add: (table, id, field, delta) => this.countAdd(table, id, field, delta) },
+      field: { merge: (table, id, field, change) => this.fieldMerge(table, id, field, change) },
       get: async <T extends TableNamesInDataModel<DM>>(
         tableOrId: T | Id<T>,
         maybeId?: Id<T>,
       ): Promise<Doc<DM, T> | null> => {
-        const { table, id: parsedId } = getArgs(tableOrId, maybeId);
-        const minted = owner(parsedId);
-        if (minted === table) {
-          return typedDoc<DM, T>(await this.read(parsedId, OBSERVED, true));
-        }
-        if (minted !== undefined) {
-          throw new Error(`get: id does not belong to table ${table}`);
-        }
-        return null;
+        const { table, id } = getArgs(tableOrId, maybeId);
+        const minted = owner(id);
+        if (minted === undefined) return null;
+        if (minted !== table) throw new Error(`get: id does not belong to table ${table}`);
+        const doc = await this.read(id, "observed", true);
+        return doc === null ? null : typed<DM, T>(doc);
       },
       normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
         return known(table, id);
       },
       query: <T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> => {
-        const def = tableDef(schema, table);
-        assertViewTable(def, view);
-        const overlay = () => this.overlay(table);
-        return new Query<DM, T>(store, def, overlay, tracker, {}, view, disclosure);
+        const def = tableDef(schema, table, view);
+        return new Query<DM, T>(store, def, () => this.overlay(def), tracker, {}, view, disclosure);
       },
       get system(): DatabaseReader<DM> {
-        return systemReader<DM>(store);
+        return new System<DM>(store);
       },
       table<T extends TableNamesInDataModel<DM>>(table: T) {
-        assertViewTable(tableDef(schema, table), view);
+        tableDef(schema, table, view);
         return {
           delete: (id: Id<T>) => db.delete(table, id),
           get: (id: Id<T>) => db.get(table, id),
@@ -1085,20 +981,19 @@ export class Writer<DM extends GenericDataModel> {
         table: T,
         value: WithoutSystemFields<Doc<DM, T>>,
       ): Promise<Id<T>> => {
-        const id = freshId(table);
+        const id = this.ids.fresh(table);
         const fields = record(value) ?? {};
         assertNoSystemFieldConflict("insert", fields);
-        const def = tableDef(schema, table);
-        assertViewTable(def, view);
+        const def = tableDef(schema, table, view);
         if (view === "device" && def.placement !== "device") {
           throw new Error(`Local functions cannot insert replicated table ${String(table)}.`);
         }
         assertMergeInitialValues(def, fields);
         const creationTime = store.clock.read();
         if (view === "replicated") {
-          this.freshIds.push({ table, id });
-          this.idMappings.push({
-            table,
+          this.staged.freshIds.push({ table: def.name, id });
+          this.staged.idMappings.push({
+            table: def.name,
             localId: id,
             mapping: "local",
             createdTime: creationTime,
@@ -1126,48 +1021,25 @@ export class Writer<DM extends GenericDataModel> {
         const current = await this.read(id);
         if (!current) throw new Error(`replace: document not found: ${id}`);
         assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
-        const def = tableDef(schema, table);
-        assertViewTable(def, view);
+        const def = tableDef(schema, table, view);
         if (view === "device" && def.placement === "replicated") {
           throw new Error(`Local functions cannot replace replicated table ${table}.`);
         }
-        const restore = this.revisionRestores.get(`${table}\u0000${id}`);
+        const restoreKey = `${def.name}${SEP}${id}`;
+        const restore = this.staged.revisionRestores.get(restoreKey);
         const allowedRestore =
-          restore !== undefined && !restore.deleted && equals(data(value), restore.value ?? {});
+          restore !== undefined &&
+          !restore.deleted &&
+          Value.equal(data(value), restore.value ?? {});
         if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
         this.stage(def, id, data(value), current._creationTime);
-        if (allowedRestore) this.revisionRestores.delete(`${table}\u0000${id}`);
+        if (allowedRestore) this.staged.revisionRestores.delete(restoreKey);
       },
       set: {
         add: (table, id, field, value) => this.updateSet("set.add", table, id, field, value),
         delete: (table, id, field, value) => this.updateSet("set.delete", table, id, field, value),
       },
-      text: {
-        splice: async (
-          table: TableNamesInDataModel<DM>,
-          id: Id<TableNamesInDataModel<DM>>,
-          field: string,
-          change: { delete: number; index: number; insert: string; base?: string },
-        ): Promise<void> => {
-          const def = this.writableMergeField("text.splice", table, id, field, "text");
-          const current = present("text.splice", id, await this.read(id, derivedAgainst(field)));
-          const source = validateTextSplice(table, id, field, current, change);
-          await assertTextBase(table, field, source, change.base);
-          const end = change.index + change.delete;
-          const next = source.slice(0, change.index) + change.insert + source.slice(end);
-          this.stage(def, id, data(withValueAtPath(current, field, next)), current._creationTime, {
-            mergeOnly: true,
-          });
-          this.mergeOps.push({
-            table,
-            id,
-            field,
-            seed: source,
-            kind: "text.splice",
-            ...textSpliceIntent(source, change),
-          });
-        },
-      },
+      text: { splice: (table, id, field, change) => this.textSplice(table, id, field, change) },
       delete: async (
         tableOrId: TableNamesInDataModel<DM> | Id<TableNamesInDataModel<DM>>,
         maybeId?: Id<TableNamesInDataModel<DM>>,
@@ -1180,20 +1052,20 @@ export class Writer<DM extends GenericDataModel> {
   }
 }
 
-function mergeSeed(
-  document: Record<string, unknown>,
-  field: string,
-  kind: "count" | "doc" | "set" | "text",
-): unknown {
+function mergeKind(def: TableDef, field: string): MergeKind | undefined {
+  return def.mergeFields?.find((candidate) => candidate.field === field)?.kind;
+}
+
+function mergeSeed(document: Record<string, unknown>, field: string, kind: MergeKind): unknown {
   const value = fieldValue(document, field);
-  return cloneTree(value === undefined ? emptyMergeValue(kind) : value);
+  return Value.clone(value === undefined ? emptyMergeValue(kind) : value);
 }
 
 const EMPTY_DELETES: ReadonlySet<string> = new Set();
 
 function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>): void {
   for (const meta of def.mergeFields ?? []) {
-    const initial = valueAtPath(value, meta.field);
+    const initial = fieldValue(value, meta.field);
     if (initial === undefined) continue;
     if (meta.kind === "count" && (typeof initial !== "number" || !Number.isFinite(initial))) {
       throw new Error(`insert: ${def.name}.${meta.field} initial count must be a finite number`);
@@ -1217,42 +1089,22 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
   }
 }
 
-function valueAtPath(value: Record<string, unknown>, field: string): unknown {
-  let cursor: unknown = value;
-  for (const segment of field.split(".")) cursor = record(cursor)?.[segment];
-  return cursor;
-}
-
 function withValueAtPath(
   value: Record<string, unknown>,
   field: string,
   next: unknown,
 ): Record<string, unknown> {
   const segments = field.split(".");
-  const root = cloneTree(value);
+  const last = segments.pop() ?? field;
+  const root = Value.clone(value);
   let cursor = root;
-  for (const segment of segments.slice(0, -1)) {
-    const child = plain(cursor[segment]) ?? {};
-    const next = cloneTree(child);
-    cursor[segment] = next;
-    cursor = next;
+  for (const segment of segments) {
+    const child = Value.clone(Value.plain(cursor[segment]) ?? {});
+    cursor[segment] = child;
+    cursor = child;
   }
-  cursor[segments.at(-1)!] = cloneTree(next);
+  cursor[last] = Value.clone(next);
   return root;
-}
-
-export interface WriterSnapshot {
-  mergeOps: MergeOp[];
-  mergeRestores: MergeRestore[];
-  deletes: Map<string, Set<string>>;
-  freshIds: DeleteIn[];
-  idMappings: IdMapping[];
-  localFieldDeletes: Map<string, { table: string; id: string; field: string }>;
-  localFieldWrites: Map<string, LocalFieldWrite>;
-  pendingCommitTsCount: number;
-  deviceViews: Map<string, Map<string, RawDoc>>;
-  revisionRestores: Map<string, RevisionRestore>;
-  docWrites: Map<string, Map<string, StagedWrite>>;
 }
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {
@@ -1272,48 +1124,53 @@ function writeArgs<V extends Record<string, unknown>>(
   return { table: owner(tableOrId) ?? "", id: tableOrId, value: idOrValue };
 }
 
-function systemReader<DM extends GenericDataModel>(store: ReaderStore): DatabaseReader<DM> {
-  return {
-    async get<T extends TableNamesInDataModel<DM>>(
-      tableOrId: T | Id<T>,
-      maybeId?: Id<T>,
-    ): Promise<Doc<DM, T> | null> {
-      const { table, id } = getArgs(tableOrId, maybeId);
-      if (table !== "_storage") {
-        throw new Error(`Convex embedded runtime does not support system table ${table}.`);
-      }
-      if (!store.file) {
-        throw new Error("Convex embedded runtime storage backend does not support file metadata.");
-      }
-      const metadata = await store.file.read(id);
-      if (!metadata) return null;
-      return typedDoc<DM, T>({
-        _id: metadata.storageId,
-        _creationTime: metadata.createdTime,
-        contentType: metadata.contentType,
-        sha256: metadata.sha256,
-        size: metadata.size,
-      });
-    },
-    normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return String(table) === "_storage" ? known(table, id) : null;
-    },
-    query: () => {
-      throw new Error("Convex embedded runtime does not support system tables yet.");
-    },
-    get system(): DatabaseReader<DM> {
-      return this;
-    },
-    table<T extends TableNamesInDataModel<DM>>(table: T) {
-      if (String(table) !== "_storage") {
-        throw new Error(`Convex embedded runtime does not support system table ${String(table)}.`);
-      }
-      return {
-        get: (id: Id<T>) => this.get(table, id),
-        query: () => this.query(table),
-      };
-    },
-  };
+/** `ctx.db.system`: only `_storage` is answered, from the store's file metadata. */
+class System<DM extends GenericDataModel> implements DatabaseReader<DM> {
+  constructor(private readonly store: ReaderStore) {}
+
+  async get<T extends TableNamesInDataModel<DM>>(
+    tableOrId: T | Id<T>,
+    maybeId?: Id<T>,
+  ): Promise<Doc<DM, T> | null> {
+    const { table, id } = getArgs(tableOrId, maybeId);
+    if (table !== "_storage") {
+      throw new Error(`Convex embedded runtime does not support system table ${table}.`);
+    }
+    if (!this.store.file) {
+      throw new Error("Convex embedded runtime storage backend does not support file metadata.");
+    }
+    const metadata = await this.store.file.read(id);
+    if (!metadata) return null;
+    return typed<DM, T>({
+      _id: metadata.storageId,
+      _creationTime: metadata.createdTime,
+      contentType: metadata.contentType,
+      sha256: metadata.sha256,
+      size: metadata.size,
+    });
+  }
+
+  normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
+    return String(table) === "_storage" ? known(table, id) : null;
+  }
+
+  query<T extends TableNamesInDataModel<DM>>(_table: T): Query<DM, T> {
+    throw new Error("Convex embedded runtime does not support system tables yet.");
+  }
+
+  get system(): DatabaseReader<DM> {
+    return this;
+  }
+
+  table<T extends TableNamesInDataModel<DM>>(table: T) {
+    if (String(table) !== "_storage") {
+      throw new Error(`Convex embedded runtime does not support system table ${String(table)}.`);
+    }
+    return {
+      get: (id: Id<T>) => this.get(table, id),
+      query: () => this.query(table),
+    };
+  }
 }
 
 /** The local id a hosted id is mapped to, or `undefined` when no mapping knows it. */

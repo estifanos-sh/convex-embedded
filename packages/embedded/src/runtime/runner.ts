@@ -1,3 +1,4 @@
+import { Value } from "./value";
 import type { UserIdentity } from "convex/server";
 import type {
   MergeFieldPort,
@@ -9,8 +10,6 @@ import type {
 import type { FieldBackend } from "../merge/binding";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
-import { checkObject } from "./codec";
-import { namespaceStore, ROOT_INSTANCE } from "./components";
 import type { ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Devtools, type RunnerDevtools } from "./devtools";
@@ -22,15 +21,10 @@ import { Ledger } from "./ledger";
 import { Mutations, type RunMutationOptions } from "./mutation";
 import {
   LOCAL_FUNCTION_PREFIX as REGISTRY_LOCAL_FUNCTION_PREFIX,
-  admitArgs,
-  describeRef,
-  ensureSamePlacement,
-  ensureVisible,
-  kindMismatch,
   manifestFunction,
   mapHostedArguments,
-  validateArgs,
-  validateReturn,
+  Registry,
+  ROOT_INSTANCE,
   type ModuleMap,
   type RuntimeScope,
 } from "./registry";
@@ -311,7 +305,7 @@ export class LocalRunner implements Runner {
     kind: "query" | "mutation" | "action",
   ): Promise<RunnerRoute> {
     const { core, store } = this;
-    const detached = checkObject(args);
+    const detached = Value.object(args);
     if (kind !== "action") {
       const resolved = core.registry.address(ref, core.scope);
       const local = resolved.name.startsWith(LOCAL_FUNCTION_PREFIX);
@@ -323,10 +317,10 @@ export class LocalRunner implements Runner {
         throw new Error(`unknown embedded function: ${resolved.name}`);
       }
       if (declared) {
-        if (declared.kind !== kind) throw new Error(`${describeRef(ref)} is not a ${kind}`);
+        if (declared.kind !== kind) throw new Error(`${Registry.describe(ref)} is not a ${kind}`);
         if (declared.visibility !== "public") {
           throw new Error(
-            `${describeRef(ref)} is internal and cannot be called from the public client.`,
+            `${Registry.describe(ref)} is internal and cannot be called from the public client.`,
           );
         }
         if (declared.placement === "remote") {
@@ -337,9 +331,8 @@ export class LocalRunner implements Runner {
         }
       }
       const fn = await core.registry.resolve(resolved.scope, resolved.name);
-      if (fn.kind !== kind) throw kindMismatch(fn, ref, kind);
-      ensureVisible(fn, ref, {});
-      await admitArgs(store, fn, detached);
+      fn.callable(ref, kind, {});
+      await fn.admit(store, detached);
       if (fn.placement === "replicated" || fn.placement === "local") {
         return { execution: "local", placement: fn.placement };
       }
@@ -349,7 +342,7 @@ export class LocalRunner implements Runner {
   }
 
   async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    return this.queries.run(ref, checkObject(args), options);
+    return this.queries.run(ref, Value.object(args), options);
   }
 
   async mutation(
@@ -357,14 +350,14 @@ export class LocalRunner implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const detached = checkObject(args);
+    const detached = Value.object(args);
     return this.core.queue(() =>
       this.mutations.run(ref, detached, { ...options, argsChecked: true }),
     );
   }
 
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    return this.act(ref, checkObject(args), this.core.scope, options);
+    return this.act(ref, Value.object(args), this.core.scope, options);
   }
 
   async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
@@ -403,10 +396,10 @@ export class LocalRunner implements Runner {
     const resolved = this.core.registry.address(ref, this.core.scope);
     const fn = await this.core.registry.resolve(resolved.scope, resolved.name);
     if (fn.placement === "local") {
-      throw new Error(`${describeRef(ref)} is a local function and cannot be scheduled.`);
+      throw new Error(`${Registry.describe(ref)} is a local function and cannot be scheduled.`);
     }
     if (fn.kind !== "mutation" && fn.kind !== "action") {
-      throw new Error(`${describeRef(ref)} cannot be scheduled locally.`);
+      throw new Error(`${Registry.describe(ref)} cannot be scheduled locally.`);
     }
     return fn.kind;
   }
@@ -432,10 +425,8 @@ export class LocalRunner implements Runner {
     const runner = this;
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
-    if (fn.kind !== "action") throw new Error(`${describeRef(ref)} is not an action`);
-    ensureVisible(fn, ref, options);
-    ensureSamePlacement(fn, ref, options.callerPlacement);
-    const checked = validateArgs(fn, args);
+    fn.callable(ref, "action", options);
+    const checked = fn.args(args);
     const nested = this.calls(resolved.scope, {
       ...options,
       allowInternal: true,
@@ -474,12 +465,12 @@ export class LocalRunner implements Runner {
             if (fn.placement === "local") {
               throw new Error("Local actions cannot access file storage.");
             }
-            return new FileActions(core, namespaceStore(store, resolved.scope.instancePath));
+            return new FileActions(core, store);
           },
         },
         checked,
       );
-      return validateReturn(fn, result);
+      return fn.result(result);
     } finally {
       ledgerOpen = false;
     }

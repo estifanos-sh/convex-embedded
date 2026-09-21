@@ -1,5 +1,5 @@
+import { Value as RuntimeValue } from "../runtime/value";
 import { storageError } from "../lib/error";
-import { hasPendingCommitTs } from "../runtime/pending";
 import type { StoreBinding } from "./binding";
 import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
 import {
@@ -720,7 +720,8 @@ export class NativeStore implements StoreBinding {
     options?: CommitOptions,
   ): Promise<CommitResult> {
     const { docWrite } = commit;
-    const pendingCommitTs = docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data);
+    const pendingCommitTs =
+      docWrite.pendingCommitTs === true || RuntimeValue.pending(docWrite.data);
     if (pendingCommitTs || options?.commitTs === true) {
       const row = { table: docWrite.table, id: docWrite.id };
       return this.commit(

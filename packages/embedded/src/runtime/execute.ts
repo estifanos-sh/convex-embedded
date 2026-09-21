@@ -1,20 +1,11 @@
 import type { GenericDataModel, UserIdentity } from "convex/server";
-import { namespaceStore } from "./components";
 import type { Core } from "./core";
 import { Reader, type DatabaseReader } from "./database";
 import { FileReader } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
-import {
-  admitArgs,
-  ensureSamePlacement,
-  ensureVisible,
-  kindMismatch,
-  validateReturn,
-  type RuntimeScope,
-} from "./registry";
+import type { RuntimeScope } from "./registry";
 import type { Transaction } from "./transaction";
-import { scopedTracker } from "./watch";
 
 export interface RunOptions {
   allowInternal?: boolean;
@@ -43,24 +34,21 @@ export class Queries {
     const { scope = core.scope, tracker, db, tx } = options;
     if (tx === undefined) await core.settle();
     const resolved = core.registry.address(ref, scope);
-    const scopeStore = namespaceStore(core.store, resolved.scope.instancePath);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
-    if (fn.kind !== "query") throw kindMismatch(fn, ref, "query");
-    ensureVisible(fn, ref, options);
-    ensureSamePlacement(fn, ref, options.callerPlacement);
+    fn.callable(ref, "query", options);
     const txDb = tx?.writer(resolved.scope).db;
     const activeDb =
       txDb ??
       (db && resolved.scope.instancePath === scope.instancePath
         ? db
         : new Reader<GenericDataModel>(
-            scopeStore,
+            core.store,
             resolved.scope.schema,
-            scopedTracker(resolved.scope, tracker),
+            tracker,
             fn.placement === "local" ? "device" : "replicated",
             fn.mergeDisclosure,
           ));
-    const checked = await admitArgs(scopeStore, fn, args);
+    const checked = await fn.admit(core.store, args);
     let storage: FileReader | undefined;
     const result = await fn.handler(
       {
@@ -79,11 +67,11 @@ export class Queries {
           if (fn.placement === "local") {
             throw new Error("Local functions cannot access file storage.");
           }
-          return (storage ??= new FileReader(core, scopeStore));
+          return (storage ??= new FileReader(core, core.store));
         },
       },
       checked,
     );
-    return validateReturn(fn, result, tx !== undefined);
+    return fn.result(result, tx !== undefined);
   }
 }

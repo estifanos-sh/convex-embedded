@@ -19,10 +19,12 @@ import {
   type DocPage,
   PENDING_COMMIT_TS,
   type RuntimeStorageReader,
+  type StoredDoc,
   type TableDef,
 } from "../storage/types";
 import { base64url, unbase64url } from "../lib/base64";
 import { hashDocument, hashValue } from "../lib/hash";
+import { fieldValue } from "../schema/field";
 import {
   disclosedFields,
   guardDisclosure,
@@ -30,14 +32,8 @@ import {
   omitHiddenFields,
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
-import {
-  check,
-  compare as compareConvex,
-  equals as equalsConvex,
-  freezeChecked,
-  json,
-} from "./codec";
-import { column, compileFieldPath, readFieldPath, type RawDoc } from "./doc";
+import { Value } from "./value";
+import { column } from "./doc";
 
 export interface ReadBound {
   field: string;
@@ -91,7 +87,7 @@ export type BaseVersion =
 export interface ReadTracker {
   doc?(table: string, id: string): void;
   table(table: string): void;
-  scan?(table: string, match: (doc: RawDoc) => boolean): void;
+  scan?(table: string, match: (doc: StoredDoc) => boolean): void;
   range?(
     range: ReadRange,
     members: string[],
@@ -104,7 +100,7 @@ export interface ReadTracker {
 }
 
 export interface QueryOverlay {
-  staged: readonly RawDoc[];
+  staged: readonly StoredDoc[];
   deleted: ReadonlySet<string>;
 }
 
@@ -129,19 +125,13 @@ export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesI
   [Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>>;
 }
 
-interface FieldRange {
-  lower?: ColValue;
-  lowerInclusive?: boolean;
-  upper?: ColValue;
-  upperInclusive?: boolean;
-}
+type RangeType = "eq" | "gt" | "gte" | "lt" | "lte";
 
-type RangeExpression =
-  | { type: "eq"; field: string; value: ColValue }
-  | { type: "gt"; field: string; value: ColValue }
-  | { type: "gte"; field: string; value: ColValue }
-  | { type: "lt"; field: string; value: ColValue }
-  | { type: "lte"; field: string; value: ColValue };
+interface RangeExpression {
+  type: RangeType;
+  field: string;
+  value: ColValue;
+}
 
 /** The receiver of a `withIndex` range callback: each bound narrows the next index field. */
 class Range {
@@ -150,23 +140,23 @@ class Range {
   constructor(private readonly expressions: readonly RangeExpression[] = []) {}
 
   eq(field: string, value: ColValue): Range {
-    return this.next({ type: "eq", field, value: column(value, "query bound value") });
+    return this.next("eq", field, value);
   }
 
   gt(field: string, value: ColValue): Range {
-    return this.next({ type: "gt", field, value: column(value, "query bound value") });
+    return this.next("gt", field, value);
   }
 
   gte(field: string, value: ColValue): Range {
-    return this.next({ type: "gte", field, value: column(value, "query bound value") });
+    return this.next("gte", field, value);
   }
 
   lt(field: string, value: ColValue): Range {
-    return this.next({ type: "lt", field, value: column(value, "query bound value") });
+    return this.next("lt", field, value);
   }
 
   lte(field: string, value: ColValue): Range {
-    return this.next({ type: "lte", field, value: column(value, "query bound value") });
+    return this.next("lte", field, value);
   }
 
   export(): readonly RangeExpression[] {
@@ -174,9 +164,12 @@ class Range {
     return this.expressions;
   }
 
-  private next(expression: RangeExpression): Range {
+  private next(type: RangeType, field: string, value: ColValue): Range {
     this.consume();
-    return new Range([...this.expressions, expression]);
+    return new Range([
+      ...this.expressions,
+      { type, field, value: column(value, "query bound value") },
+    ]);
   }
 
   private consume(): void {
@@ -196,7 +189,7 @@ interface QueryPlan {
   limit?: number;
   orderSet?: boolean;
   orderDir?: "asc" | "desc";
-  predicates?: readonly ((doc: RawDoc) => boolean)[];
+  predicates?: readonly ((doc: StoredDoc) => boolean)[];
 }
 
 interface PaginationOptions {
@@ -213,16 +206,10 @@ interface PaginationResult<T> {
   splitCursor?: string | null;
 }
 
-interface OrderField {
-  field: string;
-  segments: readonly string[];
-}
-
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
 const MAX_COMMIT_TS = (1n << 63n) - 1n;
-
 const MIN_PAGE = 16;
 
 export class Query<
@@ -236,11 +223,7 @@ export class Query<
   private readonly limitCount: number | undefined;
   private readonly orderDir: "asc" | "desc";
   private readonly orderSet: boolean;
-  private readonly predicates: readonly ((doc: RawDoc) => boolean)[];
-  private readonly matchers: readonly {
-    expression: RangeExpression;
-    segments: readonly string[];
-  }[];
+  private readonly predicates: readonly ((doc: StoredDoc) => boolean)[];
 
   constructor(
     private readonly store: RuntimeStorageReader,
@@ -258,10 +241,6 @@ export class Query<
     this.orderDir = plan.orderDir ?? "asc";
     this.orderSet = plan.orderSet ?? false;
     this.predicates = plan.predicates ?? [];
-    this.matchers = (plan.bounds ?? []).map((expression) => ({
-      expression,
-      segments: compileFieldPath(expression.field),
-    }));
   }
 
   fullTableScan(): Query<DM, T> {
@@ -306,32 +285,23 @@ export class Query<
       new Filter() as unknown as ConvexFilterBuilder<NamedTableInfo<DM, T>>,
     );
     return query.withPlan({
-      predicates: [...query.predicates, (doc) => asBoolean(Expression.read(expression, doc))],
+      predicates: [...query.predicates, (doc) => truth(Expression.read(expression, doc))],
     });
   }
 
   take(n: number): Promise<Doc<DM, T>[]> {
-    validateNonNegativeInteger(n, "take");
+    integer(n, "take", 0);
     if (n === 0) return Promise.resolve([]);
-    const query = this.consumeForUse().withPlan({ limit: n });
-    return query.collect();
+    return this.consumeForUse().withPlan({ limit: n }).collect();
   }
 
   async collect(): Promise<Doc<DM, T>[]> {
-    return typed<DM, T>(await this.consumeForUse().rows());
-  }
-
-  // Every stored row passed schema validation on write, so a raw row is the table's document.
-  private async rows(): Promise<RawDoc[]> {
-    const overlay = this.activeOverlay();
-    const bounds = this.buildBounds();
-    if (this.canUseDirectStorage(bounds, overlay))
-      return this.collectDirect(bounds, this.limitCount);
-    const docs: RawDoc[] = [];
-    for await (const batch of this.batches(undefined, undefined, overlay, bounds)) {
-      for (const doc of batch) docs.push(doc);
-    }
-    return docs;
+    const query = this.consumeForUse();
+    const docs: StoredDoc[] = [];
+    for await (const batch of query.batches()) docs.push(...batch);
+    // Staged rows are the handler's to change, and a guard hiding keys cannot be frozen.
+    if (query.activeOverlay() === undefined && !query.hidden()) Value.freeze(docs);
+    return typed<DM, T>(docs);
   }
 
   async count(): Promise<number> {
@@ -340,17 +310,18 @@ export class Query<
     query.tracker?.authority?.readCount();
     const bounds = query.buildBounds();
     const overlay = query.activeOverlay();
-    if (query.hasExactStorageBounds(bounds)) {
-      if (!overlay) {
-        const pushed = await query.store.doc.count.read({
-          table: query.def.name,
-          index: query.indexName,
-          bounds,
-        });
-        if (pushed !== null) return pushed;
-      } else {
-        return query.countWithOverlay(bounds, overlay);
-      }
+    if (
+      query.store.capabilities?.hasExactBounds === true &&
+      !query.predicates.length &&
+      boundsExact(bounds)
+    ) {
+      if (overlay) return query.countWithOverlay(bounds, overlay);
+      const pushed = await query.store.doc.count.read({
+        table: query.def.name,
+        index: query.indexName,
+        bounds,
+      });
+      if (pushed !== null) return pushed;
     }
     let n = 0;
     for await (const batch of query.batches()) n += batch.length;
@@ -358,7 +329,7 @@ export class Query<
   }
 
   async first(): Promise<Doc<DM, T> | null> {
-    const [first] = typed<DM, T>(await this.consumeForUse().withPlan({ limit: 1 }).rows());
+    const [first] = await this.consumeForUse().withPlan({ limit: 1 }).collect();
     return first ?? null;
   }
 
@@ -373,7 +344,7 @@ export class Query<
   }
 
   limit(n: number): OrderedQuery<DM, T> {
-    validateNonNegativeInteger(n, "limit");
+    integer(n, "limit", 0);
     const query = this.consumeForUse();
     return query.withPlan({
       limit: query.limitCount === undefined ? n : Math.min(query.limitCount, n),
@@ -381,28 +352,23 @@ export class Query<
   }
 
   async paginate(options: PaginationOptions): Promise<PaginationResult<Doc<DM, T>>> {
-    validatePositiveInteger(options.numItems, "paginate");
+    integer(options.numItems, "paginate", 1);
     const query = this.consumeForUse();
     const orderFields = query.orderFields();
     const start = PageCursor.read(options.cursor);
-    const end =
-      options.endCursor === null || options.endCursor === undefined
-        ? undefined
-        : PageCursor.read(options.endCursor);
-
-    if (start === END) {
+    const end = PageCursor.read(options.endCursor ?? null);
+    if (start?.end) {
       return {
-        continueCursor: PAGE_CURSOR_END,
+        continueCursor: PageCursor.END,
         isDone: true,
         page: [],
         pageStatus: null,
         splitCursor: null,
       };
     }
-
     const after = start?.key;
-    const endKey = end === END || end === undefined ? undefined : end.key;
-    const page: RawDoc[] = [];
+    const endKey = end?.end === false ? end.key : undefined;
+    const page: StoredDoc[] = [];
     let lastKey: KeyTuple | undefined;
     let exhausted = true;
     outer: for await (const batch of query.batches(after, options.numItems)) {
@@ -420,22 +386,15 @@ export class Query<
         }
       }
     }
-
-    if (end !== undefined) {
-      return {
-        continueCursor: options.endCursor ?? PAGE_CURSOR_END,
-        isDone: end === END && exhausted,
-        page: typed<DM, T>(page),
-        pageStatus: null,
-        splitCursor: null,
-      };
-    }
+    const continueCursor =
+      end !== undefined
+        ? (options.endCursor ?? PageCursor.END)
+        : exhausted || lastKey === undefined
+          ? PageCursor.END
+          : PageCursor.encode(lastKey, orderFields);
     return {
-      continueCursor:
-        exhausted || lastKey === undefined
-          ? PAGE_CURSOR_END
-          : PageCursor.encode(lastKey, orderFields),
-      isDone: exhausted,
+      continueCursor,
+      isDone: end === undefined ? exhausted : end.end && exhausted,
       page: typed<DM, T>(page),
       pageStatus: null,
       splitCursor: null,
@@ -443,28 +402,22 @@ export class Query<
   }
 
   async *[Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>> {
-    for await (const doc of this.consumeForUse().docs()) yield* typed<DM, T>([doc]);
+    for await (const batch of this.consumeForUse().batches()) {
+      for (const doc of batch) yield typed<DM, T>(doc);
+    }
   }
 
-  private async *docs(
-    after?: KeyTuple,
-    limitHint?: number,
-  ): AsyncGenerator<RawDoc, void, undefined> {
-    for await (const batch of this.batches(after, limitHint)) yield* batch;
-  }
-
+  // Every stored row passed schema validation on write, so a raw row is the table's document.
   private async *batches(
     after?: KeyTuple,
     limitHint?: number,
-    overlayArg?: QueryOverlay,
-    boundsArg?: Bound[],
-  ): AsyncGenerator<readonly RawDoc[], void, undefined> {
+  ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
     this.track();
     if (this.limitCount === 0) return;
     const orderFields = this.orderFields();
-    const byOrder = (a: RawDoc, b: RawDoc): number => this.compareDocs(a, b, orderFields);
-    const overlay = overlayArg ?? this.activeOverlay();
-    const deleted = overlay?.deleted;
+    const byOrder = (a: StoredDoc, b: StoredDoc): number =>
+      this.compareKeys(this.key(a, orderFields), this.key(b, orderFields));
+    const overlay = this.activeOverlay();
     const overridden = overlay ? new Set(overlay.staged.map((d) => d._id)) : undefined;
     const staged =
       overlay && overlay.staged.length
@@ -484,15 +437,14 @@ export class Query<
     const limit = this.limitCount;
     const last = after?.at(-1);
     const afterId = typeof last === "string" ? last : undefined;
-    const passes = (doc: RawDoc): boolean =>
+    const passes = (doc: StoredDoc): boolean =>
       this.matchesBounds(doc) &&
       doc._id !== afterId &&
       (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0) &&
       this.predicates.every((predicate) => predicate(doc));
 
-    const bounds = boundsArg ?? this.buildBounds();
-    for await (const page of this.pages(firstPage, after, bounds)) {
-      const out: RawDoc[] = [];
+    for await (const page of this.pages(firstPage, after)) {
+      const out: StoredDoc[] = [];
       for (const doc of page) {
         for (
           let next = staged[stagedIndex];
@@ -507,7 +459,7 @@ export class Query<
             }
           }
         }
-        if (deleted?.has(doc._id) || overridden?.has(doc._id)) continue;
+        if (overlay?.deleted.has(doc._id) || overridden?.has(doc._id)) continue;
         if (passes(doc)) {
           out.push(doc);
           if (limit !== undefined && ++emitted >= limit) {
@@ -519,7 +471,7 @@ export class Query<
       if (out.length) yield out;
     }
 
-    const out: RawDoc[] = [];
+    const out: StoredDoc[] = [];
     for (let next = staged[stagedIndex]; next !== undefined; next = staged[++stagedIndex]) {
       if (passes(next)) {
         out.push(next);
@@ -532,10 +484,10 @@ export class Query<
   private async *pages(
     firstPage: number,
     after: KeyTuple | undefined,
-    bounds: Bound[] | undefined = this.buildBounds(),
-  ): AsyncGenerator<readonly RawDoc[], void, undefined> {
+  ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
+    const bounds = this.buildBounds();
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
-    const hasPendingBound = boundsHavePendingCommitTs(bounds);
+    const pendingBound = boundsPending(bounds);
     let cursor: string | undefined;
     let pageSize = firstPage;
     while (true) {
@@ -549,10 +501,11 @@ export class Query<
         resumeAfterKey: cursor === undefined ? resumeAfterKey : undefined,
         merge: this.disclosedMergeFields(),
       });
-      const witnessed = hasPendingBound
-        ? page.docs.filter((doc) => this.matchesBounds(doc))
-        : page.docs;
-      await this.recordPage(bounds, page, witnessed);
+      await this.recordPage(
+        bounds,
+        page,
+        pendingBound ? page.docs.filter((doc) => this.matchesBounds(doc)) : page.docs,
+      );
       const docs = this.deviceDocs(page.docs, page.deviceFields);
       if (docs.length) yield docs;
       if (page.cursor === null) return;
@@ -561,74 +514,28 @@ export class Query<
     }
   }
 
-  private async collectDirect(
-    bounds: Bound[] | undefined,
-    limit: number | undefined,
-  ): Promise<RawDoc[]> {
-    this.track();
-    if (limit === 0) return [];
-    if (limit !== undefined && limit <= DEFAULT_READ_PAGE) {
-      const page = await this.store.doc.page.read({
-        table: this.def.name,
-        index: this.indexName,
-        bounds,
-        order: this.orderDir,
-        pageSize: limit,
-        merge: this.disclosedMergeFields(),
-      });
-      await this.recordPage(bounds, page);
-      return this.deviceDocs(page.docs, page.deviceFields);
-    }
-    const docs: RawDoc[] = [];
-    let cursor: string | undefined;
-    do {
-      const remaining = limit === undefined ? DEFAULT_READ_PAGE : limit - docs.length;
-      if (remaining <= 0) break;
-      const page = await this.store.doc.page.read({
-        table: this.def.name,
-        index: this.indexName,
-        bounds,
-        order: this.orderDir,
-        pageSize: Math.min(remaining, DEFAULT_READ_PAGE),
-        cursor,
-        merge: this.disclosedMergeFields(),
-      });
-      await this.recordPage(bounds, page);
-      docs.push(...this.deviceDocs(page.docs, page.deviceFields));
-      cursor = page.cursor ?? undefined;
-    } while (cursor !== undefined);
-    freezeChecked(docs);
-    return docs;
-  }
-
-  private hasExactStorageBounds(bounds: Bound[] | undefined): boolean {
-    return (
-      this.store.capabilities?.hasExactBounds === true &&
-      !this.predicates.length &&
-      boundsAreExact(bounds)
-    );
-  }
-
-  private canUseDirectStorage(
-    bounds: Bound[] | undefined,
-    overlay: QueryOverlay | undefined,
-  ): boolean {
-    return !overlay && this.hasExactStorageBounds(bounds);
-  }
-
   private disclosedMergeFields(): string[] | undefined {
     if (this.disclosure === undefined) return undefined;
-    const all = (this.def.mergeFields ?? []).map(({ field }) => field);
-    return disclosedFields(this.disclosure, this.def.name, all);
+    return disclosedFields(this.disclosure, this.def.name, this.mergeFields());
+  }
+
+  private mergeFields(): string[] {
+    return (this.def.mergeFields ?? []).map(({ field }) => field);
+  }
+
+  /** Whether the function's disclosure withholds a merge field of this table. */
+  private hidden(): boolean {
+    const all = this.mergeFields();
+    return hidesMergeFields(all, disclosedFields(this.disclosure, this.def.name, all));
   }
 
   private deviceDocs(
-    docs: RawDoc[],
+    docs: StoredDoc[],
     fields: Record<string, Record<string, unknown>> | undefined,
-  ): RawDoc[] {
-    const all = (this.def.mergeFields ?? []).map(({ field }) => field);
+  ): StoredDoc[] {
+    const all = this.mergeFields();
     const selected = disclosedFields(this.disclosure, this.def.name, all);
-    const hidden = hidesMergeFields(all, selected);
+    const hidden = this.hidden();
     const overlay =
       this.view === "device" && this.def.placement === "replicated" ? fields : undefined;
     if (overlay === undefined && !hidden) return docs;
@@ -636,10 +543,10 @@ export class Query<
       const local =
         overlay === undefined ? undefined : omitHiddenFields(overlay[doc._id], all, selected);
       // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
-      const withFields: RawDoc = local === undefined && !hidden ? doc : { ...doc, ...local };
+      const withFields: StoredDoc = local === undefined && !hidden ? doc : { ...doc, ...local };
       return guardDisclosure(this.def.name, withFields, all, selected);
     });
-    if (!hidden) freezeChecked(projected);
+    if (!hidden) Value.freeze(projected);
     return projected;
   }
 
@@ -673,26 +580,17 @@ export class Query<
     return n;
   }
 
-  private orderFields(): OrderField[] {
-    const fields = unique([...this.indexFields(), "_creationTime", "_id"]);
-    return fields.map((field) => ({ field, segments: compileFieldPath(field) }));
+  private orderFields(): string[] {
+    return [...new Set([...this.indexFields(), "_creationTime", "_id"])];
   }
 
-  private key(doc: RawDoc, orderFields: readonly OrderField[]): KeyTuple {
-    return orderFields.map((key) => docValue(doc, key));
+  private key(doc: StoredDoc, orderFields: readonly string[]): KeyTuple {
+    return orderFields.map((field) => fieldValue(doc, field));
   }
 
   private compareKeys(a: KeyTuple, b: KeyTuple): number {
     for (let i = 0; i < a.length; i += 1) {
-      const c = compareConvex(a[i], b[i]);
-      if (c !== 0) return this.orderDir === "desc" ? -c : c;
-    }
-    return 0;
-  }
-
-  private compareDocs(a: RawDoc, b: RawDoc, orderFields: readonly OrderField[]): number {
-    for (const key of orderFields) {
-      const c = compareConvex(docValue(a, key), docValue(b, key));
+      const c = Value.compare(a[i], b[i]);
       if (c !== 0) return this.orderDir === "desc" ? -c : c;
     }
     return 0;
@@ -701,14 +599,6 @@ export class Query<
   private indexFields(): string[] {
     if (!this.indexName) return [];
     return this.def.indexes.find((i) => i.name === this.indexName)?.fields ?? [];
-  }
-
-  private wireBound(field: string, value: ColValue, inclusive: boolean): ReadBound | undefined {
-    if (value === undefined) return undefined;
-    if (typeof value === "object" && value !== null) {
-      return { field, value: convexToJson(MAX_COMMIT_TS), inclusive, commitTs: true };
-    }
-    return { field, value: convexToJson(value), inclusive };
   }
 
   private readRange(bounds: Bound[] | undefined): ReadRange | undefined {
@@ -721,65 +611,55 @@ export class Query<
       ...(this.limitCount === undefined ? {} : { limit: this.limitCount }),
     };
     const fields = this.indexFields();
+    const wire = (field: string, value: ColValue, inclusive: boolean): ReadBound =>
+      typeof value === "object" && value !== null
+        ? { field, value: convexToJson(MAX_COMMIT_TS), inclusive, commitTs: true }
+        : { field, value: convexToJson(value ?? null), inclusive };
     for (const [index, bound] of (bounds ?? []).entries()) {
       if (bound.kind !== "eq") break;
-      const field = fields[index] ?? "";
-      const value = column(bound.value, "index key");
-      range.equality.push(
-        typeof value === "object" && value !== null
-          ? { field, value: convexToJson(MAX_COMMIT_TS), commitTs: true }
-          : { field, value: convexToJson(value ?? null) },
-      );
+      const { inclusive: _inclusive, ...equality } = wire(fields[index] ?? "", bound.value, true);
+      range.equality.push(equality);
     }
     const last = bounds?.[bounds.length - 1];
     if (last?.kind === "range") {
       const field = fields[(bounds?.length ?? 1) - 1] ?? "";
-      const lower = this.wireBound(
-        field,
-        column(last.lower, "index key"),
-        last.lowerInclusive ?? true,
-      );
-      const upper = this.wireBound(
-        field,
-        column(last.upper, "index key"),
-        last.upperInclusive ?? true,
-      );
-      if (lower !== undefined) range.lower = lower;
-      if (upper !== undefined) range.upper = upper;
+      if (last.lower !== undefined) {
+        range.lower = wire(field, column(last.lower, "index key"), last.lowerInclusive ?? true);
+      }
+      if (last.upper !== undefined) {
+        range.upper = wire(field, column(last.upper, "index key"), last.upperInclusive ?? true);
+      }
     }
     return range;
-  }
-
-  private async captureRange(
-    bounds: Bound[] | undefined,
-    members: readonly RawDoc[],
-    versions: Record<string, number> | undefined,
-  ): Promise<void> {
-    if (this.tracker?.range === undefined) return;
-    const range = this.readRange(bounds);
-    if (range === undefined) return;
-    const ids = members.map((doc) => doc._id);
-    const allFields = (this.def.mergeFields ?? []).map(({ field }) => field);
-    const memberHashes = await Promise.all(
-      members.map((member) => hashDocument(member, allFields)),
-    );
-    this.tracker.range(
-      range,
-      ids,
-      memberHashes,
-      await hashValue(ids.map((id, index) => ({ id, hash: memberHashes[index] }))),
-      readVersion(members, versions),
-    );
   }
 
   private async recordPage(
     bounds: Bound[] | undefined,
     page: DocPage,
-    witnessed: readonly RawDoc[] = page.docs,
+    witnessed: readonly StoredDoc[],
   ): Promise<void> {
     for (const doc of page.docs) this.tracker?.doc?.(this.def.name, doc._id);
     this.tracker?.authority?.readRange(this.indexName !== undefined);
-    await this.captureRange(bounds, witnessed, page.versions);
+    if (this.tracker?.range === undefined) return;
+    const range = this.readRange(bounds);
+    if (range === undefined) return;
+    const ids = witnessed.map((doc) => doc._id);
+    const allFields = this.mergeFields();
+    const memberHashes = await Promise.all(
+      witnessed.map((member) => hashDocument(member, allFields)),
+    );
+    let version = 0;
+    for (const doc of witnessed) {
+      const seq = page.versions?.[doc._id];
+      if (typeof seq === "number" && seq > version) version = seq;
+    }
+    this.tracker.range(
+      range,
+      ids,
+      memberHashes,
+      await hashValue(ids.map((id, index) => ({ id, hash: memberHashes[index] }))),
+      version,
+    );
   }
 
   private buildBounds(): Bound[] | undefined {
@@ -799,37 +679,37 @@ export class Query<
       if (expression.type === "eq") {
         out.push({ kind: "eq", value: expression.value });
         expressionIndex++;
-      } else {
-        const range: FieldRange = {};
-        let hasLower = false;
-        let hasUpper = false;
-        for (
-          let current = this.bounds[expressionIndex];
-          current?.field === field;
-          current = this.bounds[++expressionIndex]
-        ) {
-          switch (current.type) {
-            case "gt":
-            case "gte":
-              if (hasLower) throw new Error(`duplicate lower bound on ${field}`);
-              hasLower = true;
-              range.lower = current.value;
-              range.lowerInclusive = current.type === "gte";
-              break;
-            case "lt":
-            case "lte":
-              if (hasUpper) throw new Error(`duplicate upper bound on ${field}`);
-              hasUpper = true;
-              range.upper = current.value;
-              range.upperInclusive = current.type === "lte";
-              break;
-            case "eq":
-              throw new Error(`equality bound follows range bound on ${field}`);
-          }
-        }
-        out.push({ kind: "range", ...range });
-        break;
+        continue;
       }
+      const range: Bound = { kind: "range" };
+      for (
+        let current = this.bounds[expressionIndex];
+        current?.field === field;
+        current = this.bounds[++expressionIndex]
+      ) {
+        switch (current.type) {
+          case "gt":
+          case "gte":
+            if (range.lowerInclusive !== undefined) {
+              throw new Error(`duplicate lower bound on ${field}`);
+            }
+            range.lower = current.value;
+            range.lowerInclusive = current.type === "gte";
+            break;
+          case "lt":
+          case "lte":
+            if (range.upperInclusive !== undefined) {
+              throw new Error(`duplicate upper bound on ${field}`);
+            }
+            range.upper = current.value;
+            range.upperInclusive = current.type === "lte";
+            break;
+          case "eq":
+            throw new Error(`equality bound follows range bound on ${field}`);
+        }
+      }
+      out.push(range);
+      break;
     }
     const unused = this.bounds[expressionIndex];
     if (unused !== undefined) {
@@ -842,39 +722,17 @@ export class Query<
   // when the written row can fall inside them; anything else reads the table wholesale.
   private track(): void {
     if (this.tracker === undefined) return;
-    if (this.tracker.scan === undefined || this.indexName === undefined || !this.matchers.length) {
+    if (this.tracker.scan === undefined || this.indexName === undefined || !this.bounds?.length) {
       this.tracker.table(this.def.name);
       return;
     }
     this.tracker.scan(this.def.name, (doc) => this.matchesBounds(doc));
   }
 
-  private matchesBounds(doc: RawDoc): boolean {
-    for (const matcher of this.matchers) {
-      const expression = matcher.expression;
-      const value =
-        expression.field === "_id" || expression.field === "_creationTime"
-          ? doc[expression.field]
-          : readFieldPath(doc, matcher.segments);
-      switch (expression.type) {
-        case "eq":
-          if (!equalsConvex(value, expression.value)) return false;
-          break;
-        case "gt":
-          if (compareConvex(value, expression.value) <= 0) return false;
-          break;
-        case "gte":
-          if (compareConvex(value, expression.value) < 0) return false;
-          break;
-        case "lt":
-          if (compareConvex(value, expression.value) >= 0) return false;
-          break;
-        case "lte":
-          if (compareConvex(value, expression.value) > 0) return false;
-          break;
-      }
-    }
-    return true;
+  private matchesBounds(doc: StoredDoc): boolean {
+    return (this.bounds ?? []).every(({ type, field, value }) =>
+      compared(type, Value.compare(fieldValue(doc, field), value)),
+    );
   }
 
   private withPlan(plan: QueryPlan): Query<DM, T> {
@@ -898,9 +756,7 @@ export class Query<
   }
 
   private consumeForUse(): Query<DM, T> {
-    if (this.initializer) {
-      return this.withPlan({ initializer: false });
-    }
+    if (this.initializer) return this.withPlan({ initializer: false });
     if (this.consumed) {
       throw new Error(
         "A query can only be chained once and can't be chained after iteration begins.",
@@ -911,43 +767,34 @@ export class Query<
   }
 }
 
-function validateNonNegativeInteger(value: number, method: string): void {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new Error(`${method}: n must be a non-negative integer`);
+function integer(value: number, method: string, min: number): void {
+  if (!Number.isSafeInteger(value) || value < min) {
+    throw new Error(`${method}: n must be a ${min === 0 ? "non-negative" : "positive"} integer`);
   }
 }
 
-function validatePositiveInteger(value: number, method: string): void {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`${method}: n must be a positive integer`);
-  }
-}
-
-function boundsAreExact(bounds: Bound[] | undefined): boolean {
-  return !bounds?.some(
-    (bound) =>
-      (bound.kind === "eq" && bound.value === PENDING_COMMIT_TS) ||
-      (bound.kind === "range" &&
-        (bound.lower === PENDING_COMMIT_TS ||
-          bound.upper === PENDING_COMMIT_TS ||
-          (bound.lower === undefined && bound.lowerInclusive !== undefined) ||
-          (bound.upper === undefined && bound.upperInclusive !== undefined))),
-  );
-}
-
-function boundsHavePendingCommitTs(bounds: Bound[] | undefined): boolean {
+function boundsPending(bounds: Bound[] | undefined): boolean {
   return (
-    bounds?.some(
-      (bound) =>
-        (bound.kind === "eq" && bound.value === PENDING_COMMIT_TS) ||
-        (bound.kind === "range" &&
-          (bound.lower === PENDING_COMMIT_TS || bound.upper === PENDING_COMMIT_TS)),
+    bounds?.some((bound) =>
+      bound.kind === "eq"
+        ? bound.value === PENDING_COMMIT_TS
+        : bound.lower === PENDING_COMMIT_TS || bound.upper === PENDING_COMMIT_TS,
     ) === true
   );
 }
 
-const END = Symbol("end-cursor");
-const PAGE_CURSOR_END = base64url(JSON.stringify({ e: true }));
+// A bound against `undefined` is a real bound to the engine and none to the store's counter.
+function boundsExact(bounds: Bound[] | undefined): boolean {
+  return (
+    !boundsPending(bounds) &&
+    !bounds?.some(
+      (bound) =>
+        bound.kind === "range" &&
+        ((bound.lower === undefined && bound.lowerInclusive !== undefined) ||
+          (bound.upper === undefined && bound.upperInclusive !== undefined)),
+    )
+  );
+}
 
 interface CursorBoundary {
   rowId: string;
@@ -955,32 +802,35 @@ interface CursorBoundary {
 }
 
 /** A page's continuation: the order key of its last row, or the end of the range. */
-class PageCursor {
-  constructor(
-    readonly fields: readonly string[],
-    readonly keys: readonly JSONValue[],
-    readonly missing: ReadonlySet<number>,
+export class PageCursor {
+  static readonly END = base64url(JSON.stringify({ e: true }));
+
+  private constructor(
+    readonly text: string,
+    private readonly fields: readonly string[],
+    private readonly keys: readonly JSONValue[],
+    private readonly missing: ReadonlySet<number>,
   ) {}
 
-  static encode(key: KeyTuple, fields: readonly OrderField[]): string {
+  static encode(key: KeyTuple, fields: readonly string[]): string {
     const missing: number[] = [];
     const values = key.map((value, i) => {
       if (value === undefined) {
         missing.push(i);
         return null;
       }
-      return convexToJson(check(value));
+      return convexToJson(Value.check(value));
     });
-    return base64url(
-      JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }),
-    );
+    return base64url(JSON.stringify({ f: fields, k: values, u: missing }));
   }
 
-  /** The cursor `text` carries; the end marker and anything else decode to `undefined`. */
-  static decode(text: string): PageCursor | undefined {
+  /** The cursor `value` carries, the end marker included; anything else decodes to `undefined`. */
+  static decode(value: unknown): PageCursor | undefined {
+    if (typeof value !== "string") return undefined;
+    if (value === PageCursor.END) return new PageCursor(value, [], [], new Set());
     let parsed: JSONValue;
     try {
-      parsed = json(unbase64url(text));
+      parsed = Value.parse(unbase64url(value));
     } catch {
       return undefined;
     }
@@ -996,23 +846,28 @@ class PageCursor {
     ) {
       return undefined;
     }
-    return new PageCursor(fields, keys, new Set(missing));
+    return new PageCursor(value, fields, keys, new Set(missing));
   }
 
-  /** The cursor a request carries, or the end marker; anything else is refused. */
-  static read(text: string | null): PageCursor | typeof END | undefined {
+  /** The cursor a request carries; a present one that is not ours is refused. */
+  static read(text: string | null): PageCursor | undefined {
     if (text === null) return undefined;
-    if (text === PAGE_CURSOR_END) return END;
     const cursor = PageCursor.decode(text);
     if (cursor === undefined) throw new Error(`invalid pagination cursor: ${text}`);
     return cursor;
+  }
+
+  get end(): boolean {
+    return this.text === PageCursor.END;
   }
 
   get key(): KeyTuple {
     return this.keys.map((value, i) => (this.missing.has(i) ? undefined : jsonToConvex(value)));
   }
 
-  get boundary(): CursorBoundary {
+  /** The row the cursor stands after, or `undefined` at the end of the range. */
+  get boundary(): CursorBoundary | undefined {
+    if (this.end) return undefined;
     const rowId = this.keys.at(-1);
     if (typeof rowId !== "string" || this.missing.has(this.keys.length - 1)) {
       throw new Error("pagination cursor has no document boundary");
@@ -1026,110 +881,112 @@ class PageCursor {
   }
 }
 
-/** The cursor string when it is one this engine issued, else `undefined`. */
-export function pageCursor(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  return value === PAGE_CURSOR_END || PageCursor.decode(value) !== undefined ? value : undefined;
-}
-
-export function pageCursorBoundary(cursor: string): CursorBoundary | undefined {
-  const read = PageCursor.read(cursor);
-  return read === END || read === undefined ? undefined : read.boundary;
-}
-
-function unique<T>(values: T[]): T[] {
-  return [...new Set(values)];
-}
-
-function readVersion(
-  docs: readonly RawDoc[],
-  versions: Record<string, number> | undefined,
-): number {
-  if (versions === undefined) return 0;
-  let version = 0;
-  for (const doc of docs) {
-    const seq = versions[doc._id];
-    if (typeof seq === "number" && seq > version) version = seq;
-  }
-  return version;
-}
-
-function docValue(doc: RawDoc, key: OrderField): unknown {
-  if (key.field === "_id" || key.field === "_creationTime") return doc[key.field];
-  return readFieldPath(doc, key.segments);
-}
-
 // The one place a stored row becomes the table's typed document: rows passed schema validation
 // on write, and the schema is what the data model was generated from.
 export function typed<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
-  docs: readonly RawDoc[],
-): Doc<DM, T>[] {
-  return docs as unknown as Doc<DM, T>[];
-}
-
-export function typedDoc<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
-  doc: RawDoc | null,
-): Doc<DM, T> | null {
-  return typed<DM, T>(doc === null ? [] : [doc])[0] ?? null;
+  doc: StoredDoc,
+): Doc<DM, T>;
+export function typed<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
+  docs: StoredDoc[],
+): Doc<DM, T>[];
+export function typed(docs: StoredDoc | StoredDoc[]): unknown {
+  return docs;
 }
 
 /** A filter term evaluated against each row; a value that is not one stands for itself. */
 class Expression<T> {
-  constructor(readonly at: (doc: RawDoc) => T) {}
+  constructor(readonly at: (doc: StoredDoc) => T) {}
 
-  static read(value: unknown, doc: RawDoc): unknown {
+  static read(value: unknown, doc: StoredDoc): unknown {
     return value instanceof Expression ? value.at(doc) : value;
   }
 }
 
+type Comparison = "eq" | "neq" | RangeType;
+type Arithmetic = "add" | "sub" | "mul" | "div" | "mod";
+
 /** The receiver of a `filter` callback, answering Convex's filter-builder calls with expressions. */
 class Filter {
-  readonly eq = compared("eq");
-  readonly neq = compared("neq");
-  readonly lt = compared("lt");
-  readonly lte = compared("lte");
-  readonly gt = compared("gt");
-  readonly gte = compared("gte");
-  readonly add = arithmetic("add");
-  readonly sub = arithmetic("sub");
-  readonly mul = arithmetic("mul");
-  readonly div = arithmetic("div");
-  readonly mod = arithmetic("mod");
+  eq(l: unknown, r: unknown): Expression<boolean> {
+    return this.compare("eq", l, r);
+  }
+
+  neq(l: unknown, r: unknown): Expression<boolean> {
+    return this.compare("neq", l, r);
+  }
+
+  lt(l: unknown, r: unknown): Expression<boolean> {
+    return this.compare("lt", l, r);
+  }
+
+  lte(l: unknown, r: unknown): Expression<boolean> {
+    return this.compare("lte", l, r);
+  }
+
+  gt(l: unknown, r: unknown): Expression<boolean> {
+    return this.compare("gt", l, r);
+  }
+
+  gte(l: unknown, r: unknown): Expression<boolean> {
+    return this.compare("gte", l, r);
+  }
+
+  add(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("add", l, r);
+  }
+
+  sub(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("sub", l, r);
+  }
+
+  mul(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("mul", l, r);
+  }
+
+  div(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("div", l, r);
+  }
+
+  mod(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("mod", l, r);
+  }
 
   neg(x: unknown): Expression<unknown> {
-    return new Expression((doc) => negate(Expression.read(x, doc)));
+    return new Expression((doc) => {
+      const value = Expression.read(x, doc);
+      if (typeof value === "number" || typeof value === "bigint") return -value;
+      throw new Error("filter neg: value must be numeric");
+    });
   }
 
   not(x: unknown): Expression<boolean> {
-    return new Expression((doc) => !asBoolean(Expression.read(x, doc)));
+    return new Expression((doc) => !truth(Expression.read(x, doc)));
   }
 
   and(...terms: unknown[]): Expression<boolean> {
-    return new Expression((doc) => terms.every((term) => asBoolean(Expression.read(term, doc))));
+    return new Expression((doc) => terms.every((term) => truth(Expression.read(term, doc))));
   }
 
   or(...terms: unknown[]): Expression<boolean> {
-    return new Expression((doc) => terms.some((term) => asBoolean(Expression.read(term, doc))));
+    return new Expression((doc) => terms.some((term) => truth(Expression.read(term, doc))));
   }
 
   field(fieldPath: string): Expression<unknown> {
-    const segments = compileFieldPath(fieldPath);
-    return new Expression((doc) => readFieldPath(doc, segments));
+    return new Expression((doc) => fieldValue(doc, fieldPath));
+  }
+
+  private compare(op: Comparison, l: unknown, r: unknown): Expression<boolean> {
+    return new Expression((doc) =>
+      compared(op, Value.compare(Expression.read(l, doc), Expression.read(r, doc))),
+    );
+  }
+
+  private arithmetic(op: Arithmetic, l: unknown, r: unknown): Expression<unknown> {
+    return new Expression((doc) => numeric(op, Expression.read(l, doc), Expression.read(r, doc)));
   }
 }
 
-function compared(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte") {
-  return (l: unknown, r: unknown): Expression<boolean> =>
-    new Expression((doc) => compare(op, Expression.read(l, doc), Expression.read(r, doc)));
-}
-
-function arithmetic(op: "add" | "sub" | "mul" | "div" | "mod") {
-  return (l: unknown, r: unknown): Expression<unknown> =>
-    new Expression((doc) => numeric(op, Expression.read(l, doc), Expression.read(r, doc)));
-}
-
-function compare(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte", l: unknown, r: unknown): boolean {
-  const c = compareConvex(l, r);
+function compared(op: Comparison, c: number): boolean {
   switch (op) {
     case "eq":
       return c === 0;
@@ -1146,46 +1003,29 @@ function compare(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte", l: unknown, r: 
   }
 }
 
-function numeric(op: "add" | "sub" | "mul" | "div" | "mod", l: unknown, r: unknown): unknown {
-  if (typeof l === "bigint" && typeof r === "bigint") {
-    switch (op) {
-      case "add":
-        return l + r;
-      case "sub":
-        return l - r;
-      case "mul":
-        return l * r;
-      case "div":
-        return l / r;
-      case "mod":
-        return l % r;
-    }
-  }
-  if (typeof l !== "number" || typeof r !== "number")
-    throw new Error(`filter ${op}: values must have the same numeric type`);
-  const ln = l;
-  const rn = r;
+function numeric(op: Arithmetic, l: unknown, r: unknown): unknown {
+  if (typeof l === "bigint" && typeof r === "bigint") return arithmetic(op, l, r);
+  if (typeof l === "number" && typeof r === "number") return arithmetic(op, l, r);
+  throw new Error(`filter ${op}: values must have the same numeric type`);
+}
+
+function arithmetic<N extends number | bigint>(op: Arithmetic, l: N, r: N): N;
+function arithmetic(op: Arithmetic, l: number, r: number): number {
   switch (op) {
     case "add":
-      return ln + rn;
+      return l + r;
     case "sub":
-      return ln - rn;
+      return l - r;
     case "mul":
-      return ln * rn;
+      return l * r;
     case "div":
-      return ln / rn;
+      return l / r;
     case "mod":
-      return ln % rn;
+      return l % r;
   }
 }
 
-function negate(value: unknown): unknown {
-  if (typeof value === "number") return -value;
-  if (typeof value === "bigint") return -value;
-  throw new Error("filter neg: value must be numeric");
-}
-
-function asBoolean(value: unknown): boolean {
+function truth(value: unknown): boolean {
   if (typeof value !== "boolean") throw new Error("filter expression must evaluate to a boolean");
   return value;
 }

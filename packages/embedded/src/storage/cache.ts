@@ -1,4 +1,4 @@
-import { cloneTree, freezeCheckedWithEstimate } from "../runtime/codec";
+import { Value } from "../runtime/value";
 import { encodeColKeys } from "./keys";
 import { extractColEntries } from "../runtime/doc";
 import { pendingColumn } from "./types";
@@ -639,7 +639,7 @@ export class ReadCache {
     store.touch(slot.key, entry);
     if (entry.shareable) return { found: true, value: entry.value };
     this.unshareableReturns += 1;
-    return { found: true, value: cloneTree(entry.value) };
+    return { found: true, value: Value.clone(entry.value) };
   }
 
   private write<T>(store: CacheStore<T>, slot: CacheSlot, value: T, retention?: PageRetention): T {
@@ -652,7 +652,7 @@ export class ReadCache {
     }
     if (entry.shareable) return entry.value;
     this.unshareableReturns += 1;
-    return cloneTree(entry.value);
+    return Value.clone(entry.value);
   }
 
   private delete<T>(store: CacheStore<T>, key: string): void {
@@ -696,7 +696,7 @@ function freezeCached<T>(
   table: string,
   retention: PageRetention | undefined,
 ): CachedValue<T> {
-  const frozen = freezeCheckedWithEstimate(value);
+  const frozen = Value.freeze(value);
   return {
     bytes: frozen.bytes,
     ...(retention ? { retention } : {}),
