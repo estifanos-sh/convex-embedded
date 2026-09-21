@@ -5,16 +5,16 @@
  * These are the only tests whose subject is the test infrastructure itself, and they earn that
  * because the infrastructure was wrong: fixtures that minted ids `owner` rejected made four
  * tests assert hosted ids as the expected result, and the discriminator they were written to cover
- * never ran. If a matcher and `createId` ever disagree, everything downstream of them is decorative.
+ * never ran. If a matcher and `freshId` ever disagree, everything downstream of them is decorative.
  */
 import { describe, expect, test } from "vitest";
 
 import { owner } from "../../src/runtime/doc";
-import { createId, hostedId, localIdForIndex, localIdForKey } from "../testkit/id";
+import { freshId, hostedId, localIdForIndex, localIdForKey } from "../testkit/id";
 
 describe("id fixtures", () => {
   test("the production constructor satisfies the local matcher", () => {
-    const id = createId("messages");
+    const id = freshId("messages");
     expect(id).toBeLocalId();
     expect(id).toBeLocalId("messages");
     expect(id).not.toBeLocalId("documents");

@@ -248,11 +248,7 @@ describe("package entrypoint contract", () => {
 
   test("the generated-only local entry exposes only generated runtime helpers", async () => {
     const internal = await import("@estifanos-sh/convex-embedded/internal/local");
-    expect(Object.keys(internal).sort()).toEqual([
-      "createLocalFacade",
-      "defineLocal",
-      "stampLocal",
-    ]);
+    expect(Object.keys(internal).sort()).toEqual(["defineLocal", "localFacade", "stampLocal"]);
   });
 
   test("every client entry publishes the four declared-root handle types", () => {

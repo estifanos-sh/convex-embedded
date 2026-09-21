@@ -5,15 +5,7 @@ import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteScope, RemoteSubscription } from "../storage/types";
-import {
-  gateDesyncReport,
-  hasLocalOptimism,
-  outputAgrees,
-  readDisclosure,
-  reconstruct,
-  ReadAuthority,
-  UnattributableIdError,
-} from "./cache";
+import { gateDesyncReport, ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { callSafely } from "./call";
 import { Change, type Commit, type CommitSource } from "./change";
 import { checkObject, equals, jsonValue } from "./codec";
@@ -425,22 +417,22 @@ export class Watch {
       }
       return { value, cache: false };
     }
-    const disclosure = await readDisclosure(entry, store);
+    const retained = new Retained(entry, store);
+    const disclosure = await retained.disclosure();
     const foreign =
       authority.foreign || [...authority.misses].some((id) => !disclosure.deletedMembers.has(id));
     if (foreign) core.cache.foreign += 1;
     watcher.coveredMemo =
       disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
     const outputIds = visibleDocIds(value);
-    const stands = disclosure.covered ? outputAgrees : hasLocalOptimism;
-    const defer = foreign || !(await stands(disclosure, outputIds, store, core.mergeFields));
+    const defer = foreign || !(await disclosure.stands(outputIds, store, core.mergeFields));
     if (!defer) return { value, cache: false };
     core.cache.entries.add(entry.key);
     core.cache.serves += 1;
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
-      const reconstructed = await reconstruct(entry, store, {
+      const reconstructed = await retained.reconstruct({
         tables: core.replicated,
         returns: watched.returnsJson,
       });

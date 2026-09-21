@@ -23,7 +23,7 @@ let localIdPrefix: string | undefined;
 let localIdCounter = 0;
 
 // Minting is the one place a local id string becomes a branded id for its table.
-export function createId<T extends string>(table: T): GenericId<T> {
+export function freshId<T extends string>(table: T): GenericId<T> {
   localIdPrefix ??= randomHex64();
   const counter = localIdCounter;
   localIdCounter += 1;

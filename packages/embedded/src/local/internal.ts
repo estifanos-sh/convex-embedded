@@ -8,7 +8,7 @@ import type { FunctionVisibility } from "../runtime/functions";
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
 export const EMBEDDED_LOCAL_GRAPH_HASH = "__embeddedLocalGraphHash";
 
-export function createLocalFacade<T extends Record<string, unknown>>(
+export function localFacade<T extends Record<string, unknown>>(
   moduleId: string,
   graphHash: string,
   exports: T,

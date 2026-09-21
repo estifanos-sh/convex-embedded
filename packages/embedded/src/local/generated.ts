@@ -1,1 +1,1 @@
-export { createLocalFacade, defineLocal, stampLocal } from "./internal";
+export { localFacade, defineLocal, stampLocal } from "./internal";

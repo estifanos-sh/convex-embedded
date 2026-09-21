@@ -45,7 +45,7 @@ import { Query, type QueryOverlay, type ReadTracker, typedDoc } from "./query";
 import { validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
-  createId,
+  freshId,
   data,
   extractColEntries,
   known,
@@ -1085,7 +1085,7 @@ export class Writer<DM extends GenericDataModel> {
         table: T,
         value: WithoutSystemFields<Doc<DM, T>>,
       ): Promise<Id<T>> => {
-        const id = createId(table);
+        const id = freshId(table);
         const fields = record(value) ?? {};
         assertNoSystemFieldConflict("insert", fields);
         const def = tableDef(schema, table);

@@ -14,10 +14,6 @@ export interface ResultRow {
   rowId: string;
 }
 
-export function decodeSkeleton(bytes: Uint8Array): unknown {
-  return jsonToConvex(json(new TextDecoder().decode(bytes)));
-}
-
 interface ResultPaths {
   rows: ResultRow[];
   members: ReadonlyMap<string, string>;
@@ -67,49 +63,103 @@ function string(value: unknown, name: string): string {
   throw new Error(`${name} must be a string`);
 }
 
-export function decodePaths(bytes: Uint8Array): ResultRow[] {
-  return decodeResultPaths(bytes).rows;
-}
-
 export interface IdScope {
   tables: readonly string[];
   returns?: unknown;
 }
 
-export async function reconstruct(
-  entry: ResultEntry,
-  store: RuntimeStorageReader,
-  scope: IdScope,
-): Promise<unknown> {
-  const skeleton = decodeSkeleton(entry.skeleton);
-  const { rows, members } = decodeResultPaths(entry.paths);
-  const localByTable = new Map<string, Map<string, string>>();
-  const readTable = async (table: string): Promise<ReadonlyMap<string, string>> => {
-    const loaded = localByTable.get(table);
-    if (loaded !== undefined) return loaded;
-    const reverse = new Map<string, string>();
-    for (const mapping of await store.id.page.read(table)) {
-      const convexId =
-        mapping.mapping === "mapped" || mapping.mapping === "deleted"
-          ? mapping.convexId
-          : undefined;
-      if (convexId !== undefined) reverse.set(convexId, mapping.localId);
-    }
-    localByTable.set(table, reverse);
-    return reverse;
-  };
-  let root = skeleton;
-  for (const row of rows) {
-    const localId = (await readTable(row.table)).get(row.rowId);
-    if (localId === undefined) {
-      throw new Error(
-        `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
-      );
-    }
-    const value = await resolveReferencedRow(store, row.table, localId);
-    root = splicePointer(root, row.path, value);
+/** One retained hosted result: its skeleton, the rows it references, and how they map locally. */
+export class Retained {
+  readonly rows: ResultRow[];
+  private readonly members: ReadonlyMap<string, string>;
+
+  constructor(
+    readonly entry: ResultEntry,
+    private readonly store: RuntimeStorageReader,
+  ) {
+    const paths = decodeResultPaths(entry.paths);
+    this.rows = paths.rows;
+    this.members = paths.members;
   }
-  return await localizeIds(root, scope, members, readTable);
+
+  static skeleton(bytes: Uint8Array): unknown {
+    return jsonToConvex(json(new TextDecoder().decode(bytes)));
+  }
+
+  static paths(bytes: Uint8Array): ResultRow[] {
+    return decodeResultPaths(bytes).rows;
+  }
+
+  /** The hosted result with every referenced row and id translated to its local counterpart. */
+  async reconstruct(scope: IdScope): Promise<unknown> {
+    const localByTable = new Map<string, Map<string, string>>();
+    const readTable = async (table: string): Promise<ReadonlyMap<string, string>> => {
+      const loaded = localByTable.get(table);
+      if (loaded !== undefined) return loaded;
+      const reverse = new Map<string, string>();
+      for (const mapping of await this.store.id.page.read(table)) {
+        const convexId =
+          mapping.mapping === "mapped" || mapping.mapping === "deleted"
+            ? mapping.convexId
+            : undefined;
+        if (convexId !== undefined) reverse.set(convexId, mapping.localId);
+      }
+      localByTable.set(table, reverse);
+      return reverse;
+    };
+    let root = Retained.skeleton(this.entry.skeleton);
+    for (const row of this.rows) {
+      const localId = (await readTable(row.table)).get(row.rowId);
+      if (localId === undefined) {
+        throw new Error(
+          `retained result references unmapped row ${row.table}/${row.rowId}: storage invariant`,
+        );
+      }
+      const value = await resolveReferencedRow(this.store, row.table, localId);
+      root = splicePointer(root, row.path, value);
+    }
+    return await localizeIds(root, scope, this.members, readTable);
+  }
+
+  /** Which referenced rows the local store maps, and whether the skeleton names any it does not. */
+  async disclosure(): Promise<Disclosure> {
+    const members = new Set<string>();
+    const deletedMembers = new Set<string>();
+    let unmapped = 0;
+    const localByTable = new Map<string, Map<string, { localId: string; deleted: boolean }>>();
+    for (const row of this.rows) {
+      if (!localByTable.has(row.table)) {
+        const reverse = new Map<string, { localId: string; deleted: boolean }>();
+        for (const mapping of await this.store.id.page.read(row.table)) {
+          const convexId =
+            mapping.mapping === "mapped" || mapping.mapping === "deleted"
+              ? mapping.convexId
+              : undefined;
+          if (convexId !== undefined) {
+            reverse.set(convexId, {
+              localId: mapping.localId,
+              deleted: mapping.mapping === "deleted",
+            });
+          }
+        }
+        localByTable.set(row.table, reverse);
+      }
+      const local = localByTable.get(row.table)?.get(row.rowId);
+      if (local === undefined) {
+        unmapped += 1;
+        continue;
+      }
+      members.add(local.localId);
+      if (local.deleted) deletedMembers.add(local.localId);
+    }
+    const covered = new Set(this.rows.map((row) => row.path));
+    return new Disclosure(
+      members,
+      deletedMembers,
+      unmapped,
+      !uncoveredId(Retained.skeleton(this.entry.skeleton), "", covered),
+    );
+  }
 }
 
 export class UnattributableIdError extends Error {}
@@ -230,11 +280,62 @@ export class ReadAuthority {
   }
 }
 
-export interface Disclosure {
-  members: Set<string>;
-  deletedMembers: Set<string>;
-  unmapped: number;
-  covered: boolean;
+/** The local standing of a retained result's members. */
+export class Disclosure {
+  constructor(
+    readonly members: ReadonlySet<string>,
+    readonly deletedMembers: ReadonlySet<string>,
+    readonly unmapped: number,
+    readonly covered: boolean,
+  ) {}
+
+  /**
+   * Whether the retained result still stands against the local evaluation's `outputIds`: a
+   * covered result must agree with it row for row, an uncovered one only needs a local
+   * optimistic edit to be worth serving.
+   */
+  stands(
+    outputIds: ReadonlySet<string>,
+    store: RuntimeStorageReader,
+    mergeFields: MergeFieldsByTable,
+  ): Promise<boolean> {
+    return this.covered
+      ? this.agrees(outputIds, store, mergeFields)
+      : this.optimistic(outputIds, store, mergeFields);
+  }
+
+  private async agrees(
+    outputIds: ReadonlySet<string>,
+    store: RuntimeStorageReader,
+    mergeFields: MergeFieldsByTable,
+  ): Promise<boolean> {
+    if (this.unmapped > 0) return false;
+    for (const member of this.members) {
+      if (
+        !outputIds.has(member) &&
+        !(await optimistic(store, owner(member) ?? "", member, mergeFields))
+      ) {
+        return false;
+      }
+    }
+    for (const id of outputIds) {
+      if (this.members.has(id)) continue;
+      if (!(await optimistic(store, owner(id) ?? "", id, mergeFields))) return false;
+    }
+    return true;
+  }
+
+  private async optimistic(
+    outputIds: ReadonlySet<string>,
+    store: RuntimeStorageReader,
+    mergeFields: MergeFieldsByTable,
+  ): Promise<boolean> {
+    if (this.deletedMembers.size > 0) return true;
+    for (const id of outputIds) {
+      if (await optimistic(store, owner(id) ?? "", id, mergeFields)) return true;
+    }
+    return false;
+  }
 }
 
 export interface ReadMemo {
@@ -254,79 +355,7 @@ export function gateDesyncReport(memo: ReadMemo, entry: ResultEntry): boolean {
   return false;
 }
 
-export async function readDisclosure(
-  entry: ResultEntry,
-  store: RuntimeStorageReader,
-): Promise<Disclosure> {
-  const rows = decodePaths(entry.paths);
-  const members = new Set<string>();
-  const deletedMembers = new Set<string>();
-  let unmapped = 0;
-  const localByTable = new Map<string, Map<string, { localId: string; deleted: boolean }>>();
-  for (const row of rows) {
-    if (!localByTable.has(row.table)) {
-      const reverse = new Map<string, { localId: string; deleted: boolean }>();
-      for (const mapping of await store.id.page.read(row.table)) {
-        const convexId =
-          mapping.mapping === "mapped" || mapping.mapping === "deleted"
-            ? mapping.convexId
-            : undefined;
-        if (convexId !== undefined) {
-          reverse.set(convexId, {
-            localId: mapping.localId,
-            deleted: mapping.mapping === "deleted",
-          });
-        }
-      }
-      localByTable.set(row.table, reverse);
-    }
-    const local = localByTable.get(row.table)?.get(row.rowId);
-    if (local === undefined) {
-      unmapped += 1;
-      continue;
-    }
-    members.add(local.localId);
-    if (local.deleted) deletedMembers.add(local.localId);
-  }
-  return { members, deletedMembers, unmapped, covered: coversSkeleton(entry, rows) };
-}
-
 export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
-
-export async function outputAgrees(
-  disclosure: Disclosure,
-  outputIds: ReadonlySet<string>,
-  store: RuntimeStorageReader,
-  mergeFields: MergeFieldsByTable,
-): Promise<boolean> {
-  if (disclosure.unmapped > 0) return false;
-  for (const member of disclosure.members) {
-    if (
-      !outputIds.has(member) &&
-      !(await optimistic(store, owner(member) ?? "", member, mergeFields))
-    ) {
-      return false;
-    }
-  }
-  for (const id of outputIds) {
-    if (disclosure.members.has(id)) continue;
-    if (!(await optimistic(store, owner(id) ?? "", id, mergeFields))) return false;
-  }
-  return true;
-}
-
-export async function hasLocalOptimism(
-  disclosure: Disclosure,
-  outputIds: ReadonlySet<string>,
-  store: RuntimeStorageReader,
-  mergeFields: MergeFieldsByTable,
-): Promise<boolean> {
-  if (disclosure.deletedMembers.size > 0) return true;
-  for (const id of outputIds) {
-    if (await optimistic(store, owner(id) ?? "", id, mergeFields)) return true;
-  }
-  return false;
-}
 
 async function optimistic(
   store: RuntimeStorageReader,
@@ -341,11 +370,6 @@ async function optimistic(
   const current = await store.doc.read(table, id);
   const omitted = mergeFields.get(table) ?? [];
   return (await hashDocument(current ?? null, omitted)) !== (await hashDocument(base, omitted));
-}
-
-function coversSkeleton(entry: ResultEntry, rows: ResultRow[]): boolean {
-  const covered = new Set(rows.map((row) => row.path));
-  return !uncoveredId(decodeSkeleton(entry.skeleton), "", covered);
 }
 
 function uncoveredId(value: unknown, pointer: string, covered: ReadonlySet<string>): boolean {

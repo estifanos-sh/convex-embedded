@@ -73,9 +73,9 @@ const embeddedLocalModule = (moduleId, load) => {
       .map((name) => `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`)
       .join("\n");
     return `import * as source from ${source};
-import { createLocalFacade } from "@estifanos-sh/convex-embedded/internal/local";
+import { localFacade } from "@estifanos-sh/convex-embedded/internal/local";
 
-const embeddedLocal = createLocalFacade(${JSON.stringify(moduleId)}, ${JSON.stringify(
+const embeddedLocal = localFacade(${JSON.stringify(moduleId)}, ${JSON.stringify(
       this.bundle.moduleGraphHash,
     )}, source);
 

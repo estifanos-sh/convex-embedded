@@ -4,7 +4,7 @@ import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../sto
 import { getTimerTime } from "../lib/time";
 import { checkObject, decode, encode, plain } from "./codec";
 import { assertNoPendingCommitTs } from "./pending";
-import { createId } from "./doc";
+import { freshId } from "./doc";
 import type { FunctionReference } from "./functions";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
 import type { Trace } from "./trace";
@@ -101,7 +101,7 @@ export class Scheduler implements SchedulerService {
       );
     }
     const job: ScheduledJob = {
-      jobId: createId("_scheduled_functions"),
+      jobId: freshId("_scheduled_functions"),
       kind,
       name: functionName(ref),
       args: encode(scheduleArgs(args)),

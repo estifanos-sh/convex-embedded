@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { Bundle } from "../../src/bundler/bundle";
 import { Generated } from "../../src/bundler/generated";
 import { Project } from "../../src/bundler/project";
-import { createLocalFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
+import { localFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
 import {
   analyzeEmbeddedSchema,
   defineEmbeddedSchema,
@@ -52,7 +52,7 @@ test("generated local facades freeze an artifact-bound clone without changing th
     },
   };
 
-  const facade = createLocalFacade("local/setup", "artifact", source);
+  const facade = localFacade("local/setup", "artifact", source);
 
   expect(facade.setup).not.toBe(source.setup);
   expect(Object.isFrozen(facade)).toBe(true);

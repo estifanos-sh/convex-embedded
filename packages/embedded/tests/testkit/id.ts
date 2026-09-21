@@ -13,14 +13,14 @@
  */
 import type { GenericId } from "convex/values";
 
-import { createId, owner } from "../../src/runtime/doc";
+import { freshId, owner } from "../../src/runtime/doc";
 
-export { createId };
+export { freshId };
 
 /**
  * A local id that is stable for `index`, for fixtures that must name the same row twice.
  *
- * `createId` draws a random prefix and an ascending counter, so it cannot serve a seed that needs
+ * `freshId` draws a random prefix and an ascending counter, so it cannot serve a seed that needs
  * the same id on every run. This builds the same shape and then refuses to return it unless the
  * production grammar accepts it.
  */

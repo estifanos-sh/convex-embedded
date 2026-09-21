@@ -7,7 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
 import type { Span } from "../../src/runtime/trace";
-import { decodeSkeleton, reconstruct } from "../../src/runtime/cache";
+import { Retained } from "../../src/runtime/cache";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
@@ -387,7 +387,7 @@ describe("id currency across the replication boundary", () => {
       { localId: pinned, convexId: hostedPinned },
     ]);
 
-    const value = await reconstruct(
+    const value = await new Retained(
       entryOf(
         {
           latest: null,
@@ -398,15 +398,14 @@ describe("id currency across the replication boundary", () => {
         [member(hostedSpliced), member(hostedProjected), member(hostedPinned)],
       ),
       store,
-      {
-        tables: ["messages"],
-        returns: v.object({
-          latest: v.any(),
-          rows: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
-          pinned: v.id("messages"),
-        }),
-      },
-    );
+    ).reconstruct({
+      tables: ["messages"],
+      returns: v.object({
+        latest: v.any(),
+        rows: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+        pinned: v.id("messages"),
+      }),
+    });
 
     expect(strings(value).filter(isHostedIdShape)).toEqual([]);
   });
@@ -495,15 +494,14 @@ describe("the read seam", () => {
     const store = reader(new Map([[id, message(id, "present")]]), new Map(), [
       { localId: id, convexId: hosted },
     ]);
-    const value = await reconstruct(
+    const value = await new Retained(
       entryOf(
         { latest: null },
         [{ path: "/latest", table: "messages", rowId: hosted }],
         [member(hosted)],
       ),
       store,
-      { tables: ["messages"] },
-    );
+    ).reconstruct({ tables: ["messages"] });
     expect(at(value, "latest", "_id")).toBeLocalId("messages");
     expect(at(value, "latest", "_id")).toBe(id);
   });
@@ -512,11 +510,10 @@ describe("the read seam", () => {
     const id = localId("messages", "read-projection");
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    const rows = await reconstruct(
+    const rows = await new Retained(
       entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]),
       store,
-      { tables: ["messages"] },
-    );
+    ).reconstruct({ tables: ["messages"] });
     expect(at(rows, 0, "_id")).toBeLocalId("messages");
     expect(at(rows, 0, "_id")).toBe(id);
   });
@@ -527,15 +524,14 @@ describe("the read seam", () => {
     const store = reader(new Map(), new Map([[id, message(hosted, "base")]]), [
       { localId: id, convexId: hosted },
     ]);
-    const value = await reconstruct(
+    const value = await new Retained(
       entryOf(
         { latest: null },
         [{ path: "/latest", table: "messages", rowId: hosted }],
         [member(hosted)],
       ),
       store,
-      { tables: ["messages"] },
-    );
+    ).reconstruct({ tables: ["messages"] });
     expect(at(value, "latest", "_id")).toBeLocalId("messages");
     expect(at(value, "latest", "_id")).toBe(id);
   });
@@ -545,7 +541,7 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     expect(
-      await reconstruct(entryOf({ pinned: hosted }, [], [member(hosted)]), store, {
+      await new Retained(entryOf({ pinned: hosted }, [], [member(hosted)]), store).reconstruct({
         tables: ["messages"],
         returns: v.object({ pinned: v.id("messages") }),
       }),
@@ -557,7 +553,7 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     expect(
-      await reconstruct(entryOf({ pinned: hosted }, [], [member(hosted)]), store, {
+      await new Retained(entryOf({ pinned: hosted }, [], [member(hosted)]), store).reconstruct({
         tables: ["messages"],
         returns: v.record(v.string(), v.id("messages")),
       }),
@@ -569,7 +565,10 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     expect(
-      await reconstruct(entryOf([{ refs: { "a/b": hosted } }], [], [member(hosted)]), store, {
+      await new Retained(
+        entryOf([{ refs: { "a/b": hosted } }], [], [member(hosted)]),
+        store,
+      ).reconstruct({
         tables: ["messages"],
         returns: v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })),
       }),
@@ -648,8 +647,8 @@ describe("the read seam", () => {
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
     const entry = entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]);
-    await reconstruct(entry, store, { tables: ["messages"] });
-    expect(strings(decodeSkeleton(entry.skeleton))).toContain(hosted);
+    await new Retained(entry, store).reconstruct({ tables: ["messages"] });
+    expect(strings(Retained.skeleton(entry.skeleton))).toContain(hosted);
   });
 
   test("a query cannot return an undisclosed hosted id through a v.id return validator", async () => {
@@ -777,20 +776,24 @@ describe("no widening at the seams", () => {
   test("an unmapped id at a declared v.id is not published hosted", async () => {
     const store = reader(new Map(), new Map(), []);
     const pinned = hostedId();
-    const value = await reconstruct(entryOf({ pinned }, [], [member(pinned)]), store, {
-      tables: ["messages"],
-      returns: v.object({ pinned: v.id("messages") }),
-    }).catch(() => undefined);
+    const value = await new Retained(entryOf({ pinned }, [], [member(pinned)]), store)
+      .reconstruct({
+        tables: ["messages"],
+        returns: v.object({ pinned: v.id("messages") }),
+      })
+      .catch(() => undefined);
     expect(strings(value).filter(isHostedIdShape)).toEqual([]);
   });
 
   test("an unmapped id under a v.record is not published hosted", async () => {
     const store = reader(new Map(), new Map(), []);
     const pinned = hostedId();
-    const value = await reconstruct(entryOf({ pinned }, [], [member(pinned)]), store, {
-      tables: ["messages"],
-      returns: v.record(v.string(), v.id("messages")),
-    }).catch(() => undefined);
+    const value = await new Retained(entryOf({ pinned }, [], [member(pinned)]), store)
+      .reconstruct({
+        tables: ["messages"],
+        returns: v.record(v.string(), v.id("messages")),
+      })
+      .catch(() => undefined);
     expect(strings(value).filter(isHostedIdShape)).toEqual([]);
   });
 });
@@ -830,11 +833,10 @@ describe("the walk over generated validator trees", () => {
         const scope = { tables: ["messages"], returns: validator };
 
         const shipped = planted.map((position) => member(position.id));
-        const translated = await reconstruct(
+        const translated = await new Retained(
           entryOf(value, [], shipped),
           reader(new Map(), new Map(), mapped),
-          scope,
-        );
+        ).reconstruct(scope);
         expect(strings(translated).filter(isHostedIdShape)).toEqual([]);
         for (const [at, position] of planted.entries()) {
           expect(pointerValue(translated, position.path)).toBe(twin(at));
@@ -843,11 +845,12 @@ describe("the walk over generated validator trees", () => {
         if (planted.length === 0) return;
         const dropped = Math.floor(prng(seed ^ 0x9e37)() * planted.length);
         const partial = mapped.filter((_unused, at) => at !== dropped);
-        const answer = await reconstruct(
+        const answer = await new Retained(
           entryOf(value, [], shipped),
           reader(new Map(), new Map(), partial),
-          scope,
-        ).catch(() => undefined);
+        )
+          .reconstruct(scope)
+          .catch(() => undefined);
         expect(strings(answer).filter(isHostedIdShape)).toEqual([]);
         const survivor = first(planted.slice(dropped));
         expect(answer === undefined || pointerValue(answer, survivor.path) === twin(dropped)).toBe(

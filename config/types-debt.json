@@ -43,9 +43,6 @@
   "packages/embedded/src/runtime/functions.ts": {
     "any": 4
   },
-  "packages/embedded/src/runtime/ledger.ts": {
-    "any": 2
-  },
   "packages/embedded/src/runtime/query.ts": {
     "nonNull": 1,
     "asUnknown": 3,

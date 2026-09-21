@@ -1,4 +1,4 @@
-import type { Validator } from "convex/values";
+import type { OptionalProperty, Validator } from "convex/values";
 
 import { validateValue } from "./validate";
 import type { RuntimeStorage, StoredDoc } from "../storage/types";
@@ -19,7 +19,7 @@ export interface LedgerRead<Value extends object> {
   readonly cursor?: string | null;
   readonly pageSize?: number;
   readonly table: string;
-  readonly validator: Validator<Value, any, any>;
+  readonly validator: Validator<Value, OptionalProperty, string>;
 }
 
 /** `ctx.ledger`: device table pages a setup action reads and erases while it runs. */

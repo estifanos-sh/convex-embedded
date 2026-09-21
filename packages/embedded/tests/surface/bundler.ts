@@ -1452,7 +1452,7 @@ describe("embedded unplugin adapter", () => {
       const facadeId = resolved(resolvedFacade);
       expect(facadeId.startsWith("\0virtual:convex-embedded/facade/")).toBe(true);
       const facade = await plugin.load(facadeId);
-      expect(facade).toContain('createLocalFacade("local/sync/drafts",');
+      expect(facade).toContain('localFacade("local/sync/drafts",');
       expect(facade).toContain('export const readCompact = embeddedLocal["readCompact"]');
       expect(facade).not.toContain("stampLocal");
     });
