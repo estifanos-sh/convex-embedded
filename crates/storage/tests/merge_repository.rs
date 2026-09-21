@@ -1106,7 +1106,7 @@ fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate first field")
             .expect("first field exists")
             .deep_value(),
@@ -1134,7 +1134,7 @@ fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate appended field")
             .expect("appended field exists")
             .deep_value(),
@@ -1168,7 +1168,7 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate cached field")
             .expect("cached field exists")
             .deep_value(),
@@ -1205,7 +1205,7 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate advanced field")
             .expect("advanced field exists")
             .deep_value(),
@@ -1244,7 +1244,7 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate first checkpoint")
             .expect("first checkpoint exists")
             .deep_value(),
@@ -1267,7 +1267,7 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
     assert!(store
         .merge()
         .field(FieldAt::new("issues", "row-1", "body"))
-        .hydrate(8, 1024 * 1024)
+        .forked()
         .is_err());
 
     store
@@ -1286,7 +1286,7 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate second checkpoint")
             .expect("second checkpoint exists")
             .deep_value(),
@@ -1443,7 +1443,7 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
         let hydrated = store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate repository field")
             .expect("manifest exists");
         assert_eq!(hydrated.deep_value(), doc.deep_value(), "kind {kind:?}");
@@ -1627,7 +1627,7 @@ fn many_front_splices_keep_their_order_across_a_restart() {
     let before = store
         .merge()
         .field(FieldAt::new("issues", "row-1", "body"))
-        .hydrate(128, 1024 * 1024)
+        .forked()
         .expect("hydrate before restart")
         .expect("field exists")
         .value(MergeFieldKind::Text)
@@ -1642,7 +1642,7 @@ fn many_front_splices_keep_their_order_across_a_restart() {
     let after = reopened
         .merge()
         .field(FieldAt::new("issues", "row-1", "body"))
-        .hydrate(128, 1024 * 1024)
+        .forked()
         .expect("hydrate after restart")
         .expect("field exists")
         .value(MergeFieldKind::Text)
@@ -1682,7 +1682,7 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
         let before_restart = store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate sequential repository")
             .expect("repository document exists")
             .deep_value();
@@ -1703,7 +1703,7 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
             reopened
                 .merge()
                 .field(FieldAt::new("issues", "row-1", "body"))
-                .hydrate(8, 1024 * 1024)
+                .forked()
                 .expect("hydrate after restart")
                 .expect("repository document exists")
                 .deep_value(),
@@ -1754,7 +1754,7 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
     let hydrated_before_failure = store
         .merge()
         .field(FieldAt::new("issues", "row-1", "body"))
-        .hydrate(8, 1024 * 1024)
+        .forked()
         .expect("hydrate before failed transaction")
         .expect("manifest exists");
 
@@ -1795,7 +1795,7 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate after failed transaction")
             .expect("manifest exists")
             .deep_value(),
@@ -1841,7 +1841,7 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate the structural field")
             .expect("repository document exists")
             .deep_value(),
@@ -1896,7 +1896,7 @@ fn structural_doc_update_refuses_a_text_root_without_persisting() {
     assert!(store
         .merge()
         .field(FieldAt::new("issues", "row-1", "body"))
-        .hydrate(8, 1024 * 1024)
+        .forked()
         .expect("hydrate rejected field")
         .is_none());
 }
@@ -1940,7 +1940,7 @@ fn structural_updates_refuse_every_mismatched_declared_root_without_persisting()
         assert!(store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate rejected field")
             .is_none());
     }
@@ -1982,7 +1982,7 @@ fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
         store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate text field")
             .expect("text field exists")
             .value(MergeFieldKind::Text)
@@ -2029,7 +2029,7 @@ fn structural_updates_preserve_bytes_for_every_declared_root() {
         assert!(store
             .merge()
             .field(FieldAt::new("issues", "row-1", "body"))
-            .hydrate(8, 1024 * 1024)
+            .forked()
             .expect("hydrate declared-root field")
             .is_some());
     }

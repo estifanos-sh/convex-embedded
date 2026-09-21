@@ -1,5 +1,42 @@
-use super::{json_decode, json_map_str, text_value, FieldAt, StorageError, Txn, Value};
+use super::{json_decode, json_map_str, text_value, FieldAt, StorageError, Txn, Value, READ_CAP};
+use crate::row::Row;
 use crate::sql;
+
+/// One effect row as `READ_EFFECTS` and `READ_EFFECT_BY_ID` select it.
+fn effect_record(
+    row: Row<'_>,
+    at: &FieldAt<'_>,
+    epoch: i64,
+) -> Result<crate::types::MergeEffectRecord, StorageError> {
+    let effect = crate::types::MergeEffectRecord {
+        effect_id: row.text(0)?,
+        actor_id: row.optional_text(1)?,
+        table: at.table.to_owned(),
+        row_id: at.row_id.to_owned(),
+        field: at.field.to_owned(),
+        kind: crate::types::MergeFieldKind::decode(&row.text(2)?)
+            .ok_or_else(|| json_decode("merge effect kind"))?,
+        epoch,
+        hash: row.text(3)?,
+        intent: row
+            .optional_text(4)?
+            .map(|intent| {
+                serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
+                    expected: "merge effect intent JSON",
+                    index: 4,
+                    got: error.to_string(),
+                })
+            })
+            .transpose()?,
+        status: crate::types::MergeEffectStatus::decode(&row.text(5)?)
+            .ok_or_else(|| json_decode("merge effect status"))?,
+        append_cursor: row.optional_text(6)?,
+        payload: row.blob(7)?.to_vec(),
+        created_time: row.int(8)?,
+    };
+    crate::types::MergeEffectRecord::decode(&effect)?;
+    Ok(effect)
+}
 
 impl Txn<'_> {
     pub(super) fn merge_effect_payload_read(
@@ -141,39 +178,80 @@ impl Txn<'_> {
                 Value::from_i64(epoch),
                 text_value(effect_id),
             ],
-            |row| {
-                let kind = crate::types::MergeFieldKind::decode(&row.text(2)?)
-                    .ok_or_else(|| json_decode("merge effect kind"))?;
-                let status = crate::types::MergeEffectStatus::decode(&row.text(5)?)
-                    .ok_or_else(|| json_decode("merge effect status"))?;
-                let effect = crate::types::MergeEffectRecord {
-                    effect_id: row.text(0)?,
-                    actor_id: row.optional_text(1)?,
-                    table: at.table.to_owned(),
-                    row_id: at.row_id.to_owned(),
-                    field: at.field.to_owned(),
-                    kind,
-                    epoch,
-                    hash: row.text(3)?,
-                    intent: row
-                        .optional_text(4)?
-                        .map(|intent| {
-                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                                expected: "merge effect intent JSON",
-                                index: 4,
-                                got: error.to_string(),
-                            })
-                        })
-                        .transpose()?,
-                    status,
-                    append_cursor: row.optional_text(6)?,
-                    payload: row.blob(7)?.to_vec(),
-                    created_time: row.int(8)?,
-                };
-                crate::types::MergeEffectRecord::decode(&effect)?;
-                Ok(effect)
-            },
+            |row| effect_record(row, at, epoch),
         )
+    }
+
+    /// The field's effects at `epoch` in append order, `limit` per page after `after`.
+    pub(super) fn merge_effect_page_read(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        after: Option<&crate::types::MergeEffectCursor>,
+        limit: usize,
+    ) -> Result<crate::types::MergeEffectPage, StorageError> {
+        if limit == 0 || limit > READ_CAP {
+            return Err(StorageError::Unsatisfiable(format!(
+                "merge effect page size {limit} outside 1..={READ_CAP}"
+            )));
+        }
+        if epoch < 0 {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect epoch cannot be negative".to_owned(),
+            ));
+        }
+        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge effect page has no manifest".to_owned())
+        })?;
+        if manifest.epoch != epoch {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect page epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let mut entries = Vec::with_capacity(limit.saturating_add(1));
+        self.driver.run_rows(
+            sql::merge_state::READ_EFFECTS,
+            vec![
+                text_value(self.identity_key),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
+                Value::from_i64(epoch),
+                Value::from_i64(after.map_or(i64::MIN, |cursor| cursor.created_time)),
+                Value::from_i64(after.map_or(i64::MIN, |cursor| cursor.created_time)),
+                text_value(after.map_or_else(String::new, |cursor| cursor.effect_id.clone())),
+                Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
+            ],
+            |row| {
+                let effect = effect_record(row, at, epoch)?;
+                if effect.kind != manifest.kind {
+                    return Err(StorageError::Unsatisfiable(
+                        "merge effect repository kind does not match its manifest".to_owned(),
+                    ));
+                }
+                entries.push(effect);
+                Ok(())
+            },
+        )?;
+        let is_done = entries.len() <= limit;
+        if !is_done {
+            entries.pop();
+        }
+        let cursor = (!is_done).then(|| crate::types::MergeEffectCursor {
+            created_time: entries.last().map_or(0, |effect| effect.created_time),
+            effect_id: entries
+                .last()
+                .map_or_else(String::new, |effect| effect.effect_id.clone()),
+            cursor: entries
+                .last()
+                .and_then(|effect| effect.append_cursor.clone())
+                .unwrap_or_default(),
+        });
+        Ok(crate::types::MergeEffectPage {
+            entries,
+            cursor,
+            is_done,
+        })
     }
 
     /// Mark this replica's own pending effect as applied by the deployment. Its cursor arrives

@@ -132,18 +132,6 @@ pub fn merge_read_metadata(store: &EmbeddedStore) -> Result<(), StorageError> {
     store.merge().probe().metadata()
 }
 
-pub fn merge_forked_field(
-    store: &EmbeddedStore,
-    table: &str,
-    row_id: &str,
-    field: &str,
-) -> Result<Option<MergeField>, StorageError> {
-    store
-        .merge()
-        .field(crate::FieldAt::new(table, row_id, field))
-        .forked()
-}
-
 pub struct MergeMaterializedReaderFixture {
     field: MergeField,
     kind: MergeFieldKind,
@@ -186,7 +174,7 @@ pub fn merge_materialized_reader_fixture(
     let Some(field) = store
         .merge()
         .field(crate::FieldAt::new(table, row_id, field))
-        .hydrate(128, 1024 * 1024)?
+        .forked()?
     else {
         return Ok(None);
     };

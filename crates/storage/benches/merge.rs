@@ -454,7 +454,7 @@ fn hydration_breakdown(c: &mut Criterion) {
             .store
             .merge()
             .field(FieldAt::new("notes", "note-1", "body"))
-            .hydrate(128, 1024 * 1024)
+            .forked()
             .expect("hydration succeeds")
             .expect("hydrated text exists")
     };
@@ -500,7 +500,11 @@ fn hydration_breakdown(c: &mut Criterion) {
     c.bench_function("storage/materialized_text/fork_cached_field", |b| {
         b.iter(|| {
             black_box(
-                storage::testkit::merge_forked_field(&fixture.store, "notes", "note-1", "body")
+                fixture
+                    .store
+                    .merge()
+                    .field(FieldAt::new("notes", "note-1", "body"))
+                    .forked()
                     .expect("field fork succeeds")
                     .expect("text exists"),
             )

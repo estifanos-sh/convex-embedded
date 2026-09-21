@@ -15,10 +15,14 @@ REPLACE INTO \"__embedded_projections\" (\"identity_key\", \"table_name\", \"doc
 \"current_rev_id\", \"server_document_id\", \"projection_hash\", \"rev_root_id\", \
 \"rev_node_id\", \"server_base\", \"server_row\", \"updated_time_ms\", \"logical_clock\") \
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+/// Every projection read selects [`HEAD_COLUMNS`], so one decoder serves them all.
+pub(crate) const HEAD_COLUMNS: &str = "\
+table_name, server_document_id, document_id, current_rev_id, projection_hash, rev_root_id, \
+rev_node_id, server_base, server_row, logical_clock, updated_time_ms";
 pub(crate) const READ_PROJECTION: &str = "\
-SELECT \"current_rev_id\", \"server_document_id\", \"projection_hash\", \"rev_root_id\", \
-\"rev_node_id\", \"server_base\", \"server_row\", \"updated_time_ms\", \"logical_clock\" \
-FROM \"__embedded_projections\" INDEXED BY sqlite_autoindex___embedded_projections_1 WHERE \
+SELECT table_name, server_document_id, document_id, current_rev_id, projection_hash, \
+rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM \
+\"__embedded_projections\" INDEXED BY sqlite_autoindex___embedded_projections_1 WHERE \
 \"identity_key\" = ? AND \"table_name\" = ? AND \"document_id\" = ?";
 /// One projection clock per requested row, so a page read does not re-query the projection head
 /// once per row.
@@ -51,18 +55,10 @@ pub(crate) fn read_result_projections(count: usize) -> String {
     let values = values("?", count);
     format!(
         "\
-SELECT table_name, server_document_id, document_id, current_rev_id, projection_hash, \
-rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM \
-__embedded_projections WHERE identity_key = ? AND table_name = ? AND server_document_id IN \
-({values}) ORDER BY server_document_id"
+SELECT {HEAD_COLUMNS} FROM __embedded_projections WHERE identity_key = ? AND table_name = ? \
+AND server_document_id IN ({values}) ORDER BY server_document_id"
     )
 }
-pub(crate) const COUNT_TABLE_PROJECTIONS: &str =
-    "SELECT COUNT(*) FROM __embedded_projections WHERE identity_key = ? AND table_name = ?";
-pub(crate) const READ_TABLE_PROJECTIONS: &str = "\
-SELECT table_name, server_document_id, document_id, current_rev_id, projection_hash, \
-rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM \
-__embedded_projections WHERE identity_key = ? AND table_name = ? ORDER BY server_document_id";
 pub(crate) fn write_memberships(count: usize) -> String {
     let values = values("(?, ?, ?, ?, NULL, NULL, NULL)", count);
     format!(
@@ -115,9 +111,9 @@ pub(crate) const READ_PROJECTION_BY_SERVER: &str = "\
 SELECT \"document_id\" FROM \"__embedded_projections\" WHERE \"identity_key\" = ? AND \
 \"table_name\" = ? AND \"server_document_id\" = ?";
 pub(crate) const READ_PROJECTION_HEAD_BY_SERVER: &str = "\
-SELECT \"document_id\", \"current_rev_id\", \"projection_hash\", \"rev_root_id\", \
-\"rev_node_id\", \"server_base\", \"server_row\", \"updated_time_ms\", \"logical_clock\" \
-FROM \"__embedded_projections\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
+SELECT table_name, server_document_id, document_id, current_rev_id, projection_hash, \
+rev_root_id, rev_node_id, server_base, server_row, logical_clock, updated_time_ms FROM \
+\"__embedded_projections\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
 \"server_document_id\" = ?";
 pub(crate) fn write_projections(count: usize) -> String {
     let values = values("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", count);

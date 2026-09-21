@@ -467,6 +467,8 @@ fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
         tmp_path("membership_merge_shared_cursor.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -1341,7 +1343,7 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
     let hydrated = store
         .merge()
         .field(FieldAt::new("issues", &local_id, "body"))
-        .hydrate(8, 1024 * 1024)
+        .forked()
         .unwrap()
         .unwrap();
     assert_eq!(

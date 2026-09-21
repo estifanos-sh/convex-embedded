@@ -1,20 +1,15 @@
 use super::{scoped, subviews};
 use super::{FieldAt, Scope};
-use crate::sql;
 use crate::store::{
-    direct_merge_effect_id, hex, json_decode, merge_hydrated_field_key, merge_intent_needs_writer,
-    parse_json_row, read_json_path, text_value, MergeGroupDraft, MergeOp, MergeOperation, Sha256,
-    StorageError, Txn, Value, READ_CAP,
+    direct_merge_effect_id, hex, merge_hydrated_field_key, merge_intent_needs_writer,
+    parse_json_row, read_json_path, MergeDraftAuthority, MergeGroupDraft, MergeOp, MergeOperation,
+    Sha256, StorageError, Txn,
 };
 use sha2::Digest;
 
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::lineage::InsertProvenance;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::merge_hydration_effects;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::MergeDraftAuthority;
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeField;
@@ -162,13 +157,8 @@ impl Effect<'_> {
         at: &FieldAt<'_>,
         limit: usize,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-        self.scope.run(|txn| {
-            Ok(txn
-                .merge()
-                .effect()
-                .list_after(&FieldAt::new(at.table, at.row_id, at.field), 0, None, limit)?
-                .entries)
-        })
+        self.scope
+            .run(|txn| Ok(txn.merge_effect_page_read(at, 0, None, limit)?.entries))
     }
 
     pub fn list_after(
@@ -178,99 +168,8 @@ impl Effect<'_> {
         after: Option<&crate::types::MergeEffectCursor>,
         limit: usize,
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
-        self.scope.run(|txn| {
-            if limit == 0 || limit > READ_CAP {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "merge effect page size {limit} outside 1..={READ_CAP}"
-                )));
-            }
-            if epoch < 0 {
-                return Err(StorageError::Unsatisfiable(
-                    "merge effect epoch cannot be negative".to_owned(),
-                ));
-            }
-            let manifest = txn.merge_manifest_read(at)?.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge effect page has no manifest".to_owned())
-            })?;
-            if manifest.epoch != epoch {
-                return Err(StorageError::Unsatisfiable(
-                    "merge effect page epoch does not match its manifest".to_owned(),
-                ));
-            }
-            let mut effects = Vec::with_capacity(limit.saturating_add(1));
-            txn.driver.run_rows(
-                sql::merge_state::READ_EFFECTS,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(at.table),
-                    text_value(at.row_id),
-                    text_value(at.field),
-                    Value::from_i64(epoch),
-                    Value::from_i64(after.map_or(0, |cursor| cursor.created_time)),
-                    Value::from_i64(after.map_or(0, |cursor| cursor.created_time)),
-                    text_value(after.map_or_else(String::new, |cursor| cursor.effect_id.clone())),
-                    Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
-                ],
-                |row| {
-                    let kind = crate::types::MergeFieldKind::decode(&row.text(2)?)
-                        .ok_or_else(|| json_decode("merge effect kind"))?;
-                    let status = crate::types::MergeEffectStatus::decode(&row.text(5)?)
-                        .ok_or_else(|| json_decode("merge effect status"))?;
-                    let intent = row
-                        .optional_text(4)?
-                        .map(|intent| {
-                            serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
-                                expected: "merge effect intent JSON",
-                                index: 4,
-                                got: error.to_string(),
-                            })
-                        })
-                        .transpose()?;
-                    let effect = crate::types::MergeEffectRecord {
-                        effect_id: row.text(0)?,
-                        actor_id: row.optional_text(1)?,
-                        table: at.table.to_owned(),
-                        row_id: at.row_id.to_owned(),
-                        field: at.field.to_owned(),
-                        kind,
-                        epoch,
-                        payload: row.blob(7)?.to_vec(),
-                        hash: row.text(3)?,
-                        intent,
-                        status,
-                        append_cursor: row.optional_text(6)?,
-                        created_time: row.int(8)?,
-                    };
-                    crate::types::MergeEffectRecord::decode(&effect)?;
-                    if effect.kind != manifest.kind {
-                        return Err(StorageError::Unsatisfiable(
-                            "merge effect repository kind does not match its manifest".to_owned(),
-                        ));
-                    }
-                    effects.push(effect);
-                    Ok(())
-                },
-            )?;
-            let is_done = effects.len() <= limit;
-            if !is_done {
-                effects.pop();
-            }
-            let cursor = (!is_done).then(|| crate::types::MergeEffectCursor {
-                created_time: effects.last().map_or(0, |effect| effect.created_time),
-                effect_id: effects
-                    .last()
-                    .map_or_else(String::new, |effect| effect.effect_id.clone()),
-                cursor: effects
-                    .last()
-                    .and_then(|effect| effect.append_cursor.clone())
-                    .unwrap_or_default(),
-            });
-            Ok(crate::types::MergeEffectPage {
-                entries: effects,
-                cursor,
-                is_done,
-            })
-        })
+        self.scope
+            .run(|txn| txn.merge_effect_page_read(at, epoch, after, limit))
     }
 }
 
@@ -324,64 +223,6 @@ impl Field<'_> {
         })
     }
 
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn hydrate(
-        &self,
-        max_effects: usize,
-        max_bytes: usize,
-    ) -> Result<Option<MergeField>, StorageError> {
-        self.scope.run(|txn| {
-            if max_effects == 0 || max_effects > READ_CAP || max_bytes == 0 {
-                return Err(StorageError::Unsatisfiable(
-                    "merge hydration bounds must be positive and within the repository page limit"
-                        .to_owned(),
-                ));
-            }
-            let Some(manifest) = txn.merge_manifest_read(&self.at)? else {
-                return Ok(None);
-            };
-            let cache_key = crate::field::HydratedFieldKey {
-                table: self.at.table.to_owned(),
-                row_id: self.at.row_id.to_owned(),
-                field: self.at.field.to_owned(),
-                version: manifest.version,
-            };
-            if let Some(doc) = txn.store().hydrated_field_cache.lock().get_mut(&cache_key) {
-                return Ok(Some(doc.fork()));
-            }
-            let checkpoint = txn.merge_manifest_checkpoint(&manifest)?;
-            let effects = txn.merge().effect().list_after(
-                &FieldAt::new(self.at.table, self.at.row_id, self.at.field),
-                manifest.epoch,
-                None,
-                max_effects,
-            )?;
-            if !effects.is_done {
-                return Err(StorageError::Unsatisfiable(
-                    "merge hydration exceeds its effect bound".to_owned(),
-                ));
-            }
-            let hydration_effects = merge_hydration_effects(checkpoint.as_ref(), effects.entries)?;
-            let bytes = checkpoint.as_ref().map_or(0, |value| value.bytes.len())
-                + hydration_effects
-                    .iter()
-                    .map(|effect| effect.payload.len())
-                    .sum::<usize>();
-            let doc = crate::field::hydrate_field(
-                &manifest,
-                checkpoint.as_ref(),
-                &hydration_effects,
-                max_effects,
-                max_bytes,
-            )?;
-            txn.store()
-                .hydrated_field_cache
-                .lock()
-                .insert(cache_key, doc.fork(), bytes);
-            Ok(Some(doc))
-        })
-    }
-
     pub fn has_pending(&self) -> Result<bool, StorageError> {
         self.scope.run(|txn| {
             let Some(manifest) = txn.merge_manifest_read(&self.at)? else {
@@ -392,23 +233,11 @@ impl Field<'_> {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn forked(&self) -> Result<Option<MergeField>, StorageError> {
+    pub fn forked(&self) -> Result<Option<MergeField>, StorageError> {
         self.scope.run(|txn| {
-            txn.atomic(|| {
-                let definition = txn.store().def(self.at.table)?;
-                let definition = definition
-                    .merge_fields
-                    .iter()
-                    .find(|candidate| candidate.field == self.at.field)
-                    .ok_or_else(|| {
-                        StorageError::Unsatisfiable(format!(
-                            "{}.{} is not a merge field",
-                            self.at.table, self.at.field
-                        ))
-                    })?;
-                let replica_id = txn.merge_fork_replica()?;
-                txn.merge_forked_field(self.at.table, self.at.row_id, definition, &[], &replica_id)
-            })
+            txn.merge_manifest_read(&self.at)?
+                .map(|manifest| txn.merge_field_current_read(&manifest, |doc| Ok(doc.fork())))
+                .transpose()
         })
     }
 }
@@ -602,34 +431,36 @@ impl Visibility<'_> {
                 ));
             }
             let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
-            let (doc, _) = txn.merge_repository_hydrate(&manifest)?;
-            doc.with_materialized_engine(field.kind, |engine| {
-                if engine.group(&target).ordinary() {
-                    Ok(())
-                } else {
-                    Err(StorageError::Unsatisfiable(
-                        "merge visibility target is not a prior ordinary group".to_owned(),
-                    ))
-                }
-            })?;
             let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
                 StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
             })?;
-            let epoch = doc.authoring_epoch(scope.epoch)?;
-            let (context_root, context) = doc.author_context(field.kind, epoch)?;
-            let authored = merge::AuthoredGroup::visibility(
-                &merge::GroupHeader {
-                    actor,
-                    counter: reservation.counter,
-                    epoch,
-                    context_root,
-                    context,
-                },
-                &target,
-                visible,
-            )
-            .map_err(StorageError::from)?;
-            doc.validate_group(field.kind, authored.frame())?;
+            let authored = txn.merge_field_current_read(&manifest, |doc| {
+                doc.with_materialized_engine(field.kind, |engine| {
+                    if engine.group(&target).ordinary() {
+                        Ok(())
+                    } else {
+                        Err(StorageError::Unsatisfiable(
+                            "merge visibility target is not a prior ordinary group".to_owned(),
+                        ))
+                    }
+                })?;
+                let epoch = doc.authoring_epoch(scope.epoch)?;
+                let (context_root, context) = doc.author_context(field.kind, epoch)?;
+                let authored = merge::AuthoredGroup::visibility(
+                    &merge::GroupHeader {
+                        actor,
+                        counter: reservation.counter,
+                        epoch,
+                        context_root,
+                        context,
+                    },
+                    &target,
+                    visible,
+                )
+                .map_err(StorageError::from)?;
+                doc.validate_group(field.kind, authored.frame())?;
+                Ok(authored)
+            })?;
             let operation_id = authored.operation_ids.first().ok_or_else(|| {
                 StorageError::Unsatisfiable("merge visibility group is empty".to_owned())
             })?;
@@ -789,38 +620,16 @@ impl Materialized<'_> {
                     ));
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
-                let cache_key = merge_hydrated_field_key(&manifest);
-                if let Some(result) = txn
-                    .store()
-                    .hydrated_field_cache
-                    .lock()
-                    .get_mut(&cache_key)
-                    .map(|cached| {
-                        crate::field::MergeMaterializedReader::new(
-                            cached,
-                            definition.kind,
-                            scope,
-                            manifest.version,
-                            cursor_key,
-                        )
-                        .execute(request.clone())
-                    })
-                {
-                    return result.map(Some);
-                }
-                let (doc, bytes) = txn.merge_repository_hydrate(&manifest)?;
-                txn.store()
-                    .hydrated_field_cache
-                    .lock()
-                    .insert(cache_key, doc.fork(), bytes);
-                crate::field::MergeMaterializedReader::new(
-                    &doc,
-                    definition.kind,
-                    scope,
-                    manifest.version,
-                    cursor_key,
-                )
-                .execute(request)
+                txn.merge_field_current_read(&manifest, |doc| {
+                    crate::field::MergeMaterializedReader::new(
+                        doc,
+                        definition.kind,
+                        scope,
+                        manifest.version,
+                        cursor_key,
+                    )
+                    .execute(request)
+                })
                 .map(Some)
             })
         })

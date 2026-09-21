@@ -1,3 +1,5 @@
+use crate::row::Row;
+use crate::StorageError;
 use std::cmp::Ordering;
 
 use super::mutation::CommitResult;
@@ -27,6 +29,25 @@ pub struct RowHead {
     pub server_row: Option<String>,
     pub logical_clock: f64,
     pub updated_time: i64,
+}
+
+impl RowHead {
+    /// One projection row as every projection read selects it.
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        Ok(Self {
+            table: row.text(0)?,
+            server_document_id: row.text(1)?,
+            local_document_id: row.text(2)?,
+            current_rev_id: row.text(3)?,
+            projection_hash: row.text(4)?,
+            current_root_id: row.optional_text(5)?,
+            current_node_id: row.optional_text(6)?,
+            server_base: row.optional_text(7)?,
+            server_row: row.optional_text(8)?,
+            logical_clock: row.real(9)?,
+            updated_time: row.int(10)?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

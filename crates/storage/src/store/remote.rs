@@ -1,11 +1,11 @@
 use super::{
-    count, durable_doc_data, hex, json_array_values_mut, json_bytes, json_decode, json_map_str,
-    json_str, merge_effect_reference_encode, merge_hydrated_field_key, origin_key,
-    remote_cursor_key_encode, remote_member_projection_hash, result_disclosed_rows,
-    result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys, sql,
-    text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, CommitOptions,
-    CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet,
-    IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
+    durable_doc_data, hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str,
+    merge_effect_reference_encode, merge_hydrated_field_key, origin_key, remote_cursor_key_encode,
+    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
+    result_paths_encode, revision_checkpoint_blob_keys, sql, text_value, ArchivedRev,
+    AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, CommitOptions, CommitResult,
+    CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping,
+    IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
     ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemoteSeedRecord, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     ResultEntry, RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest,
@@ -1766,84 +1766,6 @@ impl Txn<'_> {
         owner: &str,
         digest: &mut SubscriptionStateDigest,
     ) -> Result<(), StorageError> {
-        let total = self
-            .driver
-            .run_row(
-                sql::projections::COUNT_TABLE_PROJECTIONS,
-                vec![text_value(self.identity_key), text_value(table)],
-                |row| row.int(0),
-            )
-            .map(count)?;
-        if !members.is_empty() && members.len().saturating_mul(4) >= total {
-            return self.remote_table_projection_full_digest_write(table, members, owner, digest);
-        }
-        self.remote_table_projection_members_digest_write(table, members, owner, digest)
-    }
-
-    pub(super) fn remote_table_projection_full_digest_write(
-        &self,
-        table: &str,
-        members: &[RemoteMember],
-        owner: &str,
-        digest: &mut SubscriptionStateDigest,
-    ) -> Result<(), StorageError> {
-        let requested = members
-            .iter()
-            .map(|member| member.server_document_id.as_str())
-            .collect::<FxHashSet<_>>();
-        let mut missing = members
-            .iter()
-            .map(|member| member.server_document_id.clone())
-            .collect::<FxHashSet<_>>();
-        let mut found = 0;
-        self.driver.run_rows(
-            sql::projections::READ_TABLE_PROJECTIONS,
-            vec![text_value(self.identity_key), text_value(table)],
-            |row| {
-                let server_document_id = row.text(1)?;
-                if !requested.contains(server_document_id.as_str()) {
-                    return Ok(());
-                }
-                missing.remove(&server_document_id);
-                let projection = RowHead {
-                    table: row.text(0)?,
-                    server_document_id,
-                    local_document_id: row.text(2)?,
-                    current_rev_id: row.text(3)?,
-                    projection_hash: row.text(4)?,
-                    current_root_id: row.optional_text(5)?,
-                    current_node_id: row.optional_text(6)?,
-                    server_base: row.optional_text(7)?,
-                    server_row: row.optional_text(8)?,
-                    logical_clock: row.real(9)?,
-                    updated_time: row.int(10)?,
-                };
-                digest.write(&remote_member_projection_hash(&projection));
-                digest.count += 1;
-                found += 1;
-                Ok(())
-            },
-        )?;
-        if let Some(server_document_id) = missing.into_iter().next() {
-            return Err(StorageError::IncompatibleStore(format!(
-                "{owner} references missing projection {table}:{server_document_id}"
-            )));
-        }
-        if found != members.len() {
-            return Err(StorageError::IncompatibleStore(format!(
-                "{owner} references an ambiguous projection in table {table}"
-            )));
-        }
-        Ok(())
-    }
-
-    pub(super) fn remote_table_projection_members_digest_write(
-        &self,
-        table: &str,
-        members: &[RemoteMember],
-        owner: &str,
-        digest: &mut SubscriptionStateDigest,
-    ) -> Result<(), StorageError> {
         for chunk in members.chunks(896) {
             let mut params = Vec::with_capacity(chunk.len().saturating_add(2));
             params.push(text_value(self.identity_key));
@@ -1860,23 +1782,8 @@ impl Txn<'_> {
                 &sql::projections::read_result_projections(chunk.len()),
                 params,
                 |row| {
-                    let table = row.text(0)?;
-                    let server_document_id = row.text(1)?;
-                    missing.remove(&server_document_id);
-                    let local_document_id = row.text(2)?;
-                    let projection = RowHead {
-                        table,
-                        server_document_id,
-                        local_document_id,
-                        current_rev_id: row.text(3)?,
-                        projection_hash: row.text(4)?,
-                        current_root_id: row.optional_text(5)?,
-                        current_node_id: row.optional_text(6)?,
-                        server_base: row.optional_text(7)?,
-                        server_row: row.optional_text(8)?,
-                        logical_clock: row.real(9)?,
-                        updated_time: row.int(10)?,
-                    };
+                    let projection = RowHead::decode(row)?;
+                    missing.remove(&projection.server_document_id);
                     digest.write(&remote_member_projection_hash(&projection));
                     digest.count += 1;
                     found += 1;
@@ -2417,21 +2324,7 @@ impl Txn<'_> {
                 text_value(table),
                 text_value(local_document_id),
             ],
-            |row| {
-                Ok(RowHead {
-                    local_document_id: local_document_id.to_owned(),
-                    current_rev_id: row.text(0)?,
-                    projection_hash: row.text(2)?,
-                    server_document_id: row.text(1)?,
-                    current_root_id: row.optional_text(3)?,
-                    current_node_id: row.optional_text(4)?,
-                    server_base: row.optional_text(5)?,
-                    table: table.to_owned(),
-                    server_row: row.optional_text(6)?,
-                    updated_time: row.int(7)?,
-                    logical_clock: row.real(8)?,
-                })
-            },
+            RowHead::decode,
         )
     }
 
@@ -2447,21 +2340,7 @@ impl Txn<'_> {
                 text_value(table),
                 text_value(server_document_id),
             ],
-            |row| {
-                Ok(RowHead {
-                    table: table.to_owned(),
-                    server_document_id: server_document_id.to_owned(),
-                    local_document_id: row.text(0)?,
-                    current_rev_id: row.text(1)?,
-                    projection_hash: row.text(2)?,
-                    current_root_id: row.optional_text(3)?,
-                    current_node_id: row.optional_text(4)?,
-                    server_base: row.optional_text(5)?,
-                    server_row: row.optional_text(6)?,
-                    updated_time: row.int(7)?,
-                    logical_clock: row.real(8)?,
-                })
-            },
+            RowHead::decode,
         )
     }
 

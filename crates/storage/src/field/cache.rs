@@ -38,7 +38,8 @@ impl<T> HydratedFieldCache<T> {
         }
     }
 
-    pub(crate) fn get_mut(&mut self, key: &HydratedFieldKey) -> Option<&mut T> {
+    #[cfg(test)]
+    fn get_mut(&mut self, key: &HydratedFieldKey) -> Option<&mut T> {
         self.get_mut_with_bytes(key).map(|(value, _)| value)
     }
 
