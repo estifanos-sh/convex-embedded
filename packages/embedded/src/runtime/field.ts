@@ -1,8 +1,9 @@
 import { record } from "../lib/record";
 import type {
-  NativeFieldPageRequest,
-  NativeFieldSurface,
-  NativeFieldToken,
+  MergeChangePageRequest,
+  MergeFieldPort,
+  MergeManifest,
+  MergeToken,
 } from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
@@ -177,7 +178,7 @@ export type OpenMergeFieldBackend = <S>(
 ) => Promise<FieldBackend<S>>;
 
 type Token = Identity<unknown, unknown>;
-const nativeToken = (value: Token): NativeFieldToken => {
+const nativeToken = (value: Token): MergeToken => {
   const id = wire.token(value);
   return { bytes: Uint8Array.from(id.bytes), key: id.key };
 };
@@ -207,15 +208,15 @@ function errorStatus(error: unknown): NonNullable<FieldStatus["error"]> {
  * history, so the open waits for the commit that delivers it.
  */
 async function heldManifest(
-  store: NativeFieldSurface,
+  store: MergeFieldPort,
   address: MergeFieldAddress,
   subscribeCommitted: ((listener: (commit: Commit) => void) => () => void) | undefined,
   subscribeRefused: ((listener: (error: string) => void) => () => void) | undefined,
-): Promise<Awaited<ReturnType<NativeFieldSurface["mergeManifestRead"]>>> {
-  const read = () =>
-    store.mergeManifestRead({ table: address.table, rowId: address.rowId, field: address.field });
+): Promise<MergeManifest | undefined> {
+  const at = { table: address.table, rowId: address.rowId, field: address.field };
+  const read = () => store.manifest.read(at);
   let manifest = await read();
-  while (manifest !== null && manifest !== undefined && manifest.held === false) {
+  while (manifest !== undefined && !manifest.held) {
     if (subscribeCommitted === undefined) {
       throw new Error("Authorized merge field's history has not been replicated to this device");
     }
@@ -236,7 +237,7 @@ async function heldManifest(
       if (subscribeRefused) stops.push(subscribeRefused(settle));
     });
     manifest = await read();
-    if (refused !== undefined && manifest?.held === false) {
+    if (refused !== undefined && manifest !== undefined && !manifest.held) {
       throw new Error(`Authorized merge field's history was refused by this device: ${refused}`);
     }
   }
@@ -244,38 +245,27 @@ async function heldManifest(
 }
 
 export async function openNativeFieldBackend<S>(
-  store: NativeFieldSurface,
+  store: MergeFieldPort,
   address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
   subscribeCommitted?: (listener: (commit: Commit) => void) => () => void,
   subscribeSettlements?: (listener: (rejected: boolean) => void) => () => void,
   subscribeRefused?: (listener: (error: string) => void) => () => void,
 ): Promise<FieldBackend<S>> {
+  const at = { table: address.table, rowId: address.rowId, field: address.field };
+  const field = store.field(at);
   const manifest = await heldManifest(store, address, subscribeCommitted, subscribeRefused);
   const manifestEpoch = manifest?.epoch ?? 0;
-  if (
-    typeof manifestEpoch === "number" &&
-    (!Number.isSafeInteger(manifestEpoch) || manifestEpoch < 0)
-  )
-    throw new Error("Authorized merge field has an invalid epoch");
-  const epoch = typeof manifestEpoch === "bigint" ? manifestEpoch : BigInt(manifestEpoch);
-  if (epoch < 0n || epoch > 0xffffffffffffffffn)
-    throw new Error("Authorized merge field has an invalid epoch");
+  if (manifestEpoch < 0) throw new Error("Authorized merge field has an invalid epoch");
+  const epoch = BigInt(manifestEpoch);
   let closed = false;
-  const manifestVersion = (value: { version?: number | bigint }): bigint | undefined => {
-    if (value.version === undefined) return undefined;
-    if (
-      typeof value.version === "number" &&
-      (!Number.isSafeInteger(value.version) || value.version < 0)
-    )
-      throw new Error("Authorized merge field has an invalid version");
-    const version = typeof value.version === "bigint" ? value.version : BigInt(value.version);
-    if (version < 0n) throw new Error("Authorized merge field has an invalid version");
-    return version;
+  const manifestVersion = (value: MergeManifest): bigint => {
+    if (value.version < 0) throw new Error("Authorized merge field has an invalid version");
+    return BigInt(value.version);
   };
-  let committedStamp = {
+  let committedStamp: { epoch: bigint; version: bigint | undefined } = {
     epoch,
-    version: manifest === null || manifest === undefined ? undefined : manifestVersion(manifest),
+    version: manifest === undefined ? undefined : manifestVersion(manifest),
   };
   const listeners = new Set<Parameters<FieldBackend["subscribe"]>[0]>();
   const publications = new Set<Promise<unknown>>();
@@ -284,16 +274,7 @@ export async function openNativeFieldBackend<S>(
     draft: false,
     error: null,
   };
-  const hasPending = async () => {
-    if (!store.mergeFieldHasPending) return false;
-    const value = await store.mergeFieldHasPending({
-      table: address.table,
-      rowId: address.rowId,
-      field: address.field,
-    });
-    if (typeof value !== "boolean") throw new Error("Native field pending status is invalid");
-    return value;
-  };
+  const hasPending = () => field.has();
   const emit = (event: Parameters<Parameters<FieldBackend["subscribe"]>[0]>[0]) => {
     for (const listener of Array.from(listeners)) {
       try {
@@ -321,18 +302,10 @@ export async function openNativeFieldBackend<S>(
   let refreshing = false;
   const refresh = async (scope: RefreshScope): Promise<void> => {
     if (scope === "committed") {
-      const latest = await store.mergeManifestRead({
-        table: address.table,
-        rowId: address.rowId,
-        field: address.field,
-      });
-      if (!closed && latest !== null && latest !== undefined) {
-        if (
-          typeof latest.epoch === "number" &&
-          (!Number.isSafeInteger(latest.epoch) || latest.epoch < 0)
-        )
-          throw new Error("Authorized merge field has an invalid epoch");
-        const nextEpoch = typeof latest.epoch === "bigint" ? latest.epoch : BigInt(latest.epoch);
+      const latest = await store.manifest.read(at);
+      if (!closed && latest !== undefined) {
+        if (latest.epoch < 0) throw new Error("Authorized merge field has an invalid epoch");
+        const nextEpoch = BigInt(latest.epoch);
         const nextVersion = manifestVersion(latest);
         if (nextEpoch !== committedStamp.epoch) {
           committedStamp = { epoch: nextEpoch, version: nextVersion };
@@ -384,12 +357,9 @@ export async function openNativeFieldBackend<S>(
     requestRefresh(rejected ? "committed" : "queued");
   });
   if (await hasPending()) updateStatus({ draft: true });
-  const pageRequest = (paginationOpts: PaginationOpts): NativeFieldPageRequest => {
+  const pageRequest = (paginationOpts: PaginationOpts): MergeChangePageRequest => {
     const page = wire.pagination(paginationOpts);
     return {
-      table: address.table,
-      rowId: address.rowId,
-      field: address.field,
       limit: page.numItems,
       ...(page.cursor === null ? {} : { cursor: page.cursor }),
     };
@@ -401,18 +371,14 @@ export async function openNativeFieldBackend<S>(
   ): Promise<wire.Result<S, K, M>> => {
     ready();
     const { kind } = request.address;
-    const encoded = await store.mergeMaterializedRead(
-      address.table,
-      address.rowId,
-      address.field,
+    const encoded = await field.read(
       JSON.stringify({
         address: wire.address(request.address),
         method: request.method,
         args: encoders[kind][request.method](request.args),
       }),
     );
-    if (encoded === null || encoded === undefined)
-      throw new Error("Authorized merge field has no materialized state");
+    if (encoded === undefined) throw new Error("Authorized merge field has no materialized state");
     return decoders[kind][request.method](JSON.parse(encoded));
   };
   const publish = async <T>(
@@ -441,10 +407,8 @@ export async function openNativeFieldBackend<S>(
   return {
     execute: (plan) =>
       publish(async () => {
-        const executed = await store.mergeFieldAuthorExecute(address, JSON.stringify(plan));
-        if (!(executed.update instanceof Uint8Array))
-          throw new Error("Invalid native field authoring update");
-        await apply(Uint8Array.from(executed.update).buffer);
+        const executed = await field.author(address.kind, JSON.stringify(plan));
+        await apply(executed.update.buffer);
         return {
           id: wire.identity(executed.groupId),
           result: nativeAuthorResult(
@@ -455,17 +419,11 @@ export async function openNativeFieldBackend<S>(
     read,
     changes: async (paginationOpts) => {
       ready();
-      if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
-      return wire.changes<S>(await store.mergeChangeList(pageRequest(paginationOpts)));
+      return wire.changes<S>(await store.change.list(at, pageRequest(paginationOpts)));
     },
     cursor: async () => {
       ready();
-      if (!store.mergeChangeCursor) throw new Error("Native field change journal is unavailable");
-      return await store.mergeChangeCursor({
-        table: address.table,
-        rowId: address.rowId,
-        field: address.field,
-      });
+      return await store.change.cursor(at);
     },
     status: () => structuredClone(status),
     subscribe: (listener) => {
@@ -488,16 +446,10 @@ export async function openNativeFieldBackend<S>(
     },
     visibility: ({ targetGroupId, visible }) =>
       publish(async () => {
-        const encoded = await store.mergeFieldVisibilityEncode(
-          address,
-          nativeToken(targetGroupId),
-          visible,
-        );
-        if (!(encoded.update instanceof Uint8Array))
-          throw new Error("Invalid native visibility update");
+        const encoded = await field.visibility(address.kind, nativeToken(targetGroupId), visible);
         const id = wire.identity<S, "group">(encoded.groupId);
         const operationId = wire.identity<S, "operation">(encoded.operationId);
-        await apply(Uint8Array.from(encoded.update).buffer);
+        await apply(encoded.update.buffer);
         return { id, operationId };
       }),
   };

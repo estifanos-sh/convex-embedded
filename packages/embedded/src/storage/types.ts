@@ -2,7 +2,6 @@ import type { UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON } from "convex/values";
 
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type { CandidateSurface } from "./candidate";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -381,7 +380,18 @@ export interface DocSurface {
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
+  /** The one-document fast path; a store without it commits the write as a batch. */
+  commit?: (commit: OneDocWriteCommit, options?: CommitOptions) => Promise<CommitResult>;
 }
+
+/** One collaborative field of one row, as every merge read and write addresses it. */
+export interface FieldRef {
+  table: string;
+  rowId: string;
+  field: string;
+}
+
+export type MergeFieldKind = "text" | "count" | "doc" | "set";
 
 export interface MergeRevisionSnapshot {
   field: string;
@@ -401,6 +411,8 @@ export interface MergeManifest {
   acceptedFrontier: Uint8Array;
   acceptedCursor?: string;
   checkpoint?: { hash: string; throughCursor?: string };
+  /** Whether this replica holds the field's history, rather than a manifest disclosed without it. */
+  held: boolean;
 }
 
 export interface MergeObservation {
@@ -459,39 +471,46 @@ export interface MergeEffectPage {
   isDone: boolean;
 }
 
-export interface MergeSurface {
-  manifest: {
-    read(table: string, rowId: string, field: string): Promise<MergeManifest | undefined>;
-  };
-  checkpoint: {
-    read(
-      table: string,
-      rowId: string,
-      field: string,
-      epoch: number,
-    ): Promise<MergeCheckpoint | undefined>;
-  };
+export interface MergeReads {
+  manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
+  checkpoint: { read(at: FieldRef, epoch: number): Promise<MergeCheckpoint | undefined> };
   effect: {
-    read(
-      table: string,
-      rowId: string,
-      field: string,
-      effectId: string,
-    ): Promise<MergeEffect | undefined>;
-    page: {
-      read(request: MergeEffectPageRead): Promise<MergeEffectPage>;
-    };
+    read(at: FieldRef, effectId: string): Promise<MergeEffect | undefined>;
+    page: { read(request: MergeEffectPageRead): Promise<MergeEffectPage> };
   };
   materialize: {
     read(table: string, rowId: string, ops?: MergeOp[]): Promise<MergeRevisionSnapshot[]>;
   };
-  observation: {
-    read(table: string, rowId: string, field: string): Promise<MergeObservation | undefined>;
-  };
-  value: {
-    read(table: string, rowId: string, field: string, ops?: MergeOp[]): Promise<unknown>;
+  observation: { read(at: FieldRef): Promise<MergeObservation | undefined> };
+  value: { read(at: FieldRef, ops?: MergeOp[]): Promise<unknown> };
+}
+
+/** The merge slice a field handle authors and reads through. */
+export interface MergeFieldPort {
+  manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
+  field(at: FieldRef): MergeField;
+  change: {
+    list(at: FieldRef, page: MergeChangePageRequest): Promise<MergeChangePage>;
+    cursor(at: FieldRef): Promise<string>;
   };
 }
+
+export interface MergeSurface extends MergeReads, MergeFieldPort {}
+
+/** One field's live engine: what a handle authors against and reads from. */
+export interface MergeField {
+  has(): Promise<boolean>;
+  read(request: MergeFieldRequest): Promise<string | undefined>;
+  author(kind: MergeFieldKind, plan: MergeAuthorPlan): Promise<MergeAuthorExecution>;
+  visibility(
+    kind: MergeFieldKind,
+    targetGroupId: MergeToken,
+    visible: boolean,
+  ): Promise<MergeVisibilityGroup>;
+}
+
+/** A materialized read, as the engine's own JSON request text. */
+export type MergeFieldRequest = string;
 
 export interface LocalSurface {
   fields: { read(table: string, id: string): Promise<Record<string, unknown>> };
@@ -681,6 +700,8 @@ export interface RemoteTick {
   pushError?: string;
   changedResults: string[];
   pending?: RemotePending;
+  /** Rows the actor wrote this tick; the local store's caches are stale by that much. */
+  storeWrites?: number;
 }
 
 export interface RemotePending {
@@ -781,72 +802,40 @@ export interface RuntimeStorageCapabilities {
   hasExactBounds?: boolean;
 }
 
-export type NativeFieldToken = { bytes: Uint8Array; key: string };
-export type NativeFieldAuthorPlan = string;
-export type NativeFieldAuthorExecution = {
-  groupId: NativeFieldToken;
+export type MergeToken = { bytes: Uint8Array; key: string };
+export type MergeAuthorPlan = string;
+export type MergeAuthorExecution = {
+  groupId: MergeToken;
   result: unknown;
-  update: Uint8Array;
-};
-export type NativeFieldAuthorRequest = {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: "count" | "doc" | "set" | "text";
+  update: Uint8Array<ArrayBuffer>;
 };
 
-export type NativeVisibilityGroup = {
-  groupId: NativeFieldToken;
-  operationId: NativeFieldToken;
-  update: Uint8Array;
+export type MergeVisibilityGroup = {
+  groupId: MergeToken;
+  operationId: MergeToken;
+  update: Uint8Array<ArrayBuffer>;
 };
 
-export type NativeFieldChangePage = {
+export type MergeChangePage = {
   page: unknown[];
   isDone: boolean;
   continueCursor: string;
 };
 
-export type NativeFieldPageRequest = Omit<NativeFieldAuthorRequest, "kind"> & {
+export type MergeChangePageRequest = {
   limit: number;
   cursor?: string;
 };
 
-export interface NativeFieldSurface {
-  mergeFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
-  mergeManifestRead(
-    field: Omit<NativeFieldAuthorRequest, "kind">,
-  ): Promise<
-    { epoch: number | bigint; version?: number | bigint; held?: boolean } | null | undefined
-  >;
-  mergeMaterializedRead(
-    table: string,
-    rowId: string,
-    field: string,
-    requestJson: string,
-  ): Promise<string | null | undefined>;
-  mergeChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
-  mergeChangeCursor?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<string>;
-  mergeFieldAuthorExecute(
-    request: NativeFieldAuthorRequest,
-    plan: NativeFieldAuthorPlan,
-  ): NativeFieldAuthorExecution | Promise<NativeFieldAuthorExecution>;
-  mergeFieldVisibilityEncode(
-    request: NativeFieldAuthorRequest,
-    targetGroupId: NativeFieldToken,
-    visible: boolean,
-  ): Promise<NativeVisibilityGroup>;
-}
-
 export interface RuntimeStorage {
-  readonly nativeField?: NativeFieldSurface;
   readonly capabilities?: RuntimeStorageCapabilities;
   readonly identity?: {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
     write(identityKey: string): Promise<void>;
   };
   readonly doc: DocSurface;
-  readonly merge: MergeSurface;
+  /** A store without the field slice opens no collaborative field handles. */
+  readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "change">>;
   readonly local?: LocalSurface;
   readonly key: KeySurface;
   readonly clock: ClockSurface;
@@ -855,7 +844,6 @@ export interface RuntimeStorage {
   readonly mutation?: MutationSurface;
   readonly remote?: RemoteSurface;
   commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult>;
-  commitOneDocWrite?(commit: OneDocWriteCommit, options?: CommitOptions): Promise<CommitResult>;
 }
 
 export type RuntimeStorageReader = Pick<
@@ -864,32 +852,3 @@ export type RuntimeStorageReader = Pick<
 >;
 
 export type RuntimeStorageWriter = RuntimeStorage;
-
-export interface StorageBackend extends RuntimeStorage {
-  readonly capabilities: RuntimeStorageCapabilities;
-  readonly identity: {
-    read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
-    write(identityKey: string): Promise<void>;
-  };
-  readonly doc: DocSurface & Required<Pick<DocSurface, "base">>;
-  readonly mutation: MutationSurface;
-  readonly result: ResultSurface;
-  readonly ledger: LedgerSurface;
-  readonly blob: BlobSurface;
-  readonly file: FileSurface;
-  readonly id: IdSurface;
-  readonly upload: UploadSurface;
-  readonly schedule: ScheduleSurface;
-  readonly wal: WalSurface;
-  readonly remote: RemoteSurface;
-  readonly candidate?: CandidateSurface;
-  dirtyHeadsDebugRead?(): Promise<DirtyHeadDebug[]>;
-  remoteDocDebugRead?(table: string, localId: string): Promise<RemoteDocDebug | undefined>;
-  remoteCursorDebugRead?(subscription: string): Promise<string | undefined>;
-  remoteMemberDebugRead?(
-    subscription: string,
-  ): Promise<Array<{ serverDocumentId: string; table: string }>>;
-  setup(schema: StoreSchema): Promise<void>;
-  clear(): Promise<void>;
-  close(): Promise<void>;
-}

@@ -1,5 +1,6 @@
 import { getFunctionName } from "convex/server";
-import type { RuntimeStorageWriter, ScheduledFunctionKind, StorageBackend } from "../storage/types";
+import type { StorageBackend } from "../storage/binding";
+import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../storage/types";
 import { localReferenceName } from "../local/internal";
 import type { FunctionReference } from "./functions";
 
@@ -17,17 +18,7 @@ export interface RuntimeCalls {
  */
 export type ServiceStore = RuntimeStorageWriter &
   Partial<
-    Pick<
-      StorageBackend,
-      | "blob"
-      | "clear"
-      | "dirtyHeadsDebugRead"
-      | "file"
-      | "ledger"
-      | "remoteDocDebugRead"
-      | "schedule"
-      | "upload"
-    >
+    Pick<StorageBackend, "blob" | "clear" | "debug" | "file" | "ledger" | "schedule" | "upload">
   >;
 
 export function fullStore(store: RuntimeStorageWriter): ServiceStore {

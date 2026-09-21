@@ -13,11 +13,12 @@ import {
   PENDING_COMMIT_TS,
   type DocWrite,
   type ResultEntry,
-  type StorageBackend,
   type StoreSchema,
 } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
-import type { StoreAdapter } from "../../src/storage/binding";
+import type { StorageBackend } from "../../src/storage/binding";
+import type { NativeStore } from "../../src/storage/native";
+import type { Store } from "../../src/storage/store";
 import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
@@ -104,7 +105,7 @@ const cacheSchema: StoreSchema = {
   ],
 };
 
-async function open(path: string): Promise<StoreAdapter> {
+async function open(path: string): Promise<Store<NativeStore>> {
   return openNativeStore(nativeModule().Store, path);
 }
 
@@ -135,7 +136,7 @@ const rankSpec = {
   pageSize: 2,
 };
 
-async function openRankedCache(path: string): Promise<StoreAdapter> {
+async function openRankedCache(path: string): Promise<Store<NativeStore>> {
   const store = await open(tmp(path));
   await store.setup(cacheSchema);
   await store.commit({
@@ -145,7 +146,11 @@ async function openRankedCache(path: string): Promise<StoreAdapter> {
   return store;
 }
 
-async function commitRoot(store: StoreAdapter, rowId: string, convexId: string): Promise<void> {
+async function commitRoot(
+  store: Store<NativeStore>,
+  rowId: string,
+  convexId: string,
+): Promise<void> {
   await store.commit({
     deletes: [],
     docWrites: [
@@ -246,7 +251,7 @@ describe("native storage details", () => {
     const store = await open(tmp("native_backend_contract.db"));
     const backend: StorageBackend = store;
     expect(backend).toBe(store);
-    expect(store.nativeField).toBeDefined();
+    expect(typeof store.merge.field).toBe("function");
     await store.close();
   });
 
@@ -279,7 +284,9 @@ describe("native storage details", () => {
       },
       { changes: "omit", source: "remote" },
     );
-    await expect(store.merge.manifest.read("roots", rowId, "doc")).resolves.toBeUndefined();
+    await expect(
+      store.merge.manifest.read({ table: "roots", rowId, field: "doc" }),
+    ).resolves.toBeUndefined();
 
     const field = new Field(
       await openNativeFieldBackend(
@@ -290,7 +297,9 @@ describe("native storage details", () => {
       "map",
     );
     await expect(field.root.get({ key: "title" })).resolves.toBeNull();
-    await expect(store.merge.manifest.read("roots", rowId, "doc")).resolves.toMatchObject({
+    await expect(
+      store.merge.manifest.read({ table: "roots", rowId, field: "doc" }),
+    ).resolves.toMatchObject({
       epoch: 0,
       kind: "doc",
     });
@@ -362,14 +371,14 @@ describe("native storage details", () => {
     ] as const) {
       expect(group.id.bytes.byteLength).toBeGreaterThan(0);
       expect(published).toHaveLength(1);
-      const manifest = await store.merge.manifest.read("roots", rowId, field);
+      const manifest = await store.merge.manifest.read({ table: "roots", rowId, field });
       expect(manifest).toMatchObject({ kind });
       expect(committed).toHaveLength(1);
       expect(committed[0]).toMatchObject({ kind });
       expect(Uint8Array.from(Buffer.from(first(committed).payload, "base64"))).toEqual(
         new Uint8Array(first(published)),
       );
-      expect(await store.merge.value.read("roots", rowId, field)).toBeDefined();
+      expect(await store.merge.value.read({ table: "roots", rowId, field })).toBeDefined();
     }
     await docHandle.close();
     await textHandle.close();
@@ -765,38 +774,6 @@ describe("native storage details", () => {
 
     await reopened.close();
     await store.close();
-  });
-
-  test("one-docWrite uses generic commit when the binding has no fast path", async () => {
-    const genericCommits: Array<{ batch: unknown; options: unknown }> = [];
-    const store = adapter({
-      clear: async () => undefined,
-      clockRead: () => 1,
-      close: async () => undefined,
-      commit: async (batch: unknown, options: unknown) => {
-        genericCommits.push({ batch, options });
-        return { changedTables: ["issues"], changes: [], commitSeq: 1 };
-      },
-      setup: async () => undefined,
-    });
-
-    const docWrite = issue("missing-fast-path", "missing", "open");
-    await expect(
-      store.commitOneDocWrite!(
-        { fresh: true, dataOnly: true, docWrite },
-        { changes: "omit", mutation: "none", source: "local" },
-      ),
-    ).resolves.toEqual({ changedTables: ["issues"], changes: [], commitSeq: 1 });
-    expect(genericCommits).toHaveLength(1);
-    expect(genericCommits[0]).toMatchObject({
-      batch: {
-        docWrites: [{ table: docWrite.table, id: docWrite.id }],
-        deletes: [],
-        freshIds: [{ table: docWrite.table, id: docWrite.id }],
-        dataOnlyIds: [{ table: docWrite.table, id: docWrite.id }],
-      },
-      options: { includeChanges: false, source: "local" },
-    });
   });
 
   test("completes a claimed upload through the atomic mapping path", async () => {

@@ -250,15 +250,11 @@ function hostedSurface(): unknown {
 function mobileSurface(): unknown {
   const typescriptOperations = operationsIn(
     "packages/embedded/src/expo/store.ts",
-    /this\.invoke(?:Remote)?(?:<[^>]+>)?\(\s*"([A-Za-z][A-Za-z0-9]*)"/g,
+    /this\.(?:store\.)?invoke(?:Remote)?\(\s*"([a-z][A-Za-z0-9.]*)"/g,
   );
   const rustOperations = operationsIn(
     "crates/mobile/src/lib.rs",
-    /^\s*(?:operation\s*@\s*)?\(?((?:"[A-Za-z][A-Za-z0-9]*"\s*\|\s*)*"[A-Za-z][A-Za-z0-9]*")\)?\s*=>/gm,
-    (match) =>
-      [...(match[1] ?? "").matchAll(/"([A-Za-z][A-Za-z0-9]*)"/g)].flatMap((value) =>
-        value[1] === undefined ? [] : [value[1]],
-      ),
+    /^\s*\("([a-z][A-Za-z0-9.]*)",\s*[a-z_]+\),$/gm,
   );
   const ts = new Set(typescriptOperations);
   const rust = new Set(rustOperations);
@@ -284,7 +280,7 @@ function mobileSurface(): unknown {
         file: "packages/embedded/src/expo/module.ts",
         names: ["NativeStoreObject", "NativeModule", "createNativeModuleLoader"],
       },
-      { file: "packages/embedded/src/expo/store.ts", names: ["ExpoStoreBinding"] },
+      { file: "packages/embedded/src/expo/store.ts", names: ["ExpoStore", "ExpoMergeField"] },
     ]),
     operations: sortStrings([...ts]),
     markers: markersIn("packages/embedded/src/expo/codec.ts"),
@@ -307,7 +303,7 @@ function mobileSurface(): unknown {
 function storageSurface(): unknown {
   return {
     declarations: typescriptDeclarations([
-      { file: "packages/embedded/src/storage/binding.ts", names: ["StoreBinding"] },
+      { file: "packages/embedded/src/storage/native.ts", names: ["NativeBinding"] },
       { file: "packages/embedded/src/storage/artifact.ts", names: ["StorageArtifactModule"] },
     ]),
     napi: napiSurface("crates/node/src/lib.rs"),

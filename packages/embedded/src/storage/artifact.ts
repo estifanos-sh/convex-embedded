@@ -1,15 +1,13 @@
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { storageError } from "../lib/error";
 import { record } from "../lib/record";
-import { StoreAdapter, type StoreBinding } from "./binding";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
+import { NativeStore, type NativeArtifactStore } from "./native";
+import { Store } from "./store";
 
 export interface StorageArtifactModule {
   bindingContractId(): string;
   contractId(): string;
-  Store: {
-    open(path: string, selectorKey?: string, defaultIdentityKey?: string): Promise<StoreBinding>;
-  };
+  Store: NativeArtifactStore;
 }
 
 export function validateStorageArtifact(value: unknown, source: string): StorageArtifactModule {
@@ -46,12 +44,10 @@ export function validateStorageArtifact(value: unknown, source: string): Storage
 }
 
 export async function openArtifactStore(
-  Store: StorageArtifactModule["Store"],
+  artifact: NativeArtifactStore,
   path: string,
-): Promise<StoreAdapter> {
-  try {
-    return new StoreAdapter(await Store.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY));
-  } catch (error) {
-    throw storageError(error);
-  }
+): Promise<Store<NativeStore>> {
+  return new Store(
+    await NativeStore.open(artifact, path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
+  );
 }

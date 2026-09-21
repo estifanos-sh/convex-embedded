@@ -2,7 +2,12 @@ import { describe, expect, test, vi } from "vitest";
 
 import { applyQueuedMutationPolicyStep, validateStoreSetup } from "../../src/storage/migrations";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
+import { NativeStore, type NativeBinding } from "../../src/storage/native";
+import { forged } from "../testkit/value";
 import type { StoreSchema } from "../../src/storage/types";
+
+/** The migration port over a piecemeal native fake. */
+const port = (fake: Partial<NativeBinding>): NativeStore => new NativeStore(forged(fake));
 
 const source: StoreSchema = {
   hash: "source",
@@ -41,8 +46,8 @@ function collectingQueuePolicy() {
 function queuedMutationBinding(
   policy: (generation: number, request: string) => Promise<boolean>,
   records: unknown[],
-) {
-  return {
+): NativeStore {
+  return port({
     migrationPrepare: async () => "{}",
     migrationCutover: async () => undefined,
     migrationQueuePolicyStateRead: async () =>
@@ -50,7 +55,7 @@ function queuedMutationBinding(
     migrationQueuePolicyWrite: policy,
     migrationRecordDispositionWrite: async () => undefined,
     originPageRead: async () => JSON.stringify({ cursor: null, records }),
-  };
+  });
 }
 
 describe("candidate setup workspace", () => {
@@ -160,12 +165,12 @@ describe("candidate setup workspace", () => {
         },
       },
     };
-    const binding = {
+    const binding = port({
       migrationPrepare: async () => "{}",
       migrationCutover: async () => undefined,
       migrationRecordDispositionWrite: async () => undefined,
       originPageRead: async () => JSON.stringify({ cursor: null, records: [] }),
-    };
+    });
 
     await expect(validateStoreSetup(store, targetSchema, binding, 7)).rejects.toThrow(
       'Candidate migration generation 7 rejected documents row "documents:abc": documents.body is required but absent',
@@ -192,7 +197,7 @@ describe("candidate setup workspace", () => {
       },
     };
     const disposition = vi.fn(async () => undefined);
-    const binding = {
+    const binding = port({
       migrationPrepare: async () => "{}",
       migrationCutover: async () => undefined,
       migrationRecordDispositionWrite: disposition,
@@ -211,7 +216,7 @@ describe("candidate setup workspace", () => {
             },
           ],
         }),
-    };
+    });
 
     await expect(validateStoreSetup(store, targetSchema, binding, 1)).resolves.toBeUndefined();
     expect(disposition).toHaveBeenCalledWith(

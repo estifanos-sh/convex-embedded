@@ -1,3 +1,4 @@
+import type { FieldRef } from "../../storage/types";
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
 import { convexToJson } from "convex/values";
@@ -6,7 +7,7 @@ import type { Span } from "../../runtime/trace";
 import { StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import {
-  copyNativeVisibilityGroup,
+  copyMergeVisibilityGroup,
   serializeError,
   WorkerCommand,
   WorkerEvent,
@@ -541,13 +542,7 @@ async function handleMergeFieldManifestRead(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldManifestRead }>,
 ): Promise<void> {
   assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (field === undefined) throw new Error("WASM storage does not support materialized fields");
-  const result = await field.mergeManifestRead({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-  });
+  const result = await leader.runtime.store.merge.manifest.read(fieldRef(request));
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
@@ -557,14 +552,7 @@ async function handleMergeFieldHasPending(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldHasPending }>,
 ): Promise<void> {
   assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeFieldHasPending)
-    throw new Error("WASM storage does not support durable field status");
-  const result = await field.mergeFieldHasPending({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-  });
+  const result = await leader.runtime.store.merge.field(fieldRef(request)).has();
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
@@ -574,14 +562,9 @@ async function handleMergeFieldMaterializedRead(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldMaterializedRead }>,
 ): Promise<void> {
   assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (field === undefined) throw new Error("WASM storage does not support materialized fields");
-  const result = await field.mergeMaterializedRead(
-    request.table,
-    request.rowId,
-    request.field,
-    request.requestJson,
-  );
+  const result = await leader.runtime.store.merge
+    .field(fieldRef(request))
+    .read(request.requestJson);
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
@@ -591,12 +574,7 @@ async function handleMergeFieldChangeList(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeList }>,
 ): Promise<void> {
   assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeChangeList) throw new Error("WASM storage does not support change journals");
-  const result = await field.mergeChangeList({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
+  const result = await leader.runtime.store.merge.change.list(fieldRef(request), {
     limit: request.limit,
     ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
   });
@@ -609,13 +587,7 @@ async function handleMergeFieldChangeCursor(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeCursor }>,
 ): Promise<void> {
   assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeChangeCursor) throw new Error("WASM storage does not support change journals");
-  const result = await field.mergeChangeCursor({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-  });
+  const result = await leader.runtime.store.merge.change.cursor(fieldRef(request));
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
@@ -625,24 +597,16 @@ async function handleMergeFieldVisibilityEncode(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldVisibilityEncode }>,
 ): Promise<void> {
   assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (field === undefined) throw new Error("WASM storage does not support materialized fields");
-  const encoded = await field.mergeFieldVisibilityEncode(
-    {
-      table: request.table,
-      rowId: request.rowId,
-      field: request.field,
-      kind: request.kind,
-    },
-    {
-      bytes: Uint8Array.from(request.targetGroupId.bytes),
-      key: request.targetGroupId.key,
-    },
-    request.visible,
-  );
+  const encoded = await leader.runtime.store.merge
+    .field(fieldRef(request))
+    .visibility(
+      request.kind,
+      { bytes: Uint8Array.from(request.targetGroupId.bytes), key: request.targetGroupId.key },
+      request.visible,
+    );
   runner.post({
     id: request.id,
-    result: copyNativeVisibilityGroup(encoded),
+    result: copyMergeVisibilityGroup(encoded),
     op: WorkerEvent.Result,
   });
 }
@@ -654,23 +618,11 @@ async function handleMergeFieldAuthorExecute(
 ): Promise<void> {
   assertActive(leader);
   const { trace } = leader.runtime;
-  const live = trace.open("storage.author", { field: request.field, table: request.table });
-  let executed;
-  try {
-    executed = leader.runtime.store.mergeFieldAuthorExecute(
-      {
-        table: request.table,
-        rowId: request.rowId,
-        field: request.field,
-        kind: request.kind,
-      },
-      request.plan,
-    );
-  } catch (error) {
-    trace.close(live, error);
-    throw error;
-  }
-  trace.close(live);
+  const executed = await trace.span(
+    "storage.author",
+    { field: request.field, table: request.table },
+    () => leader.runtime.store.merge.field(fieldRef(request)).author(request.kind, request.plan),
+  );
   runner.post({
     id: request.id,
     result: {
@@ -683,6 +635,10 @@ async function handleMergeFieldAuthorExecute(
     },
     op: WorkerEvent.Result,
   });
+}
+
+function fieldRef(request: { table: string; rowId: string; field: string }): FieldRef {
+  return { table: request.table, rowId: request.rowId, field: request.field };
 }
 
 async function handleAction(

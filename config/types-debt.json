@@ -8,9 +8,6 @@
   "packages/embedded/src/browser/proxy.ts": {
     "as": 1
   },
-  "packages/embedded/src/browser/store.ts": {
-    "as": 1
-  },
   "packages/embedded/src/bundler/metro.ts": {
     "as": 1
   },
@@ -27,9 +24,6 @@
     "nonNull": 1
   },
   "packages/embedded/src/component/mutation.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/expo/codec.ts": {
     "as": 1
   },
   "packages/embedded/src/lib/hash.ts": {
@@ -121,12 +115,6 @@
   "packages/embedded/src/storage/artifact.ts": {
     "as": 1
   },
-  "packages/embedded/src/storage/binding.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/storage/migrations.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/bench/browser/hosted-reconnect.ts": {
     "asUnknown": 1,
     "as": 2
@@ -177,7 +165,7 @@
   },
   "packages/embedded/tests/bench/harness/fixture.ts": {
     "nonNull": 2,
-    "as": 10
+    "as": 8
   },
   "packages/embedded/tests/bench/harness/hosted.ts": {
     "nonNull": 9,
@@ -203,7 +191,7 @@
     "as": 1
   },
   "packages/embedded/tests/bench/runtime.bench.ts": {
-    "nonNull": 39,
+    "nonNull": 36,
     "as": 3
   },
   "packages/embedded/tests/bench/runtime.ts": {
@@ -328,16 +316,13 @@
   "packages/embedded/tests/runtime/embedded.ts": {
     "as": 3
   },
-  "packages/embedded/tests/runtime/keep.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/runtime/schema.ts": {
     "nonNull": 3,
     "asUnknown": 2,
     "as": 5
   },
   "packages/embedded/tests/runtime/scope.ts": {
-    "as": 9
+    "as": 5
   },
   "packages/embedded/tests/runtime/seam.ts": {
     "any": 2
@@ -346,7 +331,7 @@
     "asNever": 1
   },
   "packages/embedded/tests/storage/native.ts": {
-    "nonNull": 4
+    "nonNull": 3
   },
   "packages/embedded/tests/surface/args.ts": {
     "nonNull": 5
@@ -391,10 +376,9 @@
     "as": 11
   },
   "packages/embedded/tests/surface/tools.ts": {
-    "nonNull": 3,
-    "asNever": 1,
+    "nonNull": 1,
     "asUnknown": 2,
-    "as": 5
+    "as": 4
   },
   "packages/embedded/tests/testkit/browser/context.ts": {
     "as": 2
@@ -455,9 +439,6 @@
   "packages/embedded/tests/testkit/merge/workload.ts": {
     "nonNull": 1
   },
-  "packages/embedded/tests/testkit/native.ts": {
-    "as": 2
-  },
   "packages/embedded/tests/testkit/registered.ts": {
     "as": 2
   },
@@ -487,9 +468,6 @@
     "nonNull": 1,
     "asUnknown": 1,
     "as": 1
-  },
-  "packages/embedded/tests/unit/coordinator.ts": {
-    "nonNull": 1
   },
   "packages/embedded/tests/unit/devtools-diagnostics.ts": {
     "asUnknown": 1,
@@ -558,7 +536,7 @@
     "nonNull": 2,
     "asNever": 1,
     "asUnknown": 1,
-    "as": 8
+    "as": 9
   },
   "packages/embedded/tests/unit/merge/provenance.ts": {
     "asNever": 1

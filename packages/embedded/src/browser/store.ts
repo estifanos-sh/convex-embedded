@@ -1,51 +1,26 @@
-import { StoreAdapter, type StoreBinding } from "../storage/binding";
-import type { RemoteTransportIngress } from "../storage/types";
 import { storageError } from "../lib/error";
+import { NativeStore, type NativeBinding } from "../storage/native";
+import type { RemoteTransportIngress } from "../storage/types";
 
-interface WasmStoreBinding extends StoreBinding {
-  mergeFieldAuthorExecute(
-    request: BrowserFieldAuthorRequest,
-    plan: string,
-  ): BrowserNativeFieldExecution;
+/** What the WASM artifact exports beyond the flat store: the resident remote actor's transport. */
+export interface WasmBinding extends NativeBinding {
   remoteRun?(): Promise<void>;
   remoteTransportClosed?(reason: string): void;
   remoteTransportFrame?(message: string): boolean;
   remoteTransportWake?(): void;
 }
 
-export interface BrowserNativeToken {
-  bytes: Uint8Array;
-  key: string;
+export interface WasmArtifactStore {
+  open(name: string, selectorKey?: string, defaultIdentityKey?: string): Promise<WasmBinding>;
 }
 
-export interface BrowserNativeFieldExecution {
-  groupId: BrowserNativeToken;
-  result: unknown;
-  update: Uint8Array;
-}
-
-export interface BrowserFieldAuthorRequest {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: "count" | "doc" | "set" | "text";
-}
-
-export interface WasmStoreOptions {
-  selectorKey?: string;
-  defaultIdentityKey?: string;
-}
-
-export class WasmStore extends StoreAdapter {
+/** The port over the WASM artifact, plus the transport the browser drives its remote actor with. */
+export class WasmStore extends NativeStore {
   readonly remoteIngress: RemoteTransportIngress | undefined;
-
   readonly remoteRun: (() => Promise<void>) | undefined;
 
-  private readonly innerBinding: WasmStoreBinding;
-
-  private constructor(inner: WasmStoreBinding) {
+  private constructor(inner: WasmBinding) {
     super(inner);
-    this.innerBinding = inner;
     this.remoteRun = inner.remoteRun?.bind(inner);
     const closed = inner.remoteTransportClosed?.bind(inner);
     const frame = inner.remoteTransportFrame?.bind(inner);
@@ -53,34 +28,14 @@ export class WasmStore extends StoreAdapter {
     this.remoteIngress = closed && frame && wake ? { closed, frame, wake } : undefined;
   }
 
-  mergeFieldAuthorExecute(
-    request: BrowserFieldAuthorRequest,
-    plan: string,
-  ): BrowserNativeFieldExecution {
-    const executed = this.innerBinding.mergeFieldAuthorExecute(request, plan);
-    return {
-      groupId: {
-        bytes: Uint8Array.from(executed.groupId.bytes),
-        key: executed.groupId.key,
-      },
-      result: structuredClone(executed.result),
-      update: Uint8Array.from(executed.update),
-    };
-  }
-
-  static async openWith(
-    Store: { open(name: string, selectorKey?: string, defaultIdentityKey?: string): unknown },
+  static override async open(
+    Store: WasmArtifactStore,
     name: string,
-    options: WasmStoreOptions = {},
+    selectorKey?: string,
+    defaultIdentityKey?: string,
   ): Promise<WasmStore> {
     try {
-      return new WasmStore(
-        (await Store.open(
-          name,
-          options.selectorKey,
-          options.defaultIdentityKey,
-        )) as WasmStoreBinding,
-      );
+      return new WasmStore(await Store.open(name, selectorKey, defaultIdentityKey));
     } catch (error) {
       throw storageError(error);
     }

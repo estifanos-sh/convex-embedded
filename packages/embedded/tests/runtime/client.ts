@@ -21,7 +21,7 @@ import {
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
 import { defineFunctions } from "../testkit/functions";
-import type { RemoteSurface } from "../../src/storage/types";
+import type { RemoteSurface, StoreSchema } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import {
   defineEmbeddedSchema,
@@ -456,7 +456,6 @@ describe("current embedded client", () => {
     };
     const binding = await openBinding(native.Store, path, path, anonymousKey);
     await binding.setup(runtimeStoreSchema(schema));
-    if (!binding.identityWrite) throw new Error("Native binding is missing identityWrite.");
     await binding.identityWrite("accepted-key", JSON.stringify(accepted));
     await binding.close();
 
@@ -1007,7 +1006,7 @@ describe("current embedded client device-only functions", () => {
       setupStarted = resolve;
     });
     const setup = store.setup.bind(store);
-    store.setup = async (storeSchema) => {
+    store.setup = async (storeSchema: StoreSchema) => {
       setupStarted();
       await setup(storeSchema);
     };

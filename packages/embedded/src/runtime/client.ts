@@ -1,5 +1,6 @@
 import { convexToJson, type Value } from "convex/values";
 import { getFunctionName, makeFunctionReference } from "convex/server";
+import type { StorageBackend } from "../storage/binding";
 import type {
   FunctionReference,
   FunctionReturnType,
@@ -33,12 +34,7 @@ import { remoteDeploymentMismatch } from "../lib/error";
 import { runtimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
 import { openCandidate } from "../storage/candidate";
-import type {
-  RemoteStartOptions,
-  RemoteSurface,
-  StorageBackend,
-  StoreSchema,
-} from "../storage/types";
+import type { RemoteStartOptions, RemoteSurface, StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import {
   EmbeddedClosedError,

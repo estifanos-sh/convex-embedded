@@ -60,7 +60,7 @@ async function run(storageId: string): Promise<AutoDrainResult> {
       url: "https://loopback.invalid",
     });
     // The browser driver is resident: nothing it is asked to do runs until its actor does.
-    void state.store.remoteRun?.().catch(() => undefined);
+    void state.store.binding.remoteRun?.().catch(() => undefined);
 
     const deadline = getTimerTime() + 8_000;
     let drained = false;
@@ -99,7 +99,7 @@ function createLoopbackTransport(
     uploadUrl: string;
   }): Promise<{ storageId: string }>;
 } {
-  const ingress = state.store.remoteIngress;
+  const ingress = state.store.binding.remoteIngress;
   if (!ingress) throw new Error("worker runtime has no remote transport ingress");
   let version = 0;
   const encodeTs = (value: number) => {

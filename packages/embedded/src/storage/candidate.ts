@@ -1,5 +1,6 @@
+import type { StorageBackend } from "./binding";
 import type { StoreSetupCandidate } from "./migrations";
-import type { StorageBackend, StoreSchema } from "./types";
+import type { StoreSchema } from "./types";
 import { setupWorkspaceSchema } from "./workspace";
 
 export type RunnerMode = "active" | "setup";

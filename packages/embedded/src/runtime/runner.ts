@@ -1,5 +1,11 @@
 import type { UserIdentity } from "convex/server";
 import type {
+  FieldRef,
+  MergeAuthorExecution,
+  MergeField,
+  MergeFieldKind,
+  MergeFieldPort,
+  MergeToken,
   RemoteIdentity,
   RuntimeStorageWriter,
   ScheduledFunctionKind,
@@ -205,17 +211,18 @@ export class LocalRunner implements Runner {
     };
     this.pump = !core.remoteEnabled && core.mode !== "setup" ? new Pump(core, calls) : undefined;
     this.pump?.wake(0);
-    const nativeField = store.nativeField;
-    this.field = nativeField && {
+    const { merge } = store;
+    const port =
+      merge.field && merge.change
+        ? new TracedMergeFieldPort(
+            { manifest: merge.manifest, field: merge.field, change: merge.change },
+            core.trace,
+          )
+        : undefined;
+    this.field = port && {
       open: (address, apply) =>
         openNativeFieldBackend(
-          {
-            ...nativeField,
-            mergeFieldAuthorExecute: (request, plan) =>
-              core.trace.span("storage.author", {}, async () =>
-                nativeField.mergeFieldAuthorExecute(request, plan),
-              ),
-          },
+          port,
           address,
           apply,
           (listener) => this.changes.subscribe(listener),
@@ -436,5 +443,45 @@ export class LocalRunner implements Runner {
     } finally {
       ledgerOpen = false;
     }
+  }
+}
+
+class TracedMergeFieldPort implements MergeFieldPort {
+  readonly manifest: MergeFieldPort["manifest"];
+  readonly change: MergeFieldPort["change"];
+
+  constructor(
+    private readonly merge: MergeFieldPort,
+    private readonly trace: Trace,
+  ) {
+    this.manifest = merge.manifest;
+    this.change = merge.change;
+  }
+
+  field(at: FieldRef): MergeField {
+    return new TracedMergeField(this.merge.field(at), this.trace);
+  }
+}
+
+class TracedMergeField implements MergeField {
+  constructor(
+    private readonly field: MergeField,
+    private readonly trace: Trace,
+  ) {}
+
+  has(): Promise<boolean> {
+    return this.field.has();
+  }
+
+  read(request: string): Promise<string | undefined> {
+    return this.field.read(request);
+  }
+
+  author(kind: MergeFieldKind, plan: string): Promise<MergeAuthorExecution> {
+    return this.trace.span("storage.author", {}, () => this.field.author(kind, plan));
+  }
+
+  visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
+    return this.field.visibility(kind, targetGroupId, visible);
   }
 }

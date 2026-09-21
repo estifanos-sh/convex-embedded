@@ -1411,8 +1411,10 @@ function restartableState(
       changes: { subscribe: () => () => undefined },
     },
     store: {
-      remoteIngress: ingress,
-      remoteRun: async () => new Promise<void>(() => undefined),
+      binding: {
+        remoteIngress: ingress,
+        remoteRun: async () => new Promise<void>(() => undefined),
+      },
       remote: {
         close: async () => undefined,
         identity: async () => undefined,

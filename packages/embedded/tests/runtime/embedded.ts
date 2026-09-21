@@ -42,6 +42,7 @@ import type {
   StoreSchema,
   StoredDoc,
   WriteBatch,
+  FieldRef,
 } from "../../src/storage/types";
 import { decode, decodeError, encode, encodeError } from "../../src/runtime/codec";
 import {
@@ -932,7 +933,7 @@ class FakeStorage implements RuntimeStorage {
   readonly merge = {
     ...emptyMergeStorage(),
     manifest: {
-      read: (table: string, rowId: string, field: string) => {
+      read: ({ table, rowId, field }: FieldRef) => {
         const acceptedCursor = this.acceptedMergeCursors.get(`${table}\0${rowId}\0${field}`);
         return Promise.resolve(
           acceptedCursor === undefined
@@ -947,6 +948,7 @@ class FakeStorage implements RuntimeStorage {
                 frontier: new Uint8Array(),
                 acceptedFrontier: new Uint8Array(),
                 acceptedCursor,
+                held: true,
               },
         );
       },

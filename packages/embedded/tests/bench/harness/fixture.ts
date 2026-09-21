@@ -13,14 +13,13 @@ import { localIdForIndex } from "../../testkit/id";
 import type { Value } from "convex/values";
 import { type DataModelFromSchemaDefinition } from "convex/server";
 
+import type { ReadCacheStats } from "../../../src/storage/binding";
+import type { NativeBinding, NativeStore } from "../../../src/storage/native";
 import type {
-  BindingColValue,
-  BindingTaggedValue,
-  BindingWriteBatch,
-  StoreAdapter,
-  StoreBinding,
-  ReadCacheStats,
-} from "../../../src/storage/binding";
+  ColumnValue as BindingColValue,
+  TaggedValue as BindingTaggedValue,
+  WriteBatchShape as BindingWriteBatch,
+} from "../../../src/storage/shape";
 import type {
   CommitOptions,
   CommitResult,
@@ -38,7 +37,8 @@ import type {
 } from "../../../src/storage/types";
 import { openArtifactStore } from "../../../src/storage/artifact";
 import { nativeModule } from "../../testkit/native";
-import { StoreAdapter as StoreAdapterClass } from "../../../src/storage/binding";
+import { NativeStore as NativeStoreClass } from "../../../src/storage/native";
+import { Store } from "../../../src/storage/store";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
 import { recordCrossings, type CrossingRecorder } from "./crossing";
 import { encode } from "../../../src/runtime/codec";
@@ -273,11 +273,11 @@ export interface AdapterBenchHarness {
   close(): Promise<void>;
   ids: string[];
   readCacheStats?: () => ReadCacheStats;
-  store: StoreAdapter;
+  store: Store<NativeStore>;
 }
 
 export interface BindingBenchHarness {
-  binding: StoreBinding;
+  binding: NativeBinding;
   channel: string;
   close(): Promise<void>;
   ids: string[];
@@ -310,7 +310,7 @@ export async function createBindingBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<BindingBenchHarness> {
   const path = temporaryStorePath();
-  const binding = (await nativeModule().Store.open(path)) as StoreBinding;
+  const binding = await nativeModule().Store.open(path);
   await binding.setup(runtimeBenchStoreSchema);
   const channel = options.channel ?? "general";
   const ids = await seedBinding(binding, channel, options.seedRows ?? 1_000);
@@ -557,7 +557,7 @@ export function bindingEq(value: string | number): { kind: "eq"; value: BindingT
 }
 
 async function seedBinding(
-  binding: StoreBinding,
+  binding: NativeBinding,
   channel: string,
   rows: number,
 ): Promise<string[]> {
@@ -642,13 +642,13 @@ export async function createRecordedNativeRuntimeBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<RecordedRuntimeBenchHarness> {
   const path = temporaryStorePath();
-  const binding = (await nativeModule().Store.open(
+  const binding = await nativeModule().Store.open(
     path,
     path,
     EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-  )) as StoreBinding;
+  );
   const recorder = recordCrossings(binding);
-  const store = new StoreAdapterClass(recorder.binding);
+  const store = new Store(new NativeStoreClass(recorder.binding));
   await store.setup(runtimeBenchStoreSchema);
   const harness = await seedHarness(store, options);
   return {

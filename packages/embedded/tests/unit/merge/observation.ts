@@ -5,7 +5,8 @@ import { contextRoot } from "../../../src/merge/clock.js";
 import { concat, unhex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
 import type { MergeValue } from "../../../src/merge/value.js";
-import { StoreAdapter, type StoreBinding } from "../../../src/storage/binding.js";
+import { NativeStore, type NativeBinding } from "../../../src/storage/native";
+import { Store } from "../../../src/storage/store";
 import type { MergeSurface } from "../../../src/storage/types.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
 const encoder = new TextEncoder();
@@ -215,17 +216,17 @@ describe("production observation corpus", () => {
         mergeValueRead: async () => {
           throw new Error("plain projection is not an identity source");
         },
-      } as unknown as StoreBinding;
-      const store = new StoreAdapter(binding);
+      } as unknown as NativeBinding;
+      const store = new Store(new NativeStore(binding));
       const merge = store.merge as MergeSurface & {
         observation: {
           read(table: string, rowId: string, field: string): Promise<unknown>;
         };
       };
 
-      await expect(merge.observation.read("notes", "note-1", "body")).resolves.toEqual(
-        produced.expected,
-      );
+      await expect(
+        merge.observation.read({ table: "notes", rowId: "note-1", field: "body" }),
+      ).resolves.toEqual(produced.expected);
     });
   }
 });

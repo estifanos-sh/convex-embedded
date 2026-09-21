@@ -16,12 +16,24 @@ import { getTimerTime } from "../lib/time";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import type { NativeFieldChangePage, NativeFieldSurface, RemoteIdentity } from "../storage/types";
+import type {
+  FieldRef,
+  MergeAuthorExecution,
+  MergeChangePage,
+  MergeChangePageRequest,
+  MergeField,
+  MergeFieldKind,
+  MergeFieldPort,
+  MergeManifest,
+  MergeToken,
+  MergeVisibilityGroup,
+  RemoteIdentity,
+} from "../storage/types";
 import { openNativeFieldBackend } from "../runtime/field";
 import { changes } from "./listener";
 import { Trace } from "../runtime/trace";
 import {
-  copyNativeVisibilityGroup,
+  copyMergeVisibilityGroup,
   deserializeError,
   serializeError,
   type DevtoolsRequest,
@@ -262,45 +274,6 @@ export class WorkerRunner implements Runner {
     },
   };
 
-  readonly mergeFieldAuthor = {
-    execute: async (
-      request: {
-        table: string;
-        rowId: string;
-        field: string;
-        kind: "count" | "doc" | "set" | "text";
-      },
-      plan: string,
-    ) => {
-      await this.ready;
-      const executed = await this.request<{
-        groupId: { bytes: Uint8Array; key: string };
-        result: unknown;
-        update: Uint8Array;
-      }>(
-        {
-          runnerId: this.runnerId,
-          field: request.field,
-          id: this.allocateId(),
-          kind: request.kind,
-          op: WorkerCommand.MergeFieldAuthorExecute,
-          plan: structuredClone(plan),
-          rowId: request.rowId,
-          table: request.table,
-        },
-        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-      );
-      return {
-        groupId: {
-          bytes: Uint8Array.from(executed.groupId.bytes),
-          key: executed.groupId.key,
-        },
-        result: structuredClone(executed.result),
-        update: Uint8Array.from(executed.update),
-      };
-    },
-  };
-
   readonly field: NonNullable<Runner["field"]> = {
     open: (address, apply) =>
       openNativeFieldBackend(
@@ -317,118 +290,17 @@ export class WorkerRunner implements Runner {
     settled: (rejected: boolean) => this.settleFields(rejected),
   };
 
-  private browserFieldSurface(): NativeFieldSurface {
-    return {
-      mergeFieldHasPending: async ({ table, rowId, field }) => {
-        await this.ready;
-        return await this.request<boolean>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldHasPending,
-            rowId,
-            table,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeManifestRead: async ({ table, rowId, field }) => {
-        await this.ready;
-        return await this.request<{ epoch: number | bigint; held?: boolean } | null | undefined>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldManifestRead,
-            rowId,
-            table,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeMaterializedRead: async (table, rowId, field, requestJson) => {
-        await this.ready;
-        return await this.request<string | null | undefined>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldMaterializedRead,
-            requestJson,
-            rowId,
-            table,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeChangeCursor: async ({ table, rowId, field }) => {
-        await this.ready;
-        return await this.request<string>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldChangeCursor,
-            rowId,
-            table,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeChangeList: async ({ table, rowId, field, limit, cursor }) => {
-        await this.ready;
-        return await this.request<NativeFieldChangePage>(
-          {
-            runnerId: this.runnerId,
-            ...(cursor === undefined ? {} : { cursor }),
-            field,
-            id: this.allocateId(),
-            limit,
-            op: WorkerCommand.MergeFieldChangeList,
-            rowId,
-            table,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeFieldAuthorExecute: async (request, plan) => {
-        const executed = await this.mergeFieldAuthor.execute(request, plan);
-        return {
-          groupId: {
-            bytes: Uint8Array.from(executed.groupId.bytes),
-            key: executed.groupId.key,
-          },
-          result: structuredClone(executed.result),
-          update: Uint8Array.from(executed.update),
-        };
-      },
-      mergeFieldVisibilityEncode: async (request, targetGroupId, visible) => {
-        await this.ready;
-        const encoded = await this.request<{
-          groupId: { bytes: Uint8Array; key: string };
-          operationId: { bytes: Uint8Array; key: string };
-          update: Uint8Array;
-        }>(
-          {
-            runnerId: this.runnerId,
-            field: request.field,
-            id: this.allocateId(),
-            kind: request.kind,
-            op: WorkerCommand.MergeFieldVisibilityEncode,
-            rowId: request.rowId,
-            table: request.table,
-            targetGroupId: {
-              bytes: Uint8Array.from(targetGroupId.bytes),
-              key: targetGroupId.key,
-            },
-            visible,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-        return copyNativeVisibilityGroup(encoded);
-      },
-    };
+  /** One worker request under the runner's identity, answered by the leader's store. */
+  private async ask<T>(body: FieldRequestBody): Promise<T> {
+    await this.ready;
+    return await this.request<T>(
+      { ...body, id: this.allocateId(), runnerId: this.runnerId },
+      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+    );
+  }
+
+  private browserFieldSurface(): MergeFieldPort {
+    return new ProxyMergeFieldPort((body) => this.ask(body));
   }
 
   readonly storage = {
@@ -1020,4 +892,95 @@ function debugHook():
         hook(event);
       }
     : undefined;
+}
+
+type FieldRequest = Extract<
+  WorkerRequest,
+  {
+    op:
+      | typeof WorkerCommand.MergeFieldHasPending
+      | typeof WorkerCommand.MergeFieldManifestRead
+      | typeof WorkerCommand.MergeFieldMaterializedRead
+      | typeof WorkerCommand.MergeFieldChangeCursor
+      | typeof WorkerCommand.MergeFieldChangeList
+      | typeof WorkerCommand.MergeFieldAuthorExecute
+      | typeof WorkerCommand.MergeFieldVisibilityEncode;
+  }
+>;
+
+type FieldRequestBody = FieldRequest extends infer R
+  ? R extends WorkerRequest
+    ? Omit<R, "id" | "runnerId">
+    : never
+  : never;
+
+type Ask = <T>(body: FieldRequestBody) => Promise<T>;
+
+/** The merge field port a follower tab holds: every operation is one request to the leader. */
+class ProxyMergeFieldPort implements MergeFieldPort {
+  constructor(private readonly ask: Ask) {}
+
+  readonly manifest: MergeFieldPort["manifest"] = {
+    read: (at) =>
+      this.ask<MergeManifest | undefined>({ ...at, op: WorkerCommand.MergeFieldManifestRead }),
+  };
+
+  readonly change: MergeFieldPort["change"] = {
+    list: (at, page: MergeChangePageRequest) =>
+      this.ask<MergeChangePage>({ ...at, ...page, op: WorkerCommand.MergeFieldChangeList }),
+    cursor: (at) => this.ask<string>({ ...at, op: WorkerCommand.MergeFieldChangeCursor }),
+  };
+
+  field(at: FieldRef): MergeField {
+    return new ProxyMergeField(this.ask, at);
+  }
+}
+
+class ProxyMergeField implements MergeField {
+  constructor(
+    private readonly ask: Ask,
+    private readonly at: FieldRef,
+  ) {}
+
+  has(): Promise<boolean> {
+    return this.ask<boolean>({ ...this.at, op: WorkerCommand.MergeFieldHasPending });
+  }
+
+  read(request: string): Promise<string | undefined> {
+    return this.ask<string | undefined>({
+      ...this.at,
+      op: WorkerCommand.MergeFieldMaterializedRead,
+      requestJson: request,
+    });
+  }
+
+  async author(kind: MergeFieldKind, plan: string): Promise<MergeAuthorExecution> {
+    const executed = await this.ask<MergeAuthorExecution>({
+      ...this.at,
+      kind,
+      op: WorkerCommand.MergeFieldAuthorExecute,
+      plan: structuredClone(plan),
+    });
+    return {
+      groupId: { bytes: Uint8Array.from(executed.groupId.bytes), key: executed.groupId.key },
+      result: structuredClone(executed.result),
+      update: Uint8Array.from(executed.update),
+    };
+  }
+
+  async visibility(
+    kind: MergeFieldKind,
+    targetGroupId: MergeToken,
+    visible: boolean,
+  ): Promise<MergeVisibilityGroup> {
+    return copyMergeVisibilityGroup(
+      await this.ask<MergeVisibilityGroup>({
+        ...this.at,
+        kind,
+        op: WorkerCommand.MergeFieldVisibilityEncode,
+        targetGroupId: { bytes: Uint8Array.from(targetGroupId.bytes), key: targetGroupId.key },
+        visible,
+      }),
+    );
+  }
 }

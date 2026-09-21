@@ -24,11 +24,11 @@ import { benchScenario, type BenchCase } from "./harness/cases";
 import { nodeBenchOptions } from "./harness/node";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type {
-  BindingCommitOptions,
-  BindingCountSpec,
-  BindingReadSpec,
-  BindingWriteBatch,
-} from "../../src/storage/binding";
+  CommitOptionsShape as BindingCommitOptions,
+  CountSpecShape as BindingCountSpec,
+  ReadSpecShape as BindingReadSpec,
+  WriteBatchShape as BindingWriteBatch,
+} from "../../src/storage/shape";
 import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { Runner, RunMutationOptions } from "../../src/runtime/runner";
@@ -253,6 +253,13 @@ function registerInsertMutations(createHarness: HarnessFactory): void {
   });
 }
 
+/** The one-document commit the bench drives; a store without one is a harness error. */
+function oneDoc(store: RuntimeBenchHarness["store"]): NonNullable<typeof store.doc.commit> {
+  const { commit } = store.doc;
+  if (!commit) throw new Error("bench store has no one-document commit");
+  return commit;
+}
+
 function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
   registerInsertMutations(createHarness);
 
@@ -264,7 +271,7 @@ function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
     }));
     let sequence = 0;
     return runtimeCase(harness, () =>
-      harness.store.commitOneDocWrite!(commits[sequence++ % commits.length]!, {
+      oneDoc(harness.store)(commits[sequence++ % commits.length]!, {
         changes: "omit",
         mutation: "none",
         source: "local",
@@ -278,7 +285,7 @@ function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
     let sequence = 0;
     return runtimeCase(harness, () => {
       const item = inserts[sequence++ % inserts.length]!;
-      return harness.store.commitOneDocWrite!(item.commit, {
+      return oneDoc(harness.store)(item.commit, {
         changes: "omit",
         mutationArgs: item.args,
         mutationIsFresh: true,
@@ -306,7 +313,7 @@ function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
     let sequence = 0;
     return runtimeCase(harness, () => {
       const item = inserts[sequence++ % inserts.length]!;
-      return harness.store.commitOneDocWrite!(item.commit, {
+      return oneDoc(harness.store)(item.commit, {
         changes: "omit",
         mutationArgs: item.args,
         mutationIsFresh: false,
@@ -495,7 +502,7 @@ function registerAdapterScenarios(): void {
       }));
       let sequence = 0;
       return adapterCase(harness, () =>
-        harness.store.commitOneDocWrite(commits[sequence++ % commits.length]!, {
+        harness.store.doc.commit(commits[sequence++ % commits.length]!, {
           changes,
           mutation: "none",
           source: "local",

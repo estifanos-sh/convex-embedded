@@ -3,9 +3,11 @@ import type { WorkerRunner } from "../../src/browser/proxy";
 import type { StoreRecovery } from "../../src/browser/recovery";
 import type { WorkerRemote } from "../../src/browser/runtime";
 import type { WasmStore } from "../../src/browser/store";
+import type { Store } from "../../src/storage/store";
 import type { Runner } from "../../src/runtime/runner";
 import { Trace } from "../../src/runtime/trace";
-import type { RemoteSurface, RuntimeStorageReader, StorageBackend } from "../../src/storage/types";
+import type { StorageBackend } from "../../src/storage/binding";
+import type { RemoteSurface, RuntimeStorageReader } from "../../src/storage/types";
 
 /** The members of T a fake draws; the rest stay undefined and fail loudly when reached. */
 export type Sketch<T> = { [K in keyof T]?: Drawn<T[K]> };
@@ -30,7 +32,8 @@ type Transport = NonNullable<WorkerRemote["transport"]>;
 
 export const transport = (sketch: Sketch<Transport>): Transport => sketch as Transport;
 
-export const store = (sketch: Sketch<WasmStore>): WasmStore => sketch as WasmStore;
+type BrowserStore = Store<WasmStore>;
+export const store = (sketch: Sketch<BrowserStore>): BrowserStore => sketch as BrowserStore;
 
 export const reader = (sketch: Sketch<RuntimeStorageReader>): RuntimeStorageReader =>
   sketch as RuntimeStorageReader;

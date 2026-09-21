@@ -1,4 +1,4 @@
-import type { StoreBinding } from "../../../src/storage/binding";
+import type { NativeBinding } from "../../../src/storage/native";
 
 export interface CrossingMethodTotals {
   readonly method: string;
@@ -13,7 +13,7 @@ export interface CrossingReport {
 }
 
 export interface CrossingRecorder {
-  readonly binding: StoreBinding;
+  readonly binding: NativeBinding;
   report(): CrossingReport;
   reset(): void;
 }
@@ -32,12 +32,12 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 /**
- * `StoreBinding` is flat and every one of its members is implemented by the
+ * `NativeBinding` is flat and every one of its members is implemented by the
  * native artifact, so one member call is exactly one FFI crossing. That is the
  * property this recorder depends on: a nested surface would let a single
  * recorded call hide several crossings, and the counts would mean nothing.
  */
-export function recordCrossings(inner: StoreBinding): CrossingRecorder {
+export function recordCrossings(inner: NativeBinding): CrossingRecorder {
   const totals = new Map<string, MethodTotals>();
   const wrapped = new Map<string, unknown>();
 
@@ -86,7 +86,7 @@ export function recordCrossings(inner: StoreBinding): CrossingRecorder {
       wrapped.set(property, wrapper);
       return wrapper;
     },
-  }) as StoreBinding;
+  }) as NativeBinding;
 
   return {
     binding,

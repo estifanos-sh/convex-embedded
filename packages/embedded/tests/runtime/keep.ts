@@ -7,7 +7,7 @@ import { describe, expect, test } from "vitest";
 import { ConvexEmbeddedClient, type ConvexEmbeddedClientOptions } from "../../src/node/client";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { defineFunctions } from "../testkit/functions";
-import type { StoreBinding } from "../../src/storage/binding";
+import type { NativeBinding } from "../../src/storage/native";
 import { defineEmbeddedSchema, replicatedTable, storeSchema } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { nativeModule } from "../testkit/native";
@@ -130,11 +130,8 @@ const listDocuments = makeFunctionReference<
 type Row = { _id: string; body?: string; note?: unknown; title: string };
 type ClientOptions = ConvexEmbeddedClientOptions;
 type Client = ConvexEmbeddedClient;
-function openStore(path: string): Promise<StoreBinding> {
-  return nativeModule().Store.open(
-    path,
-    EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-  ) as Promise<StoreBinding>;
+function openStore(path: string): Promise<NativeBinding> {
+  return nativeModule().Store.open(path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
 }
 
 function client(
@@ -184,7 +181,7 @@ async function authored(path: string): Promise<string> {
 }
 
 /** Reads durable records the client never publishes. The client must be closed: one store owner. */
-async function durable<T>(path: string, read: (store: StoreBinding) => Promise<T>): Promise<T> {
+async function durable<T>(path: string, read: (store: NativeBinding) => Promise<T>): Promise<T> {
   const store = await openStore(path);
   try {
     return await read(store);
@@ -194,14 +191,14 @@ async function durable<T>(path: string, read: (store: StoreBinding) => Promise<T
 }
 
 /** The bytes of every stored causal effect of one field, oldest first. */
-async function effects(store: StoreBinding, rowId: string, field: string): Promise<number[][]> {
+async function effects(store: NativeBinding, rowId: string, field: string): Promise<number[][]> {
   const manifest = await store.mergeManifestRead({ table: "documents", rowId, field });
   if (manifest === null || manifest === undefined) return [];
   const page = await store.mergeEffectPageRead({
     table: "documents",
     rowId,
     field,
-    epoch: manifest.epoch,
+    epoch: Number(manifest.epoch),
     limit: 4_096,
   });
   return page.entries.map((entry) => [...entry.bytes]);

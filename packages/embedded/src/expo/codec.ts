@@ -62,7 +62,7 @@ function envelope(value: unknown): NativeResponse | undefined {
   return { ok, json, buffers: bytes, error: { code, message }, bridgeContractId };
 }
 
-export function decodeResponse<T>(bytes: Uint8Array): T {
+export function decodeResponse(bytes: Uint8Array): unknown {
   const response = envelope(decodeMessage(bytes));
   if (response === undefined) {
     throw new Error("Convex Embedded native binding returned an invalid response envelope.");
@@ -72,9 +72,7 @@ export function decodeResponse<T>(bytes: Uint8Array): T {
     const message = response.error?.message ?? "Native operation failed.";
     throw new Error(`[convex-embedded:${code}] ${message}`);
   }
-  const parsed: unknown = JSON.parse(response.json);
-  // The FFI boundary: the caller names the shape the native operation it invoked answers with.
-  return join(parsed, response.buffers) as T;
+  return join(JSON.parse(response.json), response.buffers);
 }
 
 function split(value: unknown, buffers: Uint8Array[]): unknown {

@@ -772,22 +772,17 @@ test("native field container activity and close stay local to the authorized add
   expect(() => backend.subscribe(() => undefined)).toThrow("closed");
 });
 
-test("storage exposes native primitives only when both are available", async () => {
+test("storage exposes the field port over the native primitives", async () => {
   const capable = adapter({
     mergeFieldHasPending: vi.fn(async () => false),
-    mergeManifestRead: vi.fn(async () => ({ epoch: 2n })),
+    mergeManifestRead: vi.fn(async () => undefined),
     mergeMaterializedRead: vi.fn(async () => "null"),
     mergeChangeCursor: vi.fn(async () => "cursor:now"),
     mergeChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
-    mergeFieldAuthorExecute: vi.fn(),
-    mergeFieldVisibilityEncode: vi.fn(),
   });
-  expect(capable.nativeField).toBeDefined();
   const backend = await openNativeFieldBackend(native(capable), address, async () => undefined);
   expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null });
-
-  const incomplete = adapter({ mergeManifestRead: vi.fn() });
-  expect(incomplete.nativeField).toBeUndefined();
+  await expect(backend.cursor()).resolves.toBe("cursor:now");
 });
 
 test("native field publication drives the local status, flush, and change boundary", async () => {

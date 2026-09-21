@@ -1,15 +1,13 @@
 import { describe, expect, test } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type { BindingCommitResult, StoreBinding } from "../../src/storage/binding";
-import { decode } from "../../src/runtime/codec";
 import type {
-  ColValue,
-  NativeFieldAuthorRequest,
-  NativeFieldChangePage,
-  NativeFieldToken,
-  StoreSchema,
-} from "../../src/storage/types";
+  BindingCommitResult,
+  BindingFieldAuthorRequest,
+  NativeBinding,
+} from "../../src/storage/native";
+import { decode } from "../../src/runtime/codec";
+import type { ColValue, MergeChangePage, MergeToken, StoreSchema } from "../../src/storage/types";
 import { fixture } from "../testkit/fixture";
 import { adapter, native as nativeSurface } from "../testkit/native";
 import { at, fields, first, forged, text } from "../testkit/value";
@@ -49,8 +47,8 @@ const corpus = fixture<{
     effect: unknown;
     materialization: unknown;
     group: unknown;
-    changePage: NativeFieldChangePage;
-    author: NativeFieldAuthorRequest;
+    changePage: MergeChangePage;
+    author: BindingFieldAuthorRequest;
   };
 }>("storage/binding.json");
 
@@ -105,8 +103,8 @@ describe("storage binding parity corpus", () => {
   });
 
   test("uses the production adapter for schema, commit values, and merge reads", async () => {
-    let captured: Parameters<StoreBinding["commit"]>[0] | undefined;
-    let setupSchema: Parameters<StoreBinding["setup"]>[0] | undefined;
+    let captured: Parameters<NativeBinding["commit"]>[0] | undefined;
+    let setupSchema: Parameters<NativeBinding["setup"]>[0] | undefined;
     const binding = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
@@ -164,15 +162,12 @@ describe("storage binding parity corpus", () => {
       payload: "AQID",
     });
 
-    await expect(
-      binding.merge.manifest.read("documents", "documents:1", "body"),
-    ).resolves.toMatchObject({
+    const field = { table: "documents", rowId: "documents:1", field: "body" };
+    await expect(binding.merge.manifest.read(field)).resolves.toMatchObject({
       epoch: 2,
       frontier: Uint8Array.from([1, 2]),
     });
-    await expect(
-      binding.merge.effect.read("documents", "documents:1", "body", "effect:1"),
-    ).resolves.toMatchObject({
+    await expect(binding.merge.effect.read(field, "effect:1")).resolves.toMatchObject({
       effectId: "effect:1",
       createdTime: 3,
       bytes: Uint8Array.from([1, 2, 3]),
@@ -228,7 +223,7 @@ describe("storage binding parity corpus", () => {
   test("preserves the native author and change operations shared by Node and WASM", async () => {
     let authored: unknown;
     const execution = {
-      groupId: hydrate<NativeFieldToken>(corpus.merge.group),
+      groupId: hydrate<MergeToken>(corpus.merge.group),
       result: null,
       update: new Uint8Array(),
     };
@@ -250,24 +245,15 @@ describe("storage binding parity corpus", () => {
       mergeChangeCursor: async () => "cursor:1",
       mergeChangeList: async () => corpus.merge.changePage,
     });
-    const native = nativeSurface(binding);
-    await expect(
-      native.mergeFieldAuthorExecute(
-        corpus.merge.author,
-        '{"commands":[],"result":{"type":"null"}}',
-      ),
-    ).resolves.toBe(execution);
+    const { kind, ...at } = corpus.merge.author;
+    const field = nativeSurface(binding).field(at);
+    await expect(field.author(kind, '{"commands":[],"result":{"type":"null"}}')).resolves.toEqual(
+      execution,
+    );
     expect(authored).toEqual(corpus.merge.author);
-    await expect(
-      native.mergeChangeList?.({
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        limit: 1,
-      }),
-    ).resolves.toEqual(corpus.merge.changePage);
-    await expect(
-      native.mergeChangeCursor?.({ table: "documents", rowId: "documents:1", field: "body" }),
-    ).resolves.toBe("cursor:1");
+    await expect(binding.merge.change.list(at, { limit: 1 })).resolves.toEqual(
+      corpus.merge.changePage,
+    );
+    await expect(binding.merge.change.cursor(at)).resolves.toBe("cursor:1");
   });
 });

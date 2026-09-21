@@ -449,7 +449,7 @@ export class Mutations {
       const canCommitOneDocWrite =
         !watching &&
         !core.trace.observed &&
-        !!store.commitOneDocWrite &&
+        !!store.doc.commit &&
         !options.pushCall &&
         !localSchedules &&
         !hasPendingCommitTs(validated);
@@ -571,8 +571,8 @@ export class Mutations {
                 };
       if (localSchedules) batched().batch.schedules = pendingScheduleRows;
       const commit =
-        oneDocWrite && store.commitOneDocWrite
-          ? await store.commitOneDocWrite(oneDocWrite, commitOptions)
+        oneDocWrite && store.doc.commit
+          ? await store.doc.commit(oneDocWrite, commitOptions)
           : await commitSpan(
               core.trace,
               {

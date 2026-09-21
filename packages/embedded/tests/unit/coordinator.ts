@@ -1,3 +1,4 @@
+import type { FieldRef } from "../../src/storage/types";
 import { withRemote } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
@@ -202,6 +203,7 @@ describe("browser deployment coordination", () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const mergeFieldHasPending = vi.fn(async () => false);
+    const opened: unknown[] = [];
     const worker = withRemote({
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
@@ -209,7 +211,12 @@ describe("browser deployment coordination", () => {
       store: {
         close: async () => undefined,
         leader: { fence: { write: async () => String(++nextLeaderFence) } },
-        nativeField: { mergeFieldHasPending },
+        merge: {
+          field: (at: FieldRef) => {
+            opened.push(at);
+            return forged({ has: mergeFieldHasPending });
+          },
+        },
       },
     });
     const runtime = ownerCoordinatorRuntime(responses, async () => worker);
@@ -225,11 +232,8 @@ describe("browser deployment coordination", () => {
     });
 
     await waitUntil(() => result(responses, 2) !== undefined);
-    expect(mergeFieldHasPending).toHaveBeenCalledWith({
-      field: "body",
-      rowId: "documents:1",
-      table: "documents",
-    });
+    expect(mergeFieldHasPending).toHaveBeenCalledOnce();
+    expect(opened).toEqual([{ field: "body", rowId: "documents:1", table: "documents" }]);
     expect(result(responses, 2)).toEqual({ id: 2, op: WorkerEvent.Result, result: false });
     await runtime.close();
   });
@@ -1048,7 +1052,7 @@ describe("browser deployment coordination", () => {
       stops: new Map(),
       store: {
         close: async () => undefined,
-        nativeField: { mergeChangeList },
+        merge: { change: { list: mergeChangeList } },
       },
     });
     const leader = new LeaderRuntime({
@@ -1081,13 +1085,10 @@ describe("browser deployment coordination", () => {
       table: "documents",
     });
 
-    expect(mergeChangeList).toHaveBeenCalledWith({
-      cursor: "sealed-change",
-      field: "body",
-      limit: 2,
-      rowId: "documents:1",
-      table: "documents",
-    });
+    expect(mergeChangeList).toHaveBeenCalledWith(
+      { field: "body", rowId: "documents:1", table: "documents" },
+      { cursor: "sealed-change", limit: 2 },
+    );
     expect(result(responses, 1)?.result).toEqual({
       page: [{ type: "reset", version: "9" }],
       isDone: true,
@@ -1098,13 +1099,9 @@ describe("browser deployment coordination", () => {
 
   test("browser field author executes one copied plan without a retained reservation", async () => {
     const responses: WorkerResponse[] = [];
-    const execute = vi.fn((request, plan) => {
-      expect(request).toEqual({
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        kind: "doc",
-      });
+    const opened: unknown[] = [];
+    const execute = vi.fn(async (kind: string, plan: string) => {
+      expect(kind).toBe("doc");
       expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
       return {
         groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
@@ -1116,7 +1113,15 @@ describe("browser deployment coordination", () => {
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
       stops: new Map(),
-      store: { close: async () => undefined, mergeFieldAuthorExecute: execute },
+      store: {
+        close: async () => undefined,
+        merge: {
+          field: (at: FieldRef) => {
+            opened.push(at);
+            return forged({ author: execute });
+          },
+        },
+      },
     });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
@@ -1133,7 +1138,7 @@ describe("browser deployment coordination", () => {
       table: "documents",
     });
     expect(execute).toHaveBeenCalledOnce();
-    expect(execute.mock.calls[0]![1]).toBe(plan);
+    expect(opened).toEqual([{ table: "documents", rowId: "documents:1", field: "body" }]);
     expect(result(responses, 1)?.result).toEqual({
       groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
       result: { created: { bytes: Uint8Array.of(4), key: "ci_container" } },
@@ -1368,8 +1373,10 @@ function remoteRuntime(order?: string[]): WorkerState {
     store: {
       close: async () => undefined,
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
-      remoteIngress: createRecordingIngress(),
-      remoteRun: async () => new Promise<void>(() => undefined),
+      binding: {
+        remoteIngress: createRecordingIngress(),
+        remoteRun: async () => new Promise<void>(() => undefined),
+      },
       remote: {
         close: async () => undefined,
         identity: async () => ({ identity: null, identityKey: "unauthenticated" }),

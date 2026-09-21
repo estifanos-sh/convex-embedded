@@ -5,7 +5,7 @@ import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
 import type { Span } from "../runtime/trace";
-import type { NativeVisibilityGroup } from "../storage/types";
+import type { MergeVisibilityGroup } from "../storage/types";
 
 export type EmbeddedWorker = {
   addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
@@ -20,7 +20,7 @@ export type EmbeddedWorker = {
 
 export type EmbeddedWorkerSource = EmbeddedWorker | (() => EmbeddedWorker);
 
-export const copyNativeVisibilityGroup = (group: NativeVisibilityGroup): NativeVisibilityGroup => ({
+export const copyMergeVisibilityGroup = (group: MergeVisibilityGroup): MergeVisibilityGroup => ({
   groupId: { bytes: Uint8Array.from(group.groupId.bytes), key: group.groupId.key },
   operationId: { bytes: Uint8Array.from(group.operationId.bytes), key: group.operationId.key },
   update: Uint8Array.from(group.update),

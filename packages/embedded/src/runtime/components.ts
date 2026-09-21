@@ -1,4 +1,10 @@
-import type { RuntimeStorageWriter, ReadSpec, WriteBatch } from "../storage/types";
+import type {
+  FieldRef,
+  MergeFieldPort,
+  RuntimeStorageWriter,
+  ReadSpec,
+  WriteBatch,
+} from "../storage/types";
 
 export type ComponentInstancePath = string;
 
@@ -25,6 +31,18 @@ export function namespaceStore(
     ...spec,
     table: physicalTable(instancePath, spec.table),
   });
+  const physical = <T extends FieldRef>(at: T): T => ({
+    ...at,
+    table: physicalTable(instancePath, at.table),
+  });
+  const fieldOf =
+    (field: MergeFieldPort["field"]): MergeFieldPort["field"] =>
+    (at) =>
+      field(physical(at));
+  const changeOf = (change: MergeFieldPort["change"]): MergeFieldPort["change"] => ({
+    list: (at, page) => change.list(physical(at), page),
+    cursor: (at) => change.cursor(physical(at)),
+  });
   const scoped: Pick<RuntimeStorageWriter, "merge" | "doc" | "key" | "local"> = {
     doc: {
       count: {
@@ -43,37 +61,24 @@ export function namespaceStore(
       },
     },
     merge: {
-      manifest: {
-        read: (table, rowId, field) =>
-          store.merge.manifest.read(physicalTable(instancePath, table), rowId, field),
-      },
-      checkpoint: {
-        read: (table, rowId, field, epoch) =>
-          store.merge.checkpoint.read(physicalTable(instancePath, table), rowId, field, epoch),
-      },
+      manifest: { read: (at) => store.merge.manifest.read(physical(at)) },
+      checkpoint: { read: (at, epoch) => store.merge.checkpoint.read(physical(at), epoch) },
       effect: {
-        read: (table, rowId, field, effectId) =>
-          store.merge.effect.read(physicalTable(instancePath, table), rowId, field, effectId),
-        page: {
-          read: (request) =>
-            store.merge.effect.page.read({
-              ...request,
-              table: physicalTable(instancePath, request.table),
-            }),
-        },
+        read: (at, effectId) => store.merge.effect.read(physical(at), effectId),
+        page: { read: (request) => store.merge.effect.page.read(physical(request)) },
       },
       materialize: {
         read: (table, rowId, ops) =>
           store.merge.materialize.read(physicalTable(instancePath, table), rowId, ops),
       },
-      observation: {
-        read: (table, rowId, field) =>
-          store.merge.observation.read(physicalTable(instancePath, table), rowId, field),
-      },
-      value: {
-        read: (table, rowId, field, ops) =>
-          store.merge.value.read(physicalTable(instancePath, table), rowId, field, ops),
-      },
+      observation: { read: (at) => store.merge.observation.read(physical(at)) },
+      value: { read: (at, ops) => store.merge.value.read(physical(at), ops) },
+      ...(store.merge.field && store.merge.change
+        ? {
+            field: fieldOf(store.merge.field),
+            change: changeOf(store.merge.change),
+          }
+        : {}),
     },
     local: undefined,
     key: {

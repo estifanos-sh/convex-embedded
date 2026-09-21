@@ -21,7 +21,7 @@ import { nativeModule } from "../testkit/native";
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const devtoolsClosure = declarationClosure("devtools/testing.d.mts");
-const serverClosure = declarationClosure("server.d.mts");
+const nodeClosure = declarationClosure("node.d.mts");
 
 function text(node: ts.Node): string {
   return node.getSourceFile().text.slice(node.getStart(), node.getEnd());
@@ -67,8 +67,8 @@ function literals(closure: ts.SourceFile[], name: string): string[] {
 
 /**
  * Every method the published declarations reach through the two TypeScript storage roots.
- * `RuntimeStorage` is the contract the execution layer holds and `StorageBackend` adds the
- * lifecycle, so between them they are the TypeScript half of the FFI seam.
+ * `StoreBinding` is the port every artifact adapts to and `StorageBackend` adds what only the
+ * local process holds, so between them they are the TypeScript half of the FFI seam.
  */
 function storageMethods(): string[] {
   const found = new Set<string>();
@@ -91,22 +91,16 @@ function storageMethods(): string[] {
       if (!ts.isTypeReferenceNode(member.type)) continue;
       const reference = text(member.type.typeName);
       if (chain.includes(reference)) continue;
-      const nested = memberList(serverClosure, reference);
+      const nested = memberList(nodeClosure, reference);
       if (nested !== undefined) walk(nested, [...path, name], [...chain, reference]);
     }
   };
-  for (const root of ["RuntimeStorage", "StorageBackend"]) {
-    const declared = memberList(serverClosure, root);
+  for (const root of ["StoreBinding", "StorageBackend"]) {
+    const declared = memberList(nodeClosure, root);
     if (declared === undefined) throw new Error(`no storage root named ${root} is published`);
     walk(declared, [], [root]);
   }
   return [...found].sort();
-}
-
-/** `rev.read` → `revRead`: the binding spelling the law derives from a TypeScript storage path. */
-function flatten(path: string): string {
-  const [head, ...rest] = path.split(".");
-  return head! + rest.map((segment) => segment[0]!.toUpperCase() + segment.slice(1)).join("");
 }
 
 /** `revRead` → `rev_read`: the Rust spelling the law derives from a binding name. */
@@ -121,30 +115,22 @@ const BINDING_METHODS = Object.getOwnPropertyNames(
   .filter((name) => name !== "constructor")
   .sort();
 const BINDING_SOURCE = readFileSync(join(packageRoot, "../../crates/node/src/lib.rs"), "utf8");
-const NATIVE_FIELD_METHODS = (memberList(serverClosure, "NativeFieldSurface") ?? [])
-  .filter(ts.isMethodSignature)
-  .map((method) => text(method.name))
-  .sort();
+const NATIVE_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/storage/native.ts"), "utf8");
+const EXPO_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/expo/store.ts"), "utf8");
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
-
-const NATIVE_FIELD_OPERATIONS = [
-  "mergeChangeCursor",
-  "mergeChangeList",
-  "mergeFieldAuthorExecute",
-  "mergeFieldHasPending",
-  "mergeFieldVisibilityEncode",
-  "mergeManifestRead",
-  "mergeMaterializedRead",
-] as const;
+const MERGE_FIELD_METHODS = (memberList(nodeClosure, "MergeField") ?? [])
+  .filter(ts.isMethodSignature)
+  .map((method) => `merge.field.${text(method.name)}`)
+  .sort();
 
 const BROWSER_NATIVE_FIELD_COMMANDS = [
-  "mergeFieldAuthorExecute",
-  "mergeFieldChangeCursor",
-  "mergeFieldChangeList",
-  "mergeFieldHasPending",
-  "mergeFieldManifestRead",
-  "mergeFieldMaterializedRead",
-  "mergeFieldVisibilityEncode",
+  "MergeFieldAuthorExecute",
+  "MergeFieldChangeCursor",
+  "MergeFieldChangeList",
+  "MergeFieldHasPending",
+  "MergeFieldManifestRead",
+  "MergeFieldMaterializedRead",
+  "MergeFieldVisibilityEncode",
 ] as const;
 
 const DOCUMENTED_TABS = [
@@ -314,16 +300,18 @@ describe("the storage FFI seam", () => {
   });
 
   /**
-   * `mutation.write` has no binding twin: the adapter composes it from `mutationCacheWrite` and
-   * `mutationCacheRead`, which is why `mutationWrite` left the FFI. The second assertion is what
-   * keeps this a named exception rather than a relaxed rule — restoring the twin makes the entry
-   * itself go red, so the list cannot outlive the reason for it. `candidate` is the setup
-   * driver's view of the migration bindings: each step composes `prepareStoreSetup` or one
-   * `migration*Step` call with its error mapping.
+   * The port paths only the local process answers: a composed one-document commit, the store's own
+   * checkpoint demand, the browser leader fence, and the synchronous clock. Everything else crosses
+   * the mobile bridge under its own path.
    */
-  const COMPOSED_STORAGE_METHODS = [
-    "mutation.write",
-    "commitOneDocWrite",
+  const LOCAL_STORAGE_METHODS = [
+    "clock.read",
+    "close",
+    "doc.commit",
+    "leader.fence.write",
+    "merge.field",
+    "readCacheStats",
+    "wal.checkpointDue",
     ...[
       "prepare",
       "copy",
@@ -337,32 +325,38 @@ describe("the storage FFI seam", () => {
       "finalizePrepare",
       "finalize",
     ].map((step) => `candidate.${step}`),
-    ...NATIVE_FIELD_OPERATIONS.map((operation) => `nativeField.${operation}`),
   ];
 
-  test("native field operations agree across TypeScript, Node, and the browser worker", () => {
-    expect(NATIVE_FIELD_METHODS).toEqual(NATIVE_FIELD_OPERATIONS);
-    expect(
-      BINDING_METHODS.filter((name) => NATIVE_FIELD_OPERATIONS.includes(name as never)),
-    ).toEqual(NATIVE_FIELD_OPERATIONS);
-    const storageOperations = STORAGE_METHODS.filter((path) => path.startsWith("nativeField."))
-      .map((path) => path.slice("nativeField.".length))
-      .sort();
-    expect(storageOperations).toEqual(NATIVE_FIELD_OPERATIONS);
-    for (const operation of BROWSER_NATIVE_FIELD_COMMANDS) {
-      expect(BROWSER_PROXY_SOURCE).toContain(`"${operation}"`);
-    }
+  test("the native adapter is the one caller of every binding method", () => {
+    const uncalled = BINDING_METHODS.filter(
+      (name) => !NATIVE_ADAPTER_SOURCE.includes(`this.native.${name}(`),
+    );
+    expect(uncalled).toEqual([]);
   });
 
-  test("every storage method flattens to its binding spelling", () => {
-    const drifted = STORAGE_METHODS.filter(
-      (path) =>
-        !COMPOSED_STORAGE_METHODS.includes(path) && !BINDING_METHODS.includes(flatten(path)),
+  test("every port path crosses the mobile bridge under its own spelling", () => {
+    const carried = new Set(
+      [...EXPO_ADAPTER_SOURCE.matchAll(/invoke(?:Remote)?\("([a-z][A-Za-z0-9.]*)"/g)].map(
+        ([, path]) => path,
+      ),
     );
-    expect(drifted).toEqual([]);
-    const twinned = COMPOSED_STORAGE_METHODS.filter((path) =>
-      BINDING_METHODS.includes(flatten(path)),
+    const missing = [...STORAGE_METHODS, ...MERGE_FIELD_METHODS].filter(
+      (path) => !LOCAL_STORAGE_METHODS.includes(path) && !carried.has(path),
     );
-    expect(twinned).toEqual([]);
+    expect(missing).toEqual([]);
+    const local = LOCAL_STORAGE_METHODS.filter((path) => carried.has(path));
+    expect(local).toEqual([]);
+  });
+
+  test("the browser worker carries every merge field operation", () => {
+    expect(MERGE_FIELD_METHODS).toEqual([
+      "merge.field.author",
+      "merge.field.has",
+      "merge.field.read",
+      "merge.field.visibility",
+    ]);
+    for (const command of BROWSER_NATIVE_FIELD_COMMANDS) {
+      expect(BROWSER_PROXY_SOURCE).toContain(`WorkerCommand.${command}`);
+    }
   });
 });

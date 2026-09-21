@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 
 import { reclaimable } from "../../src/component/settlement";
 import { namespaceBatch, namespaceStore } from "../../src/runtime/components";
-import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
+import { NativeStore, type NativeBinding } from "../../src/storage/native";
+import { Store } from "../../src/storage/store";
 import type { ScheduledJob, WriteBatch } from "../../src/storage/types";
 
 const schedule: ScheduledJob = {
@@ -38,16 +39,18 @@ describe("namespaceStore", () => {
   test("a component scope still reaches the whole-store methods the class holds on its prototype", async () => {
     const committed: unknown[] = [];
     const reads: string[] = [];
-    const adapter = new StoreAdapter({
-      commit: (namespaced: unknown) => {
-        committed.push(namespaced);
-        return Promise.resolve({ changedTables: [], changes: [], commitSeq: 1 });
-      },
-      docRead: (table: string) => {
-        reads.push(table);
-        return Promise.resolve(null);
-      },
-    } as unknown as StoreBinding);
+    const adapter = new Store(
+      new NativeStore({
+        commit: (namespaced: unknown) => {
+          committed.push(namespaced);
+          return Promise.resolve({ changedTables: [], changes: [], commitSeq: 1 });
+        },
+        docRead: (table: string) => {
+          reads.push(table);
+          return Promise.resolve(null);
+        },
+      } as unknown as NativeBinding),
+    );
 
     const scoped = namespaceStore(adapter, "embedded");
     await scoped.doc.read("documents", "documents|1");

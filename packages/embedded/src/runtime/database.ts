@@ -261,7 +261,11 @@ async function mergeReadWitnesses(
     (def.mergeFields ?? [])
       .filter(({ field }) => fields === undefined || fields.includes(field))
       .map(async ({ field }) => {
-        const manifest = await store.merge.manifest.read(def.name, String(document._id), field);
+        const manifest = await store.merge.manifest.read({
+          table: def.name,
+          rowId: String(document._id),
+          field,
+        });
         return {
           field,
           epoch: manifest?.epoch ?? 0,
@@ -846,7 +850,10 @@ export class Writer<DM extends GenericDataModel> {
       kind: "field.merge" as const,
       update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     };
-    const projection = await this.store.merge.value.read(table, id, field, [...this.mergeOps, op]);
+    const projection = await this.store.merge.value.read({ table, rowId: id, field }, [
+      ...this.mergeOps,
+      op,
+    ]);
     this.stage(def, id, data(withValueAtPath(current, field, projection)), current._creationTime, {
       mergeOnly: true,
     });

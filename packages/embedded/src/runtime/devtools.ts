@@ -371,12 +371,12 @@ export class Devtools implements RunnerDevtools {
     const uploads = service.upload
       ? (await service.upload.read()).map((upload) => checkObject(upload))
       : [];
-    const dirtyHeads = service.dirtyHeadsDebugRead ? await service.dirtyHeadsDebugRead() : [];
+    const dirtyHeads = service.debug ? await service.debug.heads.read() : [];
     const projections: Record<string, unknown>[] = [];
-    if (service.remoteDocDebugRead) {
+    if (service.debug) {
       for (const mapping of idMappings) {
         if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
-        const projection = await service.remoteDocDebugRead(mapping.table, mapping.localId);
+        const projection = await service.debug.doc.read(mapping.table, mapping.localId);
         if (projection) projections.push(checkObject(projection));
       }
     }
@@ -408,10 +408,11 @@ export class Devtools implements RunnerDevtools {
       for (const mapping of await service.id.page.read(table.name)) {
         const rowId = mapping.localId;
         for (const declaration of declared) {
-          const manifest = await service.merge.manifest.read(table.name, rowId, declaration.field);
+          const at = { table: table.name, rowId, field: declaration.field };
+          const manifest = await service.merge.manifest.read(at);
           if (!manifest) continue;
           const checkpoint = await service.merge.checkpoint
-            .read(table.name, rowId, declaration.field, manifest.epoch)
+            .read(at, manifest.epoch)
             .catch(() => undefined);
           const counts = await mergeEffectCounts(
             service,

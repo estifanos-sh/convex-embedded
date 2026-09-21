@@ -1,15 +1,10 @@
 import { temporaryPath as path } from "../testkit/runtime";
 import { nativeModule, openNativeStore } from "../testkit/native";
+import type { StorageBackend } from "../../src/storage/binding";
 
 import { describe, expect, test } from "vitest";
 
-import type {
-  ColValue,
-  ReadSpec,
-  StorageBackend,
-  StoreSchema,
-  DocWrite,
-} from "../../src/storage/types";
+import type { ColValue, ReadSpec, StoreSchema, DocWrite } from "../../src/storage/types";
 
 const schema: StoreSchema = {
   hash: "0".repeat(64),

@@ -36,6 +36,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
+import { Store } from "../storage/store";
 import { WasmStore } from "./store";
 import { uploadToken } from "../runtime/upload";
 import { remoteConfigKey } from "./remote";
@@ -75,7 +76,7 @@ export interface WorkerState {
   remote: WorkerRemote;
   closed?: boolean;
   abandoned?: boolean;
-  store: WasmStore;
+  store: Store<WasmStore>;
   stops: Map<number, () => void>;
   storageBindingId?: string;
   pthreads?: PthreadRegistry;
@@ -394,7 +395,7 @@ export class WorkerRemote {
     const stale = () =>
       this.eventGeneration !== eventGeneration ||
       (host.recovery?.remoteGeneration ?? 0) !== generation;
-    const ingress = host.store.remoteIngress;
+    const ingress = host.store.binding.remoteIngress;
     if (!ingress) {
       throw new Error(
         "Browser remote replication requires a WASM artifact with transport ingress support.",
@@ -412,7 +413,8 @@ export class WorkerRemote {
     );
     this.transport = transport;
     this.transportWakeCancel = () => cancelRemoteTransportWake(transport);
-    if (!host.store.remoteRun) {
+    const { remoteRun } = host.store.binding;
+    if (!remoteRun) {
       throw new Error(
         "Browser remote replication requires a WASM artifact that exports remoteRun.",
       );
@@ -439,7 +441,7 @@ export class WorkerRemote {
     // The resident actor runs for the store's lifetime; if it returns, the driver is gone and
     // every command on its channel fails from here on. A fresh actor is started in its place,
     // backing off like a start that failed.
-    void host.store.remoteRun().then(
+    void remoteRun().then(
       () => {
         if (stale()) return;
         void this.restart(
@@ -1110,7 +1112,7 @@ export async function initRuntime(options: {
     });
   }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
   const opfs = new OpfsDirectory((phase, detail) => debug(phase, detail));
-  let store: WasmStore | undefined;
+  let store: Store<WasmStore> | undefined;
   try {
     const opened = await openStoreInstance(opfs, {
       debug: instanceDebug(0),
@@ -1196,7 +1198,7 @@ export async function openStoreInstance(
     wasm?: WasmSource;
   },
 ): Promise<{
-  store: WasmStore;
+  store: Store<WasmStore>;
   pthreads: PthreadRegistry;
   storagePath: string;
   storageBindingId: string;
@@ -1225,12 +1227,16 @@ export async function openStoreInstance(
   });
   const storageBindingId = wasm.bindingContractId();
   debug("worker:wasm:load:done");
-  const openAndSetup = async (): Promise<WasmStore> => {
+  const openAndSetup = async (): Promise<Store<WasmStore>> => {
     debug("worker:store:open:start");
-    const opened = await WasmStore.openWith(wasm.Store, storagePath, {
-      defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      selectorKey: storagePath,
-    });
+    const opened = new Store(
+      await WasmStore.open(
+        wasm.Store,
+        storagePath,
+        storagePath,
+        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+      ),
+    );
     debug("worker:store:open:done");
     return opened;
   };

@@ -2,67 +2,13 @@ import { record } from "../lib/record";
 import type { ValidatorJSON } from "convex/values";
 
 import { validateJson } from "../runtime/validate";
-import { errorMessage, storageError } from "../lib/error";
+import { errorMessage } from "../lib/error";
+import type { StoreBinding } from "./binding";
 import type { DocSurface, StoreSchema, StoredDoc, TableDef } from "./types";
 
 type SetupReader = { readonly doc: Pick<DocSurface, "page" | "read"> };
 
-interface MigrationBinding {
-  migrationPrepare(schema: StoreSchema): Promise<string> | string;
-  migrationCutover(schema: StoreSchema, generation: bigint | number): Promise<void> | void;
-  originPageRead(
-    generation: bigint | number,
-    cursorJson: string | undefined,
-    pageSize: number,
-  ): Promise<string> | string;
-  migrationRecordDispositionWrite(
-    generation: bigint | number,
-    identityKey: string,
-    kind: bigint | number,
-    recordKey: Uint8Array,
-    migrationId: string,
-    reason: string,
-    discard: boolean,
-  ): Promise<void> | void;
-  migrationQueuePolicyWrite?(
-    generation: bigint | number,
-    policyJson: string,
-  ): Promise<boolean> | boolean;
-  migrationQueuePolicyStateRead?(generation: bigint | number): Promise<string> | string;
-}
-
-const generation = (value: unknown, what: string): number => {
-  if (typeof value !== "number" || !Number.isSafeInteger(value))
-    throw new Error(`storage candidate ${what} is not a generation`);
-  return value;
-};
-const flag = (value: unknown, what: string): boolean => {
-  if (typeof value !== "boolean") throw new Error(`storage candidate ${what} is not a flag`);
-  return value;
-};
-
-/** The candidate the binding prepared; its source schema is the schema the binding wrote. */
-function candidate(value: unknown): StoreSetupCandidate {
-  const prepared = record(value);
-  if (prepared === undefined) throw new Error("storage candidate is not an object");
-  const { cleanupGeneration, deletedGenerations, sourceSchema } = prepared;
-  if (!Array.isArray(deletedGenerations) || record(sourceSchema) === undefined)
-    throw new Error("storage candidate lacks its generations or source schema");
-  return {
-    activeGeneration: generation(prepared.activeGeneration, "active generation"),
-    generation: generation(prepared.candidateGeneration, "generation"),
-    cleanupGeneration:
-      cleanupGeneration === null || cleanupGeneration === undefined
-        ? undefined
-        : generation(cleanupGeneration, "cleanup generation"),
-    required: flag(prepared.required, "required"),
-    resumed: flag(prepared.resumed, "resumed"),
-    setupComplete: flag(prepared.setupComplete, "setup complete"),
-    // The schema is the binding's own StoreSchema JSON; it is not re-validated field by field.
-    sourceSchema: sourceSchema as StoreSchema,
-    deletedGenerations: deletedGenerations.map((entry) => generation(entry, "deleted generation")),
-  };
-}
+type MigrationPort = Pick<StoreBinding, "migration" | "origin">;
 
 export interface StoreSetupCandidate {
   readonly activeGeneration: number;
@@ -75,36 +21,11 @@ export interface StoreSetupCandidate {
   readonly deletedGenerations: readonly number[];
 }
 
-export async function prepareStoreSetup(
-  binding: MigrationBinding,
-  schema: StoreSchema,
-): Promise<StoreSetupCandidate> {
-  let encoded: string;
-  try {
-    encoded = await binding.migrationPrepare(schema);
-  } catch (error) {
-    throw storageError(error);
-  }
-  return candidate(JSON.parse(encoded));
-}
-
-export async function finalizeStoreSetup(
-  binding: MigrationBinding,
-  schema: StoreSchema,
-  generation: number,
-): Promise<void> {
-  try {
-    await binding.migrationCutover(schema, generation);
-  } catch (error) {
-    throw storageError(error);
-  }
-}
-
 export async function validateStoreSetup(
   store: SetupReader,
   schema: StoreSchema,
-  binding?: MigrationBinding,
-  generation?: bigint | number,
+  binding?: MigrationPort,
+  generation?: number,
 ): Promise<void> {
   for (const table of schema.tables) {
     let cursor: string | undefined;
@@ -199,25 +120,19 @@ function localFieldOrigin(payload: string): {
 }
 
 export async function applyQueuedMutationPolicyStep(
-  binding: MigrationBinding,
+  binding: MigrationPort,
   schema: StoreSchema,
-  generation: bigint | number,
+  generation: number,
 ): Promise<{ done: boolean; records: number }> {
   const tables = new Map(schema.tables.map((table) => [table.name, table]));
-  if (
-    binding.migrationQueuePolicyWrite === undefined ||
-    binding.migrationQueuePolicyStateRead === undefined
-  ) {
-    throw new Error("This storage binding does not support queued-mutation candidate policy.");
-  }
-  const state = record(JSON.parse(await binding.migrationQueuePolicyStateRead(generation)));
+  const state = record(JSON.parse(await binding.migration.policy.read(generation)));
   if (state === undefined) throw new Error("storage queue policy state is not an object");
   if (state.done === true) return { done: true, records: 0 };
   if (state.state === "collecting") {
     const thresholds = new Map<string, number>();
     const cursor = record(state.cursor);
     const page = originPage(
-      await binding.originPageRead(
+      await binding.origin.page.read(
         generation,
         cursor === undefined ? undefined : JSON.stringify(cursor),
         256,
@@ -243,7 +158,7 @@ export async function applyQueuedMutationPolicyStep(
         );
       }
     }
-    const done = await binding.migrationQueuePolicyWrite(
+    const done = await binding.migration.policy.write(
       generation,
       JSON.stringify({
         collectComplete: page.cursor === undefined || page.cursor === null,
@@ -256,7 +171,7 @@ export async function applyQueuedMutationPolicyStep(
     );
     return { done, records: page.records.length };
   }
-  const done = await binding.migrationQueuePolicyWrite(
+  const done = await binding.migration.policy.write(
     generation,
     JSON.stringify({ collectComplete: true, cursor: null, thresholds: [] }),
   );
@@ -338,14 +253,14 @@ function arrayObjects(value: unknown): Array<Record<string, unknown>> {
 async function validateOriginatedLocalFields(
   store: SetupReader,
   schema: StoreSchema,
-  binding: MigrationBinding,
-  generation: bigint | number,
+  binding: MigrationPort,
+  generation: number,
 ): Promise<void> {
   const tables = new Map(schema.tables.map((table) => [table.name, table]));
   let cursor: OriginPageJson["cursor"];
   do {
     const page = originPage(
-      await binding.originPageRead(
+      await binding.origin.page.read(
         generation,
         cursor === undefined || cursor === null ? undefined : JSON.stringify(cursor),
         512,
@@ -387,12 +302,12 @@ async function validateOriginatedLocalFields(
 }
 
 async function quarantineOrigin(
-  binding: MigrationBinding,
-  generation: bigint | number,
+  binding: MigrationPort,
+  generation: number,
   origin: OriginRecordJson,
   reason: string,
 ): Promise<void> {
-  await binding.migrationRecordDispositionWrite(
+  await binding.migration.disposition.write(
     generation,
     origin.identityKey,
     origin.kind,
@@ -416,7 +331,7 @@ function validateTargetDoc(
   table: TableDef,
   doc: StoredDoc,
   localFields: Record<string, unknown> | undefined,
-  generation?: bigint | number,
+  generation?: number,
 ): void {
   if (table.document !== undefined) {
     const data: Record<string, unknown> = { ...doc };

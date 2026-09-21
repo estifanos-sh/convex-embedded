@@ -22,7 +22,8 @@ import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable, runtimeStoreSchema } from "../../src/schema/define";
-import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
+import { NativeStore } from "../../src/storage/native";
+import { Store } from "../../src/storage/store";
 import { localIdForIndex } from "../testkit/id";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -87,8 +88,8 @@ async function drain(calls: Map<string, number>): Promise<void> {
 
 async function openCountedStore(
   path: string,
-): Promise<{ store: StoreAdapter; calls: Map<string, number> }> {
-  const inner = (await nativeModule().Store.open(path, undefined, undefined)) as StoreBinding;
+): Promise<{ store: Store; calls: Map<string, number> }> {
+  const inner = await nativeModule().Store.open(path, undefined, undefined);
   const calls = new Map<string, number>();
   const counted = new Proxy(inner, {
     get(target, property, receiver) {
@@ -99,11 +100,11 @@ async function openCountedStore(
         return (value as (this: unknown, ...rest: unknown[]) => unknown).apply(target, args);
       };
     },
-  }) as StoreBinding;
-  return { store: new StoreAdapter(counted), calls };
+  });
+  return { store: new Store(new NativeStore(counted)), calls };
 }
 
-function runnerWithEvents(store: StoreAdapter) {
+function runnerWithEvents(store: Store) {
   const events: Span[] = [];
   const runner = new LocalRunner({ messages: modules }, store, runtimeSchema, {});
   runner.trace.subscribe((span) => events.push(span));
@@ -202,7 +203,7 @@ describe("local-only watch scope", () => {
    */
   test("publishes every healthy watcher when one watcher's descriptor throws", async () => {
     const path = temporaryPath("scope-isolation");
-    const inner = (await nativeModule().Store.open(path, undefined, undefined)) as StoreBinding;
+    const inner = await nativeModule().Store.open(path, undefined, undefined);
     const published: Array<{ subscriptions: Array<{ fn: string }> }> = [];
     const binding = new Proxy(inner, {
       get(target, property, receiver) {
@@ -217,8 +218,8 @@ describe("local-only watch scope", () => {
         return (...args: unknown[]) =>
           (value as (this: unknown, ...rest: unknown[]) => unknown).apply(target, args);
       },
-    }) as StoreBinding;
-    const store = new StoreAdapter(binding);
+    });
+    const store = new Store(new NativeStore(binding));
     try {
       await store.setup(runtimeSchema);
       const { events, runner } = runnerWithEvents(store);
