@@ -621,6 +621,99 @@ describe("current real Convex vertical slice", () => {
     }
   }, 25_000);
 
+  // Needs a deployment: written against the hosted fixture, not run in this session.
+  test("delivers the effects one mutation applied to one field to another replica", async () => {
+    const { hosted, slug, created } = await createHostedText("merge-run");
+    const directories = await Promise.all([
+      mkdtemp(join(tmpdir(), "embedded-run-a-")),
+      mkdtemp(join(tmpdir(), "embedded-run-b-")),
+    ]);
+    const clients = await Promise.all(directories.map(openRemoteClient));
+    const watches = clients.map((client) =>
+      client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined),
+    );
+    try {
+      const [author] = await Promise.all(
+        clients.map((client) => waitForLocalDocument(client, slug, `document ${slug}`)),
+      );
+      // Two splices in one mutation are two effects the deployment appends at one cursor.
+      await clients[0]!.mutation(api.documents.write, {
+        id: author!._id,
+        splices: [
+          { index: 3, delete: 0, insert: "C" },
+          { index: 0, delete: 0, insert: "X" },
+        ],
+      });
+      await waitForHostedTitle(hosted, created._id, "XabcC");
+      const replica = await waitUntil(
+        () => clients[1]!.query(api.documents.read, { slug }).then((rows) => rows[0]),
+        (row) => row?.title === "XabcC",
+        "the second replica's title",
+        15_000,
+      );
+      expect(replica?.title).toBe("XabcC");
+      expect(clients[1]!.connection.get().replication.status).toBe("online");
+    } finally {
+      watches.forEach((stop) => stop());
+      await Promise.all(clients.map((client) => client.close()));
+      await hosted.mutation(api.documents.del, { id: created._id });
+      await Promise.all(
+        directories.map((directory) => rm(directory, { recursive: true, force: true })),
+      );
+    }
+  }, 25_000);
+
+  // Needs a deployment: written against the hosted fixture, not run in this session.
+  test("verifies an unlimited range read and conflicts only when its contents move", async () => {
+    const client = new ConvexHttpClient(remoteUrl);
+    const prefix = `collect-${crypto.randomUUID()}`;
+    const document = await client.mutation(api.documents.write, {
+      title: prefix,
+      slug: prefix,
+      updatedAt: readTime(),
+    });
+    const witness = async () => ({
+      kind: "range",
+      table: "documents",
+      index: "by_slug",
+      equality: [],
+      lower: { field: "slug", value: prefix, inclusive: true },
+      upper: { field: "slug", value: `${prefix}\uffff`, inclusive: false },
+      order: "asc",
+      membersHash: await hashValue(
+        await Promise.all(
+          (await client.query(api.documents.read, { prefix })).map(
+            async (row: Record<string, unknown> & { _id: string }) => ({
+              id: row._id,
+              hash: await hashDocument(row, documentMergeFields),
+            }),
+          ),
+        ),
+      ),
+    });
+    const push = async (reads: Array<Record<string, unknown>>, updatedAt: number) =>
+      await runPush(
+        client,
+        await pushArgs({
+          mutationId: crypto.randomUUID(),
+          functionName: "documents:write",
+          args: { id: document._id, updatedAt },
+          reads,
+        }),
+      );
+    const unchanged = await witness();
+    await client.mutation(api.documents.write, {
+      title: `${prefix} sibling`,
+      slug: `${prefix}-sibling`,
+      updatedAt: readTime(),
+    });
+    expect((await push([await witness()], document.updatedAt + 1_000)).outcome).toBe("applied");
+    expect((await push([unchanged], document.updatedAt + 2_000)).outcome).toBe("conflict");
+    for (const row of await client.query(api.documents.read, { prefix })) {
+      await client.mutation(api.documents.del, { id: row._id });
+    }
+  });
+
   test("carries opaque merge checkpoints through app-authorized savepoint replay", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `merge-revision-${crypto.randomUUID()}`;
