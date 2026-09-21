@@ -1,3 +1,4 @@
+import { FakeRemote } from "./fake/remote";
 import { emptyMergeStorage, orderedRows } from "./storage";
 import type {
   CountSpec,
@@ -108,14 +109,14 @@ export class RetainedResultStore implements RuntimeStorage {
 
   get remote(): RemoteSurface | undefined {
     if (!this.withRemote) return undefined;
-    return {
+    return new FakeRemote({
       scope: {
         write: (scope: RemoteScope): Promise<void> => {
           this.scope = scope;
           return Promise.resolve();
         },
       },
-    } as unknown as RemoteSurface;
+    });
   }
 
   commit(_batch: WriteBatch): Promise<never> {

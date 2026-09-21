@@ -9,7 +9,7 @@ import { State } from "../../../src/merge/state.js";
 import { Refusal } from "../../../src/merge/refusal";
 import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
-import { sketch } from "../../testkit/native";
+import { FakeBinding } from "../../testkit/fake/binding";
 import { fields } from "../../testkit/value";
 
 const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeScalar => ({
@@ -99,7 +99,7 @@ describe("observation projection", () => {
 });
 
 test("the storage adapter decodes projected document float tags", async () => {
-  const binding = sketch({
+  const binding = new FakeBinding({
     merge: () => ({
       valueRead: async () =>
         JSON.stringify({

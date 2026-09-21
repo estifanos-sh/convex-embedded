@@ -1,4 +1,4 @@
-import { createFrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
+import { FrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
 import { failed, type ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { describe, expect, test, vi } from "vitest";
@@ -17,7 +17,8 @@ import { BundleIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { locks as pageLocks } from "../testkit/browser/locks";
 import { at, forged, text } from "../testkit/value";
-import { runner as fakeRunner } from "../testkit/fake";
+import { FakeRunner } from "../testkit/fake/runner";
+import { FakeTrace } from "../testkit/fake/trace";
 import { answered, FakeWorker } from "../testkit/worker";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { v } from "convex/values";
@@ -35,7 +36,7 @@ test("mutation replica identity requires cryptographic entropy", () => {
   ]) {
     vi.stubGlobal("crypto", crypto);
     try {
-      expect(() => prebuiltClient({ runner: createFrameRunner().runner })).toThrow();
+      expect(() => prebuiltClient({ runner: new FrameRunner() })).toThrow();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -636,14 +637,14 @@ function browserGlobal(navigator?: { onLine?: boolean }): {
 describe("connection invariants", () => {
   test("releases runner ownership when adoption rejects", async () => {
     const cleanup: string[] = [];
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       identity: {
         read: async () => {
           throw new Error("identity partition unavailable");
         },
       },
-      trace: { subscribe: () => () => cleanup.push("trace") },
+      trace: new FakeTrace({ subscribe: () => () => cleanup.push("trace") }),
       connection: { subscribe: () => () => cleanup.push("connection") },
     });
     const client = prebuiltClient(
@@ -668,10 +669,10 @@ describe("connection invariants", () => {
       resolveStart = resolve;
     });
     const cleanup: string[] = [];
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
-      trace: { subscribe: () => () => cleanup.push("trace") },
+      trace: new FakeTrace({ subscribe: () => () => cleanup.push("trace") }),
       connection: { subscribe: () => () => cleanup.push("connection") },
     });
     const client = prebuiltClient(pendingStart);
@@ -691,7 +692,7 @@ describe("connection invariants", () => {
 
   test("local mutations do not allocate replication metadata", async () => {
     let runOptions: Parameters<Runner["mutation"]>[2];
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       route: async () => ({ execution: "local", placement: "local" }),
@@ -699,7 +700,7 @@ describe("connection invariants", () => {
         runOptions = options;
         return "saved";
       },
-      trace: { subscribe: () => () => undefined },
+      trace: new FakeTrace({ subscribe: () => () => undefined }),
     });
     const client = prebuiltClient({ runner });
     try {
@@ -717,14 +718,14 @@ describe("connection invariants", () => {
 
   test("an upload is one client.upload span carrying its size and storage id", async () => {
     let uploads = 0;
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       upload: async () => {
         uploads += 1;
         return { storageId: `upload-${uploads}` };
       },
       identity: { read: async () => undefined, write: async () => undefined },
-      trace: { subscribe: () => () => undefined },
+      trace: new FakeTrace({ subscribe: () => () => undefined }),
     });
     class TestClient extends EmbeddedClient {
       override upload(url: string, blob: Blob): Promise<{ storageId: string }> {
@@ -755,7 +756,7 @@ describe("connection invariants", () => {
   });
 
   test("disposing the client closes it", async () => {
-    const { runner } = createFrameRunner();
+    const runner = new FrameRunner();
     const client = prebuiltClient({ runner });
     await client.open();
     await client[Symbol.asyncDispose]();
@@ -766,7 +767,8 @@ describe("connection invariants", () => {
   });
 
   test("publishes only changed nested connection snapshots and closes terminally", async () => {
-    const { runner, frame } = createFrameRunner();
+    const runner = new FrameRunner();
+    const frame = (frame: ConnectionFrame) => runner.frame(frame);
     const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const states: unknown[] = [];
     const reported: unknown[] = [];

@@ -17,14 +17,9 @@ import type { RemoteMutationSettlement } from "../../src/storage/types";
 import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import { nativeModule } from "../testkit/native";
-import {
-  createFrameRunner,
-  emptyRemoteTick,
-  fakeRemote,
-  HOSTED,
-  prebuiltClient,
-} from "../testkit/runtime";
+import { FrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
 
 /** The two lifecycles' members, restated from the rule rather than from code. */
 const LOCAL_STATUSES = ["idle", "starting", "ready", "failed", "closed"] as const;
@@ -64,7 +59,8 @@ async function replicatingClient(): Promise<{
   client: EmbeddedClient;
   frame: (frame: ConnectionFrame) => void;
 }> {
-  const { runner, frame } = createFrameRunner();
+  const runner = new FrameRunner();
+  const frame = (frame: ConnectionFrame) => runner.frame(frame);
   const client = prebuiltClient({ runner }, { hosted: HOSTED });
   await client.open();
   return { client, frame };
@@ -123,13 +119,14 @@ function rejection(mutationId: string, message: string): RemoteMutationSettlemen
  * them, and collect the `settled` events the `remote.tick` span carries.
  */
 function settledRejections(): SpanEvent[] {
-  const { runner, trace } = createFrameRunner();
+  const runner = new FrameRunner();
+  const { trace } = runner;
   const events: SpanEvent[] = [];
   trace.subscribe((span) => {
     if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
   });
   const loop = new Replication(
-    fakeRemote(),
+    new FakeRemote(),
     runner,
     async () => undefined,
     () => undefined,
@@ -266,8 +263,8 @@ describe("the replication loop frames its own lifecycle", () => {
   const DESYNC =
     "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1";
 
-  function framedLoop(remote = fakeRemote()) {
-    const { runner } = createFrameRunner();
+  function framedLoop(remote = new FakeRemote()) {
+    const runner = new FrameRunner();
     const frames: EmbeddedReplicationConnectionState[] = [];
     const loop = new Replication(
       remote,
@@ -348,7 +345,8 @@ describe("the replication loop frames its own lifecycle", () => {
   // that starvation as a wedged instance.
   test("a held refusal backs off only the tick that reports it", async () => {
     vi.useFakeTimers();
-    const { runner, trace } = createFrameRunner();
+    const runner = new FrameRunner();
+    const { trace } = runner;
     const refused = { ...EMPTY, refused: 1 };
     const spans: Span[] = [];
     trace.subscribe((span) => {
@@ -356,7 +354,7 @@ describe("the replication loop frames its own lifecycle", () => {
     });
     const frames: EmbeddedReplicationConnectionState[] = [];
     let pulls = 0;
-    const remote = fakeRemote();
+    const remote = new FakeRemote();
     remote.pull = async () => {
       pulls += 1;
       return pulls === 1
@@ -393,13 +391,14 @@ describe("the replication loop frames its own lifecycle", () => {
   });
 
   test("a tick records every conflict and settlement as an event on its span", () => {
-    const { runner, trace } = createFrameRunner();
+    const runner = new FrameRunner();
+    const { trace } = runner;
     const events: SpanEvent[] = [];
     trace.subscribe((span) => {
       if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
     });
     const loop = new Replication(
-      fakeRemote(),
+      new FakeRemote(),
       runner,
       async () => undefined,
       () => undefined,

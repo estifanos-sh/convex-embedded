@@ -1,4 +1,5 @@
-import { emptyRemoteTick, prebuiltClient } from "../testkit/runtime";
+import { emptyRemoteTick } from "../testkit/fake/remote";
+import { prebuiltClient } from "../testkit/runtime";
 import { messages as messageFunctions } from "../testkit/messages";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

@@ -5,46 +5,11 @@ import { Artifact, type ArtifactHost, type ArtifactModule } from "../../src/stor
 import { NativeStore, type NativeBinding, type NativeMerge } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { FieldRef, MergeFieldPort, MergeManifest } from "../../src/storage/types";
-import { forged } from "./value";
+import { type Drawn, FakeBinding } from "./fake/binding";
 
-type Receiver = Exclude<keyof NativeBinding, "setup" | "commit" | "clear" | "close">;
-
-const RECEIVERS: readonly Receiver[] = [
-  "clock",
-  "identity",
-  "migration",
-  "origin",
-  "mutation",
-  "doc",
-  "merge",
-  "ledger",
-  "wal",
-  "blob",
-  "result",
-  "id",
-  "file",
-  "upload",
-  "schedule",
-  "remote",
-  "fence",
-  "debug",
-];
-
-/** A native binding drawn piecemeal: each receiver carries only the operations a test exercises. */
-export type NativeSketch = Partial<Pick<NativeBinding, "setup" | "commit" | "clear" | "close">> & {
-  [K in Receiver]?: () => Partial<ReturnType<NativeBinding[K]>>;
-};
-
-type FieldSketch = Partial<Omit<NativeMerge, "manifestRead">> & {
+type FieldDrawn = Partial<Omit<NativeMerge, "manifestRead">> & {
   manifestRead?: (at: FieldRef) => Promise<Partial<MergeManifest> | null | undefined>;
 };
-
-/** The sketch as a binding: a receiver the test never drew answers with no operations. */
-export function sketch(partial: NativeSketch): NativeBinding {
-  const complete: NativeSketch = { ...partial };
-  for (const receiver of RECEIVERS) complete[receiver] ??= () => ({});
-  return forged(complete);
-}
 
 let cached: ArtifactModule | undefined;
 
@@ -71,8 +36,8 @@ interface NativeStoreOptions {
 }
 
 /** A store over a partial native binding: each test supplies the operations it exercises. */
-export const adapter = (inner: NativeSketch): Store<NativeStore> =>
-  new Store(new NativeStore(sketch(inner)));
+export const adapter = (inner: Drawn): Store<NativeStore> =>
+  new Store(new NativeStore(new FakeBinding(inner)));
 
 /** The merge field port a store exposes. */
 export function native(store: Store): MergeFieldPort {
@@ -116,30 +81,24 @@ export async function openNativeStore(
  * A merge field port over a piecemeal native fake: only the operations the test exercises, with
  * a manifest completed to the shape the artifact answers with and no pending work by default.
  */
-export function surface(partial: FieldSketch): MergeFieldPort {
-  const manifestRead = partial.manifestRead;
-  const merge: Partial<NativeMerge> = {
-    fieldHas: async () => false,
-    ...partial,
-    manifestRead: undefined,
-    ...(manifestRead
-      ? {
-          manifestRead: async (at: FieldRef) => {
-            const manifest = await manifestRead(at);
-            if (manifest === null || manifest === undefined) return null;
-            return {
-              ...at,
-              kind: "doc",
-              epoch: 0,
-              version: 0,
-              frontier: new Uint8Array(),
-              acceptedFrontier: new Uint8Array(),
-              held: true,
-              ...manifest,
-            };
-          },
-        }
-      : {}),
-  };
-  return new NativeStore(sketch({ merge: () => merge })).merge;
+export function surface(partial: FieldDrawn): MergeFieldPort {
+  const { manifestRead, ...drawn } = partial;
+  const merge: Partial<NativeMerge> = { fieldHas: async () => false, ...drawn };
+  if (manifestRead) {
+    merge.manifestRead = async (at) => {
+      const manifest = await manifestRead(at);
+      if (manifest === null || manifest === undefined) return null;
+      return {
+        ...at,
+        kind: "doc",
+        epoch: 0,
+        version: 0,
+        frontier: new Uint8Array(),
+        acceptedFrontier: new Uint8Array(),
+        held: true,
+        ...manifest,
+      };
+    };
+  }
+  return new NativeStore(new FakeBinding({ merge: () => merge })).merge;
 }

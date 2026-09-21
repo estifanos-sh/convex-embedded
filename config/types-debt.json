@@ -368,9 +368,6 @@
   "packages/embedded/tests/testkit/declarations.ts": {
     "nonNull": 2
   },
-  "packages/embedded/tests/testkit/fake.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/testkit/fixture.ts": {
     "as": 1
   },
@@ -405,14 +402,6 @@
   },
   "packages/embedded/tests/testkit/registered.ts": {
     "as": 2
-  },
-  "packages/embedded/tests/testkit/result.ts": {
-    "asUnknown": 1,
-    "as": 1
-  },
-  "packages/embedded/tests/testkit/runtime.ts": {
-    "asUnknown": 1,
-    "as": 1
   },
   "packages/embedded/tests/testkit/socket.ts": {
     "nonNull": 2,

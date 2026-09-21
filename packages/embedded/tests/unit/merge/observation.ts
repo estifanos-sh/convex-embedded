@@ -9,7 +9,7 @@ import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import type { MergeSurface } from "../../../src/storage/types.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
-import { sketch } from "../../testkit/native";
+import { FakeBinding } from "../../testkit/fake/binding";
 const encoder = new TextEncoder();
 
 type ObservationCase = {
@@ -207,7 +207,7 @@ describe("production observation corpus", () => {
 
     it(`${vector.name} crosses the storage binding without projected identity`, async () => {
       const produced = producer(vector);
-      const binding = sketch({
+      const binding = new FakeBinding({
         merge: () => ({
           observationRead: async (at) => {
             expect(at).toEqual({ table: "notes", rowId: "note-1", field: "body" });

@@ -6,7 +6,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import type { StoredDoc } from "../../src/storage/types";
 import { branded, localIdForKey } from "../testkit/id";
-import { reader as fakeReader } from "../testkit/fake";
+import { FakeStore } from "../testkit/fake/store";
 import { at, first } from "../testkit/value";
 
 const schema = defineEmbeddedSchema({
@@ -57,7 +57,7 @@ function reader(disclosure?: Readonly<Record<string, readonly string[]>>) {
     local: { fields: { read: async () => deviceFields[id] } },
     merge: { manifest: { read: async () => undefined } },
   };
-  return new Reader(fakeReader(store), runtimeSchema, undefined, "device", disclosure);
+  return new Reader(new FakeStore(store), runtimeSchema, undefined, "device", disclosure);
 }
 
 test("local get and collections enforce selected fields over cached hidden data", async () => {
@@ -96,7 +96,7 @@ function localReader(
     local: { fields: { read: async () => device[documentId] } },
     merge: { manifest: { read: async () => undefined } },
   };
-  return new Reader(fakeReader(store), runtime, undefined, view, disclosure);
+  return new Reader(new FakeStore(store), runtime, undefined, view, disclosure);
 }
 
 test("a withheld merge field stays unreadable in a row the store froze", async () => {

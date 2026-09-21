@@ -15,7 +15,10 @@ import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
 import { fields, first, forged } from "../testkit/value";
-import { recovery, remote as fakeRemote, runner as fakeRunner } from "../testkit/fake";
+import { FakeRecovery } from "../testkit/fake/recovery";
+import { FakeRemote } from "../testkit/fake/remote";
+import { FakeRunner, type RunnerDrawn } from "../testkit/fake/runner";
+import type { StoreDrawn } from "../testkit/fake/store";
 
 const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   changedResults: [],
@@ -78,8 +81,8 @@ function workerState(
     connected?: boolean;
     eventGeneration?: number;
     networkOnline?: boolean;
-    runner?: object;
-    store?: object;
+    runner?: RunnerDrawn;
+    store?: StoreDrawn;
   } = {},
 ): Worker {
   return withRemote(
@@ -112,19 +115,15 @@ function workerState(
 }
 
 /** A recovery that records only the lane signals a test asserts on. */
-function recoveryDouble(record: {
-  arms: string[];
-  disarms: string[];
-  storeChanges?: string[];
-  progress?: string[];
-}): Recovery {
-  return recovery({
-    active: () => undefined,
+function recoveryDouble(
+  worker: Worker,
+  record: { arms: string[]; disarms: string[]; storeChanges?: string[]; progress?: string[] },
+): Recovery {
+  return new FakeRecovery(worker, {
     arm: (lane: RecoveryLane) => {
       record.arms.push(lane);
       return () => record.disarms.push(lane);
     },
-    busy: () => undefined,
     changed: () => record.storeChanges?.push("store-change"),
     progress: (lane: RecoveryLane) => void record.progress?.push(lane),
   });
@@ -166,7 +165,7 @@ function pullRecovery() {
   const arms: string[] = [];
   const disarms: string[] = [];
   const state = workerState({});
-  state.recovery = recoveryDouble({ arms, disarms });
+  state.recovery = recoveryDouble(state, { arms, disarms });
   return { state, arms, disarms };
 }
 
@@ -432,7 +431,7 @@ describe("remote tick activity", () => {
   test("terminal settlements signal fields without invalidating empty table sets", () => {
     const settled = vi.fn();
     const invalidate = vi.fn();
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       field: { settled },
       invalidate,
@@ -460,7 +459,7 @@ describe("remote tick activity", () => {
 
   test("rejected settlements request the stronger field refresh", () => {
     const settled = vi.fn();
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       field: { settled },
       invalidate: vi.fn(),
@@ -603,7 +602,7 @@ describe("the resident actor's observer", () => {
   test("network-only ticks do not mark a store change", () => {
     const storeChanges: string[] = [];
     const state = workerState({});
-    state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
+    state.recovery = recoveryDouble(state, { arms: [], disarms: [], storeChanges });
 
     state.remote.observe(
       tick({ changedTables: ["documents"], received: 1, sent: 2, storeJobs: 3 }),
@@ -616,7 +615,7 @@ describe("the resident actor's observer", () => {
   test("an applied startup tick marks a store change despite error and pending work", () => {
     const storeChanges: string[] = [];
     const state = workerState({});
-    state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
+    state.recovery = recoveryDouble(state, { arms: [], disarms: [], storeChanges });
 
     state.remote.observe(
       tick({
@@ -638,7 +637,7 @@ describe("the resident actor's observer", () => {
     const storeChanges: string[] = [];
     const state = workerState({});
     state.remote.storeChanged = true;
-    state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
+    state.recovery = recoveryDouble(state, { arms: [], disarms: [], storeChanges });
 
     state.remote.observe(tick({ rowsApplied: 1 }), 0);
 
@@ -718,7 +717,7 @@ describe("the resident actor's observer", () => {
   test("a tick with ingress signals pull-lane progress and a tick without does not", () => {
     const progress: string[] = [];
     const state = workerState({});
-    state.recovery = recoveryDouble({ arms: [], disarms: [], progress });
+    state.recovery = recoveryDouble(state, { arms: [], disarms: [], progress });
 
     state.remote.observe(tick({ pullAttempted: 0, received: 1 }), 0);
     expect(progress).toEqual(["pull"]);
@@ -789,7 +788,7 @@ describe("the resident actor's observer", () => {
 });
 
 function loopRunner(): Runner {
-  return fakeRunner({
+  return new FakeRunner({
     invalidate: () => undefined,
     rerun: () => undefined,
     trace: new Trace("test"),
@@ -803,7 +802,7 @@ describe("the remote replication loop", () => {
     const spans: Span[] = [];
     let emitRemoteWake: (() => void) | undefined;
     let emitChange: ((commit: Commit) => void) | undefined;
-    const remote = fakeRemote({
+    const remote = new FakeRemote({
       pull: async (localProgress: boolean) => {
         pulls.push(localProgress);
         return tick({ pullAttempted: 0 });
@@ -812,7 +811,7 @@ describe("the remote replication loop", () => {
     });
     const trace = new Trace("test");
     trace.subscribe((span) => spans.push(span));
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       trace,
       changes: {
@@ -862,7 +861,7 @@ describe("the remote replication loop", () => {
     const secondPull = new Promise<void>((resolve) => {
       releaseSecond = resolve;
     });
-    const remote = fakeRemote({
+    const remote = new FakeRemote({
       pull: async (localProgress: boolean) => {
         pulls.push(localProgress);
         if (pulls.length === 2) await secondPull;
@@ -872,7 +871,7 @@ describe("the remote replication loop", () => {
       },
       scope: { write: async () => undefined },
     });
-    const runner = fakeRunner({
+    const runner = new FakeRunner({
       local: { configured: false },
       trace: new Trace("test"),
       changes: {
@@ -908,7 +907,7 @@ describe("the remote replication loop", () => {
 
   test("a failed local-progress turn retains the upload claim for an immediate retry", async () => {
     const pulls: boolean[] = [];
-    const remote = fakeRemote({
+    const remote = new FakeRemote({
       pull: async (localProgress: boolean) => {
         pulls.push(localProgress);
         if (pulls.length === 1) throw new Error("offline");
@@ -937,7 +936,7 @@ describe("the remote replication loop", () => {
     let pulls = 0;
     const frames: ConnectionFrame[] = [];
     const spans: Span[] = [];
-    const remote = fakeRemote({
+    const remote = new FakeRemote({
       pull: async () => {
         pulls += 1;
         return tick({
@@ -991,10 +990,8 @@ describe("the browser loop over the shared remote schedule", () => {
     const state = workerState({
       pull: async () => Promise.reject(new Error("network turn failed")),
     });
-    state.recovery = recovery({
-      arm: () => () => undefined,
+    state.recovery = new FakeRecovery(state, {
       busy: (remote: boolean) => lifecycle.push(remote ? "active" : "settled"),
-      progress: () => undefined,
     });
 
     state.remote.loop();
@@ -1404,7 +1401,7 @@ function restartableState(ingress: RecordingIngress, starts: RemoteStartOptions[
       },
       remote: {
         close: async () => undefined,
-        identity: async () => undefined,
+        identity: async () => ({ identity: null, contractId: "test" }),
         pull: async () => tick({ pullAttempted: 0 }),
         scope: { write: async () => undefined },
         start: async (options: RemoteStartOptions) => {

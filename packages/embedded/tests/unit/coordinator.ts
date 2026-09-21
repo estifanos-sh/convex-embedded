@@ -1,4 +1,7 @@
 import type { FieldRef } from "../../src/storage/types";
+import { FakeOpfs } from "../testkit/fake/opfs";
+import { FakePthreads } from "../testkit/fake/pthreads";
+import type { RunnerRoute } from "../../src/runtime/runner";
 import { withRemote } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
@@ -10,7 +13,12 @@ import {
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type { InitRequest, RuntimeIdentity, WorkerFrame, WorkerResponse } from "../../src/browser/protocol";
+import type {
+  InitRequest,
+  RuntimeIdentity,
+  WorkerFrame,
+  WorkerResponse,
+} from "../../src/browser/protocol";
 import { Coordinator, type OpenRuntime } from "../../src/browser/coordinator/runtime";
 import { Leader } from "../../src/browser/coordinator/leader";
 import { Peer } from "../../src/browser/coordinator/peer";
@@ -165,11 +173,11 @@ describe("browser deployment coordination", () => {
     const closed: string[] = [];
     const runtime = ownerCoordinatorRuntime(responses, async () =>
       withRemote({
-        opfs: { close: () => closed.push("opfs") },
-        pthreads: { close: () => closed.push("pthreads") },
+        opfs: new FakeOpfs({ close: () => void closed.push("opfs") }),
+        pthreads: new FakePthreads({ close: () => void closed.push("pthreads") }),
         runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
         store: {
-          close: async () => closed.push("store"),
+          close: async () => void closed.push("store"),
           leader: {
             fence: {
               write: async () => {
@@ -177,7 +185,7 @@ describe("browser deployment coordination", () => {
               },
             },
           },
-          remote: { close: async () => closed.push("remote") },
+          remote: { close: async () => void closed.push("remote") },
         },
       }),
     );
@@ -199,7 +207,7 @@ describe("browser deployment coordination", () => {
           {
             runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
             store: {
-              close: async () => closed.push("store"),
+              close: async () => void closed.push("store"),
               remote: {
                 close: async () => {
                   worker.remote.transport.armWake({ delayMs: 10 });
@@ -261,13 +269,7 @@ describe("browser deployment coordination", () => {
     const runtime = ownerCoordinatorRuntime(
       responses,
       async () =>
-        testRuntime(
-          "owner",
-          closed,
-          async () => undefined,
-          async () => undefined,
-          closeReady.promise,
-        ),
+        testRuntime("owner", closed, async () => undefined, undefined, closeReady.promise),
       () => {
         workerClosed = true;
       },
@@ -814,7 +816,7 @@ describe("browser deployment coordination", () => {
     const locks = new LockQueue();
     const opened: string[] = [];
     const closed: string[] = [];
-    const action = deferred<unknown>();
+    const action = deferred<RunnerRoute>();
     let firstActions = 0;
     let secondActions = 0;
     const firstResponses: WorkerResponse[] = [];
@@ -846,7 +848,7 @@ describe("browser deployment coordination", () => {
           async () => null,
           async () => {
             secondActions += 1;
-            return null;
+            return { execution: "blocked" };
           },
         );
       },
@@ -872,7 +874,7 @@ describe("browser deployment coordination", () => {
     );
     expect(secondActions).toBe(0);
 
-    action.resolve("late-action-result");
+    action.resolve({ execution: "blocked" });
     await Promise.resolve();
     expect(secondActions).toBe(0);
     await second.close();
@@ -1006,7 +1008,7 @@ function testRuntime(
   name: string,
   closed: string[],
   query: () => Promise<unknown>,
-  route: () => Promise<unknown> = query,
+  route: () => Promise<RunnerRoute> = async () => ({ execution: "blocked" }),
   closeReady: Promise<void> = Promise.resolve(),
 ): Worker {
   return withRemote({
@@ -1161,7 +1163,7 @@ function remoteRuntime(order?: string[]): Worker {
   const state = withRemote({
     runner: {
       local: { configured: false },
-      route: async () => undefined,
+      route: async () => ({ execution: "local", placement: "local" }),
       query: async () => undefined,
       remote: { scope: { write: async () => undefined } },
       changes: { subscribe: () => () => undefined },
@@ -1175,7 +1177,11 @@ function remoteRuntime(order?: string[]): Worker {
       },
       remote: {
         close: async () => undefined,
-        identity: async () => ({ identity: null, identityKey: "unauthenticated" }),
+        identity: async () => ({
+          identity: null,
+          identityKey: "unauthenticated",
+          contractId: "test",
+        }),
         pull: async () => new Promise(() => undefined),
         start: async () => {
           order?.push("remote");

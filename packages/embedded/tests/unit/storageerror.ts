@@ -5,7 +5,7 @@ import { embeddedError } from "../../src/lib/error";
 import { NativeStore } from "../../src/storage/native";
 import { Setup } from "../../src/storage/setup";
 import { Store } from "../../src/storage/store";
-import { sketch } from "../testkit/native";
+import { FakeBinding } from "../testkit/fake/binding";
 
 const foreignLayout = new Error(
   "[convex-embedded:EMBEDDED_STORAGE] active contract does not match the current exact physical layout; the store was preserved",
@@ -26,7 +26,7 @@ describe("storage open error boundaries", () => {
   test("normalizes an incompatible-layout failure raised by migration prepare after open", async () => {
     const store = new Store(
       new NativeStore(
-        sketch({ migration: () => ({ prepare: () => Promise.reject(foreignLayout) }) }),
+        new FakeBinding({ migration: () => ({ prepare: () => Promise.reject(foreignLayout) }) }),
       ),
     );
     const error = await new Setup(store, {

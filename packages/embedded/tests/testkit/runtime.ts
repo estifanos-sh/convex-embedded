@@ -12,16 +12,9 @@ import { Opfs } from "../../src/browser/opfs";
 import type { WorkerRemote } from "../../src/browser/remote";
 import type { Recovery } from "../../src/browser/recovery";
 import type { ConnectionFrame } from "../../src/runtime/connection";
-import type { Runner } from "../../src/runtime/runner";
 import { Trace, type Span } from "../../src/runtime/trace";
-import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
-import {
-  opfs as fakeOpfs,
-  pthreads as fakePthreads,
-  runner as fakeRunner,
-  store as fakeStore,
-  type Sketch,
-} from "./fake";
+import { FakeRunner, type RunnerDrawn } from "./fake/runner";
+import { FakeStore, type StoreDrawn } from "./fake/store";
 
 import { getTimerTime } from "../../src/lib/time";
 
@@ -51,83 +44,29 @@ export function prebuiltClient(
 
 export const HOSTED = { url: "https://hosted.example" } as const;
 
-/** A runner that owns nothing but the trace and the connection frames a client applies. */
-export function createFrameRunner(): {
-  runner: Runner;
-  frame: (frame: ConnectionFrame) => void;
-  trace: Trace;
-} {
-  const listeners = new Set<(frame: ConnectionFrame) => void>();
-  const trace = new Trace("test");
-  const runner = {
-    local: { configured: false },
-    identity: { read: async () => undefined, write: async () => undefined },
-    invalidate: () => undefined,
-    remote: { identity: { read: async () => undefined } },
-    rerun: () => undefined,
-    trace,
-    changes: { subscribe: () => () => undefined },
-    connection: {
-      subscribe: (listener: (frame: ConnectionFrame) => void) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
+/** A runner that owns nothing but its trace and the connection frames a test hands the client. */
+export class FrameRunner extends FakeRunner {
+  private readonly listeners: Set<(frame: ConnectionFrame) => void>;
+
+  constructor() {
+    const listeners = new Set<(frame: ConnectionFrame) => void>();
+    super({
+      trace: new Trace("test"),
+      connection: {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => {
+            listeners.delete(listener);
+          };
+        },
       },
-    },
-  } as unknown as Runner;
-  return {
-    runner,
-    trace,
-    frame: (frame) => {
-      for (const listener of listeners) listener(frame);
-    },
-  };
-}
+    });
+    this.listeners = listeners;
+  }
 
-/** A remote surface whose pulls return the ticks queued on it, empty when none is queued. */
-export function fakeRemote(ticks: RemoteTick[] = []): RemoteSurface {
-  return {
-    start: async () => undefined,
-    close: async () => undefined,
-    pull: async () => ticks.shift() ?? emptyRemoteTick(),
-    identity: async () => ({ identity: null, contractId: "test" }),
-    doc: { push: async () => ({ state: "settled", tick: emptyRemoteTick() }) },
-    scope: { write: async () => undefined },
-  };
-}
-
-export function emptyRemoteTick(): RemoteTick {
-  return {
-    changedResults: [],
-    changedTables: [],
-    pullAttempted: 0,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    settlements: [],
-    rowsApplied: 0,
-    sent: 0,
-    storeJobs: 0,
-    storeWaitMs: 0,
-    turnMs: 0,
-    pushHostedMsMax: 0,
-    receiveMs: 0,
-    settleMs: 0,
-    dispatchMs: 0,
-    planMs: 0,
-    pageWriteMs: 0,
-    hostedWaitMs: 0,
-  };
+  frame(frame: ConnectionFrame): void {
+    for (const listener of this.listeners) listener(frame);
+  }
 }
 
 export async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
@@ -159,19 +98,19 @@ export async function waitUntil<T>(
   return value;
 }
 
-/** The members a worker double draws; the runner and store are sketched loosely, like a fake. */
-export interface WorkerSketch {
-  opfs?: Sketch<Opfs>;
+/** The collaborators a worker double draws; the runner and store are fakes drawn the same way. */
+export interface WorkerDrawn {
+  opfs?: Opfs;
   page?: WorkerPage;
-  pthreads?: Sketch<PthreadRegistry>;
+  pthreads?: PthreadRegistry;
   recovery?: Recovery;
-  runner?: object;
-  store?: object;
+  runner?: RunnerDrawn;
+  store?: StoreDrawn;
   term?: Worker["term"];
 }
 
-/** A worker over sketched collaborators, its runner tracing into the worker trace as `open` wires it. */
-export function withRemote(sketch: WorkerSketch = {}, remote: Partial<WorkerRemote> = {}): Worker {
+/** A worker over drawn collaborators, its runner tracing into the worker trace as `open` wires it. */
+export function withRemote(drawn: WorkerDrawn = {}, remote: Partial<WorkerRemote> = {}): Worker {
   let worker: Worker;
   const trace = new Trace("worker", {
     upstream: (span) => worker.page?.span(span),
@@ -179,14 +118,14 @@ export function withRemote(sketch: WorkerSketch = {}, remote: Partial<WorkerRemo
   });
   worker = new Worker(
     trace,
-    sketch.page,
-    sketch.opfs === undefined ? new Opfs() : fakeOpfs(sketch.opfs),
-    fakeRunner({ ...sketch.runner, trace }),
-    fakeStore({ ...sketch.store }),
-    sketch.pthreads === undefined ? undefined : fakePthreads(sketch.pthreads),
+    drawn.page,
+    drawn.opfs ?? new Opfs(),
+    new FakeRunner({ ...drawn.runner, trace }),
+    new FakeStore(drawn.store),
+    drawn.pthreads,
   );
-  worker.recovery = sketch.recovery;
-  worker.term = sketch.term;
+  worker.recovery = drawn.recovery;
+  worker.term = drawn.term;
   Object.assign(worker.remote, remote);
   return worker;
 }

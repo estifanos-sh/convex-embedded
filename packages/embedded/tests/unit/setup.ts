@@ -1,10 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 
-import type { StorageBackend } from "../../src/storage/binding";
 import { Setup, type StoreSetupCandidate } from "../../src/storage/setup";
 import type { StoreSchema } from "../../src/storage/types";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
-import { backend, type Sketch } from "../testkit/fake";
+import { FakeStore, type StoreDrawn } from "../testkit/fake/store";
 
 const source: StoreSchema = { hash: "source", tables: [] };
 const target: StoreSchema = { hash: "target", setupHash: "setup", tables: [] };
@@ -15,13 +14,13 @@ const noQueue = JSON.stringify({ cursor: null, records: [] });
 function fakeStore(
   prepared: StoreSetupCandidate,
   events: string[],
-  drawn: Sketch<StorageBackend> = {},
-): StorageBackend {
+  drawn: StoreDrawn = {},
+): FakeStore {
   const step = async (generation: number, name: string) => {
     events.push(`${name}:${generation}`);
     return { done: true, records: 0 };
   };
-  return backend({
+  return new FakeStore({
     migration: {
       prepare: async (schema) => {
         events.push(`prepare:${schema.hash}`);
@@ -253,7 +252,7 @@ describe("store setup", () => {
 /** A setup whose only store-side checks are the ones under test: the target rows and queue. */
 function checked(
   schema: StoreSchema,
-  drawn: Sketch<StorageBackend>,
+  drawn: StoreDrawn,
 ): Promise<{ schema: StoreSchema; mode: string; remote: boolean }> {
   const events: string[] = [];
   return new Setup(fakeStore(prepared(), events, drawn), {
@@ -277,7 +276,7 @@ function policyRecords(records: unknown[], write = vi.fn(async () => true)) {
         },
       },
       origin: { page: { read: async () => JSON.stringify({ cursor: null, records }) } },
-    } satisfies Sketch<StorageBackend>,
+    } satisfies StoreDrawn,
   };
 }
 

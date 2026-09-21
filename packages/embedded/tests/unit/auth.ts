@@ -3,7 +3,7 @@ import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
 import { EmbeddedAuthState } from "../../src/runtime/client";
-import { runner } from "../testkit/fake";
+import { FakeRunner } from "../testkit/fake/runner";
 import { prebuiltClient } from "../testkit/runtime";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -130,7 +130,7 @@ function fakeRunner(options: {
   query?: (options: RunOptions) => unknown;
   write?: Runner["identity"]["write"];
 }): Runner {
-  return runner({
+  return new FakeRunner({
     identity: {
       read: options.cachedRead ?? (async () => undefined),
       write: options.write ?? (async () => undefined),

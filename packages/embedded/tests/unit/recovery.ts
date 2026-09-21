@@ -1,3 +1,4 @@
+import { emptyRemoteTick } from "../testkit/fake/remote";
 import { withRemote, workerPage } from "../testkit/runtime";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -623,9 +624,11 @@ describe("stale-generation start continuation", () => {
           },
           identity: async () => {
             calls.push("identity");
+            return { identity: null, contractId: "test" };
           },
           pull: async () => {
             calls.push("pull");
+            return emptyRemoteTick();
           },
           start: async () => {
             calls.push("start");
