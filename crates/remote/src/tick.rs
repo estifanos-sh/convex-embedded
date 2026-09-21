@@ -1,4 +1,7 @@
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+use serde::{ser::SerializeMap, Serialize, Serializer};
+use storage::RetainedRevision;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct RemotePending {
     pub inflight: usize,
     pub mutations: usize,
@@ -73,8 +76,9 @@ const CAUSE_MESSAGE_MAX: usize = 512;
 /// settlement wire shape, which stays closed to `code` alone (see `push::decode_push_failure`) —
 /// the durable disposition remains `EMBEDDED_REJECTED`. Without it a thrown hosted error is
 /// indistinguishable from every other rejection once it reaches the device.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RemoteMutationCause {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     /// Bounded by [`CAUSE_MESSAGE_MAX`] at construction.
     pub message: String,
@@ -118,15 +122,68 @@ pub struct RemoteMutationSettlement {
     pub outcome: RemoteMutationOutcome,
     /// Bounded diagnostic for a rejection the server never described in a settlement.
     pub cause: Option<RemoteMutationCause>,
-    pub retained_revisions: Vec<storage::RetainedRevision>,
+    pub retained_revisions: Vec<RetainedRevision>,
     /// Milliseconds between dispatching the push and observing its verdict.
     pub hosted_ms: u64,
 }
 
+/// A retained revision as every host reads it: the local row and the revision that displaced it.
+struct Reroot<'a>(&'a RetainedRevision);
+
+impl Serialize for Reroot<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("table", &self.0.table)?;
+        map.serialize_entry("id", &self.0.local_document_id)?;
+        map.serialize_entry(
+            "revId",
+            self.0
+                .server_rev_id
+                .as_ref()
+                .unwrap_or(&self.0.archived_rev_id),
+        )?;
+        map.end()
+    }
+}
+
+fn reroots<S: Serializer>(
+    revisions: &[RetainedRevision],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(revisions.iter().map(Reroot))
+}
+
+impl Serialize for RemoteMutationSettlement {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("hostedMs", &self.hosted_ms)?;
+        map.serialize_entry("mutationId", &self.mutation_id)?;
+        map.serialize_entry("functionName", &self.function)?;
+        map.serialize_entry("outcome", self.outcome.as_str())?;
+        map.serialize_entry(
+            "retainedRevisions",
+            &self
+                .retained_revisions
+                .iter()
+                .map(Reroot)
+                .collect::<Vec<_>>(),
+        )?;
+        if let Some(code) = self.outcome.code() {
+            map.serialize_entry("code", code)?;
+        }
+        if let Some(cause) = &self.cause {
+            map.serialize_entry("cause", cause)?;
+        }
+        map.end()
+    }
+}
+
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteTick {
     /// Transport connectivity transition observed by the native actor.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub connected: Option<bool>,
     pub changed_tables: Vec<String>,
     pub rows_applied: usize,
@@ -149,7 +206,8 @@ pub struct RemoteTick {
     /// Push calls whose merge witness must be refreshed before replay can continue.
     pub push_rebases: usize,
     /// Local after-images retained because an authoritative row displaced them.
-    pub retained_revisions: Vec<storage::RetainedRevision>,
+    #[serde(serialize_with = "reroots")]
+    pub retained_revisions: Vec<RetainedRevision>,
     /// Ordered terminal mutation settlements produced by durable local transactions this tick.
     pub settlements: Vec<RemoteMutationSettlement>,
     pub sent: usize,
@@ -185,14 +243,17 @@ pub struct RemoteTick {
     /// (the remote protocol "reports a diagnostic, and does not silently choose or delete either").
     pub pull_diagnostics: usize,
     /// First permanent pull-application failure observed in this merged tick.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_error: Option<String>,
     /// First rejected replay cause observed in this merged tick, as `code: message`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub push_error: Option<String>,
     /// Retained-result cache keys whose entry this tick durably rewrote (Cut 7 §5). These watches
     /// are table-invisible by construction — a scalar/aggregate/transformed result changed server-side
     /// with no member/projection row — so the runtime reruns them by key, bypassing table invalidation.
     pub changed_results: Vec<String>,
     /// Authoritative durable and actor-owned work remaining after this turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<RemotePending>,
 }
 
@@ -403,6 +464,50 @@ mod tests {
         // transition to unknown: it must not erase the one already recorded.
         tick.merge(RemoteTick::default());
         assert_eq!(tick.connected, Some(false));
+    }
+
+    #[test]
+    fn the_wire_tick_omits_absent_transitions_and_names_settlement_codes() {
+        let tick = serde_json::json!(RemoteTick::default());
+        for absent in ["connected", "pending", "pullError", "pushError"] {
+            assert!(tick.get(absent).is_none(), "{absent}");
+        }
+        assert_eq!(tick["settlements"], serde_json::json!([]));
+        let tick = serde_json::json!(RemoteTick {
+            connected: Some(false),
+            pending: Some(RemotePending {
+                mutations: 3,
+                ..RemotePending::default()
+            }),
+            settlements: vec![RemoteMutationSettlement {
+                mutation_id: "m".to_owned(),
+                function: "documents:write".to_owned(),
+                outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Divergence),
+                cause: Some(super::RemoteMutationCause::new(None, "diverged")),
+                retained_revisions: vec![storage::RetainedRevision {
+                    table: "documents".to_owned(),
+                    local_document_id: "documents|local".to_owned(),
+                    archived_rev_id: "rev:archived".to_owned(),
+                    server_rev_id: None,
+                }],
+                hosted_ms: 4,
+            }],
+            ..RemoteTick::default()
+        });
+        assert_eq!(tick["connected"], false);
+        assert_eq!(tick["pending"]["mutations"], 3);
+        assert_eq!(
+            tick["settlements"][0],
+            serde_json::json!({
+                "hostedMs": 4,
+                "mutationId": "m",
+                "functionName": "documents:write",
+                "outcome": "rejected",
+                "code": "EMBEDDED_DIVERGENCE",
+                "cause": { "message": "diverged" },
+                "retainedRevisions": [{ "table": "documents", "id": "documents|local", "revId": "rev:archived" }],
+            })
+        );
     }
 
     #[test]

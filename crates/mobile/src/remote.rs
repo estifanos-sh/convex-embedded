@@ -8,7 +8,6 @@ use std::{
 };
 
 use convex::AuthenticationToken;
-use remote::driver::{RemoteDocPush, RemoteDocPushState};
 use remote::{
     ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteScope,
     RemoteStore, RemoteTick, RemoteTiming, StoreJob, StoreJobs,
@@ -98,11 +97,8 @@ impl RemoteEvents {
         })))
     }
 
-    fn notify(&self, tick: RemoteTick) {
-        self.push(serde_json::json!({
-            "kind": "tick",
-            "tick": tick_value(tick),
-        }));
+    fn notify(&self, tick: &RemoteTick) {
+        self.push(serde_json::json!({ "kind": "tick", "tick": tick }));
     }
 
     /// Report a driver exit, but only a failing one.
@@ -115,7 +111,7 @@ impl RemoteEvents {
         let Some(error) = error else {
             return;
         };
-        self.notify(RemoteTick {
+        self.notify(&RemoteTick {
             pull_diagnostics: 1,
             pull_error: Some(error),
             ..RemoteTick::default()
@@ -218,7 +214,7 @@ impl RemoteHost {
                 jobs,
                 job_count: Arc::new(AtomicUsize::new(0)),
             },
-            move |tick| observer.notify(tick),
+            move |tick| observer.notify(&tick),
             move |error| exit.actor_exit(error),
         )
         .map_err(remote_error)?;
@@ -230,7 +226,7 @@ impl RemoteHost {
     }
 
     pub(crate) fn pull(&self) -> BridgeResult<serde_json::Value> {
-        block_on(self.client.pull()).map(tick_value)
+        block_on(self.client.pull()).map(|tick| serde_json::json!(tick))
     }
 
     pub(crate) fn identity(&self) -> BridgeResult<String> {
@@ -238,7 +234,7 @@ impl RemoteHost {
     }
 
     pub(crate) fn doc_push(&self) -> BridgeResult<serde_json::Value> {
-        block_on(self.client.doc_push()).map(doc_push_value)
+        block_on(self.client.doc_push()).map(|pushed| serde_json::json!(pushed))
     }
 
     pub(crate) fn scope_write(&self, json: &str) -> BridgeResult<()> {
@@ -271,133 +267,6 @@ fn block_on<T>(
 )]
 fn remote_error(error: remote::RemoteError) -> BridgeError {
     BridgeError::Remote(error.to_string())
-}
-
-fn tick_value(tick: RemoteTick) -> serde_json::Value {
-    let absent = [
-        ("connected", tick.connected.is_none()),
-        ("pending", tick.pending.is_none()),
-        ("pullError", tick.pull_error.is_none()),
-        ("pushError", tick.push_error.is_none()),
-    ];
-    let mut value = serde_json::json!({
-        "connected": tick.connected,
-        "changedTables": tick.changed_tables,
-        "rowsApplied": tick.rows_applied,
-        "pullAttempted": tick.pull_attempted,
-        "pushAccepted": tick.push_accepted,
-        "pushAttempted": tick.push_attempted,
-        "received": tick.received,
-        "reconnected": tick.reconnected,
-        "pushed": tick.pushed,
-        "pushFailed": tick.push_failed,
-        "pushConflicts": tick.push_conflicts,
-        "pushRebases": tick.push_rebases,
-        "retainedRevisions": tick.retained_revisions.into_iter().map(reroot_value).collect::<Vec<_>>(),
-        "settlements": tick.settlements.into_iter().map(settlement_value).collect::<Vec<_>>(),
-        "sent": tick.sent,
-        "storeJobs": tick.store_jobs,
-        "storeWrites": tick.store_writes,
-        "storeWaitMs": tick.store_wait_ms,
-        "turnMs": tick.turn_ms,
-        "pushHostedMsMax": tick.push_hosted_ms_max,
-        "receiveMs": tick.receive_ms,
-        "settleMs": tick.settle_ms,
-        "dispatchMs": tick.dispatch_ms,
-        "planMs": tick.plan_ms,
-        "pageWriteMs": tick.page_write_ms,
-        "hostedWaitMs": tick.hosted_wait_ms,
-        "pullChangesApplied": tick.pull_changes_applied,
-        "pullSnapshots": tick.pull_snapshots,
-        "pullDiagnostics": tick.pull_diagnostics,
-        "pullError": tick.pull_error,
-        "pushError": tick.push_error,
-        "changedResults": tick.changed_results,
-        "pending": tick.pending.map(|pending| serde_json::json!({
-            "inflight": pending.inflight,
-            "mutations": pending.mutations,
-            "scope": pending.scope,
-            "settlements": pending.settlements,
-            "refused": pending.refused,
-            "uploads": pending.uploads,
-        })),
-    });
-    let object = value
-        .as_object_mut()
-        .expect("mobile tick wire value must be an object");
-    for (field, _) in absent.into_iter().filter(|(_, absent)| *absent) {
-        object.remove(field);
-    }
-    value
-}
-
-fn reroot_value(revision: storage::RetainedRevision) -> serde_json::Value {
-    serde_json::json!({
-        "table": revision.table,
-        "id": revision.local_document_id,
-        "revId": revision.server_rev_id.unwrap_or(revision.archived_rev_id),
-    })
-}
-
-fn settlement_value(settlement: remote::RemoteMutationSettlement) -> serde_json::Value {
-    let remote::RemoteMutationSettlement {
-        mutation_id,
-        function: function_name,
-        outcome,
-        cause,
-        retained_revisions,
-        hosted_ms,
-    } = settlement;
-    let mut fields = serde_json::Map::from_iter([
-        ("hostedMs".to_owned(), serde_json::Value::from(hosted_ms)),
-        (
-            "mutationId".to_owned(),
-            serde_json::Value::String(mutation_id),
-        ),
-        (
-            "functionName".to_owned(),
-            serde_json::Value::String(function_name),
-        ),
-        (
-            "outcome".to_owned(),
-            serde_json::Value::String(outcome.as_str().to_owned()),
-        ),
-        (
-            "retainedRevisions".to_owned(),
-            serde_json::Value::Array(retained_revisions.into_iter().map(reroot_value).collect()),
-        ),
-    ]);
-    if let Some(code) = outcome.code() {
-        fields.insert(
-            "code".to_owned(),
-            serde_json::Value::String(code.to_owned()),
-        );
-    }
-    if let Some(cause) = cause {
-        let remote::RemoteMutationCause {
-            code: cause_code,
-            message,
-        } = cause;
-        let mut wire = serde_json::Map::from_iter([(
-            "message".to_owned(),
-            serde_json::Value::String(message),
-        )]);
-        if let Some(cause_code) = cause_code {
-            wire.insert("code".to_owned(), serde_json::Value::String(cause_code));
-        }
-        fields.insert("cause".to_owned(), serde_json::Value::Object(wire));
-    }
-    serde_json::Value::Object(fields)
-}
-
-fn doc_push_value(pushed: RemoteDocPush) -> serde_json::Value {
-    serde_json::json!({
-        "state": match pushed.state {
-            RemoteDocPushState::Blocked => "blocked",
-            RemoteDocPushState::Settled => "settled",
-        },
-        "tick": tick_value(pushed.tick),
-    })
 }
 
 struct MobileRemoteStore {
@@ -459,7 +328,7 @@ mod tests {
     use convex::AuthenticationToken;
     use remote::{RemoteAuth, RemoteStore, StoreJob};
 
-    use super::{tick_value, MobileRemoteStore, RemoteEvents};
+    use super::{MobileRemoteStore, RemoteEvents};
     use crate::host::Job;
 
     #[test]
@@ -653,30 +522,11 @@ mod tests {
     }
 
     #[test]
-    fn connectivity_transitions_cross_the_mobile_wire() {
-        let tick = tick_value(remote::RemoteTick {
-            connected: Some(false),
-            ..remote::RemoteTick::default()
-        });
-
-        assert_eq!(tick["connected"], false);
-    }
-
-    #[test]
-    fn an_absent_pending_snapshot_is_omitted_rather_than_serialized_as_null() {
-        let tick = tick_value(remote::RemoteTick::default());
-
-        assert!(tick.get("pending").is_none());
-        assert!(tick.get("connected").is_none());
-        assert_eq!(tick["settlements"], serde_json::json!([]));
-    }
-
-    #[test]
     fn a_clean_actor_exit_reports_no_permanently_blocked_pull() {
         let events = super::RemoteEvents::new();
 
         events.actor_exit(None);
-        events.notify(remote::RemoteTick {
+        events.notify(&remote::RemoteTick {
             sent: 1,
             ..remote::RemoteTick::default()
         });
@@ -695,18 +545,5 @@ mod tests {
         let drained = events.next();
         assert_eq!(drained[0]["tick"]["pullDiagnostics"], 1);
         assert_eq!(drained[0]["tick"]["pullError"], "remote transport died");
-    }
-
-    #[test]
-    fn a_present_pending_snapshot_crosses_the_mobile_wire() {
-        let tick = tick_value(remote::RemoteTick {
-            pending: Some(remote::RemotePending {
-                mutations: 3,
-                ..remote::RemotePending::default()
-            }),
-            ..remote::RemoteTick::default()
-        });
-
-        assert_eq!(tick["pending"]["mutations"], 3);
     }
 }

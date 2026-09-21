@@ -8,23 +8,10 @@ use convex_sync_types::ServerMessage as SyncServerMessage;
 
 use crate::{transport::ServerMessage, RemoteError, RemoteResult};
 
-/// Ceilings every inbound frame on a connection must respect.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ChunkLimits {
-    /// Largest raw frame, and largest assembled `Transition`, in bytes.
-    pub(crate) message_bytes: usize,
-    /// Largest number of parts one `Transition` may be split into.
-    pub(crate) total_parts: u32,
-}
-
-impl Default for ChunkLimits {
-    fn default() -> Self {
-        Self {
-            message_bytes: 16 * 1024 * 1024,
-            total_parts: 256,
-        }
-    }
-}
+/// Largest raw frame, and largest assembled `Transition`, in bytes.
+const MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Largest number of parts one `Transition` may be split into.
+const TOTAL_PARTS: u32 = 256;
 
 const INPUT_LIMIT: &str = "websocket transport input limit exceeded";
 
@@ -39,7 +26,6 @@ struct Pending {
 /// Joins `TransitionChunk` frames for the lifetime of one WebSocket connection.
 #[derive(Debug, Default)]
 pub(crate) struct TransitionChunkDecoder {
-    limits: ChunkLimits,
     pending: Option<Pending>,
 }
 
@@ -47,14 +33,6 @@ impl TransitionChunkDecoder {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    #[cfg(test)]
-    fn with_limits(limits: ChunkLimits) -> Self {
-        Self {
-            limits,
-            pending: None,
-        }
     }
 
     /// Drop any partially assembled `Transition`.
@@ -80,7 +58,7 @@ impl TransitionChunkDecoder {
     }
 
     fn decode(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
-        if raw.len() > self.limits.message_bytes {
+        if raw.len() > MESSAGE_BYTES {
             return Err(RemoteError::Protocol(INPUT_LIMIT.to_owned()));
         }
         match decode_frame(raw)? {
@@ -118,17 +96,16 @@ impl TransitionChunkDecoder {
                  {total_parts}, expected part {next_part}"
             )));
         }
-        if total_parts > self.limits.total_parts {
+        if total_parts > TOTAL_PARTS {
             return Err(RemoteError::Protocol(INPUT_LIMIT.to_owned()));
         }
-        let message_bytes = self.limits.message_bytes;
         let pending = self.pending.get_or_insert_with(|| Pending {
             bytes: 0,
             parts: Vec::new(),
             total_parts,
             transition_id: transition_id.to_owned(),
         });
-        if pending.bytes + chunk.len() > message_bytes {
+        if pending.bytes + chunk.len() > MESSAGE_BYTES {
             return Err(RemoteError::Protocol(INPUT_LIMIT.to_owned()));
         }
         pending.bytes += chunk.len();
@@ -172,7 +149,7 @@ const fn frame_name(message: &ServerMessage) -> &'static str {
 mod tests {
     use convex_sync_types::{ServerMessage as SyncServerMessage, StateVersion, Timestamp};
 
-    use super::{ChunkLimits, TransitionChunkDecoder};
+    use super::{TransitionChunkDecoder, MESSAGE_BYTES, TOTAL_PARTS};
     use crate::transport::ServerMessage;
 
     /// The exact frame a deployment sends when it does not chunk, so a reassembled sequence can be
@@ -208,13 +185,6 @@ mod tests {
             .chunks(width)
             .map(|piece| String::from_utf8(piece.to_vec()).unwrap())
             .collect()
-    }
-
-    fn limits(message_bytes: usize, total_parts: u32) -> ChunkLimits {
-        ChunkLimits {
-            message_bytes,
-            total_parts,
-        }
     }
 
     fn feed(
@@ -304,30 +274,26 @@ mod tests {
 
     #[test]
     fn an_excessive_chunk_count_is_rejected_before_any_part_is_retained() {
-        let mut decoder = TransitionChunkDecoder::with_limits(limits(1_024, 2));
-        let error = decoder.accept(&chunk_frame("a", 0, 3, "t1")).unwrap_err();
-        assert!(error.to_string().contains("input limit"));
-    }
-
-    #[test]
-    fn an_assembled_size_over_the_message_ceiling_is_rejected() {
-        let mut decoder = TransitionChunkDecoder::with_limits(limits(180, 4));
-        decoder
-            .accept(&chunk_frame(&"a".repeat(70), 0, 4, "t1"))
-            .unwrap();
-        decoder
-            .accept(&chunk_frame(&"b".repeat(70), 1, 4, "t1"))
-            .unwrap();
+        let mut decoder = TransitionChunkDecoder::new();
         let error = decoder
-            .accept(&chunk_frame(&"c".repeat(70), 2, 4, "t1"))
+            .accept(&chunk_frame("a", 0, TOTAL_PARTS + 1, "t1"))
             .unwrap_err();
         assert!(error.to_string().contains("input limit"));
     }
 
     #[test]
+    fn an_assembled_size_over_the_message_ceiling_is_rejected() {
+        let mut decoder = TransitionChunkDecoder::new();
+        let half = "a".repeat(MESSAGE_BYTES / 2 + 1);
+        decoder.accept(&chunk_frame(&half, 0, 3, "t1")).unwrap();
+        let error = decoder.accept(&chunk_frame(&half, 1, 3, "t1")).unwrap_err();
+        assert!(error.to_string().contains("input limit"));
+    }
+
+    #[test]
     fn an_oversized_raw_frame_is_rejected() {
-        let mut decoder = TransitionChunkDecoder::with_limits(limits(16, 4));
-        let error = decoder.accept(&transition_frame()).unwrap_err();
+        let mut decoder = TransitionChunkDecoder::new();
+        let error = decoder.accept(&"a".repeat(MESSAGE_BYTES + 1)).unwrap_err();
         assert!(error.to_string().contains("input limit"));
     }
 

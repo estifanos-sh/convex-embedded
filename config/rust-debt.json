@@ -68,8 +68,7 @@
   },
   "crates/mobile/src/remote.rs": {
     "clone": 4,
-    "waiver": 1,
-    "unwrap": 1
+    "waiver": 1
   },
   "crates/mobile/src/wire.rs": {
     "unwrap": 1

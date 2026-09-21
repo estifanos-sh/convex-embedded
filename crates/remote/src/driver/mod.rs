@@ -52,13 +52,14 @@ const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_
 const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RemoteDocPushState {
     Blocked,
     Settled,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct RemoteDocPush {
     pub state: RemoteDocPushState,
     pub tick: RemoteTick,
