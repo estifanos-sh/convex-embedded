@@ -28,7 +28,7 @@
     "as": 1
   },
   "packages/embedded/src/merge/plan.ts": {
-    "as": 4
+    "as": 2
   },
   "packages/embedded/src/runtime/doc.ts": {
     "as": 1
