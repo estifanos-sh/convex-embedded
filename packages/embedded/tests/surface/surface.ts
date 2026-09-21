@@ -95,7 +95,7 @@ const ENTRYPOINTS = {
     class: "stable app API",
     signatures: [
       "declare function defineEmbeddedSchema<Tables extends GenericSchema>(tables: Tables, options?: DefineSchemaOptions<true>): EmbeddedSchema<Tables>;",
-      "declare function localTable<DocumentSchema extends EmbeddedFields>(documentSchema: DocumentSchema): LocalTableDefinition",
+      'declare function localTable<DocumentSchema extends EmbeddedFields>(documentSchema: DocumentSchema): PlacedTable<DocumentSchema, "local">;',
     ],
   },
   "convex.config": {

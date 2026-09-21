@@ -3,8 +3,8 @@ import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "co
 import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
-import type { WriteCapture } from "./capture";
-import { componentPath, row } from "./hosted";
+import type { Capture } from "./capture";
+import { componentPath } from "./hosted";
 import type { Embedded } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import { assertReplicated, mutationCall, projectRevision } from "./query";
@@ -50,7 +50,7 @@ export class RevisionCapture {
   private readonly manifest: Embedded["manifest"];
 
   constructor(
-    private readonly capture: WriteCapture,
+    private readonly capture: Capture,
     private readonly ctx: Ctx,
     { component, tableNames, placements, manifest }: Embedded,
     private readonly replay: ReplayRequest | null,
@@ -187,7 +187,7 @@ export class RevisionCapture {
   private async current(args: Record<string, unknown>): Promise<RevisionExpectation> {
     const table = String(args.table);
     const rowId = String(args.rowId);
-    const current = await row(this.capture.db, table, rowId);
+    const current = await this.capture.visible(table, rowId);
     return current === null
       ? { table, rowId, deleted: true }
       : projectRevisionExpectation(this.placements, this.tableNames, {

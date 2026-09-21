@@ -196,7 +196,7 @@ describe("Convex schema storage conversion", () => {
       docs: defineTable({
         title: v.string(),
         body: e.text(),
-        stats: v.object({ votes: e.count() }),
+        votes: e.count(),
         tags: e.set(v.string()),
       }),
     });
@@ -205,48 +205,30 @@ describe("Convex schema storage conversion", () => {
     expect(analysis.storeSchema.tables[0]).toMatchObject({
       mergeFields: [
         { field: "body", kind: "text" },
-        { field: "stats.votes", kind: "count" },
+        { field: "votes", kind: "count" },
         { field: "tags", kind: "set", member: { type: "string" } },
       ],
       document: {
         type: "object",
         value: {
           body: { fieldType: { type: "string" }, optional: false },
-          stats: {
-            fieldType: {
-              type: "object",
-              value: { votes: { fieldType: { type: "number" }, optional: false } },
-            },
-            optional: false,
-          },
           tags: { fieldType: { type: "array", value: { type: "string" } }, optional: false },
           title: { fieldType: { type: "string" }, optional: false },
+          votes: { fieldType: { type: "number" }, optional: false },
         },
       },
     });
-    const logical = {
-      body: "causal only",
-      stats: { votes: 3 },
-      tags: ["one"],
-      title: "plain",
-    };
-    expect(projectWireDoc(analysis.placements, "docs", logical)).toEqual({
-      stats: {},
-      title: "plain",
-    });
-    expect(logical).toEqual({
-      body: "causal only",
-      stats: { votes: 3 },
-      tags: ["one"],
-      title: "plain",
-    });
+    const logical = { body: "causal only", votes: 3, tags: ["one"], title: "plain" };
+    expect(projectWireDoc(analysis.placements, "docs", logical)).toEqual({ title: "plain" });
+    expect(logical).toEqual({ body: "causal only", votes: 3, tags: ["one"], title: "plain" });
   });
 
-  test("rejects an index over a nested collaborative path", () => {
+  test("rejects an index over a path under a collaborative field", () => {
     const schema = defineSchema({
-      docs: defineTable({ stats: v.object({ votes: e.count() }) }).index("by_votes", [
-        "stats.votes",
-      ]),
+      docs: defineTable({ stats: e.doc(v.object({ votes: v.optional(v.number()) })) }).index(
+        "by_votes",
+        ["stats.votes"],
+      ),
     });
 
     expect(() => embedded(schema).store).toThrow("index an explicit derived field instead");

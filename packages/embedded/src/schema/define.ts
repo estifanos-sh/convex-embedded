@@ -54,47 +54,11 @@ export interface EmbeddedTableValidator<Placement extends EmbeddedTablePlacement
   readonly __embeddedTablePlacement: Placement;
 }
 
-/**
- * A replicated table definition for {@link defineEmbeddedSchema}.
- *
- * @typeParam DocumentType The table's object validator.
- * @typeParam Indexes Declared Convex indexes.
- * @typeParam SearchIndexes Declared Convex search indexes.
- * @typeParam VectorIndexes Declared Convex vector indexes.
- */
-export type EmbeddedTableDefinition<
-  DocumentType extends GenericValidator = GenericValidator,
-  Indexes extends GenericTableIndexes = {},
-  SearchIndexes extends GenericTableSearchIndexes = {},
-  VectorIndexes extends GenericTableVectorIndexes = {},
-> = TableDefinition<
-  DocumentType & EmbeddedTableValidator<"replicated">,
-  Indexes,
-  SearchIndexes,
-  VectorIndexes
->;
-
-/**
- * A device-local table definition excluded from hosted replication.
- *
- * @typeParam DocumentType The table's object validator.
- * @typeParam Indexes Declared device-local indexes.
- * @typeParam SearchIndexes Declared device-local search indexes.
- * @typeParam VectorIndexes Declared device-local vector indexes.
- */
-export type LocalTableDefinition<
-  DocumentType extends GenericValidator = GenericValidator,
-  Indexes extends GenericTableIndexes = {},
-  SearchIndexes extends GenericTableSearchIndexes = {},
-  VectorIndexes extends GenericTableVectorIndexes = {},
-> = TableDefinition<
-  DocumentType & EmbeddedTableValidator<"local">,
-  Indexes,
-  SearchIndexes,
-  VectorIndexes
->;
-
 type EmbeddedFields = Record<string, GenericValidator>;
+type PlacedTable<
+  Fields extends EmbeddedFields,
+  Placement extends EmbeddedTablePlacement,
+> = TableDefinition<VObject<ObjectType<Fields>, Fields> & EmbeddedTableValidator<Placement>>;
 
 /**
  * Declares a table replicated between the device and hosted Convex.
@@ -105,7 +69,7 @@ type EmbeddedFields = Record<string, GenericValidator>;
  */
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
-): EmbeddedTableDefinition<VObject<ObjectType<DocumentSchema>, DocumentSchema>> {
+): PlacedTable<DocumentSchema, "replicated"> {
   return EmbeddedSchema.mark(defineTable(documentSchema), "replicated");
 }
 
@@ -118,7 +82,7 @@ export function replicatedTable<DocumentSchema extends EmbeddedFields>(
  */
 export function localTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
-): LocalTableDefinition<VObject<ObjectType<DocumentSchema>, DocumentSchema>> {
+): PlacedTable<DocumentSchema, "local"> {
   return EmbeddedSchema.mark(defineTable(documentSchema), "local");
 }
 
@@ -169,58 +133,14 @@ type DeviceValidatorFields<Fields extends EmbeddedFields> = {
       : never
     : Fields[Field];
 };
-type RootFieldPath<Path> = Path extends `${infer Root}.${string}` ? Root : Path;
-type IsRemoteFieldPath<Fields extends EmbeddedFields, Path> = Path extends unknown
-  ? RootFieldPath<Path> extends keyof Fields
-    ? ValidatorPlacement<Fields[RootFieldPath<Path>]> extends "remote"
-      ? true
-      : false
-    : false
-  : never;
-type HasRemoteFieldPath<Fields extends EmbeddedFields, Paths> = true extends (
-  Paths extends readonly (infer Path)[]
-    ? IsRemoteFieldPath<Fields, Path>
-    : IsRemoteFieldPath<Fields, Paths>
-)
-  ? true
-  : false;
-type DeviceIndexes<Indexes, Fields extends EmbeddedFields> = {
-  [
-    Name in keyof Indexes as HasRemoteFieldPath<Fields, Indexes[Name]> extends true ? never : Name
-  ]: Indexes[Name];
-};
-type DeviceFilteredIndexes<Indexes, Fields extends EmbeddedFields> = {
-  [
-    Name in keyof Indexes as Indexes[Name] extends {
-      filterFields: infer FilterFields;
-    } & ({ searchField: infer Field } | { vectorField: infer Field })
-      ? HasRemoteFieldPath<Fields, Field | FilterFields> extends true
-        ? never
-        : Name
-      : Name
-  ]: Indexes[Name];
-};
-type ProjectTable<
-  Table,
-  Fields extends EmbeddedFields,
-  RemoveRemoteIndexes extends boolean = false,
-> =
+type ProjectTable<Table, Fields extends EmbeddedFields> =
   Table extends TableDefinition<
     GenericValidator,
     infer Indexes,
     infer SearchIndexes,
     infer VectorIndexes
   >
-    ? TableDefinition<
-        VObject<ObjectType<Fields>, Fields>,
-        RemoveRemoteIndexes extends true ? DeviceIndexes<Indexes, TableFields<Table>> : Indexes,
-        RemoveRemoteIndexes extends true
-          ? DeviceFilteredIndexes<SearchIndexes, TableFields<Table>>
-          : SearchIndexes,
-        RemoveRemoteIndexes extends true
-          ? DeviceFilteredIndexes<VectorIndexes, TableFields<Table>>
-          : VectorIndexes
-      >
+    ? TableDefinition<VObject<ObjectType<Fields>, Fields>, Indexes, SearchIndexes, VectorIndexes>
     : never;
 type HostedTables<Tables extends GenericSchema> = {
   [
@@ -232,7 +152,7 @@ type HostedTables<Tables extends GenericSchema> = {
 type ReplicatedTables<Tables extends GenericSchema> = {
   [
     Name in keyof Tables as TablePlacementType<Tables[Name]> extends "replicated" ? Name : never
-  ]: ProjectTable<Tables[Name], ReplicatedFields<TableFields<Tables[Name]>>, true>;
+  ]: ProjectTable<Tables[Name], ReplicatedFields<TableFields<Tables[Name]>>>;
 };
 type DeviceTables<Tables extends GenericSchema> = {
   [
@@ -241,7 +161,7 @@ type DeviceTables<Tables extends GenericSchema> = {
       : never
   ]: TablePlacementType<Tables[Name]> extends "local"
     ? Tables[Name]
-    : ProjectTable<Tables[Name], DeviceValidatorFields<TableFields<Tables[Name]>>, true>;
+    : ProjectTable<Tables[Name], DeviceValidatorFields<TableFields<Tables[Name]>>>;
 };
 
 /**
@@ -358,10 +278,11 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       .filter(([name]) => device.has(name))
       .map(([tableName, definition]) => {
         const table = { tableName, ...exportDefinition<ExportedTableDefinition>(definition) };
-        const fields = fieldPlacements(this.placements, tableName);
-        const document = this.placements.replicatedTables.includes(tableName)
-          ? projectValidator(table.documentType, new Set([...fields.remote, ...fields.local]))
-          : table.documentType;
+        const fields = this.placements.fields[tableName];
+        const document =
+          fields !== undefined && this.placements.replicatedTables.includes(tableName)
+            ? projectValidator(table.documentType, [...fields.remote, ...fields.local])
+            : table.documentType;
         const paths = storageIdPaths(document, "");
         if (paths.length > 0) this.storageIdPaths[tableName] = [...new Set(paths)].sort();
         return storeTable(this.mergeFields[tableName], table, this.placements, document);
@@ -390,13 +311,14 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return new EmbeddedSchema(componentSchema.tables, undefined, "replicated").store;
   }
 
-  /** The validator for whole documents of a hosted table, as Convex's `schema.doc` gives. */
+  // `doc` and `id` are Convex's own `SchemaDefinition` members; a name outside the schema refuses
+  // as Convex's would.
   doc<Name extends string>(name: Name): DocValidator<Name, TableDefinition["validator"]> {
-    return docValidator(name, hostedTable(this.tables, name));
+    return docValidator(name, this.hosted(name));
   }
 
   id<Name extends string>(name: Name): VId<GenericId<Name>> {
-    hostedTable(this.tables, name);
+    this.hosted(name);
     return v.id(name);
   }
 
@@ -422,6 +344,17 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return { ...this.store, hash: schemaFingerprint({ tables }), tables };
   }
 
+  private hosted(name: string): TableDefinition {
+    const tables: GenericSchema = this.tables;
+    const table = tables[name];
+    if (table === undefined) {
+      throw new Error(
+        `Table "${name}" is not in this schema. Tables in this schema: ${Object.keys(tables).join(", ")}`,
+      );
+    }
+    return table;
+  }
+
   /** The placement and storage products the bundler serializes into the application artifact. */
   get analysis(): EmbeddedSchemaAnalysis {
     return {
@@ -432,17 +365,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       tables: [...this.placements.replicatedTables, ...this.placements.localTables].sort(),
     };
   }
-}
-
-/** The hosted table `name` names, with Convex's own refusal for a name outside the schema. */
-function hostedTable(tables: GenericSchema, name: string): TableDefinition {
-  const table = tables[name];
-  if (table === undefined) {
-    throw new Error(
-      `Table "${name}" is not in this schema. Tables in this schema: ${Object.keys(tables).join(", ")}`,
-    );
-  }
-  return table;
 }
 
 const schemaMark = new Annotated<EmbeddedSchema>("convex-embedded:schema");
@@ -527,14 +449,6 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
 }
 
 /** @internal */
-export function fieldPlacements(
-  placements: EmbeddedSchemaPlacements,
-  table: string,
-): EmbeddedFieldPlacements {
-  return placements.fields[table] ?? { merge: [], local: [], remote: [], replicated: [] };
-}
-
-/** @internal */
 export function assertReplicatedTable(tables: readonly string[], table: string): void {
   if (!tables.includes(table)) {
     throw new Error(`Replicated functions cannot access non-replicated table ${table}.`);
@@ -558,11 +472,10 @@ export function projectWireDoc<T extends Record<string, unknown>>(
   table: string,
   document: T,
 ): T {
-  return omitFields(document, [
-    ...fieldPlacements(placements, table).remote,
-    ...fieldPlacements(placements, table).local,
-    ...fieldPlacements(placements, table).merge,
-  ]);
+  const fields = placements.fields[table];
+  return fields === undefined
+    ? document
+    : omitFields(document, [...fields.remote, ...fields.local, ...fields.merge]);
 }
 
 type ExportedTable = ExportedTableDefinition & { tableName: string };
@@ -707,43 +620,10 @@ function assertStoredIndex(
   }
 }
 
-function projectValidator(validator: ValidatorJSON, omitted: ReadonlySet<string>): ValidatorJSON {
-  return projectValidatorPaths(
-    validator,
-    [...omitted].map((path) => path.split(".")),
-  );
-}
-
-function projectValidatorPaths(
-  validator: ValidatorJSON,
-  paths: readonly (readonly string[])[],
-): ValidatorJSON {
-  if (validator.type === "union") {
-    return {
-      ...validator,
-      value: validator.value.map((value) => projectValidatorPaths(value, paths)),
-    };
-  }
+// An `e.*` annotation is top-level, so a projected field is a top-level key of the table object.
+function projectValidator(validator: ValidatorJSON, omitted: readonly string[]): ValidatorJSON {
   if (validator.type !== "object") return validator;
-  const value = Object.fromEntries(
-    Object.entries(validator.value).flatMap(([field, descriptor]) => {
-      const matching = paths.filter(([head]) => head === field);
-      if (matching.some((path) => path.length === 1)) return [];
-      const nested = matching.map((path) => path.slice(1)).filter((path) => path.length > 0);
-      return [
-        [
-          field,
-          nested.length === 0
-            ? descriptor
-            : {
-                ...descriptor,
-                fieldType: projectValidatorPaths(descriptor.fieldType, nested),
-              },
-        ],
-      ];
-    }),
-  );
-  return { ...validator, value };
+  return { ...validator, value: omitFields(validator.value, omitted) };
 }
 
 /** Convex keeps `export()` off its declared surface; the definition's own method prints it. */
@@ -765,6 +645,10 @@ function storeTable(
 ): StoreSchema["tables"][number] {
   rejectUnsupportedIndexes(table, placements);
   const placement = placements.localTables.includes(table.tableName) ? "local" : "replicated";
+  const localFields = (placements.fields[table.tableName]?.local ?? []).flatMap((field) => {
+    const validator = placements.validators[table.tableName]?.[field];
+    return validator === undefined ? [] : [{ field, validator }];
+  });
   const indexPlacements = placements.indexes[table.tableName] ?? {
     local: [],
     remote: [],
@@ -803,14 +687,7 @@ function storeTable(
     })),
     ...(placement !== "local"
       ? {
-          ...(fieldPlacements(placements, table.tableName).local.length
-            ? {
-                localFields: fieldPlacements(placements, table.tableName).local.flatMap((field) => {
-                  const validator = placements.validators[table.tableName]?.[field];
-                  return validator === undefined ? [] : [{ field, validator }];
-                }),
-              }
-            : {}),
+          ...(localFields.length ? { localFields } : {}),
           placement: "replicated" as const,
         }
       : { placement: "device" as const }),
@@ -895,22 +772,16 @@ function storageIdPathKinds(
   return paths;
 }
 
-function mergeFieldsForValidator(
-  validator: GenericValidator | undefined,
-  prefix = "",
-): MergeField[] {
-  if (validator === undefined) return [];
-  const meta = fieldMeta.decode(validator);
-  if (meta?.placement === "replicated" && prefix) {
-    if (meta.merge.kind === "doc") assertEmptyDocument(prefix, meta.merge.projection);
-    assertNoStorageId(prefix, meta.merge);
-    const optional = validator.isOptional === "optional";
-    return [{ field: prefix, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
-  }
+function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
   if (validator.kind !== "object") return [];
-  return Object.entries(validator.fields).flatMap(([field, child]) =>
-    mergeFieldsForValidator(child, prefix ? `${prefix}.${field}` : field),
-  );
+  return Object.entries(validator.fields).flatMap(([field, child]) => {
+    const meta = fieldMeta.decode(child);
+    if (meta?.placement !== "replicated") return [];
+    if (meta.merge.kind === "doc") assertEmptyDocument(field, meta.merge.projection);
+    assertNoStorageId(field, meta.merge);
+    const optional = child.isOptional === "optional";
+    return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
+  });
 }
 
 /**

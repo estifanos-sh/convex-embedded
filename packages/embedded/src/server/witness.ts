@@ -10,7 +10,7 @@ import type {
 import { hashDocument, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
 import { disclosedFields } from "../schema/disclosure";
-import type { WriteCapture } from "./capture";
+import type { Capture } from "./capture";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure } from "./query";
 import { boundedRejectionReason } from "./replay";
@@ -92,7 +92,7 @@ function witnessRange(
 
 export async function inspectWitnesses(
   ctx: GenericMutationCtx<GenericDataModel>,
-  capture: WriteCapture,
+  capture: Capture,
   { tableNames, mergeFields, placements }: Embedded,
   witnesses: ReadWitness[],
   disclosure?: QueryMergeDisclosure,

@@ -184,10 +184,13 @@ describe("embedded schema placement", () => {
     expectTypeOf<ReplicatedDataDocument["body"]>().toEqualTypeOf<string>();
     expectTypeOf<keyof ReplicatedDataDocument>().not.toEqualTypeOf<"secret">();
     expectTypeOf<DeviceDataDocument["expanded"]>().toEqualTypeOf<boolean | undefined>();
+    // Every declared index types on the device; the one over a remote field is refused at runtime.
     expectTypeOf<keyof ReplicatedIndexes>().toEqualTypeOf<
-      "by_creation_time" | "by_id" | "by_title"
+      "by_creation_time" | "by_id" | "by_secret" | "by_title"
     >();
-    expectTypeOf<keyof DeviceIndexes>().toEqualTypeOf<"by_creation_time" | "by_id" | "by_title">();
+    expectTypeOf<keyof DeviceIndexes>().toEqualTypeOf<
+      "by_creation_time" | "by_id" | "by_secret" | "by_title"
+    >();
 
     const deviceWithoutOverlay: DeviceDataDocument = {
       _creationTime: 1,
@@ -252,16 +255,8 @@ describe("embedded schema placement", () => {
     });
 
     const analysis = embedded(hostedIndexes).analysis;
-    type ReplicatedSearchIndexes = ReplicatedDataModel<
-      typeof hostedIndexes
-    >["docs"]["searchIndexes"];
-    type ReplicatedVectorIndexes = ReplicatedDataModel<
-      typeof hostedIndexes
-    >["docs"]["vectorIndexes"];
     type ServerSearchIndexes = ServerDataModel<typeof hostedIndexes>["docs"]["searchIndexes"];
     type ServerVectorIndexes = ServerDataModel<typeof hostedIndexes>["docs"]["vectorIndexes"];
-    expectTypeOf<keyof ReplicatedSearchIndexes>().toEqualTypeOf<never>();
-    expectTypeOf<keyof ReplicatedVectorIndexes>().toEqualTypeOf<never>();
     expectTypeOf<keyof ServerSearchIndexes>().toEqualTypeOf<"search_text">();
     expectTypeOf<keyof ServerVectorIndexes>().toEqualTypeOf<"vector_embedding">();
     expect(analysis.placements.indexes.docs?.remote).toEqual(["search_text", "vector_embedding"]);

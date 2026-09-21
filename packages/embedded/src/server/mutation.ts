@@ -3,7 +3,6 @@ import type { GenericId, GenericValidator, PropertyValidators } from "convex/val
 import type {
   FunctionVisibility,
   GenericDataModel,
-  GenericDatabaseWriter,
   GenericMutationCtx,
   MutationBuilder,
   RegisteredMutation,
@@ -17,7 +16,7 @@ import { withEntropy } from "../lib/entropy";
 import { hashValue } from "../lib/hash";
 import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
-import { WriteCapture } from "./capture";
+import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
 import type { Embedded } from "./define";
 import { assertReplicated, replicatedRunQuery, type QueryMergeDisclosure } from "./query";
@@ -34,7 +33,6 @@ import {
   withCarriedEffectRows,
   type ReplayRequest,
 } from "./replay";
-import type { MergeIntentWriter } from "../schema/field";
 import type { EmbeddedMutationCtx } from "./replicated";
 import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
@@ -86,12 +84,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         ...authoredArgs
       }: Record<string, unknown> & { [REPLAY_FIELD]?: ReplayRequest },
     ) => {
-      const capture = new WriteCapture(
-        ctx.db,
-        installation,
-        async (rows) => await ctx.runQuery(component.protocol.materialize, { rows }),
-        disclosure,
-      );
+      const capture = new Capture(ctx, installation, disclosure, ctx.db);
       // Each of these is a round trip to the host; a replay needs all three, so they travel
       // together.
       const [metadata, identity, requestMetadata] =
@@ -109,10 +102,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         requestMetadata === undefined
       ) {
         capture.rejectHostedMerge();
-        const result = await handler(
-          hostedIntentCtx(ctx, capture.db, capture, installation),
-          authoredArgs,
-        );
+        const result = await handler(hostedIntentCtx(ctx, capture, installation), authoredArgs);
         // A direct call has no commit to detach through; the rows it deleted are reported
         // so their fields do not outlive them attached.
         const deleted = await capture.deletedMergeRows();
@@ -281,8 +271,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
 
 function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
-  projectedDb: GenericDatabaseWriter<GenericDataModel>,
-  capture: WriteCapture,
+  capture: Capture,
   installation: Embedded,
 ): EmbeddedMutationCtx<GenericDataModel> {
   const reject = (): never => {
@@ -292,18 +281,14 @@ function hostedIntentCtx(
         "A direct hosted call to a mutation that executes a merge intent method fails unless it carries an Embedded-generated effect.",
     });
   };
-  const db: GenericDatabaseWriter<GenericDataModel> & MergeIntentWriter = Object.assign(
-    projectedDb,
-    {
+  return {
+    ...ctx,
+    db: Object.assign(capture, {
       count: { add: reject },
       field: { merge: reject },
       set: { add: reject, delete: reject },
       text: { splice: reject },
-    },
-  );
-  return {
-    ...ctx,
-    db,
+    }),
     runQuery: replicatedRunQuery(installation, (reference, args) => ctx.runQuery(reference, args)),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };

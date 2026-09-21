@@ -4,7 +4,6 @@ import type {
   FunctionReference,
   FunctionVisibility,
   GenericDataModel,
-  GenericDocument,
   GenericMutationCtx,
   GenericQueryCtx,
   QueryBuilder,
@@ -17,7 +16,6 @@ import {
   type GenericValidator,
   type Infer,
   type PropertyValidators,
-  type GenericId,
 } from "convex/values";
 
 import { changeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
@@ -25,30 +23,12 @@ import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { replayRuntimeValidator } from "./replay";
 import { pointerPart } from "../schema/id";
-import {
-  projectWireDoc,
-  assertReplicatedTable,
-  type EmbeddedSchemaPlacements,
-} from "../schema/define";
-import { fillMergeValues } from "../schema/field";
+import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { capability } from "../schema/document";
-import {
-  componentPath,
-  ProjectedQuery,
-  ProjectedReader,
-  referencePath,
-  type Capture,
-  type HostedReader,
-} from "./hosted";
+import { Capture, memberKey } from "./capture";
+import { componentPath, referencePath } from "./hosted";
 import type { Embedded } from "./define";
-import type { EmbeddedMergeKind } from "../schema/meta";
-import {
-  disclosedFields,
-  guardDisclosure,
-  hidesMergeFields,
-  checkedDisclosure,
-  type DisclosureMap,
-} from "../schema/disclosure";
+import { checkedDisclosure, type DisclosureMap } from "../schema/disclosure";
 
 const TRANSPORT_FIELD = "embeddedTransport";
 const MAX_CAPTURED_ROWS = 1_024;
@@ -217,16 +197,11 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
             : transport.kind === "live"
               ? componentId
               : "";
-        const capture = new QueryCapture(
-          ctx.db,
-          installation,
-          disclosure,
-          materializer(ctx, component),
-        );
+        const capture = new Capture(ctx, installation, disclosure);
         const stack = metadata === undefined ? [] : [...transport.stack, metadata.name];
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
-          db: capture.reader(),
+          db: capture,
           runQuery: replicatedRunQuery(
             installation,
             (reference, args) => runQuery(ctx, reference, args),
@@ -251,7 +226,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         };
         const result = await handler(appCtx, authoredArgs);
         if (given === undefined) return result;
-        const rows = discloseCapabilities(capture.captured(), result);
+        const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
@@ -451,106 +426,6 @@ export function projectRevision(
     : { ...fields, value: projectWireDoc(placements, table, value) };
 }
 
-class QueryCapture implements Capture {
-  private readonly rows = new Map<string, QueryRow>();
-  readonly tableNames: string[];
-  readonly placements: EmbeddedSchemaPlacements;
-
-  constructor(
-    private readonly db: HostedReader,
-    private readonly installation: Embedded,
-    private readonly disclosure: QueryMergeDisclosure | undefined,
-    private readonly hydrate: (
-      rows: Array<{ table: string; rowId: string; fields: string[] }>,
-    ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
-  ) {
-    this.tableNames = installation.tableNames;
-    this.placements = installation.placements;
-  }
-
-  reader(): HostedReader {
-    return new ProjectedReader(this, this.db, [
-      ...this.tableNames,
-      ...this.placements.remoteTables,
-    ]);
-  }
-
-  query(table: string): ProjectedQuery {
-    assertReplicatedTable(this.tableNames, table);
-    return new ProjectedQuery(this, table, this.db.query(table));
-  }
-
-  async project(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
-    if (row === null) return null;
-    return (await this.projectRows(table, [row]))[0] ?? null;
-  }
-
-  async read(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
-    return this.project(table, await this.db.get(table, id));
-  }
-
-  add(rows: QueryRow[]): void {
-    for (const row of rows) this.rows.set(memberKey(row.table, row.rowId), row);
-    this.assertBound();
-  }
-
-  captured(): QueryRow[] {
-    return [...this.rows.values()];
-  }
-
-  async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
-    const rows = values.map((value) => projectWireDoc(this.placements, table, value));
-    const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
-    const fields = disclosedFields(this.disclosure, table, declared);
-    const addresses = rows.flatMap((row) =>
-      typeof row._id === "string" ? [{ table, rowId: row._id, fields }] : [],
-    );
-    const overlays =
-      fields.length === 0 || addresses.length === 0 ? [] : await this.hydrate(addresses);
-    const byId = new Map(overlays.map((overlay) => [overlay.rowId, overlay.values]));
-    return rows.map((row) => {
-      const record = row;
-      if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
-      const materialized = {
-        ...record,
-        ...fillMergeValues(this.selectedRequiredFields(table), byId.get(record._id) ?? {}),
-      };
-      const visible = guardDisclosure(table, materialized, declared, fields);
-      this.rows.set(memberKey(table, record._id), {
-        table,
-        rowId: record._id,
-        fields: visible,
-        // Replication scope: a client that subscribes to this table replicates every declared merge
-        // field, so a second client holds the body manifest without any query asking for it. The
-        // disclosed `fields` above govern what this query returns and materialises, and which
-        // fields' history the pull carries.
-        mergeFields: declared,
-        ...(hidesMergeFields(declared, fields) ? { disclosedFields: fields } : {}),
-      });
-      this.assertBound();
-      return visible;
-    });
-  }
-
-  private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedMergeKind> {
-    const required = this.installation.requiredMergeFields.get(table);
-    if (required === undefined || this.disclosure === undefined) return required ?? new Map();
-    const selected = new Set(this.disclosure[table] ?? []);
-    return new Map([...required].filter(([field]) => selected.has(field)));
-  }
-
-  private assertBound(): void {
-    if (this.rows.size > MAX_CAPTURED_ROWS) {
-      throw new Error(`Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`);
-    }
-  }
-}
-
-function materializer(ctx: GenericQueryCtx<GenericDataModel>, component: EmbeddedComponent) {
-  return async (rows: Array<{ table: string; rowId: string; fields: string[] }>) =>
-    await ctx.runQuery(component.protocol.materialize, { rows });
-}
-
 /**
  * A query that returns a capability for a field is the subscription that replicates it: the
  * field it hands out is disclosed on its row even when the handler did not materialize it, so an
@@ -662,10 +537,6 @@ async function plainLiveResult(rows: QueryRow[]) {
     ),
     merge: [],
   };
-}
-
-function memberKey(table: string, rowId: string): string {
-  return `${table}\u0000${rowId}`;
 }
 
 /** The captured row whose replicated field set covers this causal or checkpoint read. */

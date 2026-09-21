@@ -13,8 +13,7 @@ import {
   validateSetField,
   validateTextSplice,
 } from "../schema/field";
-import type { WriteCapture } from "./capture";
-import { row } from "./hosted";
+import type { Capture } from "./capture";
 import type { MergeFields } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import type { MergeIntentWriter } from "../schema/field";
@@ -37,7 +36,7 @@ export class EffectCursor {
   private readonly operated = new Set<string>();
 
   constructor(
-    private readonly capture: WriteCapture,
+    private readonly capture: Capture,
     private readonly effects: MergeEffect[],
     private readonly mergeFields: MergeFields,
   ) {
@@ -118,7 +117,7 @@ export class EffectCursor {
     if (bound !== undefined) return bound === hostedRowId;
     if (this.boundRows.has(hostedRowId)) return false;
     if (!this.capture.inserted(table, hostedRowId)) return false;
-    if (this.capture.db.normalizeId(table, effect.rowId) !== null) return false;
+    if (this.capture.normalizeId(table, effect.rowId) !== null) return false;
     this.rowBindings.set(effect.rowId, hostedRowId);
     this.boundRows.add(hostedRowId);
     return true;
@@ -159,11 +158,11 @@ export class EffectCursor {
   }
 
   private async current(table: string, id: string): Promise<Record<string, unknown> | null> {
-    return row(this.capture.db, table, id);
+    return this.capture.visible(table, id);
   }
 
   writer(): GenericDatabaseWriter<GenericDataModel> & MergeIntentWriter {
-    return Object.assign(this.capture.db, {
+    return Object.assign(this.capture, {
       count: {
         add: async (table: string, id: string, field: string, delta: number) => {
           assertIntentField(table, field, "count", this.mergeFields.get(table)?.get(field));
