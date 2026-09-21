@@ -46,8 +46,8 @@ const ENTRYPOINTS = {
     class: "version-coupled tooling",
     signatures: [
       "declare function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaAnalysis;",
-      "declare function generateEmbedded(input: EmbeddedBundleInput): Promise<GenerateEmbeddedResult>;",
-      "declare function renderEmbeddedGenerated(bundle: EmbeddedBundleResult): string;",
+      "declare class Bundle {",
+      "declare class Project {",
     ],
   },
   browser: {
@@ -234,12 +234,7 @@ describe("package entrypoint contract", () => {
 
   test("bundler entrypoints expose tooling without internal helpers or redundant aliases", async () => {
     const bundler = await import("@estifanos-sh/convex-embedded/bundler");
-    expect(Object.keys(bundler).sort()).toEqual([
-      "analyzeEmbeddedSchema",
-      "createEmbeddedBundle",
-      "generateEmbedded",
-      "renderEmbeddedGenerated",
-    ]);
+    expect(Object.keys(bundler).sort()).toEqual(["Bundle", "Project", "analyzeEmbeddedSchema"]);
     const unplugin = await import("@estifanos-sh/convex-embedded/unplugin");
     expect(Object.keys(unplugin).sort()).toEqual(["convexEmbeddedUnplugin", "default"]);
     expect(unplugin.default).toBe(unplugin.convexEmbeddedUnplugin);
@@ -387,7 +382,8 @@ describe("package entrypoint contract", () => {
       join(consumer, "index.ts"),
       `import {
   analyzeEmbeddedSchema,
-  generateEmbedded,
+  Bundle,
+  Project,
   type EmbeddedSchemaAnalysis,
 } from "@estifanos-sh/convex-embedded/bundler";
 import { defineEmbeddedSchema } from "@estifanos-sh/convex-embedded/schema";
@@ -500,7 +496,7 @@ function typedSetRoot(field: BrowserSetHandle<string>): void {
   });
 }
 function generate(embedded: EmbeddedSchemaAnalysis) {
-  return generateEmbedded({ analysis: embedded });
+  return Bundle.open(new Project({ analysis: embedded }));
 }
 void [analysis, declared, dynamicContainers, generate, schemaValues, typedSetRoot];
 void (null as unknown as PlatformRoots);

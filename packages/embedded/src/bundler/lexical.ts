@@ -1,11 +1,13 @@
-const LOCAL_NAMED_EXPORT = /export\s+(?:async\s+)?(?:function\s*\*?|class)\s+([$A-Z_a-z][$\w]*)/g;
-export const LOCAL_VARIABLE_EXPORT = /export\s+(?:const|let|var)\s+/g;
-const LOCAL_EXPORT_LIST = /export\s+(type\s+)?\{([^}]*)\}(\s*from\b)?/g;
-
-export const LOCAL_EXPORT_ALIAS = /^([$A-Z_a-z][$\w]*)\s+as\s+([$A-Z_a-z][$\w]*)$/;
-
+const NAMED_EXPORT = /export\s+(?:async\s+)?(?:function\s*\*?|class)\s+([$A-Z_a-z][$\w]*)/g;
+const VARIABLE_EXPORT = /export\s+(?:const|let|var)\s+/g;
+const EXPORT_LIST = /export\s+(type\s+)?\{([^}]*)\}(\s*from\b)?/g;
+const EXPORT_ALIAS = /^([$A-Z_a-z][$\w]*)\s+as\s+([$A-Z_a-z][$\w]*)$/;
+const STAR_EXPORT = /\bexport\s*\*(?:\s+as\s+[$A-Z_a-z][$\w]*)?\s+from\b/;
+const NAMED_REEXPORT = /export\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
+const STATIC_IMPORT =
+  /(?:\b(?:import|export)\s+(?:[^"']*?\s+from\s+)?|\bimport\s*\()(["'])([^"']+)\1/g;
 const AMBIENT_DECLARATION = /\bdeclare\b/g;
-export const IDENTIFIER = /^[$A-Z_a-z][$\w]*$/;
+const IDENTIFIER = /^[$A-Z_a-z][$\w]*$/;
 const RESERVED_BINDINGS = new Set([
   "await",
   "break",
@@ -65,7 +67,54 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   "yield",
 ]);
 
-export function maskCommentsAndStrings(source: string): string {
+/** One named re-export statement: the names it re-exports and the specifier they come from. */
+export interface Reexport {
+  names: Array<[source: string, exported: string]>;
+  specifier: string;
+}
+
+/**
+ * What a module's text says about its shape, read without evaluating it: device-only modules
+ * never run at build time, so their exports and setup registrations are read here.
+ */
+export class Lexical {
+  /** Whether the module opens with a `"use node"` directive. */
+  readonly node: boolean;
+  /** Every static or dynamic import specifier, in source order. */
+  readonly imports: ReadonlyArray<{ specifier: string; type: boolean }>;
+  /** Every exported name with the local binding it exports, sorted by exported name. */
+  readonly exports: ReadonlyArray<[name: string, binding: string]>;
+  /** The exported names bound to a `local.internalAction(...)` registration. */
+  readonly setups: ReadonlySet<string>;
+  readonly reexports: readonly Reexport[];
+  /** Whether the module re-exports another with `export *`. */
+  readonly star: boolean;
+
+  private constructor(
+    readonly source: string,
+    code: string,
+  ) {
+    this.node = useNodeDirective(source);
+    this.imports = imports(source, code);
+    const declared = maskAmbientDeclarations(code);
+    this.exports = exportNames(declared);
+    const bindings = setupBindings(declared);
+    this.setups = new Set(
+      this.exports.flatMap(([name, binding]) => (bindings.has(binding) ? [name] : [])),
+    );
+    this.reexports = reexports(source, code);
+    this.star = STAR_EXPORT.test(code);
+  }
+
+  /** The module `source` describes, or `undefined` when a string or comment never closes. */
+  static decode(source: string): Lexical | undefined {
+    const code = mask(source);
+    return code === undefined ? undefined : new Lexical(source, code);
+  }
+}
+
+/** The source with every comment, string, and regex literal blanked to spaces, lines kept. */
+function mask(source: string): string | undefined {
   let output = "";
   let state: "code" | "line" | "block" | "string" | "regex" = "code";
   let quote = "";
@@ -153,7 +202,7 @@ export function maskCommentsAndStrings(source: string): string {
       output += character === "\n" || character === "\r" ? character : " ";
     }
   }
-  return output;
+  return state === "block" || state === "string" ? undefined : output;
 }
 
 function startsRegexLiteral(previous: string, word: string): boolean {
@@ -161,7 +210,7 @@ function startsRegexLiteral(previous: string, word: string): boolean {
   return previous === "" || REGEX_PRECEDING_OPERATORS.includes(previous);
 }
 
-export function hasUseNodeDirective(source: string): boolean {
+function useNodeDirective(source: string): boolean {
   let offset = skipTrivia(source, 0);
   while (source[offset] === '"' || source[offset] === "'") {
     const quote = source[offset];
@@ -213,7 +262,20 @@ function skipTrivia(source: string, start: number): number {
   return offset;
 }
 
-function readBoundNames(target: string): string[] {
+/** Import specifiers whose keyword sits in code rather than in a comment or string. */
+function imports(source: string, code: string): Array<{ specifier: string; type: boolean }> {
+  const found = [];
+  for (const match of source.matchAll(STATIC_IMPORT)) {
+    const [statement, , specifier] = match;
+    if (specifier === undefined) continue;
+    const keyword = statement.startsWith("import") ? "import" : "export";
+    if (!code.startsWith(keyword, match.index)) continue;
+    found.push({ specifier, type: /^(?:import|export)\s+type\b/.test(statement) });
+  }
+  return found;
+}
+
+function boundNames(target: string): string[] {
   if (IDENTIFIER.test(target)) return RESERVED_BINDINGS.has(target) ? [] : [target];
   if (!target.startsWith("{") && !target.startsWith("[")) return [];
   const names: string[] = [];
@@ -224,12 +286,12 @@ function readBoundNames(target: string): string[] {
     if (initializer !== -1) text = text.slice(0, initializer).trim();
     const key = indexOfTopLevel(text, ":");
     if (key !== -1) text = text.slice(key + 1).trim();
-    names.push(...readBoundNames(text));
+    names.push(...boundNames(text));
   }
   return names;
 }
 
-export function indexOfTopLevel(text: string, characters: string): number {
+function indexOfTopLevel(text: string, characters: string): number {
   let depth = 0;
   for (let index = 0; index < text.length; index += 1) {
     const character = text.charAt(index);
@@ -240,7 +302,7 @@ export function indexOfTopLevel(text: string, characters: string): number {
   return -1;
 }
 
-export function splitTopLevel(text: string): string[] {
+function splitTopLevel(text: string): string[] {
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
@@ -257,7 +319,7 @@ export function splitTopLevel(text: string): string[] {
   return parts;
 }
 
-export function maskAmbientDeclarations(code: string): string {
+function maskAmbientDeclarations(code: string): string {
   let output = code;
   for (const match of code.matchAll(AMBIENT_DECLARATION)) {
     let end = match.index;
@@ -278,27 +340,30 @@ export function maskAmbientDeclarations(code: string): string {
   return output;
 }
 
-export function readLocalExportNames(source: string): Array<[string, string]> {
-  const code = maskAmbientDeclarations(maskCommentsAndStrings(source));
+function declarators(code: string, match: RegExpExecArray, end: string): string[] {
+  const rest = code.slice(match.index + match[0].length);
+  const stop = indexOfTopLevel(rest, end);
+  return splitTopLevel(stop === -1 ? rest : rest.slice(0, stop));
+}
+
+function exportNames(code: string): Array<[string, string]> {
   const names = new Map<string, string>();
-  for (const [, name] of code.matchAll(LOCAL_NAMED_EXPORT)) {
+  for (const [, name] of code.matchAll(NAMED_EXPORT)) {
     if (name !== undefined && !RESERVED_BINDINGS.has(name)) names.set(name, name);
   }
-  for (const match of code.matchAll(LOCAL_VARIABLE_EXPORT)) {
-    const declarators = code.slice(match.index + match[0].length);
-    const end = indexOfTopLevel(declarators, ";}");
-    for (const declarator of splitTopLevel(end === -1 ? declarators : declarators.slice(0, end))) {
+  for (const match of code.matchAll(VARIABLE_EXPORT)) {
+    for (const declarator of declarators(code, match, ";}")) {
       const boundary = indexOfTopLevel(declarator, "=:");
       const target = (boundary === -1 ? declarator : declarator.slice(0, boundary)).trim();
-      for (const name of readBoundNames(target)) names.set(name, name);
+      for (const name of boundNames(target)) names.set(name, name);
     }
   }
-  for (const [, typed, clauses, from] of code.matchAll(LOCAL_EXPORT_LIST)) {
+  for (const [, typed, clauses, from] of code.matchAll(EXPORT_LIST)) {
     if (typed !== undefined || clauses === undefined) continue;
     for (const clause of clauses.split(",")) {
       const trimmed = clause.trim();
       if (trimmed === "" || /^type\s/.test(trimmed)) continue;
-      const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
+      const alias = EXPORT_ALIAS.exec(trimmed);
       const exported = alias?.[2] ?? trimmed;
       const binding = from === undefined ? (alias?.[1] ?? trimmed) : exported;
       if (exported === "default" || !IDENTIFIER.test(exported) || !IDENTIFIER.test(binding)) {
@@ -311,39 +376,40 @@ export function readLocalExportNames(source: string): Array<[string, string]> {
   return [...names].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
-export function stripJsonComments(source: string): string {
-  let output = "";
-  let quote: '"' | undefined;
-  for (let index = 0; index < source.length; index += 1) {
-    const character = source.charAt(index);
-    const next = source[index + 1];
-    if (quote !== undefined) {
-      output += character;
-      if (character === "\\") {
-        index += 1;
-        output += source[index] ?? "";
-      } else if (character === quote) {
-        quote = undefined;
-      }
-      continue;
+/** The exported variable bindings initialized with `local.internalAction(...)`. */
+function setupBindings(code: string): Set<string> {
+  const bindings = new Set<string>();
+  for (const match of code.matchAll(VARIABLE_EXPORT)) {
+    for (const declarator of declarators(code, match, ";")) {
+      const equals = indexOfTopLevel(declarator, "=");
+      if (equals === -1) continue;
+      const name = declarator.slice(0, equals).trim();
+      if (!IDENTIFIER.test(name)) continue;
+      const expression = declarator.slice(equals + 1);
+      const marker = expression.indexOf(".internalAction");
+      if (marker === -1 || !/\.\s*internalAction\s*\(/.test(expression)) continue;
+      if (expression.slice(0, marker).replaceAll(/\s/g, "") === "local") bindings.add(name);
     }
-    if (character === '"') {
-      quote = character;
-      output += character;
-      continue;
-    }
-    if (character === "/" && next === "/") {
-      index = source.indexOf("\n", index + 2);
-      if (index === -1) break;
-      output += "\n";
-      continue;
-    }
-    if (character === "/" && next === "*") {
-      const end = source.indexOf("*/", index + 2);
-      index = end === -1 ? source.length : end + 1;
-      continue;
-    }
-    output += character;
   }
-  return output.replace(/,\s*([}\]])/g, "$1");
+  return bindings;
+}
+
+function reexports(source: string, code: string): Reexport[] {
+  const found: Reexport[] = [];
+  for (const match of source.matchAll(NAMED_REEXPORT)) {
+    const [, clauses, , specifier] = match;
+    if (clauses === undefined || specifier === undefined) continue;
+    if (!code.startsWith("export", match.index)) continue;
+    const names: Array<[string, string]> = [];
+    for (const clause of clauses.split(",")) {
+      const trimmed = clause.trim();
+      const alias = EXPORT_ALIAS.exec(trimmed);
+      const sourceName = alias?.[1] ?? trimmed;
+      const exportedName = alias?.[2] ?? trimmed;
+      if (!IDENTIFIER.test(sourceName) || !IDENTIFIER.test(exportedName)) continue;
+      names.push([sourceName, exportedName]);
+    }
+    found.push({ names, specifier });
+  }
+  return found;
 }

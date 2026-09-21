@@ -1,6 +1,7 @@
 import {
   analyzeEmbeddedSchema,
-  generateEmbedded,
+  Bundle,
+  Project,
   type EmbeddedSchemaAnalysis,
 } from "@estifanos-sh/convex-embedded/bundler";
 import { defineEmbeddedSchema, replicatedTable } from "@estifanos-sh/convex-embedded/schema";
@@ -12,7 +13,7 @@ const schema = defineEmbeddedSchema({
 });
 
 function generate(analysis: EmbeddedSchemaAnalysis) {
-  return generateEmbedded({ analysis });
+  return Bundle.open(new Project({ analysis }));
 }
 void generate;
 

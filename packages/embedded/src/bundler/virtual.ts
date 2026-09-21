@@ -1,62 +1,37 @@
-import path from "node:path";
-
-import type { EmbeddedBundleResult } from "./bundle";
+import type { Bundle } from "./bundle";
+import { VirtualId } from "./id";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
-export const VIRTUAL_SOURCE_MODULE_PREFIX = `${VIRTUAL_MODULE_ID}/source/`;
-export const VIRTUAL_FACADE_MODULE_PREFIX = `${VIRTUAL_MODULE_ID}/facade/`;
 
-export function virtualSourceId(filePath: string): string {
-  return virtualId(VIRTUAL_SOURCE_MODULE_PREFIX, filePath);
-}
+/** The virtual modules a host bundler serves for one bundle, rendered on demand. */
+export class Virtual {
+  /** Ids that name one admitted project source. */
+  static readonly source = new VirtualId(`${VIRTUAL_MODULE_ID}/source/`);
+  /** Ids that name the immutable facade of one device-only module. */
+  static readonly facade = new VirtualId(`${VIRTUAL_MODULE_ID}/facade/`);
 
-export function virtualSourcePath(id: string): string | undefined {
-  return virtualPath(VIRTUAL_SOURCE_MODULE_PREFIX, id);
-}
+  constructor(private readonly bundle: Bundle) {}
 
-export function virtualFacadeId(filePath: string): string {
-  return virtualId(VIRTUAL_FACADE_MODULE_PREFIX, filePath);
-}
+  /** The registry module: schema, manifest, artifact, and lazy module thunks. */
+  registry(): string {
+    const { bundle } = this;
+    const moduleEntries = Object.entries(bundle.modules)
+      .map(
+        ([moduleId, filePath]) =>
+          `  ${key(moduleId)}: () => import(${JSON.stringify(Virtual.source.encode(filePath))}),`,
+      )
+      .join("\n");
+    const localEntries = Object.entries(bundle.localModules)
+      .map(
+        ([moduleId, module]) =>
+          `  ${key(moduleId)}: () => embeddedLocalModule(${JSON.stringify(
+            moduleId,
+          )}, () => import(${JSON.stringify(Virtual.source.encode(module.file))})),`,
+      )
+      .join("\n");
 
-export function virtualFacadePath(id: string): string | undefined {
-  return virtualPath(VIRTUAL_FACADE_MODULE_PREFIX, id);
-}
-
-function virtualId(prefix: string, filePath: string): string {
-  return `${prefix}${Buffer.from(path.resolve(filePath), "utf8").toString("base64url")}`;
-}
-
-function virtualPath(prefix: string, id: string): string | undefined {
-  if (!id.startsWith(prefix)) return undefined;
-  const encoded = id.slice(prefix.length);
-  try {
-    const decoded = Buffer.from(encoded, "base64url").toString("utf8");
-    return path.isAbsolute(decoded) ? path.normalize(decoded) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function renderEmbeddedBundle(bundle: EmbeddedBundleResult): string {
-  const moduleEntries = Object.entries(bundle.modules)
-    .map(
-      ([moduleId, filePath]) =>
-        `  ${objectKey(moduleId)}: () => import(${JSON.stringify(virtualSourceId(filePath))}),`,
-    )
-    .join("\n");
-  const localEntries = Object.entries(bundle.localModules)
-    .map(
-      ([moduleId, module]) =>
-        `  ${objectKey(moduleId)}: () => embeddedLocalModule(${JSON.stringify(
-          moduleId,
-        )}, () => import(${JSON.stringify(virtualSourceId(module.file))})),`,
-    )
-    .join("\n");
-
-  return `${renderLocalRegistryHeader(bundle)}const embeddedSchemaBase = ${JSON.stringify(
-    bundle.embeddedSchema,
-  )};
+    return `${this.header()}const embeddedSchemaBase = ${JSON.stringify(bundle.project.schema)};
 export const embeddedSchema = embeddedSchemaBase;
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
 export const embeddedArtifact = ${JSON.stringify(bundle.artifact)};
@@ -67,18 +42,18 @@ export const localModules = {
 ${localEntries}
 };
 `;
-}
+  }
 
-function renderLocalRegistryHeader(bundle: EmbeddedBundleResult): string {
-  if (Object.keys(bundle.localModules).length === 0) return "";
-  return `import { stampLocal } from "@estifanos-sh/convex-embedded/internal/local";
+  private header(): string {
+    if (Object.keys(this.bundle.localModules).length === 0) return "";
+    return `import { stampLocal } from "@estifanos-sh/convex-embedded/internal/local";
 
 const embeddedLocalModules = new Map();
 const embeddedLocalModule = (moduleId, load) => {
   let loaded = embeddedLocalModules.get(moduleId);
   if (loaded === undefined) {
     loaded = load().then((source) => {
-      stampLocal(moduleId, ${JSON.stringify(bundle.moduleGraphHash)}, source);
+      stampLocal(moduleId, ${JSON.stringify(this.bundle.moduleGraphHash)}, source);
       return source;
     });
     embeddedLocalModules.set(moduleId, loaded);
@@ -86,44 +61,44 @@ const embeddedLocalModule = (moduleId, load) => {
   return loaded;
 };
 `;
-}
+  }
 
-export function renderLocalShim(
-  moduleId: string,
-  graphHash: string,
-  sourcePath: string,
-  exports: readonly string[] = [],
-): string {
-  const source = JSON.stringify(virtualSourceId(sourcePath));
-  const named = [...new Set(exports)]
-    .sort()
-    .map((name) => `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`)
-    .join("\n");
-  return `import * as source from ${source};
+  /** The immutable facade of the device-only module at `file`, or `undefined` for other files. */
+  facade(file: string): string | undefined {
+    const moduleId = this.bundle.local(file);
+    if (moduleId === undefined) return undefined;
+    const source = JSON.stringify(Virtual.source.encode(file));
+    const named = [...new Set(this.bundle.localExports[moduleId] ?? [])]
+      .sort()
+      .map((name) => `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`)
+      .join("\n");
+    return `import * as source from ${source};
 import { createLocalFacade } from "@estifanos-sh/convex-embedded/internal/local";
 
 const embeddedLocal = createLocalFacade(${JSON.stringify(moduleId)}, ${JSON.stringify(
-    graphHash,
-  )}, source);
+      this.bundle.moduleGraphHash,
+    )}, source);
 
 export * from ${source};
 ${named}
 `;
-}
-
-export function renderEmbeddedIdentity(bundle: EmbeddedBundleResult): string {
-  const schemaHash = bundle.embeddedSchema.runtimeStoreSchema.hash;
-  if (schemaHash === undefined) {
-    throw new Error("Embedded identity requires a generated runtime storage schema hash");
   }
-  return `export const embeddedIdentity = ${JSON.stringify({
-    artifactHash: bundle.artifact.artifactHash,
-    moduleGraphHash: bundle.moduleGraphHash,
-    schemaHash,
-  })};
+
+  /** The identity module: the hashes the runtime checks its store and artifact against. */
+  identity(): string {
+    const schemaHash = this.bundle.project.schema.runtimeStoreSchema.hash;
+    if (schemaHash === undefined) {
+      throw new Error("Embedded identity requires a generated runtime storage schema hash");
+    }
+    return `export const embeddedIdentity = ${JSON.stringify({
+      artifactHash: this.bundle.artifact.artifactHash,
+      moduleGraphHash: this.bundle.moduleGraphHash,
+      schemaHash,
+    })};
 `;
+  }
 }
 
-function objectKey(value: string): string {
+function key(value: string): string {
   return /^[$A-Z_a-z][$\w]*$/.test(value) ? value : JSON.stringify(value);
 }

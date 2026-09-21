@@ -1,46 +1,14 @@
 import { Worker } from "node:worker_threads";
 
 import type { DisclosureMap } from "../schema/disclosure";
+import type { Project } from "./project";
+import type { Resolver } from "./resolver";
 
 /** The `paths` and `baseUrl` of a project's `tsconfig.json`, as its imports resolve through them. */
 export interface ProjectResolver {
   baseUrl?: string;
   paths: Array<{ pattern: string; targets: string[] }>;
 }
-
-/** One embedded function as the builder that registered it stamped it. */
-export interface Registration {
-  kind: "query" | "mutation" | "action";
-  placement: "replicated" | "remote";
-  visibility: "public" | "internal";
-  merge?: DisclosureMap;
-}
-
-/** One Convex module as evaluating it found it. */
-export interface EvaluatedModule {
-  /** Every export name, registered or not. */
-  exports: string[];
-  registrations: Record<string, Registration>;
-  /** Exports that are Convex functions registered by something other than an embedded builder. */
-  plain: string[];
-}
-
-export interface Evaluation {
-  modules: Map<string, EvaluatedModule>;
-  /** The error message of each module that could not be imported. */
-  failures: Map<string, string>;
-}
-
-interface WorkerData {
-  fallback: string;
-  files: string[];
-  /** The checked-in contract, which the modules under evaluation may import before it exists. */
-  generatedPath: string;
-  resolver: ProjectResolver;
-  root: string;
-}
-
-type WorkerResult = { file: string; module: EvaluatedModule } | { file: string; failure: string };
 
 /**
  * The project source file `base` names: itself, or with a source extension, or its directory
@@ -118,6 +86,34 @@ export function projectImport(
   }
   return { covered, file: undefined };
 }
+
+/** One embedded function as the builder that registered it stamped it. */
+export interface Registration {
+  kind: "query" | "mutation" | "action";
+  placement: "replicated" | "remote";
+  visibility: "public" | "internal";
+  merge?: DisclosureMap;
+}
+
+/** One Convex module as evaluating it found it. */
+export interface EvaluatedModule {
+  /** Every export name, registered or not. */
+  exports: string[];
+  registrations: Record<string, Registration>;
+  /** Exports that are Convex functions registered by something other than an embedded builder. */
+  plain: string[];
+}
+
+interface WorkerData {
+  fallback: string;
+  files: string[];
+  /** The checked-in contract, which the modules under evaluation may import before it exists. */
+  generatedPath: string;
+  resolver: ProjectResolver;
+  root: string;
+}
+
+type WorkerResult = { file: string; module: EvaluatedModule } | { file: string; failure: string };
 
 /**
  * What the worker runs: Node's own loader, taught the project's import spellings and Convex's
@@ -255,32 +251,41 @@ function workerMain(): void {
   void run();
 }
 
-/** Evaluates each Convex module in its own worker and reads the registrations it exports. */
-export async function evaluate(
-  root: string,
-  files: string[],
-  generatedPath: string,
-  resolver: ProjectResolver,
-): Promise<Evaluation> {
-  if (files.length === 0) return { failures: new Map(), modules: new Map() };
-  const data: WorkerData = { fallback: import.meta.url, files, generatedPath, resolver, root };
-  // The worker runs these functions' own source, so a transpiler's `__name` helper is supplied.
-  const script = [
-    "const __name = (fn) => fn;",
-    ...[sourcePath, projectImport, workerMain].map((fn) => fn.toString()),
-  ].join("\n");
-  const results = await new Promise<WorkerResult[]>((resolve, reject) => {
-    const worker = new Worker(`${script}\nworkerMain();`, { eval: true, workerData: data });
-    worker.once("message", (message: WorkerResult[]) => resolve(message));
-    worker.once("error", reject);
-    worker.once("exit", (code) => {
-      if (code !== 0) reject(new Error(`Convex module evaluation exited with code ${code}`));
-    });
-  });
-  const evaluation: Evaluation = { failures: new Map(), modules: new Map() };
-  for (const result of results) {
-    if ("module" in result) evaluation.modules.set(result.file, result.module);
-    else evaluation.failures.set(result.file, result.failure);
+/** The registrations every Convex module exports, read by importing it in its own worker. */
+export class Evaluator {
+  readonly modules = new Map<string, EvaluatedModule>();
+  /** The error message of each module that could not be imported. */
+  readonly failures = new Map<string, string>();
+
+  constructor(results: readonly WorkerResult[]) {
+    for (const result of results) {
+      if ("module" in result) this.modules.set(result.file, result.module);
+      else this.failures.set(result.file, result.failure);
+    }
   }
-  return evaluation;
+
+  static async open(project: Project, resolver: Resolver, files: string[]): Promise<Evaluator> {
+    if (files.length === 0) return new Evaluator([]);
+    const data: WorkerData = {
+      fallback: import.meta.url,
+      files,
+      generatedPath: project.generatedPath,
+      resolver: resolver.data,
+      root: project.root,
+    };
+    // The worker runs these functions' own source, so a transpiler's `__name` helper is supplied.
+    const script = [
+      "const __name = (fn) => fn;",
+      ...[sourcePath, projectImport, workerMain].map((fn) => fn.toString()),
+    ].join("\n");
+    const results = await new Promise<WorkerResult[]>((resolve, reject) => {
+      const worker = new Worker(`${script}\nworkerMain();`, { eval: true, workerData: data });
+      worker.once("message", (message: WorkerResult[]) => resolve(message));
+      worker.once("error", reject);
+      worker.once("exit", (code) => {
+        if (code !== 0) reject(new Error(`Convex module evaluation exited with code ${code}`));
+      });
+    });
+    return new Evaluator(results);
+  }
 }

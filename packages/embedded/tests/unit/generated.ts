@@ -1,56 +1,22 @@
 import { v } from "convex/values";
 import { expect, test } from "vitest";
 
-import { generateEmbedded, renderEmbeddedGenerated } from "../../src/bundler/bundle";
-import { generatedSchema } from "../../src/bundler/generated";
+import { Bundle } from "../../src/bundler/bundle";
+import { Generated } from "../../src/bundler/generated";
+import { Project } from "../../src/bundler/project";
 import { createLocalFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
 import {
   analyzeEmbeddedSchema,
   defineEmbeddedSchema,
   replicatedTable,
 } from "../../src/schema/define";
-import { e } from "../../src/schema/values";
 
 test("generated contract exports schema-bound local builders without carrying the device schema", () => {
-  const schema = defineEmbeddedSchema({
-    documents: replicatedTable({
-      expanded: e.local(v.boolean()),
-      secret: e.remote(v.string()),
-      title: v.string(),
-    }),
-  });
-  const source = renderEmbeddedGenerated({
-    artifact: {
-      artifactHash: "artifact-hash",
-      executionHash: "graph-hash",
-      expectedBinding: {
-        mobileContractId: "sha256:mobile",
-        storageContractId: "sha256:storage",
-      },
-      modules: [],
-      replicationHash: "manifest-hash",
-      schemaHash: "schema-hash",
-      setups: [],
-    },
-    diagnostics: [],
-    embeddedSchema: generatedSchema(analyzeEmbeddedSchema(schema)),
-    generatedPath: "/repo/convex/embedded.generated.ts",
-    localModules: {
-      "local/drafts": { file: "/repo/local/drafts.ts" },
-    },
-    localExports: { "local/drafts": [] },
-    manifest: {
-      documents: {
-        list: { kind: "query", placement: "replicated", visibility: "public" },
-      },
-    },
-    manifestHash: "manifest-hash",
-    moduleGraphHash: "graph-hash",
-    modules: { documents: "/repo/convex/documents.ts" },
-    schemaPath: "/repo/convex/schema.ts",
-    schemaSourceHash: "schema-source-hash",
-    sourceFiles: ["/repo/convex/documents.ts"],
-  });
+  const source = new Generated(
+    { generatedPath: "/repo/convex/embedded.generated.ts", schemaPath: "/repo/convex/schema.ts" },
+    { documents: { list: { kind: "query", placement: "replicated", visibility: "public" } } },
+    { manifestHash: "manifest-hash", schemaSourceHash: "schema-source-hash" },
+  ).render();
 
   expect(
     source.startsWith(
@@ -111,19 +77,20 @@ test("generator atomically creates the contract needed by bundler builds", async
       'import { replicated } from "./embedded";\nexport const list = replicated.query({});\n',
       "utf8",
     );
-    const result = await generateEmbedded({
-      analysis: analyzeEmbeddedSchema(schema),
-      root,
-    });
+    const bundle = await Bundle.open(
+      new Project({ analysis: analyzeEmbeddedSchema(schema), root }),
+    );
+    await bundle.generated.write();
+    const source = bundle.generated.render();
 
-    expect(result.path).toBe(path.join(convex, "embedded.generated.ts"));
-    expect(result.bundle.embeddedSchema.runtimeStoreSchema.tables.length).toBeGreaterThan(0);
-    await expect(readFile(result.path, "utf8")).resolves.toContain("embeddedManifest");
-    expect(result.source).not.toContain("runtimeStoreSchema");
-    expect(result.source).not.toContain("localApi");
-    expect(result.source).not.toContain("makeFunctionReference");
-    expect(result.source).not.toContain("type LocalReference");
-    expect(result.source).toContain('from "@estifanos-sh/convex-embedded/internal/local"');
+    expect(bundle.generated.path).toBe(path.join(convex, "embedded.generated.ts"));
+    expect(bundle.project.schema.runtimeStoreSchema.tables.length).toBeGreaterThan(0);
+    await expect(readFile(bundle.generated.path, "utf8")).resolves.toContain("embeddedManifest");
+    expect(source).not.toContain("runtimeStoreSchema");
+    expect(source).not.toContain("localApi");
+    expect(source).not.toContain("makeFunctionReference");
+    expect(source).not.toContain("type LocalReference");
+    expect(source).toContain('from "@estifanos-sh/convex-embedded/internal/local"');
   } finally {
     await rm(root, { force: true, recursive: true });
   }

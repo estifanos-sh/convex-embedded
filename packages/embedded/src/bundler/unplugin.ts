@@ -1,38 +1,17 @@
-import path from "node:path";
-
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
-import {
-  generateEmbedded,
-  type EmbeddedBundleInput,
-  type EmbeddedModuleDiagnostic,
-} from "./bundle";
-import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
-import {
-  virtualSourcePath,
-  virtualFacadePath,
-  renderEmbeddedBundle,
-  renderEmbeddedIdentity,
-  renderLocalShim,
-  virtualFacadeId,
-  VIRTUAL_FACADE_MODULE_PREFIX,
-  VIRTUAL_IDENTITY_MODULE_ID,
-  VIRTUAL_MODULE_ID,
-  VIRTUAL_SOURCE_MODULE_PREFIX,
-} from "./virtual";
-import { inside } from "./path";
+import type { ConvexEmbeddedSchema } from "../schema/define";
+import { Plugin, type Host, type Layout } from "./plugin";
+import { VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
 
 /**
  * Build-tool settings for generating and serving the embedded application graph.
  *
  * @remarks
- * Reuse one options object for a bundler process so generation state and file
- * invalidation remain coordinated across its hooks.
+ * Each plugin instance scans the project once per configured root; the Vite adapter hands one
+ * instance to both the application and worker graphs so they share that scan.
  */
-export interface ConvexEmbeddedPluginOptions extends Omit<
-  EmbeddedBundleInput,
-  "analysis" | "root"
-> {
+export interface ConvexEmbeddedPluginOptions extends Layout {
   /** Leaves the host bundler unchanged. */
   disabled?: boolean;
 
@@ -46,238 +25,56 @@ export type ConvexEmbeddedUnplugin = Pick<
   "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
 >;
 
-const RESOLVED_VIRTUAL_MODULE_ID = `\0${VIRTUAL_MODULE_ID}`;
-const RESOLVED_VIRTUAL_IDENTITY_MODULE_ID = `\0${VIRTUAL_IDENTITY_MODULE_ID}`;
-const DEFAULT_CONVEX_DIR = "convex";
-const DEFAULT_SCHEMA_PATH = "schema.ts";
-const TS_EXTENSIONS = /\.(?:ts|tsx|mts|cts)$/;
-
-interface EmbeddedGeneration {
-  diagnostics: EmbeddedModuleDiagnostic[];
-  files: Set<string>;
-  graphHash: string;
-  identity: string;
-  localIds: Map<string, string>;
-  localExports: Map<string, string[]>;
-  registry: string;
-}
-
-interface EmbeddedProjectRoots {
-  convex: string;
-  local: string[];
-}
-
-const generations = new WeakMap<
-  ConvexEmbeddedPluginOptions,
-  {
-    current?: EmbeddedGeneration;
-    reported: boolean;
-    root: string;
-    scan?: Promise<EmbeddedGeneration>;
-  }
->();
-
 const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   if (options?.schema === undefined) {
     throw new Error(
       "convexEmbedded requires the schema option so its generated contract is current",
     );
   }
-  let shared = generations.get(options);
-  if (shared === undefined) {
-    shared = { reported: false, root: process.cwd() };
-    generations.set(options, shared);
-  }
-  const state = shared;
-  let roots: EmbeddedProjectRoots | undefined;
-
-  const setRoot = (value: string): void => {
-    if (state.root === value) return;
-    state.root = value;
-    state.current = undefined;
-    state.reported = false;
-    state.scan = undefined;
-    roots = undefined;
-  };
-  const projectRoots = (): EmbeddedProjectRoots => {
-    if (roots !== undefined) return roots;
-    const local =
-      options.local === undefined
-        ? []
-        : (Array.isArray(options.local) ? options.local : [options.local]).map((dir) =>
-            path.resolve(state.root, dir),
-          );
-    roots = {
-      convex: path.resolve(state.root, options.convexDir ?? DEFAULT_CONVEX_DIR),
-      local,
-    };
-    return roots;
-  };
-  const generation = (): Promise<EmbeddedGeneration> => {
-    state.scan ??= generateEmbedded({
-      analysis: analyzeEmbeddedSchema(options.schema),
-      convexDir: options.convexDir,
-      generatedPath: options.generatedPath,
-      local: options.local,
-      root: state.root,
-      schemaPath: options.schemaPath,
-    }).then(({ bundle }) => {
-      state.current = {
-        diagnostics: bundle.diagnostics,
-        files: new Set(
-          [bundle.schemaPath, ...bundle.sourceFiles].map((file) => path.normalize(file)),
-        ),
-        graphHash: bundle.moduleGraphHash,
-        identity: renderEmbeddedIdentity(bundle),
-        localIds: new Map(
-          Object.entries(bundle.localModules).map(([moduleId, module]) => [
-            path.normalize(module.file),
-            moduleId,
-          ]),
-        ),
-        localExports: new Map(
-          Object.entries(bundle.localExports).map(([moduleId, exports]) => [moduleId, exports]),
-        ),
-        registry: renderEmbeddedBundle(bundle),
-      };
-      return state.current;
-    });
-    return state.scan;
-  };
-  const withGeneration = <T>(use: (current: EmbeddedGeneration) => T): T | Promise<T> =>
-    state.current === undefined ? generation().then(use) : use(state.current);
+  const name = "convex-embedded";
+  if (options.disabled) return { name };
+  const plugin = new Plugin(options.schema, options);
 
   return {
-    name: "convex-embedded",
+    name,
     enforce: "pre" as const,
 
     buildStart() {
-      if (options.disabled) return;
-      generation().catch(() => {});
+      plugin.open().catch(() => {});
     },
 
     resolveId(id, importer) {
-      if (options.disabled) return null;
-      if (id === VIRTUAL_MODULE_ID) return RESOLVED_VIRTUAL_MODULE_ID;
-      if (id === VIRTUAL_IDENTITY_MODULE_ID) return RESOLVED_VIRTUAL_IDENTITY_MODULE_ID;
-      if (id.startsWith(VIRTUAL_SOURCE_MODULE_PREFIX)) {
-        const sourcePath = virtualSourcePath(id);
-        if (sourcePath === undefined) return null;
-        return withGeneration((current) => (current.files.has(sourcePath) ? sourcePath : null));
-      }
-      if (id.startsWith(VIRTUAL_FACADE_MODULE_PREFIX)) {
-        const sourcePath = virtualFacadePath(id);
-        if (sourcePath === undefined) return null;
-        return withGeneration((current) => (current.localIds.has(sourcePath) ? `\0${id}` : null));
-      }
-      if (
-        importer !== undefined &&
-        !importer.startsWith("\0") &&
-        (id.startsWith(".") || path.isAbsolute(id))
-      ) {
-        return withGeneration((current) => {
-          const sourcePath = resolveLocalImport(id, importer, current.localIds);
-          return sourcePath === undefined ? null : `\0${virtualFacadeId(sourcePath)}`;
-        });
-      }
-      if (importer?.startsWith(`\0${VIRTUAL_FACADE_MODULE_PREFIX}`)) {
-        const sourcePath = virtualFacadePath(importer.slice(1));
-        if (sourcePath === undefined) return null;
-        return withGeneration((current) => {
-          if (!current.localIds.has(sourcePath)) return null;
-          return resolveDirectoryProbe(id, projectRoots(), options.schemaPath);
-        });
-      }
-      if (
-        importer !== RESOLVED_VIRTUAL_MODULE_ID &&
-        importer !== RESOLVED_VIRTUAL_IDENTITY_MODULE_ID
-      ) {
-        return null;
-      }
-      return resolveDirectoryProbe(id, projectRoots(), options.schemaPath);
+      return plugin.resolve(id, importer);
     },
 
-    load(this: { addWatchFile?: (id: string) => void; warn?: (message: string) => void }, id) {
-      if (options.disabled) return null;
-      if (
-        id !== RESOLVED_VIRTUAL_MODULE_ID &&
-        id !== RESOLVED_VIRTUAL_IDENTITY_MODULE_ID &&
-        !id.startsWith(`\0${VIRTUAL_FACADE_MODULE_PREFIX}`)
-      ) {
-        return null;
-      }
-      const addWatchFile = this.addWatchFile?.bind(this);
-      const warn = typeof this.warn === "function" ? this.warn.bind(this) : undefined;
-      return withGeneration((current) => {
-        const { convex, local } = projectRoots();
-        addWatchFile?.(convex);
-        for (const dir of local) addWatchFile?.(dir);
-        for (const file of current.files) addWatchFile?.(file);
-        if (id === RESOLVED_VIRTUAL_MODULE_ID) {
-          if (!state.reported) {
-            state.reported = true;
-            for (const message of current.diagnostics.map(renderDiagnostic)) {
-              if (warn === undefined) console.warn(message);
-              else warn(message);
-            }
-          }
-          return current.registry;
-        }
-        if (id === RESOLVED_VIRTUAL_IDENTITY_MODULE_ID) return current.identity;
-        const sourcePath = virtualFacadePath(id.slice(1));
-        if (sourcePath === undefined) return null;
-        const moduleId = current.localIds.get(sourcePath);
-        if (moduleId === undefined) return null;
-        return renderLocalShim(
-          moduleId,
-          current.graphHash,
-          sourcePath,
-          current.localExports.get(moduleId),
-        );
-      });
+    load(this: Host, id) {
+      return plugin.load(id, this);
     },
 
     vite: {
       configResolved(config) {
-        setRoot(config.root);
+        plugin.configure(config.root);
       },
       configureServer(server) {
-        if (options.disabled) return;
-        const { convex, local } = projectRoots();
-        server.watcher.add(convex);
-        for (const dir of local) server.watcher.add(dir);
+        server.watcher.add(plugin.project.convexDir);
+        for (const dir of plugin.project.localDirs) server.watcher.add(dir);
       },
       handleHotUpdate(ctx) {
-        const { convex, local } = projectRoots();
-        if (
-          options.disabled ||
-          (!pluginSource(ctx.file, convex) &&
-            !local.some((dir) => pluginSource(ctx.file, dir)) &&
-            state.current?.files.has(path.normalize(ctx.file)) !== true)
-        ) {
-          return;
-        }
-        state.current = undefined;
-        state.reported = false;
-        state.scan = undefined;
-        const virtualModule = ctx.server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_MODULE_ID);
-        const identityModule = ctx.server.moduleGraph.getModuleById(
-          RESOLVED_VIRTUAL_IDENTITY_MODULE_ID,
-        );
-        const invalidated = [virtualModule, identityModule].filter(
-          (module) => module !== undefined,
-        );
+        if (!plugin.invalidate(ctx.file)) return;
+        const invalidated = [VIRTUAL_MODULE_ID, VIRTUAL_IDENTITY_MODULE_ID]
+          .map((id) => ctx.server.moduleGraph.getModuleById(`\0${id}`))
+          .filter((module) => module !== undefined);
         for (const module of invalidated) ctx.server.moduleGraph.invalidateModule(module);
         return invalidated.length ? [...ctx.modules, ...invalidated] : undefined;
       },
     },
 
     webpack(compiler) {
-      setRoot(compiler.context || state.root);
+      plugin.configure(compiler.context || plugin.project.root);
     },
 
     rspack(compiler) {
-      setRoot(compiler.context || state.root);
+      plugin.configure(compiler.context || plugin.project.root);
     },
   };
 });
@@ -290,50 +87,3 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
 export const convexEmbeddedUnplugin: ConvexEmbeddedUnplugin = unplugin;
 
 export default convexEmbeddedUnplugin;
-
-function renderDiagnostic(diagnostic: EmbeddedModuleDiagnostic): string {
-  return `convex-embedded: ${diagnostic.moduleId} (${diagnostic.file}) exports ${diagnostic.exports.join(
-    ", ",
-  )} but registers no embedded function; the device manifest has no entry for it.`;
-}
-
-function pluginSource(file: string, dir: string): boolean {
-  const resolved = path.resolve(file);
-  if (!inside(resolved, dir)) return false;
-  if (!TS_EXTENSIONS.test(resolved)) return false;
-  if (/\.d\.(?:ts|mts|cts)$/.test(resolved)) return false;
-  return path
-    .relative(dir, resolved)
-    .split(path.sep)
-    .every((part) => part !== "_generated");
-}
-
-function resolveDirectoryProbe(
-  id: string,
-  roots: EmbeddedProjectRoots,
-  schemaPath: string | undefined,
-): string | null {
-  const directory = path.resolve(id);
-  if (directory !== roots.convex && !roots.local.includes(directory)) return null;
-  return path.resolve(roots.convex, schemaPath ?? DEFAULT_SCHEMA_PATH);
-}
-
-function resolveLocalImport(
-  id: string,
-  importer: string,
-  localIds: Map<string, string>,
-): string | undefined {
-  if (importer.startsWith("\0")) return undefined;
-  const base = path.normalize(
-    path.isAbsolute(id) ? id : path.resolve(path.dirname(importer.replace(/\?.*$/s, "")), id),
-  );
-  for (const sourcePath of localIds.keys()) {
-    if (sourcePath === base) return sourcePath;
-    const extension = path.extname(sourcePath);
-    if (extension !== "" && sourcePath.slice(0, -extension.length) === base) return sourcePath;
-    if (path.dirname(sourcePath) === base && path.basename(sourcePath, extension) === "index") {
-      return sourcePath;
-    }
-  }
-  return undefined;
-}
