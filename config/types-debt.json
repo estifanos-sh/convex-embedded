@@ -574,7 +574,6 @@
   },
   "packages/embedded/tests/unit/recovery.ts": {
     "nonNull": 5,
-    "asNever": 1,
     "asUnknown": 1,
     "as": 3
   },

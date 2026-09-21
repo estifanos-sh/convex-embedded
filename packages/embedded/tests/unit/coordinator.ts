@@ -14,10 +14,9 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { RuntimeIdentity, WorkerResponse } from "../../src/browser/protocol";
 import { CoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
-import { attachFollower, LeaderRuntime } from "../../src/browser/coordinator/leader";
+import { Leader } from "../../src/browser/coordinator/leader";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { createRecordingIngress } from "../testkit/ingress";
-import { leader as fakeLeader } from "../testkit/fake";
 import { at, fields, first as one, forged, pluck } from "../testkit/value";
 import {
   controlChannelName,
@@ -35,15 +34,12 @@ import {
   workerChannelName,
 } from "../../src/browser/coordinator/protocol";
 
-function testLeader(runtime: WorkerState): LeaderRuntime {
-  return new LeaderRuntime({
-    epoch: "leader",
-    fence: "1",
-    identity: identity(),
+function testLeader(runtime: WorkerState, epoch = "leader", workerId = "owner"): Leader {
+  return new Leader(
     runtime,
-    scope: runtimeScope(identity()),
-    storagePath: "documents.db",
-  });
+    { epoch, fence: "1" },
+    { identity: identity(), storagePath: "documents.db", workerId },
+  );
 }
 
 function testClient(responses: WorkerResponse[]) {
@@ -453,7 +449,7 @@ describe("browser deployment coordination", () => {
     });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
-    leader.addLocalRunner(runner);
+    leader.attach(runner);
 
     await leader.handle(runner, {
       args: { prefix: "run" },
@@ -561,33 +557,28 @@ describe("browser deployment coordination", () => {
     const newIdentity = identity({ moduleGraphHash: "new" });
     const ownerMessages: WorkerResponse[] = [];
     const followerMessages: unknown[] = [];
-    const leader = fakeLeader({
-      runners: new Map([
-        [
-          "owner",
-          {
-            activeMutations: 0,
-            id: "owner",
-            observed: false,
-            post: (message: WorkerResponse) => ownerMessages.push(message),
-            remoteConfigured: false,
-            watches: new Map(),
-            workerId: "worker-old",
-          },
-        ],
-      ]),
-      followers: new Map(),
-      identity: oldIdentity,
-      leaderEpoch: "leader-old",
-      leaderFence: "0",
-      scope: runtimeScope(oldIdentity),
-      storagePath: "convex-embedded-documents.db",
+    const leader = new Leader(
+      remoteRuntime(),
+      { epoch: "leader-old", fence: "0" },
+      {
+        identity: oldIdentity,
+        storagePath: "convex-embedded-documents.db",
+        workerId: "worker-old",
+      },
+    );
+    leader.attach({
+      activeMutations: 0,
+      id: "owner",
+      observed: false,
+      post: (message: WorkerResponse) => ownerMessages.push(message),
+      remoteConfigured: false,
+      watches: new Map(),
+      workerId: "worker-old",
     });
     const channel = recordingChannel(followerMessages);
     let openedChannel: string | undefined;
 
-    attachFollower(
-      leader,
+    leader.followers.attach(
       {
         runnerId: "runner-new",
         identity: newIdentity,
@@ -623,19 +614,12 @@ describe("browser deployment coordination", () => {
   test("sends the current remote snapshot after a follower is attached", () => {
     const messages: unknown[] = [];
     const runtime = remoteRuntime();
-    const leader = new LeaderRuntime({
-      epoch: "leader-incarnation",
-      fence: "1",
-      identity: identity(),
-      runtime,
-      scope: "scope",
-      storagePath: "documents.db",
-    });
+    const leader = testLeader(runtime, "leader-incarnation");
     runtime.remote.eventGeneration = 3;
     runtime.remote.eventSequence = 3;
     runtime.remote.emit("connected", { generation: 3 });
 
-    leader.attachFollower(
+    leader.followers.attach(
       {
         runnerId: "runner",
         identity: identity(),
@@ -656,7 +640,6 @@ describe("browser deployment coordination", () => {
       },
       () => recordingChannel(messages),
       () => undefined,
-      "owner",
     );
 
     expect(pluck(messages, "op")).toEqual([PeerOp.Attached, PeerOp.Response]);
@@ -674,14 +657,7 @@ describe("browser deployment coordination", () => {
     const quietResponses: WorkerResponse[] = [];
     const localResponses: WorkerResponse[] = [];
     const runtime = remoteRuntime();
-    const leader = new LeaderRuntime({
-      epoch: "leader-incarnation",
-      fence: "1",
-      identity: identity(),
-      runtime,
-      scope: "scope",
-      storagePath: "documents.db",
-    });
+    const leader = testLeader(runtime, "leader-incarnation");
     const runner = (id: string, responses: WorkerResponse[], remoteConfigured = true) => ({
       activeMutations: 0,
       id,
@@ -692,9 +668,9 @@ describe("browser deployment coordination", () => {
       workerId: id,
     });
     const listener = runner("listener", listenerResponses);
-    leader.addLocalRunner(listener);
-    leader.addLocalRunner(runner("quiet", quietResponses));
-    leader.addLocalRunner(runner("local", localResponses, false));
+    leader.attach(listener);
+    leader.attach(runner("quiet", quietResponses));
+    leader.attach(runner("local", localResponses, false));
     void leader.handle(listener, {
       id: 1,
       op: "observe",
@@ -1052,14 +1028,7 @@ describe("browser deployment coordination", () => {
       stops: new Map(),
       store: { close: async () => undefined },
     });
-    const leader = new LeaderRuntime({
-      epoch: "leader",
-      fence: "1",
-      identity: identity(),
-      runtime,
-      scope: runtimeScope(identity()),
-      storagePath: "documents.db",
-    });
+    const leader = testLeader(runtime);
     const runner = {
       local: { configured: false },
       activeMutations: 0,
@@ -1123,7 +1092,7 @@ describe("browser deployment coordination", () => {
     });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
-    leader.addLocalRunner(runner);
+    leader.attach(runner);
     const plan = '{"commands":[],"result":{"type":"null"}}';
     await leader.handle(runner, {
       args: [{ field: "body", rowId: "documents:1", table: "documents" }, "doc", plan],

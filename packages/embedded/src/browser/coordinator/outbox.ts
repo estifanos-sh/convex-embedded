@@ -1,6 +1,7 @@
 import { deferred, type Deferred } from "../../lib/promise";
 import { REPLAY_SAFE } from "../../runtime/runner";
 import { serializeError, type WorkerRequest, type WorkerResponse } from "../protocol";
+import type { CoordinatorEnv } from "./env";
 import type { Timer } from "./protocol";
 
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
@@ -13,17 +14,18 @@ interface StoredEntry {
   settled: Deferred<void>;
 }
 
-export interface RequestOutboxOptions {
-  clearTimer(timer: Timer): void;
-  post(response: WorkerResponse): void;
-  setTimer(callback: () => void, ms: number): Timer;
-}
-
+/**
+ * The page's requests in flight across leader terms: what a new leader must see again, and what
+ * a lost term settles as indeterminate instead.
+ */
 export class RequestOutbox {
   private readonly desired = new Map<number, WatchOpen>();
   private readonly entries = new Map<number, StoredEntry>();
 
-  constructor(private readonly options: RequestOutboxOptions) {}
+  constructor(
+    private readonly env: Pick<CoordinatorEnv, "clearTimer" | "setTimer">,
+    private readonly post: (response: WorkerResponse) => void,
+  ) {}
 
   record(request: WorkerRequest): void {
     if (request.op === "watch.open") {
@@ -67,7 +69,7 @@ export class RequestOutbox {
     const entry = this.entries.get(requestId);
     if (!entry) return;
     this.clearAckTimer(entry);
-    entry.ackTimer = this.options.setTimer(() => {
+    entry.ackTimer = this.env.setTimer(() => {
       const current = this.entries.get(requestId);
       if (current?.ackTimer === undefined) return;
       current.ackTimer = undefined;
@@ -88,7 +90,7 @@ export class RequestOutbox {
         const error = indeterminateOperationError(request);
         this.clearAckTimer(entry);
         this.entries.delete(requestId);
-        this.options.post({ error: serializeError(error), id: request.id, op: "result" });
+        this.post({ error: serializeError(error), id: request.id, op: "result" });
         entry.settled.reject(error);
         continue;
       }
@@ -105,12 +107,12 @@ export class RequestOutbox {
         entry.accepted && request.op === "call" && request.path === "mutation"
           ? indeterminateMutationError()
           : error;
-      this.options.post({ error: serializeError(settleError), id: request.id, op: "result" });
+      this.post({ error: serializeError(settleError), id: request.id, op: "result" });
       entry.settled.reject(settleError);
     }
     this.entries.clear();
     for (const request of this.desired.values()) {
-      this.options.post({
+      this.post({
         error: serializeError(error),
         op: "watch.error",
         watchId: request.watchId,
@@ -138,14 +140,14 @@ export class RequestOutbox {
       if (entry.request.op !== "watch.open" || entry.request.watchId !== watchId) continue;
       this.clearAckTimer(entry);
       this.entries.delete(requestId);
-      this.options.post({ id: entry.request.id, op: "result" });
+      this.post({ id: entry.request.id, op: "result" });
       entry.settled.resolve();
     }
   }
 
   private clearAckTimer(entry: StoredEntry): void {
     if (entry.ackTimer === undefined) return;
-    this.options.clearTimer(entry.ackTimer);
+    this.env.clearTimer(entry.ackTimer);
     entry.ackTimer = undefined;
   }
 }

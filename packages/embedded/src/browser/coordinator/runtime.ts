@@ -16,7 +16,9 @@ import {
   type WorkerGlobalLike,
 } from "./env";
 import { RequestOutbox } from "./outbox";
-import { LeaderRuntime, type LeaderRunner, type RemoteFollower } from "./leader";
+import { Leader, type RunnerState } from "./leader";
+import type { FollowerHandle } from "./followers";
+import { Mailbox } from "./mailbox";
 import {
   controlChannelName,
   compareFence,
@@ -31,7 +33,6 @@ import {
   RejectCode,
   workerChannelName,
   workerLockName,
-  type BroadcastChannelLike,
   type ControlMessage,
   type PeerMessage,
 } from "./protocol";
@@ -62,7 +63,7 @@ type RuntimeOwnership =
       ownership: "follower";
     }
   | { ownership: "promoting" }
-  | { epoch: string; fence: string; leader: LeaderRuntime; ownership: "leader" }
+  | { epoch: string; fence: string; leader: Leader; ownership: "leader" }
   | { ownership: "closed" };
 
 /** The ownership as a follower of exactly this leader term, or `undefined`. */
@@ -104,7 +105,7 @@ interface LeaderDiscovery {
 const MAX_ATTACH_BACKOFF_EXPONENT = 16;
 interface RuntimeResources {
   control?: Mailbox<ControlMessage>;
-  localRunner: LeaderRunner;
+  localRunner: RunnerState;
   leaderFence?: string;
   leaderEpoch?: string;
   ownership: RuntimeOwnership;
@@ -194,12 +195,8 @@ export class CoordinatorRuntime {
       workerChannelName: workerChannelName(scope, workerId),
       workerId,
     };
-    const outbox = new RequestOutbox({
-      clearTimer: (timer) => this.env.clearTimer(timer),
-      post: (response) => this.postLocal(response),
-      setTimer: (callback, ms) => this.env.setTimer(callback, ms),
-    });
-    const localRunner: LeaderRunner = {
+    const outbox = new RequestOutbox(env, (response) => this.postLocal(response));
+    const localRunner: RunnerState = {
       activeMutations: 0,
       id: localRunnerKey(workerId, init.runnerId),
       observed: false,
@@ -373,7 +370,7 @@ export class CoordinatorRuntime {
       return;
     if (!this.acceptPeerFence(message.leaderFence, message.leaderEpoch)) return;
     if (message.leaderEpoch !== ownership.epoch || message.leaderFence !== ownership.fence) return;
-    ownership.leader.attachFollower(
+    ownership.leader.followers.attach(
       message,
       (name) => this.env.channels.open(name),
       (follower) =>
@@ -383,7 +380,6 @@ export class CoordinatorRuntime {
             : undefined,
           follower,
         ),
-      this.state.address.workerId,
     );
   }
 
@@ -564,7 +560,8 @@ export class CoordinatorRuntime {
     this.stopLeaderBeacon();
     this.clearPendingAttach();
     this.clearFollowerTransport();
-    const mailbox = this.openSendOnlyMailbox<PeerMessage>(workerChannelName(leaderScope, leaderId));
+    const name = workerChannelName(leaderScope, leaderId);
+    const mailbox = new Mailbox<PeerMessage>(name, this.env.channels.open(name));
     const timer = this.env.setTimer(() => {
       const current = this.state.resources.ownership;
       if (
@@ -624,7 +621,7 @@ export class CoordinatorRuntime {
     }
   }
 
-  private async openLeaderRuntime(): Promise<LeaderRuntime> {
+  private async openLeaderRuntime(): Promise<Leader> {
     this.stopLeaderBeacon();
     this.clearPendingAttach();
     this.clearAttachBackoff();
@@ -633,7 +630,7 @@ export class CoordinatorRuntime {
     this.state.resources.ownership = { ownership: "promoting" };
     this.postDebug("worker:coordination:promoting", { workerId: this.state.address.workerId });
     const runtime = await this.env.openRuntime(this.init, (response) => this.postLocal(response));
-    let leader: LeaderRuntime | undefined;
+    let leader: Leader | undefined;
     try {
       const leaderFence = await this.writeLeaderFence(runtime);
       const leaderEpoch = this.env.randomId("leader");
@@ -641,14 +638,7 @@ export class CoordinatorRuntime {
       if (adopted === "stale" || adopted === "conflict") {
         throw new Error("The browser store allocated a non-monotonic leader fence.");
       }
-      leader = new LeaderRuntime({
-        epoch: leaderEpoch,
-        fence: leaderFence,
-        identity: this.state.address.identity,
-        runtime,
-        scope: this.state.address.scope,
-        storagePath: this.state.address.storagePath,
-      });
+      leader = new Leader(runtime, { epoch: leaderEpoch, fence: leaderFence }, this.state.address);
       if (this.closing) return leader;
       this.state.resources.ownership = {
         epoch: leader.epoch,
@@ -665,7 +655,7 @@ export class CoordinatorRuntime {
         coordinationId: BrowserCoordinationContractId,
         scope: this.state.address.scope,
       });
-      leader.addLocalRunner(this.state.resources.localRunner);
+      leader.attach(this.state.resources.localRunner);
       leader.enableRecovery({
         closeRemoteSocket: () => {
           if (this.init.remote !== undefined) void runtime.remote.transport?.close();
@@ -801,7 +791,7 @@ export class CoordinatorRuntime {
     released.promise.catch(() => undefined);
     this.state.resources.storageLease = storageLease;
     this.storagePromotion = opened.promise;
-    let leader: LeaderRuntime | undefined;
+    let leader: Leader | undefined;
     void (async () => {
       try {
         leader = await this.openLeaderRuntime();
@@ -837,13 +827,13 @@ export class CoordinatorRuntime {
     void this.shutdown();
   }
 
-  private monitorFollower(leader: LeaderRuntime | undefined, follower: RemoteFollower): void {
+  private monitorFollower(leader: Leader | undefined, follower: FollowerHandle): void {
     if (!leader) return;
     void this.env.locks
       .request(workerLockName(this.state.address.scope, follower.workerId), async () => {
         const ownership = this.state.resources.ownership;
         if (ownership.ownership !== "leader" || ownership.leader !== leader) return;
-        leader.followerDelete(follower.workerId);
+        leader.followers.remove(follower.workerId);
       })
       .catch((error) => this.postDebug("worker:coordination:follower-monitor-error", error));
   }
@@ -979,10 +969,6 @@ export class CoordinatorRuntime {
     return mailbox;
   }
 
-  private openSendOnlyMailbox<T>(name: string): Mailbox<T> {
-    return new Mailbox<T>(name, this.env.channels.open(name), { listen: false });
-  }
-
   private get closing(): boolean {
     return (
       this.state.lifecycle.lifecycle === "closing" || this.state.lifecycle.lifecycle === "closed"
@@ -1038,47 +1024,6 @@ export class CoordinatorRuntime {
         return this.handlePeerResponse(message);
     }
   };
-}
-
-class Mailbox<T> {
-  private closed = false;
-  private readonly listen: boolean;
-  private readonly listeners = new Set<(frame: unknown) => void>();
-  private readonly onMessage = (event: { data: unknown }) => {
-    for (const listener of this.listeners) listener(event.data);
-  };
-
-  constructor(
-    readonly name: string,
-    private readonly channel: BroadcastChannelLike,
-    options: { listen?: boolean } = {},
-  ) {
-    this.listen = options.listen ?? true;
-    if (this.listen) this.channel.addEventListener("message", this.onMessage);
-  }
-
-  // A frame from another tab is decoded by its listener: the channel types only what it sends.
-  on(listener: (frame: unknown) => void): () => void {
-    if (!this.listen) {
-      throw new Error(`Mailbox ${this.name} is send-only.`);
-    }
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  send(message: T): void {
-    if (!this.closed) this.channel.postMessage(message);
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.listeners.clear();
-    if (this.listen) this.channel.removeEventListener("message", this.onMessage);
-    this.channel.close();
-  }
 }
 
 function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {

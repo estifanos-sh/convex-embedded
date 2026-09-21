@@ -15,10 +15,11 @@ import { deferred } from "../../src/lib/promise";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
-import { LeaderRuntime, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
+import { Leader, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
 import type { WorkerResponse } from "../../src/browser/protocol";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
+import { forged } from "../testkit/value";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
 
 /** Controllable clock + interval registry driven by hand, matching the outbox test style. */
@@ -78,15 +79,16 @@ function recoveryWorkerState(runner: Partial<WorkerState["runner"]>): WorkerStat
   });
 }
 
-function recoveryLeader(runtime: WorkerState): LeaderRuntime {
-  return new LeaderRuntime({
-    epoch: "leader",
-    fence: "1",
-    identity: { storageId: "documents" } as never,
+function recoveryLeader(runtime: WorkerState): Leader {
+  return new Leader(
     runtime,
-    scope: "scope",
-    storagePath: "documents.db",
-  });
+    { epoch: "leader", fence: "1" },
+    {
+      identity: forged({ storageId: "documents" }),
+      storagePath: "documents.db",
+      workerId: "worker",
+    },
+  );
 }
 
 async function recoveryAfterShortTurns(): Promise<{
@@ -935,7 +937,7 @@ describe("dead-instance fast-fail", () => {
     onDeadInstance: () => undefined,
   };
 
-  function deadLeader(): { leader: LeaderRuntime; runtime: WorkerState; ran: string[] } {
+  function deadLeader(): { leader: Leader; runtime: WorkerState; ran: string[] } {
     const ran: string[] = [];
     const runtime = recoveryWorkerState({
       query: async () => {
@@ -958,7 +960,7 @@ describe("dead-instance fast-fail", () => {
     const order: string[] = [];
     const runtime = recoveryWorkerState({});
     const leader = recoveryLeader(runtime);
-    leader.addLocalRunner({
+    leader.attach({
       activeMutations: 0,
       id: "client",
       observed: false,
