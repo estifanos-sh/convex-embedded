@@ -202,24 +202,6 @@ struct TextMarkListArgs {
     pagination_opts: MergeReadPagination,
 }
 
-enum MergeMaterializedReadOutput {
-    Activity(Option<String>),
-    Register(Option<(MergeToken, MergeReadValue)>),
-    Count(String),
-    Present(bool),
-    SetPage(MergeReadPage<MergeReadValue>),
-    Map(Option<MergeReadMapEntry>),
-    MapPage(MergeReadPage<MergeReadMapEntry>),
-    Sequence(Option<MergeReadSequenceEntry>),
-    SequencePage(MergeReadPage<MergeReadSequenceEntry>),
-    Tree(Option<MergeReadTreeEntry>),
-    TreePage(MergeReadPage<MergeReadTreeEntry>),
-    Text(Option<MergeReadTextScalar>),
-    TextPage(MergeReadPage<MergeReadTextRun>),
-    TextMarkPage(MergeReadPage<MergeReadTextMark>),
-    PositionCapture(MergeToken),
-}
-
 pub struct MergeMaterializedReadResult(String);
 
 impl MergeMaterializedReadRequest {
@@ -249,35 +231,9 @@ impl MergeMaterializedReadResult {
     pub fn into_json(self) -> String {
         self.0
     }
-}
 
-impl MergeMaterializedReadOutput {
-    fn encode(self) -> Result<MergeMaterializedReadResult, StorageError> {
-        let json = match self {
-            Self::Activity(value) => serde_json::to_string(&value),
-            Self::Count(value) => serde_json::to_string(&value),
-            Self::Register(value) => match value {
-                None => serde_json::to_string(&Option::<()>::None),
-                Some((operation_id, value)) => serde_json::to_string(&serde_json::json!({
-                    "operationId": operation_id,
-                    "value": value,
-                })),
-            },
-            Self::Present(value) => serde_json::to_string(&value),
-            Self::SetPage(value) => serde_json::to_string(&value),
-            Self::Map(value) => serde_json::to_string(&value),
-            Self::MapPage(value) => serde_json::to_string(&value),
-            Self::Sequence(value) => serde_json::to_string(&value),
-            Self::SequencePage(value) => serde_json::to_string(&value),
-            Self::Tree(value) => serde_json::to_string(&value),
-            Self::TreePage(value) => serde_json::to_string(&value),
-            Self::Text(value) => serde_json::to_string(&value),
-            Self::TextPage(value) => serde_json::to_string(&value),
-            Self::TextMarkPage(value) => serde_json::to_string(&value),
-            Self::PositionCapture(value) => serde_json::to_string(&value),
-        }
-        .map_err(read_error)?;
-        Ok(MergeMaterializedReadResult(json))
+    fn encode<T: serde::Serialize>(value: &T) -> Result<Self, StorageError> {
+        serde_json::to_string(value).map(Self).map_err(read_error)
     }
 }
 
@@ -311,79 +267,67 @@ impl<'a> MergeMaterializedReader<'a> {
         request: MergeMaterializedReadRequest,
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         let (kind, address, method, args) = request.into_parts()?;
-        let output = match (kind, method.as_str()) {
+        match (kind, method.as_str()) {
             (_, "activity") => {
                 decode_args::<EmptyArgs>(args)?;
                 let activity = self.activity(&address)?.map(|activity| match activity {
-                    ContainerActivity::Active => "active".to_owned(),
-                    ContainerActivity::Dormant => "dormant".to_owned(),
+                    ContainerActivity::Active => "active",
+                    ContainerActivity::Dormant => "dormant",
                 });
-                MergeMaterializedReadOutput::Activity(activity)
+                MergeMaterializedReadResult::encode(&activity)
             }
             (
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
-            ) => MergeMaterializedReadOutput::PositionCapture(
-                self.position_capture(&address, args, kind)?,
-            ),
-            (kind, method) => self.container(kind, &address, method, args)?,
-        };
-        output.encode()
-    }
-
-    fn container(
-        &self,
-        kind: ContainerKind,
-        address: &MergeReadContainer,
-        method: &str,
-        args: serde_json::Value,
-    ) -> Result<MergeMaterializedReadOutput, StorageError> {
-        Ok(match (kind, method) {
+            ) => MergeMaterializedReadResult::encode(&self.position_capture(&address, args, kind)?),
             (ContainerKind::Register, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                MergeMaterializedReadOutput::Register(self.register_get(address)?)
+                let value = self.register_get(&address)?.map(|(operation_id, value)| {
+                    serde_json::json!({ "operationId": operation_id, "value": value })
+                });
+                MergeMaterializedReadResult::encode(&value)
             }
             (ContainerKind::Count, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                MergeMaterializedReadOutput::Count(self.count_get(address)?)
+                MergeMaterializedReadResult::encode(&self.count_get(&address)?)
             }
             (ContainerKind::Set, "has") => {
                 let args = decode_args::<ValueArgs>(args)?;
-                let value = self.with_engine(|engine| self.input_value(engine, args.value, 0))?;
-                MergeMaterializedReadOutput::Present(self.set_has(address, &value)?)
+                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
+                MergeMaterializedReadResult::encode(&self.set_has(&address, &value)?)
             }
             (ContainerKind::Set, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::SetPage(self.set_list(address, args.pagination_opts)?)
+                let args = decode_args::<ListArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.set_list(&address, args.pagination_opts)?)
             }
             (ContainerKind::Map, "get") => {
                 let args = decode_args::<KeyArgs>(args)?;
-                MergeMaterializedReadOutput::Map(self.map_get(address, &args.key)?)
+                MergeMaterializedReadResult::encode(&self.map_get(&address, &args.key)?)
             }
             (ContainerKind::Map, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::MapPage(self.map_list(address, args.pagination_opts)?)
+                let args = decode_args::<ListArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.map_list(&address, args.pagination_opts)?)
             }
             (ContainerKind::Sequence, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadOutput::Sequence(self.sequence_get(address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.sequence_get(&address, &args.id)?)
             }
             (ContainerKind::Sequence, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::SequencePage(self.sequence_list(
-                    address,
+                let args = decode_args::<ListArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.sequence_list(
+                    &address,
                     args.position.as_ref(),
                     args.pagination_opts,
                 )?)
             }
             (ContainerKind::Tree, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadOutput::Tree(self.tree_get(address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.tree_get(&address, &args.id)?)
             }
             (ContainerKind::Tree, "list") => {
                 let args = decode_args::<TreeListArgs>(args)?;
-                MergeMaterializedReadOutput::TreePage(self.tree_list(
-                    address,
+                MergeMaterializedReadResult::encode(&self.tree_list(
+                    &address,
                     args.parent_node_id.as_ref(),
                     args.position.as_ref(),
                     args.pagination_opts,
@@ -391,26 +335,26 @@ impl<'a> MergeMaterializedReader<'a> {
             }
             (ContainerKind::Text, "get") => {
                 let args = decode_args::<TextIdentityArgs>(args)?;
-                MergeMaterializedReadOutput::Text(self.text_get(address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.text_get(&address, &args.id)?)
             }
             (ContainerKind::Text, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::TextPage(self.text_list(
-                    address,
+                let args = decode_args::<ListArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.text_list(
+                    &address,
                     args.position.as_ref(),
                     args.pagination_opts,
                 )?)
             }
             (ContainerKind::Text, "mark.list") => {
                 let args = decode_args::<TextMarkListArgs>(args)?;
-                MergeMaterializedReadOutput::TextMarkPage(self.text_mark_list(
-                    address,
+                MergeMaterializedReadResult::encode(&self.text_mark_list(
+                    &address,
                     &args.scalar_id,
                     args.pagination_opts,
                 )?)
             }
-            _ => return Err(read_error(format!("unsupported read {kind:?}.{method}"))),
-        })
+            _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
+        }
     }
 
     pub(crate) fn activity(
@@ -1096,6 +1040,16 @@ impl<'a> MergeMaterializedReader<'a> {
         &self,
         engine: &Engine,
         value: MergeReadValue,
+    ) -> Result<CanonicalValue, StorageError> {
+        let value = self.input_value_at(engine, value, 0)?;
+        value.validate().map_err(read_error)?;
+        Ok(value)
+    }
+
+    fn input_value_at(
+        &self,
+        engine: &Engine,
+        value: MergeReadValue,
         depth: usize,
     ) -> Result<CanonicalValue, StorageError> {
         if depth > 16 {
@@ -1105,26 +1059,9 @@ impl<'a> MergeMaterializedReader<'a> {
             MergeReadValue::Null => CanonicalValue::Null,
             MergeReadValue::Boolean { value } => CanonicalValue::Boolean { value },
             MergeReadValue::String { value } => CanonicalValue::String { value },
-            MergeReadValue::Integer { value } if canonical_integer(&value) => {
-                CanonicalValue::Integer { value }
-            }
-            MergeReadValue::Integer { .. } => return Err(read_error("integer is not canonical")),
-            MergeReadValue::Float { bits } => {
-                let raw = canonical_float(&bits)?;
-                let nan = raw & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
-                    && raw & 0x000f_ffff_ffff_ffff != 0;
-                if nan && raw != 0x7ff8_0000_0000_0000 {
-                    return Err(read_error("float does not use canonical NaN"));
-                }
-                CanonicalValue::Float { bits }
-            }
-            MergeReadValue::Bytes { base64 } => {
-                let decoded = base64::decode(&base64).map_err(read_error)?;
-                if base64::encode(decoded) != base64 {
-                    return Err(read_error("bytes are not canonical base64"));
-                }
-                CanonicalValue::Bytes { base64 }
-            }
+            MergeReadValue::Integer { value } => CanonicalValue::Integer { value },
+            MergeReadValue::Float { bits } => CanonicalValue::Float { bits },
+            MergeReadValue::Bytes { base64 } => CanonicalValue::Bytes { base64 },
             MergeReadValue::Container { id, kind } => {
                 let identity = self.checked_identity(&id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
@@ -1143,27 +1080,20 @@ impl<'a> MergeMaterializedReader<'a> {
             MergeReadValue::Array { items } => CanonicalValue::Array {
                 items: items
                     .into_iter()
-                    .map(|item| self.input_value(engine, item, depth + 1))
+                    .map(|item| self.input_value_at(engine, item, depth + 1))
                     .collect::<Result<_, _>>()?,
             },
-            MergeReadValue::Object { entries } => {
-                for pair in entries.windows(2) {
-                    if pair[0].key.as_bytes() >= pair[1].key.as_bytes() {
-                        return Err(read_error("object keys are not in canonical order"));
-                    }
-                }
-                CanonicalValue::Object {
-                    entries: entries
-                        .into_iter()
-                        .map(|entry| {
-                            Ok(merge::protocol::ObjectEntry {
-                                key: entry.key,
-                                value: self.input_value(engine, entry.value, depth + 1)?,
-                            })
+            MergeReadValue::Object { entries } => CanonicalValue::Object {
+                entries: entries
+                    .into_iter()
+                    .map(|entry| {
+                        Ok(merge::protocol::ObjectEntry {
+                            key: entry.key,
+                            value: self.input_value_at(engine, entry.value, depth + 1)?,
                         })
-                        .collect::<Result<_, StorageError>>()?,
-                }
-            }
+                    })
+                    .collect::<Result<_, StorageError>>()?,
+            },
         })
     }
 
@@ -1591,39 +1521,9 @@ fn checked_count(value: String) -> Result<String, StorageError> {
     Ok(value)
 }
 
-fn canonical_integer(value: &str) -> bool {
-    value == "0"
-        || value
-            .strip_prefix('-')
-            .unwrap_or(value)
-            .as_bytes()
-            .first()
-            .is_some_and(|first| *first >= b'1' && *first <= b'9')
-            && value
-                .strip_prefix('-')
-                .unwrap_or(value)
-                .bytes()
-                .all(|byte| byte.is_ascii_digit())
-}
-
-fn canonical_float(bits: &str) -> Result<u64, StorageError> {
-    if bits.len() != 16
-        || bits
-            .bytes()
-            .any(|byte| !byte.is_ascii_digit() && !(b'a'..=b'f').contains(&byte))
-    {
-        return Err(read_error("float bits are not canonical"));
-    }
-    u64::from_str_radix(bits, 16).map_err(read_error)
-}
-
 fn decode_args<T: for<'de> Deserialize<'de>>(value: serde_json::Value) -> Result<T, StorageError> {
     serde_json::from_value(value)
         .map_err(|error| read_error(format!("invalid read arguments: {error}")))
-}
-
-fn decode_list_args(value: serde_json::Value) -> Result<ListArgs, StorageError> {
-    decode_args::<ListArgs>(value)
 }
 
 fn required<T>(value: Option<T>, raw: &str) -> Result<T, StorageError> {
