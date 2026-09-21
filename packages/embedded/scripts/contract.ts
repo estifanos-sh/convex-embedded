@@ -328,7 +328,7 @@ function storageSurface(): unknown {
         ],
       },
       { file: "packages/embedded/src/browser/store.ts", names: ["WasmRemote", "WasmBinding"] },
-      { file: "packages/embedded/src/storage/artifact.ts", names: ["StorageArtifactModule"] },
+      { file: "packages/embedded/src/storage/artifact.ts", names: ["ArtifactModule"] },
     ]),
     napi: napiSurface("crates/node/src"),
     opfsImports: opfsImportSurface(),

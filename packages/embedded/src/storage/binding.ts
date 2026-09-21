@@ -1,8 +1,7 @@
 import type { UserIdentity } from "convex/server";
 
 import type { ReadCacheStats } from "./cache";
-import type { CandidateStep, CandidateSurface } from "./candidate";
-import type { StoreSetupCandidate } from "./migrations";
+import type { CandidateStep, StoreSetupCandidate } from "./setup";
 import type {
   BlobSurface,
   ClockSurface,
@@ -128,6 +127,5 @@ export type StorePath = Paths<StoreBinding>;
 /** The port the runtime consumes: the store plus what only a local process holds. */
 export interface StorageBackend extends StoreBinding {
   readonly capabilities: RuntimeStorageCapabilities;
-  readonly candidate?: CandidateSurface;
   readCacheStats(): ReadCacheStats;
 }

@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
 
-import { WasmArtifact } from "../../src/browser/artifact";
-import { NodeArtifact } from "../../src/node/artifact";
+import { nativeTarget } from "../../../../config/native.ts";
+import { Artifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
+import { host } from "../testkit/native";
 
 const MISMATCHED_BINDING_CONTRACT_DIGEST = "0".repeat(64);
 const COMPONENT_RUNTIME_MODULES = [
@@ -86,33 +87,6 @@ function writeMismatchedArtifact(source: string, directory: string): string {
   }
   return path;
 }
-
-const unsupported = (platform: NodeJS.Platform, arch: NodeJS.Architecture): string | undefined =>
-  new NodeArtifact({ platform, arch }).unsupported;
-
-describe("Node native artifact platforms", () => {
-  test("requires an explicitly supplied artifact on Intel macOS", () => {
-    expect(unsupported("darwin", "x64")).toContain("does not ship a prebuilt");
-    expect(unsupported("darwin", "x64")).toContain("CONVEX_EMBEDDED_NATIVE");
-  });
-
-  test("keeps package-owned artifacts on supported Node platforms", () => {
-    expect(unsupported("darwin", "arm64")).toBeUndefined();
-    expect(unsupported("linux", "x64")).toBeUndefined();
-    expect(unsupported("linux", "arm64")).toBeUndefined();
-    expect(unsupported("win32", "x64")).toBeUndefined();
-  });
-
-  test("rejects a browser module without the binding contract", async () => {
-    await expect(
-      WasmArtifact.open({
-        Store: { open: () => undefined },
-        apiVersion: () => 10,
-        contractId: () => "sha256:legacy",
-      } as never),
-    ).rejects.toThrow("did not export bindingContractId");
-  });
-});
 
 describe("Browser WASM artifact loading", () => {
   test("binds generated memory metadata to the packaged artifact", () => {
@@ -214,15 +188,9 @@ describe("Published component artifacts", () => {
  * every time.
  */
 describe("Node native artifact loading", () => {
-  test("loads the addon in place rather than from a staged copy", () => {
-    for (const candidate of new NodeArtifact().candidates) {
-      expect(candidate.startsWith(tmpdir())).toBe(false);
-    }
-  });
-
-  test("resolves one artifact path across opens in a process", () => {
-    expect(new NodeArtifact().candidates).toEqual(new NodeArtifact().candidates);
-    expect(new NodeArtifact().open().module).toBe(new NodeArtifact().open().module);
+  test("loads the addon in place, so one process resolves one module across opens", () => {
+    expect(packagedArtifact().startsWith(tmpdir())).toBe(false);
+    expect(Artifact.open(host()).module).toBe(Artifact.open(host()).module);
   });
 
   /**
@@ -242,7 +210,7 @@ describe("Node native artifact loading", () => {
       const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
       try {
         const mismatched = writeMismatchedArtifact(packaged, directory);
-        expect(() => new NodeArtifact({ explicit: mismatched }).open()).toThrow(
+        expect(() => Artifact.open(host(mismatched))).toThrow(
           `storage artifact binding contract mismatch at ${mismatched}`,
         );
       } finally {
@@ -256,13 +224,15 @@ describe("Node native artifact loading", () => {
    * explicitly named artifact would satisfy the refusal completely.
    */
   test("loads an explicitly named artifact whose binding contract matches", () => {
-    const explicit = new NodeArtifact({ explicit: packagedArtifact() }).open();
+    const explicit = Artifact.open(host(packagedArtifact()));
     expect(explicit.module.bindingContractId()).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
   });
 });
 
 function packagedArtifact(): string {
-  const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
-  if (packaged === undefined) throw new Error("no packaged native artifact to load");
+  const packaged = fileURLToPath(
+    new URL(`../../dist/native/${nativeTarget()}/convex-embedded.node`, import.meta.url),
+  );
+  if (!existsSync(packaged)) throw new Error("no packaged native artifact to load");
   return packaged;
 }

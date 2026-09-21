@@ -4,8 +4,7 @@ import type { JSONValue } from "convex/values";
 import { record } from "../lib/record";
 import { decode as decodeValue, encode, reviveDoc } from "../runtime/codec";
 import { assertNoPendingCommitTs, hasPendingCommitTs } from "../runtime/pending";
-import type { CandidateStep } from "./candidate";
-import type { StoreSetupCandidate } from "./migrations";
+import type { CandidateStep, StoreSetupCandidate } from "./setup";
 import type {
   ObjectFieldType,
   RecordKeyValidatorJSON,

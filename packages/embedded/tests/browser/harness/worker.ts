@@ -2,6 +2,7 @@ import type { WasmSource } from "../../../src/browser/artifact";
 import type { StoreSchema } from "../../../src/storage/types";
 
 import napiWorkerUrl from "../../../dist/thread/browser-worker.mjs?url";
+import memoryUrl from "../../../dist/wasm/memory.json?url";
 import wasmUrl from "../../../dist/wasm/index.wasm?url";
 
 declare const Worker: new (
@@ -20,13 +21,12 @@ export async function loadWorkerFixture(): Promise<{
   wasm: WasmSource;
 }> {
   const { embeddedSchema, modules } = await import("virtual:convex-embedded");
-  const response = await fetch(wasmUrl);
-  if (!response.ok) throw new Error(`failed to load packaged WASM artifact: ${response.status}`);
   return {
     modules,
     storeSchema: embeddedSchema.runtimeStoreSchema,
     wasm: {
-      bytes: await response.arrayBuffer(),
+      wasm: new URL(wasmUrl, import.meta.url),
+      memory: new URL(memoryUrl, import.meta.url),
       worker: () => new Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
     },
   };

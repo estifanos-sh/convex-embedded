@@ -362,10 +362,7 @@ export class Commit {
     } catch {
       throw new Error("merge causal bytes do not match the application-authorized intent.");
     }
-    if (
-      frames.length === 0 ||
-      frames.some((frame) => frame.group.actorId !== effect.actorId)
-    ) {
+    if (frames.length === 0 || frames.some((frame) => frame.group.actorId !== effect.actorId)) {
       throw new Error("merge causal bytes do not match the application-authorized intent.");
     }
     const placement = await new Clock(this.ctx, field).place(frames);

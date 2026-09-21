@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { Opfs, type DirectoryHandle } from "../../src/browser/opfs";
-import { storageFault } from "../../src/browser/instance";
+import { storageFault } from "../../src/browser/runtime";
 import { forged } from "../testkit/value";
 
 describe("OPFS ownership", () => {

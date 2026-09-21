@@ -336,19 +336,6 @@ describe("the storage FFI seam", () => {
     "merge.field",
     "readCacheStats",
     "wal.checkpointDue",
-    ...[
-      "prepare",
-      "copy",
-      "bind",
-      "materialize",
-      "unbind",
-      "complete",
-      "policy",
-      "validate",
-      "delete",
-      "finalizePrepare",
-      "finalize",
-    ].map((step) => `candidate.${step}`),
   ];
 
   test("the native adapter is the one caller of every binding method", () => {

@@ -5,15 +5,15 @@ import {
   listMessages as list,
 } from "../testkit/messages";
 import { rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, describe, expect, test } from "bun:test";
 
 import { ConvexEmbeddedClient } from "../../src/bun";
-import { BunArtifact } from "../../src/bun/artifact";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { StorageArtifact } from "../../src/storage/artifact";
+import { Artifact, type ArtifactHost } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 const modules = { messages: messageFunctions };
@@ -37,39 +37,38 @@ function databasePath(name: string): string {
   return path;
 }
 
+const host: ArtifactHost = {
+  platform: process.platform,
+  arch: process.arch,
+  explicit: process.env.CONVEX_EMBEDDED_NATIVE,
+  require: createRequire(import.meta.url),
+  trace: () => undefined,
+};
+
 describe("Bun native artifact", () => {
   test("loads an addon speaking both compiled-in contracts", () => {
-    const native = new BunArtifact().open().module;
+    const native = Artifact.open(host).module;
     expect(native.bindingContractId()).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
     expect(native.contractId()).toBe(CURRENT_WIRE_CONTRACT_ID);
     expect(typeof native.Store.open).toBe("function");
   });
 
-  test("names the published addon package for each target", () => {
-    expect(new BunArtifact({ platform: "darwin", arch: "arm64" }).target).toBe("darwin-arm64");
-    expect(new BunArtifact({ platform: "linux", arch: "x64" }).target).toBe("linux-x64-gnu");
-    expect(new BunArtifact({ platform: "win32", arch: "x64" }).target).toBe("win32-x64");
-  });
-
   test("accepts only an absolute .node override", () => {
-    const candidates = (explicit: string) => new BunArtifact({ explicit }).candidates;
-    expect(candidates("/opt/convex-embedded.node")).toEqual(["/opt/convex-embedded.node"]);
-    expect(candidates("C:\\addons\\convex-embedded.node")).toEqual([
-      "C:\\addons\\convex-embedded.node",
-    ]);
-    expect(() => candidates("./convex-embedded.node")).toThrow("absolute path");
-    expect(() => candidates("/opt/convex-embedded.dylib")).toThrow("absolute path");
+    const named = (explicit: string) => Artifact.open({ ...host, explicit });
+    expect(() => named("./convex-embedded.node")).toThrow("absolute path");
+    expect(() => named("/opt/convex-embedded.dylib")).toThrow("absolute path");
+    expect(() => named("/opt/missing/convex-embedded.node")).toThrow("Cannot find module");
   });
 
   test("refuses a module that does not speak the storage binding contract", () => {
     expect(() =>
-      StorageArtifact.decode(
+      Artifact.decode(
         { Store: { open: () => undefined }, contractId: () => CURRENT_WIRE_CONTRACT_ID },
         "probe",
       ),
     ).toThrow("did not export bindingContractId");
     expect(() =>
-      StorageArtifact.decode(
+      Artifact.decode(
         {
           Store: { open: () => undefined },
           bindingContractId: () => "sha256:stale",
@@ -79,7 +78,7 @@ describe("Bun native artifact", () => {
       ),
     ).toThrow("binding contract mismatch");
     expect(() =>
-      StorageArtifact.decode(
+      Artifact.decode(
         {
           Store: { open: () => undefined },
           bindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
@@ -89,7 +88,7 @@ describe("Bun native artifact", () => {
       ),
     ).toThrow("wire contract mismatch");
     expect(() =>
-      StorageArtifact.decode(
+      Artifact.decode(
         {
           bindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
           contractId: () => CURRENT_WIRE_CONTRACT_ID,
@@ -102,7 +101,7 @@ describe("Bun native artifact", () => {
 
 describe("Bun threadsafe function crossings", () => {
   test("resolves and rejects promises posted from the storage thread", async () => {
-    const native = new BunArtifact().open().module;
+    const native = Artifact.open(host).module;
     const store = (await native.Store.open(
       databasePath("tsfn"),
       "selector",
@@ -157,7 +156,7 @@ describe("ConvexEmbeddedClient", () => {
     const path = databasePath("native-option");
     const client = new ConvexEmbeddedClient({
       modules,
-      native: new BunArtifact().open(),
+      native: Artifact.open(host).module,
       path,
       schema,
     });

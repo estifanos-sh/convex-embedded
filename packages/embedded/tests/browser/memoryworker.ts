@@ -234,7 +234,6 @@ async function openWithSchema(
 ): Promise<Worker> {
   return await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath: `convex-embedded-${storageId}.db`,
     storeSchema,
     wasm,

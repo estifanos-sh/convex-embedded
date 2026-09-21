@@ -33,7 +33,6 @@ async function run(storageId: string): Promise<WalResult> {
   const storagePath = `convex-embedded-${storageId}.db`;
   const state = await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath,
     storeSchema: storeSchema,
     wasm,
@@ -56,7 +55,6 @@ async function run(storageId: string): Promise<WalResult> {
 
   const reopened = await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath,
     storeSchema: storeSchema,
     wasm,

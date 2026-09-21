@@ -62,7 +62,6 @@ export class Bundle {
         settled: (rejected) => post({ op: "settled", rejected }),
         span: (span) => post({ op: "span", span }),
       },
-      setupSchema: storeSchema,
       setup,
       storagePath: request.storagePath,
       temporaryStoragePath: `:memory:${request.storagePath}`,

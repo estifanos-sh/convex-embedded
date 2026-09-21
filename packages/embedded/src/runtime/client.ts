@@ -33,7 +33,7 @@ import { localFunction, localGraphHash, localReferenceName } from "../local/inte
 import { remoteDeploymentMismatch } from "../lib/error";
 import type { EmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
-import { Candidate } from "../storage/candidate";
+import { Setup } from "../storage/setup";
 import type { RemoteStartOptions, RemoteSurface, StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import {
@@ -742,39 +742,32 @@ export class EmbeddedClient {
     let runner: Runner;
     try {
       opening.event("store-open");
-      const opened = await Candidate.open<Runner>(store, {
-        runner: {
-          open: async ({ schema: runnerSchema, mode, remote }) => {
-            const candidateRunner = new LocalRunner(options.modules, store, runnerSchema, {
-              trace: this.tracer,
-              localModules: options.localModules,
-              manifest: options.manifest,
-              mode,
-              moduleGraphHash,
-              remote,
-            });
-            await candidateRunner.local.ready;
-            return candidateRunner;
-          },
+      runner = await new Setup<Runner>(store, {
+        runner: async ({ schema: runnerSchema, mode, remote }) => {
+          const candidateRunner = new LocalRunner(options.modules, store, runnerSchema, {
+            trace: this.tracer,
+            localModules: options.localModules,
+            manifest: options.manifest,
+            mode,
+            moduleGraphHash,
+            remote,
+          });
+          await candidateRunner.local.ready;
+          return candidateRunner;
         },
         progress: () => opening.event("store-setup"),
         remote: hosted !== undefined,
-        runnerSchema: schema,
-        setup:
-          setup === undefined
-            ? undefined
-            : {
-                run: async (setupRunner) => {
-                  await setupRunner.action(
-                    reference(setup, setupRunner.local.configured),
-                    {},
-                    { allowInternal: true, auth: null },
-                  );
-                },
-              },
-        targetSchema: schema,
-      });
-      runner = opened.runner;
+        schema,
+        action:
+          setup &&
+          (async (setupRunner) => {
+            await setupRunner.action(
+              reference(setup, setupRunner.local.configured),
+              {},
+              { allowInternal: true, auth: null },
+            );
+          }),
+      }).open();
     } catch (error) {
       this.tracer.close(opening, error);
       await store.close();

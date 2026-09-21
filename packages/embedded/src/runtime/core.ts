@@ -1,5 +1,5 @@
 import type { CommitResult, RuntimeStorageWriter, StoreSchema } from "../storage/types";
-import type { RunnerMode } from "../storage/candidate";
+import type { RunnerMode } from "../storage/setup";
 import { withEntropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";

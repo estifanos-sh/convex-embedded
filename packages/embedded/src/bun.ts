@@ -1,4 +1,4 @@
-export { ConvexEmbeddedClient } from "./bun/client";
+export { ConvexEmbeddedClient } from "./node/client";
 export { EmbeddedError, embeddedError } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
@@ -43,5 +43,5 @@ export type {
   EmbeddedSpanEvent,
   OpenTelemetry,
   Watch,
-} from "./bun/client";
+} from "./node/client";
 export type { EmbeddedRevision } from "./contract/revision";

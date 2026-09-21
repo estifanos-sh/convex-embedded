@@ -316,7 +316,6 @@
     "nonNull": 5
   },
   "packages/embedded/tests/surface/artifact.ts": {
-    "asNever": 1,
     "as": 3
   },
   "packages/embedded/tests/surface/bench-tooling.ts": {
@@ -569,7 +568,6 @@
   },
   "packages/embedded/tests/unit/workspace.ts": {
     "nonNull": 8,
-    "asNever": 3,
-    "as": 1
+    "asNever": 2
   }
 }

@@ -1,10 +1,7 @@
-import { storageError } from "../lib/error";
 import { hasPendingCommitTs, knownPendingCommitTsRead } from "../runtime/pending";
 import { remoteTickTables } from "../runtime/rev";
 import type { StorageBackend, StoreBinding } from "./binding";
 import { ReadCache, type ReadCacheStats } from "./cache";
-import type { CandidateSurface } from "./candidate";
-import { Migration } from "./migrations";
 import type {
   CommitOptions,
   CommitResult,
@@ -18,8 +15,8 @@ import { pendingColumn } from "./types";
 
 /**
  * The runtime's store: the port plus what only this process holds. A read cache answers repeated
- * reads until a commit or a replication tick touches their tables, a commit resolves the batch's
- * pending commit timestamp in place, and the candidate surface drives a setup migration.
+ * reads until a commit, a replication tick, or a bound schema touches their tables, and a commit
+ * resolves the batch's pending commit timestamp in place.
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StorageBackend {
   private readonly readCache = new ReadCache();
@@ -121,7 +118,17 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
       scope: binding.remote.scope,
     };
     this.clock = binding.clock;
-    this.migration = binding.migration;
+    this.migration = {
+      ...binding.migration,
+      bind: async (schema, generation) => {
+        await binding.migration.bind(schema, generation);
+        this.readCache.adoptSchema(schema);
+      },
+      cutover: async (schema, generation) => {
+        await binding.migration.cutover(schema, generation);
+        this.readCache.adoptSchema(schema);
+      },
+    };
     this.origin = binding.origin;
     this.mutation = binding.mutation;
     this.local = binding.local;
@@ -155,29 +162,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   readonly leader: StoreBinding["leader"];
   readonly debug: StoreBinding["debug"];
 
-  readonly candidate: CandidateSurface = {
-    prepare: (schema) => this.guarded(() => this.binding.migration.prepare(schema)),
-    copy: (generation) => this.guarded(() => this.binding.migration.copy(generation)),
-    bind: async (schema, generation) => {
-      await this.guarded(() => this.binding.migration.bind(schema, generation));
-      this.readCache.adoptSchema(schema);
-    },
-    materialize: (generation) => this.guarded(() => this.binding.migration.materialize(generation)),
-    unbind: () => this.guarded(() => this.binding.migration.unbind()),
-    complete: (generation) => this.guarded(() => this.binding.migration.complete(generation)),
-    policy: (schema, generation) =>
-      this.guarded(() => new Migration(this, schema, generation).policy()),
-    validate: (schema, generation) =>
-      this.guarded(() => new Migration(this, schema, generation).validate()),
-    delete: (generation) => this.guarded(() => this.binding.migration.delete(generation)),
-    finalizePrepare: (schema, generation) =>
-      this.guarded(() => this.binding.migration.finalize(schema, generation)),
-    finalize: async (schema, generation) => {
-      await this.guarded(() => this.binding.migration.cutover(schema, generation));
-      this.readCache.adoptSchema(schema);
-    },
-  };
-
   async setup(schema: StoreSchema): Promise<void> {
     await this.binding.setup(schema);
     this.readCache.adoptSchema(schema);
@@ -206,14 +190,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
 
   clearReadCacheForBench(): void {
     this.readCache.clear();
-  }
-
-  private async guarded<T>(run: () => Promise<T>): Promise<T> {
-    try {
-      return await run();
-    } catch (error) {
-      throw storageError(error);
-    }
   }
 
   private startRemote(options: RemoteStartOptions): Promise<void> {

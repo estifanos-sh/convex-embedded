@@ -32,10 +32,10 @@ import type {
 import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { Runner, RunMutationOptions } from "../../src/runtime/runner";
-import type { StorageArtifactModule } from "../../src/storage/artifact";
+import type { ArtifactModule } from "../../src/storage/artifact";
 import { freezeChecked, freezeCheckedWithEstimate, reviveDoc } from "../../src/runtime/codec";
 
-type NativeStoreFactory = StorageArtifactModule["Store"];
+type NativeStoreFactory = ArtifactModule["Store"];
 
 interface MutationTimingRecorder {
   means(): Partial<Record<string, number>> | undefined;

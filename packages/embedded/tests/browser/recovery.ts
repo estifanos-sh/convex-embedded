@@ -47,7 +47,6 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
   const path = `convex-embedded-${request.storageId}.db`;
   const state = await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
     wasm,

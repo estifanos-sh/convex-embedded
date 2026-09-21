@@ -112,30 +112,20 @@ describe("generated contracts", () => {
     );
   }, 20_000);
 
-  test("scope both native host adapters to what actually crosses the addon boundary", () => {
+  test("scope the native host adapter to what actually crosses the addon boundary", () => {
     // The napi addon imports nothing from JavaScript, so a host loader can only decide which
     // artifact to open — never make the one it opened disagree with the caller, which is the only
-    // thing the ID is entitled to refuse. `src/node` and `src/bun` do the identical job against the
-    // identical addon, each with its own resolver and its own client, so neither is hashed. These
-    expectNoHashedInput(
-      "packages/embedded/src/node/artifact.ts",
-      "export class NodeArtifact",
-      "export class NodeArtifactProbe",
+    // thing the ID is entitled to refuse. The loader and the client that opens it are not hashed;
+    // only the module shape the contract vouches for is.
+    expectNoSurfaceDrift(
+      "packages/embedded/src/storage/artifact.ts",
+      "  static open(host: ArtifactHost): Artifact {",
+      "  static openProbe(host: ArtifactHost): Artifact {",
     );
     expectNoHashedInput(
       "packages/embedded/src/node/client.ts",
-      'import { NodeArtifact } from "./artifact";',
-      'import { NodeArtifact as probe } from "./artifact";',
-    );
-    expectNoHashedInput(
-      "packages/embedded/src/bun/artifact.ts",
-      "export class BunArtifact",
-      "export class BunArtifactProbe",
-    );
-    expectNoHashedInput(
-      "packages/embedded/src/bun/client.ts",
-      'import { BunArtifact } from "./artifact";',
-      'import { BunArtifact as probe } from "./artifact";',
+      'import { Artifact } from "../storage/artifact";',
+      'import { Artifact as probe } from "../storage/artifact";',
     );
 
     expectNoHashedInput(

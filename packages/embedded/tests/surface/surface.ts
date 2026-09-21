@@ -59,10 +59,7 @@ const ENTRYPOINTS = {
   },
   bun: {
     class: "stable app API",
-    signatures: [
-      "declare class ConvexEmbeddedClient extends NativeEmbeddedClient {",
-      "declare class NativeEmbeddedClient extends EmbeddedClient {",
-    ],
+    signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
   },
   "bun/native": {
     class: "stable app API",
@@ -77,10 +74,7 @@ const ENTRYPOINTS = {
   },
   node: {
     class: "stable app API",
-    signatures: [
-      "declare class ConvexEmbeddedClient extends NativeEmbeddedClient {",
-      "declare class NativeEmbeddedClient extends EmbeddedClient {",
-    ],
+    signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
   },
   expo: {
     class: "stable app API",

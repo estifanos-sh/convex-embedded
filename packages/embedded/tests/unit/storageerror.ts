@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { WasmStore } from "../../src/browser/store";
 import { embeddedError } from "../../src/lib/error";
 import { NativeStore } from "../../src/storage/native";
+import { Setup } from "../../src/storage/setup";
 import { Store } from "../../src/storage/store";
 import { sketch } from "../testkit/native";
 
@@ -28,8 +29,12 @@ describe("storage open error boundaries", () => {
         sketch({ migration: () => ({ prepare: () => Promise.reject(foreignLayout) }) }),
       ),
     );
-    const error = await store.candidate
-      .prepare({ hash: "f".repeat(64), setupHash: "", tables: [] })
+    const error = await new Setup(store, {
+      runner: async () => undefined,
+      remote: false,
+      schema: { hash: "f".repeat(64), setupHash: "", tables: [] },
+    })
+      .open()
       .then(
         () => undefined,
         (cause: unknown) => cause,

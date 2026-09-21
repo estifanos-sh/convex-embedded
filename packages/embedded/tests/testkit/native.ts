@@ -1,6 +1,7 @@
 import { storageError } from "../../src/lib/error";
-import { NodeArtifact } from "../../src/node/artifact";
-import type { StorageArtifactModule } from "../../src/storage/artifact";
+import { createRequire } from "node:module";
+
+import { Artifact, type ArtifactHost, type ArtifactModule } from "../../src/storage/artifact";
 import {
   NativeStore,
   type BindingMergeManifest,
@@ -50,11 +51,22 @@ export function sketch(partial: NativeSketch): NativeBinding {
   return forged(complete);
 }
 
-let cached: StorageArtifactModule | undefined;
+let cached: ArtifactModule | undefined;
 
-export function nativeModule(): StorageArtifactModule {
-  if (!cached) cached = new NodeArtifact().open().module;
+/** The packaged addon, loaded the way the Node client loads it. */
+export function nativeModule(): ArtifactModule {
+  cached ??= Artifact.open(host()).module;
   return cached;
+}
+
+export function host(explicit?: string): ArtifactHost {
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    explicit: explicit ?? process.env.CONVEX_EMBEDDED_NATIVE,
+    require: createRequire(import.meta.url),
+    trace: () => undefined,
+  };
 }
 
 interface NativeStoreOptions {
@@ -74,7 +86,7 @@ export function native(store: Store): MergeFieldPort {
 
 /** The raw binding a native artifact opens, with storage errors already translated. */
 export async function openBinding(
-  artifact: StorageArtifactModule["Store"],
+  artifact: ArtifactModule["Store"],
   path: string,
   selectorKey?: string,
   defaultIdentityKey?: string,
@@ -94,7 +106,7 @@ export async function openBinding(
  * `openArtifactStore` takes neither. A storage test drives the binding itself and chooses both.
  */
 export async function openNativeStore(
-  artifact: StorageArtifactModule["Store"],
+  artifact: ArtifactModule["Store"],
   path: string,
   options: NativeStoreOptions = {},
 ): Promise<Store<NativeStore>> {

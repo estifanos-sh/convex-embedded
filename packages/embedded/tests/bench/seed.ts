@@ -3,6 +3,7 @@ import { embeddedSchema, modules } from "virtual:convex-embedded";
 import { Worker } from "../../src/browser/runtime";
 import { localIdForIndex } from "../testkit/id";
 import napiWorkerUrl from "../../dist/thread/browser-worker.mjs?url";
+import memoryUrl from "../../dist/wasm/memory.json?url";
 import wasmUrl from "../../dist/wasm/index.wasm?url";
 
 const body = JSON.stringify([
@@ -27,17 +28,15 @@ export async function seedBrowserVolume(options: {
   rows: number;
   storageId: string;
 }): Promise<void> {
-  const response = await fetch(wasmUrl);
-  if (!response.ok) throw new Error(`Failed to load benchmark WASM: ${response.status}.`);
   const schema = embeddedSchema.runtimeStoreSchema;
   const storagePath = `convex-embedded-${options.storageId}.db`;
   const state = await Worker.open({
     modules,
-    setupSchema: schema,
     storagePath,
     storeSchema: schema,
     wasm: {
-      bytes: await response.arrayBuffer(),
+      wasm: new URL(wasmUrl, import.meta.url),
+      memory: new URL(memoryUrl, import.meta.url),
       worker: () =>
         new globalThis.Worker(new URL(napiWorkerUrl, import.meta.url), { type: "module" }),
     },

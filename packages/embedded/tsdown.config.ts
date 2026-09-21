@@ -40,7 +40,6 @@ const main = defineConfig({
     "devtools/index": "src/devtools.ts",
     "devtools/testing": "src/devtools/testing.ts",
     "expo/index": "src/expo.ts",
-    "internal/candidate": "src/storage/candidate.ts",
     "internal/local": "src/local/generated.ts",
     "internal/storage": "src/storage/binding.ts",
     local: "src/local.ts",

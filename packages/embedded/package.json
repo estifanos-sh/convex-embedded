@@ -63,8 +63,6 @@
     "dist/devtools/testing.mjs",
     "dist/expo/index.d.mts",
     "dist/expo/index.mjs",
-    "dist/internal/candidate.d.mts",
-    "dist/internal/candidate.mjs",
     "dist/internal/local.d.mts",
     "dist/internal/local.mjs",
     "dist/internal/storage.d.mts",

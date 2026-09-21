@@ -83,7 +83,6 @@
     "**/dist/component/convex.config.mjs",
     "**/dist/component/convex.config.js",
     "**/dist/devtools/testing.mjs",
-    "**/dist/internal/candidate.mjs",
     "**/dist/internal/storage.mjs",
     "**/dist/native/**/convex-embedded.node",
     "**/dist/node.mjs",

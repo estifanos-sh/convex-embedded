@@ -18,7 +18,10 @@ import { makeFunctionReference } from "convex/server";
 import type { Span } from "../../src/runtime/trace";
 import { Opfs, type OpfsFile } from "../../src/browser/opfs";
 import { Debug } from "../../src/browser/debug";
-import { StoreInstance } from "../../src/browser/instance";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import { WasmArtifact } from "../../src/browser/artifact";
+import { WasmStore } from "../../src/browser/store";
+import { Store } from "../../src/storage/store";
 import { Worker } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
@@ -143,10 +146,12 @@ self.onmessage = (
 async function order(request: OrderRequest): Promise<Record<string, string[]>> {
   const { wasm } = await loadWorkerFixture();
   const opfs = new Opfs();
-  const opened = await StoreInstance.open(opfs, {
-    storagePath: storagePath(request.storageId),
-    wasm,
-  });
+  const path = storagePath(request.storageId);
+  await opfs.directory.database(path);
+  const artifact = await WasmArtifact.open(wasm, { opfs: opfs.directory });
+  const store = new Store(
+    await WasmStore.open(artifact.module.Store, path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
+  );
   const schema: StoreSchema = {
     hash: "f".repeat(64),
     tables: [
@@ -162,8 +167,8 @@ async function order(request: OrderRequest): Promise<Record<string, string[]>> {
     ],
   };
   try {
-    await opened.store.setup(schema);
-    await opened.store.commit({
+    await store.setup(schema);
+    await store.commit({
       deletes: [],
       docWrites: [
         {
@@ -190,7 +195,7 @@ async function order(request: OrderRequest): Promise<Record<string, string[]>> {
       ],
     });
     const ids = async (index: string | undefined, order: "asc" | "desc") =>
-      (await opened.store.doc.page.read({ table: "rows", index, order })).docs.map(
+      (await store.doc.page.read({ table: "rows", index, order })).docs.map(
         (document) => document._id,
       );
     return {
@@ -202,7 +207,8 @@ async function order(request: OrderRequest): Promise<Record<string, string[]>> {
       multiDesc: await ids("by_bucket_rank", "desc"),
     };
   } finally {
-    await opened.store.close().catch(() => undefined);
+    await store.close().catch(() => undefined);
+    artifact.pthreads.close();
     opfs.close();
   }
 }
@@ -265,7 +271,6 @@ async function seed(request: SeedRequest): Promise<SeedResult> {
   const path = storagePath(request.storageId);
   const state = await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
     wasm,
@@ -323,7 +328,6 @@ async function boot(request: BootRequest): Promise<BootResult> {
         acquired[`${phase}:${detailRecord.attempt ?? 0}`] = detailRecord.waitedMs ?? 0;
       }
     }),
-    setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
     wasm,
@@ -349,7 +353,6 @@ async function wound(request: WoundRequest): Promise<never> {
   const path = storagePath(request.storageId);
   const state = await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
     wasm,
@@ -373,7 +376,6 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
     debug: new Debug(({ phase }) => {
       if (request.stage === "open" && phase === "worker:store:open:start") announce();
     }),
-    setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
     wasm,

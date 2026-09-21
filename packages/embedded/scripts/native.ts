@@ -21,36 +21,21 @@ execFileSync("cargo", ["build", "-p", "node", "--release", "--locked"], {
   env: { ...process.env, CARGO_TARGET_DIR: targetDir },
   stdio: "inherit",
 });
-const source = nativeSource();
+const source = resolve(
+  targetDir,
+  process.platform === "darwin"
+    ? "release/libnode.dylib"
+    : process.platform === "win32"
+      ? "release/node.dll"
+      : "release/libnode.so",
+);
+if (!existsSync(source)) {
+  throw new Error(`Native build completed without a release artifact at ${source}.`);
+}
 mkdirSync(destinationDir, { recursive: true });
 copyFileSync(source, destination);
 loadNativeArtifact(destination);
 console.log(`Copied native artifact: ${destination}`);
-
-function nativeSource(): string {
-  const candidates = nativeSourceCandidates();
-  const found = candidates.find((candidate) => existsSync(candidate));
-  if (!found) {
-    throw new Error(
-      [
-        "Native build completed without a release artifact.",
-        "Checked:",
-        ...candidates.map((candidate) => `  - ${candidate}`),
-      ].join("\n"),
-    );
-  }
-  return found;
-}
-
-function nativeSourceCandidates(): string[] {
-  const platformArtifact =
-    process.platform === "darwin"
-      ? "release/libnode.dylib"
-      : process.platform === "win32"
-        ? "release/node.dll"
-        : "release/libnode.so";
-  return [resolve(targetDir, platformArtifact)];
-}
 
 function loadNativeArtifact(path: string): void {
   const probe = resolve(

@@ -1,8 +1,9 @@
 import type { ConvexModules } from "../runtime/client";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes } from "../runtime/trace";
-import { Candidate } from "../storage/candidate";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { errorMessage } from "../lib/error";
+import { Setup } from "../storage/setup";
 import {
   LocalRunner,
   type LocalModuleMap,
@@ -12,13 +13,12 @@ import {
 import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { number, record, text } from "../lib/record";
-import type { PthreadRegistry, WasmSource } from "./artifact";
+import { WasmArtifact, type PthreadRegistry, type WasmSource } from "./artifact";
 import type { StoreRecovery } from "./recovery";
 import { Opfs } from "./opfs";
-import type { Store } from "../storage/store";
-import type { WasmStore } from "./store";
+import { Store } from "../storage/store";
+import { WasmStore } from "./store";
 import { Debug } from "./debug";
-import { StoreInstance, storageFault } from "./instance";
 import { Page, type WorkerPage } from "./page";
 import { WorkerRemote } from "./remote";
 
@@ -29,7 +29,6 @@ export interface WorkerOptions {
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   page?: WorkerPage;
-  setupSchema: StoreSchema;
   setup?: { graphHash: string; reference: string };
   remote?: boolean;
   storageWaitNoticeMs?: number;
@@ -140,53 +139,83 @@ export class Worker {
       });
     }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
     const opfs = new Opfs((name, detail) => phase.write(name, detail));
-    let instance: StoreInstance | undefined;
+    let store: Store<WasmStore> | undefined;
+    let pthreads: PthreadRegistry | undefined;
     try {
-      instance = await StoreInstance.open(opfs, {
-        debug: phase,
-        storagePath: options.storagePath,
-        temporaryStoragePath: options.temporaryStoragePath,
-        wasm: options.wasm,
+      let storagePath = options.storagePath;
+      if (!storagePath.startsWith(":memory:")) {
+        phase.write("worker:opfs:register:start");
+        try {
+          await opfs.directory.database(storagePath);
+          phase.write("worker:opfs:register:done");
+        } catch (error) {
+          if (options.temporaryStoragePath === undefined || storageFault(error) !== "unavailable") {
+            throw error;
+          }
+          storagePath = options.temporaryStoragePath;
+          phase.write("worker:storage:temporary", { error: errorMessage(error) });
+        }
+      }
+      phase.write("worker:wasm:load:start");
+      const wasm = await WasmArtifact.open(options.wasm, {
+        debug: (name, detail) => phase.write(name, detail),
+        opfs: opfs.directory,
       });
-      const { store } = instance;
+      pthreads = wasm.pthreads;
+      phase.write("worker:wasm:load:done");
+      phase.write("worker:store:open:start");
+      const opened = new Store(
+        await WasmStore.open(
+          wasm.module.Store,
+          storagePath,
+          storagePath,
+          EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        ),
+      );
+      store = opened;
+      phase.write("worker:store:open:done");
+      try {
+        phase.write("worker:store:wal-write:start");
+        await opened.wal.write();
+        phase.write("worker:store:wal-write:done");
+      } catch (error) {
+        phase.error("worker:store:wal-write:error", error);
+      }
       progress({ name: "store-setup" });
       const setup = options.setup;
       if (setup !== undefined && setup.graphHash !== options.moduleGraphHash) {
         throw new Error("Candidate setup graph identity does not match the worker runtime.");
       }
-      const candidate = await Candidate.open<Runner>(store, {
-        runner: {
-          open: async ({ schema: runnerSchema, mode, remote }) => {
-            const candidateRunner = new LocalRunner(options.modules, store, runnerSchema, {
-              deferNotify: (run: () => void) => {
-                setTimeout(run, 0);
-              },
-              localModules: options.localModules,
-              moduleGraphHash: options.moduleGraphHash,
-              manifest: options.manifest,
-              mode,
-              remote,
-              trace,
-            });
-            await candidateRunner.local.ready;
-            return candidateRunner;
-          },
+      const runner = await new Setup<Runner>(store, {
+        runner: async ({ schema: runnerSchema, mode, remote }) => {
+          const candidateRunner = new LocalRunner(options.modules, opened, runnerSchema, {
+            deferNotify: (run: () => void) => {
+              setTimeout(run, 0);
+            },
+            localModules: options.localModules,
+            moduleGraphHash: options.moduleGraphHash,
+            manifest: options.manifest,
+            mode,
+            remote,
+            trace,
+          });
+          await candidateRunner.local.ready;
+          return candidateRunner;
         },
         progress: () => progress({ name: "store-setup" }),
         remote: options.remote === true,
-        runnerSchema: options.storeSchema,
-        setup: setup && {
-          run: async (setupRunner) => {
+        schema: options.storeSchema,
+        action:
+          setup &&
+          (async (setupRunner) => {
             await setupRunner.action(setup.reference, {}, { allowInternal: true, auth: null });
-          },
-        },
-        targetSchema: options.setupSchema,
-      });
+          }),
+      }).open();
       clearTimeout(slowOpenTimer);
       opening.event("ready");
       trace.close(opening);
       page.frame({ local: { persistence, status: "ready" } });
-      worker = new Worker(trace, page, debug, opfs, candidate.runner, store, instance.pthreads);
+      worker = new Worker(trace, page, debug, opfs, runner, opened, pthreads);
       return worker;
     } catch (error) {
       clearTimeout(slowOpenTimer);
@@ -196,7 +225,7 @@ export class Worker {
       });
       trace.close(opening, error);
       page.frame(failed(error));
-      await instance?.store.close().catch(() => undefined);
+      await store?.close().catch(() => undefined);
       opfs.close();
       throw error;
     }
@@ -233,4 +262,35 @@ export class Worker {
   async [Symbol.asyncDispose](): Promise<void> {
     await this.close();
   }
+}
+
+const UNAVAILABLE_STORAGE_NAMES = new Set([
+  "InvalidStateError",
+  "NotAllowedError",
+  "NotSupportedError",
+  "QuotaExceededError",
+  "SecurityError",
+  "UnknownError",
+]);
+
+/**
+ * What a storage open failure says about the store: `unavailable` means this browsing context
+ * cannot provide OPFS at all, so a temporary store may stand in; `corrupt` means the file exists
+ * but is not a database. Live-owner contention is neither.
+ */
+export function storageFault(error: unknown): "unavailable" | "corrupt" | undefined {
+  const name = text(record(error)?.name);
+  const message = errorMessage(error);
+  if (
+    (name !== undefined && UNAVAILABLE_STORAGE_NAMES.has(name)) ||
+    message.includes("requires navigator.storage.getDirectory") ||
+    message.includes("storage is unavailable in this browsing context") ||
+    message.includes("requires OPFS createSyncAccessHandle support")
+  ) {
+    return "unavailable";
+  }
+  if (message.includes("Corrupt database") || message.includes("File is not a database")) {
+    return "corrupt";
+  }
+  return undefined;
 }

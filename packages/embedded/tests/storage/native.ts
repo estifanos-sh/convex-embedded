@@ -1674,7 +1674,7 @@ describe("native storage details", () => {
     };
     await store.setup(declared);
 
-    const prepared = await store.candidate.prepare({ ...declared, hash: "4".repeat(64) });
+    const prepared = await store.migration.prepare({ ...declared, hash: "4".repeat(64) });
 
     const table = prepared.sourceSchema.tables.find((entry) => entry.name === "issues");
     expect(table?.document).toEqual(first(declared.tables).document);

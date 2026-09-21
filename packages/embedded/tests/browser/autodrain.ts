@@ -26,7 +26,6 @@ async function run(storageId: string): Promise<AutoDrainResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const state = await Worker.open({
     modules,
-    setupSchema: storeSchema,
     storagePath: `convex-embedded-${storageId}.db`,
     storeSchema: storeSchema,
     wasm,
