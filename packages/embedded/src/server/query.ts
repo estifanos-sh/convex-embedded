@@ -76,11 +76,6 @@ type QueryHandler = (
 
 const transportValidator = v.union(
   v.object({
-    kind: v.literal("direct"),
-    stack: v.array(v.string()),
-    topLevel: v.literal(false),
-  }),
-  v.object({
     kind: v.literal("capture"),
     installation: v.string(),
     stack: v.array(v.string()),
@@ -167,65 +162,64 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
         {
-          [TRANSPORT_FIELD]: given,
+          [TRANSPORT_FIELD]: transport,
           ...authoredArgs
         }: Record<string, unknown> & { [TRANSPORT_FIELD]?: QueryTransport },
       ) => {
-        // A call without a transport is the application's own; it reads through the same
-        // projection and returns its handler's bare result.
-        const transport: QueryTransport = given ?? { kind: "direct", stack: [], topLevel: false };
-        const metadata = given === undefined ? undefined : await ctx.meta.getFunctionMetadata();
-        if (metadata !== undefined) {
-          if (transport.topLevel && metadata.visibility !== "public") {
-            return ineligible("internal");
-          }
+        // A call without a transport is the application's own: it reads through the same
+        // projection and returns its handler's bare result, as does any query it runs.
+        let stack: string[] = [];
+        if (transport !== undefined) {
+          const metadata = await ctx.meta.getFunctionMetadata();
+          if (transport.topLevel && metadata.visibility !== "public") return ineligible("internal");
           if (transport.stack.includes(metadata.name)) return ineligible("cycle");
+          stack = [...transport.stack, metadata.name];
         }
-        const componentId = transport.kind === "direct" ? "" : componentIdentity(component);
-        if (transport.kind === "capture") {
+        const componentId = transport === undefined ? "" : componentIdentity(component);
+        if (transport?.kind === "capture") {
           if (componentId !== transport.installation) return ineligible("foreign");
         } else if (
-          transport.kind === "live" &&
+          transport?.kind === "live" &&
           !transport.topLevel &&
           componentId !== transport.component
         ) {
           return ineligible("foreign");
         }
-        const provenance =
-          transport.kind === "capture"
-            ? transport.installation
-            : transport.kind === "live"
-              ? componentId
-              : "";
+        const provenance = transport?.kind === "capture" ? transport.installation : componentId;
         const capture = new Capture(ctx, installation, disclosure);
-        const stack = metadata === undefined ? [] : [...transport.stack, metadata.name];
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
           db: capture,
           runQuery: replicatedRunQuery(
             installation,
             (reference, args) => runQuery(ctx, reference, args),
-            async (reference, args) => {
-              const nested = transportResult(
-                await runQuery(
-                  ctx,
-                  reference,
-                  withTransport(args, { ...transport, stack, topLevel: false }),
-                ),
-              );
-              if (nested === undefined || nested.embeddedResult === "ineligible") {
-                throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.");
-              }
-              if (nested.installation !== provenance) {
-                throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.");
-              }
-              capture.add(nested.rows);
-              return nested.result;
-            },
+            transport === undefined
+              ? undefined
+              : async (reference, args) => {
+                  const nested = transportResult(
+                    await runQuery(
+                      ctx,
+                      reference,
+                      withTransport(args, { ...transport, stack, topLevel: false }),
+                    ),
+                  );
+                  if (nested === undefined || nested.embeddedResult === "ineligible") {
+                    throw new Error(
+                      "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
+                    );
+                  }
+                  if (nested.installation !== provenance) {
+                    throw new Error(
+                      "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
+                    );
+                  }
+                  capture.add(nested.rows);
+                  return nested.result;
+                },
           ),
         };
         const result = await handler(appCtx, authoredArgs);
-        if (given === undefined) return result;
+        if (transport === undefined) return result;
         const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
