@@ -1,8 +1,7 @@
-import type { ClockSnapshot } from "../../merge/context";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
 import { Cursor } from "./cursor";
-import { clockDecode } from "./engine";
+import { ClockSnapshot } from "./engine";
 
 type Field = Doc<"fields">;
 type Checkpoint = Doc<"checkpoints">;
@@ -51,7 +50,7 @@ export class Checkpoints<Ctx extends QueryCtx = QueryCtx> {
 
   /** The clock the checkpoint was folded with, or `undefined` for one that imports by replay. */
   clock(checkpoint: Checkpoint | undefined): ClockSnapshot | undefined {
-    return checkpoint?.clock === undefined ? undefined : clockDecode(checkpoint.clock);
+    return checkpoint?.clock === undefined ? undefined : ClockSnapshot.decode(checkpoint.clock);
   }
 
   write(

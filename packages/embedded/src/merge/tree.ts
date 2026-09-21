@@ -5,7 +5,7 @@ export type TreeNode<Value> = {
 };
 
 /** Nodes as a forest, built bottom-up without recursion so a deep tree cannot overflow the stack. */
-export function buildTree<Node, Value>(
+export function forest<Node, Value>(
   roots: readonly Node[],
   id: (node: Node) => string,
   branches: (node: Node) => readonly Node[],

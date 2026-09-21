@@ -1,14 +1,6 @@
-import type { Scenario } from "../../../src/merge/state.js";
-
-import {
-  heights,
-  visibleOperationsFromGroups,
-  type MergeScalar,
-  type Group,
-  type Operation,
-} from "../../../src/merge/engine.js";
-import { activeContainers, deriveCoverage } from "../../../src/merge/state.js";
-import { authorView, textTopology } from "../../../src/merge/text.js";
+import type { Group, MergeScalar, Operation, Scenario } from "../../../src/merge/model.js";
+import { State } from "../../../src/merge/state.js";
+import { Text } from "../../../src/merge/text.js";
 
 export type SemanticCode =
   | "emptyGroup"
@@ -120,7 +112,7 @@ function check(scenario: Scenario): void {
     }
   }
   try {
-    heights(definitions);
+    new State(scenario);
   } catch {
     reject("dependencyCycle");
   }
@@ -427,7 +419,8 @@ function checkOwnership(
  * nothing was concurrent about it, so it is refused rather than resolved.
  */
 function requireAuthorAcyclicTrees(scenario: Scenario): void {
-  const heightOf = heights(new Map(scenario.groups.map((group) => [group.id, group])));
+  const state = new State(scenario);
+  const heightOf = state.heights;
   for (const group of scenario.groups) {
     const placements = group.operations.flatMap((operation) =>
       operation.type === "treeInsert" || operation.type === "treeMove" ? [operation] : [],
@@ -440,7 +433,7 @@ function requireAuthorAcyclicTrees(scenario: Scenario): void {
       priority: [heightOf.get(group.id) ?? 0n, group.actorId, BigInt(group.counter), 0n] as const,
     };
     const parents = new Map<string, string | null>();
-    for (const item of authorView(scenario, located as never)) {
+    for (const item of state.authorView(located as never)) {
       if (item.operation.type !== "treeInsert" && item.operation.type !== "treeMove") continue;
       parents.set(item.operation.nodeId, item.operation.parentNodeId);
     }
@@ -469,7 +462,8 @@ function requireContiguousMarkRanges(
   scenario: Scenario,
   operations: ReadonlyMap<string, { group: Group; operation: Operation; ordinal: number }>,
 ): void {
-  const heightOf = heights(new Map(scenario.groups.map((group) => [group.id, group])));
+  const state = new State(scenario);
+  const heightOf = state.heights;
   for (const source of operations.values()) {
     const { operation } = source;
     if (operation.type !== "textMarkAssign" && operation.type !== "textMarkRetract") continue;
@@ -487,13 +481,13 @@ function requireContiguousMarkRanges(
         BigInt(source.ordinal),
       ] as const,
     };
-    const view = authorView(scenario, located as never);
+    const view = state.authorView(located as never);
     const retracted = new Set(
       view.flatMap((item) =>
         item.operation.type === "textRetract" ? item.operation.scalarIds : [],
       ),
     );
-    const visible = textTopology(view)
+    const visible = Text.topology(view)
       .filter((scalar) => !retracted.has(scalar.id))
       .map((scalar) => scalar.id);
     const indexes = scalarIds.map((id) => visible.indexOf(id));
@@ -559,7 +553,7 @@ function requireLiveTargets(
   ownership: ReadonlyMap<string, string>,
 ): void {
   const definitions = new Map(scenario.groups.map((group) => [group.id, group]));
-  const coverage = deriveCoverage(scenario);
+  const state = new State(scenario);
   const cache = new Map<string, ReadonlySet<string>>();
   const liveAtGroupStart = (group: Group): ReadonlySet<string> => {
     const cached = cache.get(group.id);
@@ -571,8 +565,7 @@ function requireLiveTargets(
         return found === undefined ? [] : [[id, found] as const];
       }),
     );
-    const view = visibleOperationsFromGroups(scenario.groups, reachable);
-    const live = activeContainers(scenario, view, coverage);
+    const live = state.active(state.visibleFrom(reachable));
     cache.set(group.id, live);
     return live;
   };

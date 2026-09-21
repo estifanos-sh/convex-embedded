@@ -15,7 +15,7 @@ import { Ledger } from "./ledger";
 import { Checkpoints } from "./merge/checkpoint";
 import { Clock } from "./merge/clock";
 import { Effects } from "./merge/effect";
-import { decodeUpdate, FieldEngine } from "./merge/engine";
+import { FieldEngine, Update } from "./merge/engine";
 import { Fields } from "./merge/field";
 import { Lineage } from "./merge/lineage";
 import {
@@ -358,13 +358,13 @@ export class Commit {
     }
     let frames;
     try {
-      frames = decodeUpdate(new Uint8Array(effect.payload));
+      frames = Update.frames(Update.decode(new Uint8Array(effect.payload)));
     } catch {
       throw new Error("merge causal bytes do not match the application-authorized intent.");
     }
     if (
       frames.length === 0 ||
-      frames.some((frame) => frame.decoded.group.actorId !== effect.actorId)
+      frames.some((frame) => frame.group.actorId !== effect.actorId)
     ) {
       throw new Error("merge causal bytes do not match the application-authorized intent.");
     }

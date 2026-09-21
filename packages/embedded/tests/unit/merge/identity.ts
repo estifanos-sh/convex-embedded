@@ -12,7 +12,7 @@ import {
   outerOwner,
   scalarId,
 } from "../../testkit/merge/identity.js";
-import { hex, unhex, identityKey, provisionalLineage } from "../../../src/merge/identity.js";
+import { hex, Lineage, unhex } from "../../../src/merge/identity.js";
 
 /**
  * The corpus writes a long string as `{ repeat, count }` rather than as a literal, so a
@@ -83,7 +83,7 @@ describe("causal identity derivations", () => {
 
   it("derives an identity key from the whole authenticated token identifier", async () => {
     for (const vector of corpus.identityKeys) {
-      expect(await identityKey(authored(vector.tokenIdentifier)), vector.name).toBe(
+      expect(await Lineage.identityKey(authored(vector.tokenIdentifier)), vector.name).toBe(
         vector.expected,
       );
     }
@@ -101,7 +101,7 @@ describe("causal identity derivations", () => {
   it("derives a provisional lineage from what the client fixed before the insert ran", async () => {
     for (const vector of corpus.provisionalLineages) {
       expect(
-        await provisionalLineage(
+        await Lineage.provisional(
           unhex(vector.identityKeyHex),
           authored(vector.mutationId),
           vector.insertOrdinal,

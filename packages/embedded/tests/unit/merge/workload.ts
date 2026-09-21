@@ -5,9 +5,10 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { readAuthored } from "../../../src/merge/operation.js";
-import { decodeFrame } from "../../../src/merge/frame.js";
-import { ByteReader, Refusal } from "../../../src/merge/value.js";
+import { Authored } from "../../../src/merge/operation.js";
+import { Frame } from "../../../src/merge/frame.js";
+import { ByteReader } from "../../../src/merge/reader.js";
+import { Refusal } from "../../../src/merge/refusal.js";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -45,7 +46,7 @@ describe("refusing before allocating", () => {
             meter = result.meter;
           }
         } else {
-          readAuthored(new ByteReader(bytes));
+          Authored.decode(new ByteReader(bytes));
         }
       } catch (error) {
         if (!(error instanceof Refusal)) throw error;
@@ -82,7 +83,7 @@ describe("production workload recipes", () => {
           new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0, false),
           scenario.name,
         ).toBe(frame.length);
-        expect(() => decodeFrame(frame), scenario.name).not.toThrow();
+        expect(() => Frame.decode(frame), scenario.name).not.toThrow();
       }
       expect(digest.digest("hex"), scenario.name).toBe(scenario.expectedFrameSha256);
     }

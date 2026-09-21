@@ -1,13 +1,8 @@
 import { hex } from "../../../src/merge/identity.js";
-import {
-  ByteReader,
-  Refusal,
-  refuse,
-  readValue,
-  type MergeValue,
-  type ValueMeter,
-} from "../../../src/merge/value.js";
-import { readAuthored, type OperationType } from "../../../src/merge/operation.js";
+import { ByteReader } from "../../../src/merge/reader.js";
+import { Refusal, refuse, type ValueMeter } from "../../../src/merge/refusal.js";
+import { Value, type MergeValue } from "../../../src/merge/value.js";
+import { Authored, type OperationType } from "../../../src/merge/operation.js";
 
 export type ValueRejection =
   | "truncated"
@@ -54,7 +49,7 @@ export function canonicalKey(value: MergeValue): string {
 /** Decodes one complete value. Trailing bytes are the caller's to reject, not this reader's. */
 export function decodeValue(bytes: Uint8Array): ValueResult {
   try {
-    const value = readValue(new ByteReader(bytes), 0);
+    const value = Value.decode(new ByteReader(bytes), 0);
     return { status: "valid", key: canonicalKey(value), value };
   } catch (error) {
     if (error instanceof Refusal) {
@@ -82,7 +77,7 @@ export type OperationResult =
 export function decodeOperation(bytes: Uint8Array): OperationResult {
   try {
     const reader = new ByteReader(bytes);
-    const type = readAuthored(reader).type;
+    const type = Authored.decode(reader).type;
     if (!reader.exhausted) refuse("trailingBytes");
     return { status: "valid", type };
   } catch (error) {

@@ -3,11 +3,10 @@ import { readFileSync } from "node:fs";
 import { convexToJson } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import type { Group, MergeScalar, Operation } from "../../../src/merge/engine.js";
-import { materialize } from "../../../src/merge/materialize.js";
-import { projectContainer, type ObservationTable } from "../../../src/merge/project";
-import { type Scenario } from "../../../src/merge/state.js";
-import { Refusal } from "../../../src/merge/value";
+import type { Group, MergeScalar, Operation, Scenario } from "../../../src/merge/model.js";
+import { Materialized, type ObservationTable } from "../../../src/merge/materialize.js";
+import { State } from "../../../src/merge/state.js";
+import { Refusal } from "../../../src/merge/refusal";
 import { NativeStore, type NativeBinding } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import { fields } from "../../testkit/value";
@@ -53,7 +52,10 @@ describe("observation projection", () => {
       },
       "a:1:2": { kind: "count", value: "7" },
     };
-    expect(projectContainer(table, "")).toEqual({ body: "hello", meta: { tags: ["x", 7] } });
+    expect(new Materialized(table).project("")).toEqual({
+      body: "hello",
+      meta: { tags: ["x", 7] },
+    });
   });
 
   test("reads a register through the same walk, and an unassigned one as null", () => {
@@ -61,14 +63,14 @@ describe("observation projection", () => {
       "": { kind: "register", assigned: true, value: reference("a:1:0") },
       "a:1:0": { kind: "register", assigned: false },
     };
-    expect(projectContainer(table, "")).toBeNull();
+    expect(new Materialized(table).project("")).toBeNull();
   });
 
   test("refuses a reference to a container the table does not hold", () => {
     const table: ObservationTable = {
       "": { kind: "map", entries: [{ key: "b", value: reference("gone") }] },
     };
-    expect(codeOf(() => projectContainer(table, ""))).toBe("unknownReference");
+    expect(codeOf(() => new Materialized(table).project(""))).toBe("unknownReference");
   });
 
   test("refuses a cycle rather than walking it to the depth bound", () => {
@@ -76,7 +78,7 @@ describe("observation projection", () => {
       "": { kind: "map", entries: [{ key: "a", value: reference("a:1:0", "map") }] },
       "a:1:0": { kind: "map", entries: [{ key: "back", value: reference("", "map") }] },
     };
-    expect(codeOf(() => projectContainer(table, ""))).toBe("ownershipCycle");
+    expect(codeOf(() => new Materialized(table).project(""))).toBe("ownershipCycle");
   });
 
   test("refuses nesting past the owner-path bound of sixty-four", () => {
@@ -91,7 +93,7 @@ describe("observation projection", () => {
       };
     }
     table[id(70)] = { kind: "count", value: "1" };
-    expect(codeOf(() => projectContainer(table, ""))).toBe("limitExceeded");
+    expect(codeOf(() => new Materialized(table).project(""))).toBe("limitExceeded");
   });
 });
 
@@ -221,8 +223,8 @@ describe("projection corpus", () => {
       test(projection.name, () => {
         if (projection.type === "generatedTree") {
           const scenario = treeScenario(projection.depth, projection.operationsPerGroup);
-          const table = materialize(scenario, scenario.deliveries[0]!);
-          expect(treeSummary(projectContainer(table, "generated"))).toEqual({
+          const materialized = new State(scenario).materialize(scenario.deliveries[0]!);
+          expect(treeSummary(materialized.project("generated"))).toEqual({
             depth: projection.depth,
             ...projection.expected,
           });
@@ -234,8 +236,9 @@ describe("projection corpus", () => {
         expect(scenario.containers).toHaveLength(1);
         expect(scenario.containers[0]!.id).toBe(projection.containerId);
         for (const delivery of scenario.deliveries) {
-          const table = materialize(scenario, delivery);
-          const projected = projectContainer(table, projection.containerId);
+          const projected = new State(scenario)
+            .materialize(delivery)
+            .project(projection.containerId);
           for (const key of projection.ownKeys ?? []) {
             expect(Object.getPrototypeOf(projected)).toBe(Object.prototype);
             expect(Object.hasOwn(projected as object, key)).toBe(true);

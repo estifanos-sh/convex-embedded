@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { encodeGroup } from "../../../src/merge/author.js";
-import { contextRoot } from "../../../src/merge/clock.js";
+import { Frame } from "../../../src/merge/frame.js";
+import { ClockTrie } from "../../../src/merge/trie.js";
 import { concat, unhex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
 import type { MergeValue } from "../../../src/merge/value.js";
@@ -173,14 +173,16 @@ const producer = (vector: ObservationCase) => {
   if (group === undefined) throw new Error(`${vector.scenario} has no group ${vector.group}`);
   const actor = unhex(vector.actorHex);
   const groupId = concat(actor, u64(BigInt(group.counter)));
-  const bytes = encodeGroup(
+  const bytes = new Frame(
     {
       groupId,
       epoch: BigInt(vector.epoch),
-      authorContextRoot: unhex(contextRoot(new Uint8Array(32), BigInt(vector.epoch), []).slice(3)),
+      authorContextRoot: unhex(
+        ClockTrie.EMPTY.root(new Uint8Array(32), BigInt(vector.epoch)).slice(3),
+      ),
     },
     group.operations.map((operation: any) => authored(operation, actor)),
-  );
+  ).bytes;
   return {
     bytes,
     expected: {

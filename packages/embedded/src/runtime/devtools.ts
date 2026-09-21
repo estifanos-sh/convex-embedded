@@ -8,7 +8,7 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { errorMessage } from "../lib/error";
-import { decodeFrame } from "../merge/frame";
+import { Frame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { checkObject } from "./codec";
 import { Writer } from "./database";
@@ -539,11 +539,11 @@ export async function mergeEffectCounts(
 
 function devtoolsGroup(bytes: Uint8Array | ArrayBuffer): Pick<RunnerDevtoolsMergeEffect, "group"> {
   try {
-    const decoded = decodeFrame(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    const decoded = Frame.decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     return {
       group: {
         id: decoded.group.id,
-        context: decoded.context.map((leaf) => ({
+        context: decoded.context.leaves.map((leaf) => ({
           groupId: `${hex(leaf.actor)}:${leaf.counter}`,
           height: leaf.height.toString(),
         })),

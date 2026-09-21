@@ -1,169 +1,169 @@
-/**
- * The sparse causal-context clock: what one author had seen when it wrote.
- *
- * A context is a set of `(actor, counter, height)` leaves in a 128-level binary trie keyed by the
- * actor's bits. It is sparse because almost every subtree is empty and every empty subtree at a
- * given depth hashes the same, so a context naming two actors costs two paths rather than 2^128
- * nodes.
- *
- * Each branch also carries the greatest height beneath it. That is what lets an admitted group
- * derive its own causal height from the root alone — one past the maximum the context proves —
- * without walking the leaves.
- */
+import { Context, LINEAGE, type ContextLeaf, type ResolvedContext } from "./context.js";
+import { unhex } from "./identity.js";
+import type { ClockSnapshot } from "./snapshot.js";
+import { ClockTrie } from "./trie.js";
 
-import * as domain from "./domain.js";
-import { ACTOR_BYTES, compareBytes, concat, hex, IdentityError } from "./identity.js";
-import { sha256Sync } from "./hash.js";
+const ACTOR_BYTES = 16;
 
-const DEPTH = ACTOR_BYTES * 8;
-
-const u64 = (value: bigint): Uint8Array => {
-  const out = new Uint8Array(8);
-  let rest = value;
-  for (let index = 7; index >= 0; index -= 1) {
-    out[index] = Number(rest & 0xffn);
-    rest >>= 8n;
-  }
-  return out;
+/** One group as the clock reads it: who wrote it, its counter, and the context it claims. */
+export type ClockGroup = {
+  readonly id: string;
+  readonly actorId: string;
+  readonly counter: string;
 };
 
-export type ClockEntry = {
-  readonly actor: Uint8Array;
-  readonly counter: bigint;
-  readonly height: bigint;
+const actorBytes = (actor: string): Uint8Array | null => {
+  if (actor.length !== ACTOR_BYTES * 2 || !/^[0-9a-f]+$/.test(actor)) return null;
+  return unhex(actor);
 };
 
-type Node = { readonly hash: Uint8Array; readonly max: bigint };
-
-const bit = (actor: Uint8Array, depth: number): number => {
-  const byte = actor[depth >> 3];
-  if (byte === undefined) throw new IdentityError("invalidLength");
-  return (byte >> (7 - (depth & 7))) & 1;
+const digits = (counter: string): bigint | null => {
+  if (!/^[0-9]+$/.test(counter)) return null;
+  return BigInt(counter);
 };
 
 /**
- * One hash per depth, and only 129 of them, because an empty subtree's contents are known: it has
- * none. Depth is hashed in so an empty subtree at one level cannot be substituted for another.
+ * This field's causal clock, advanced in delivery order.
+ *
+ * A group's causal height is one past the greatest its own context proves, never a value it
+ * supplied; a first group stands on the empty clock and sits at height one.
+ *
+ * A context is resolved from the leaves the group carries, not from whether this clock passed
+ * through the same root in its own delivery order — two replicas applying concurrent groups never
+ * do. Each leaf must name a group this clock has applied at the height the leaf claims, and the
+ * leaves must digest to the root; the digest is cached by root so a run of groups standing on the
+ * same context hashes it once.
  */
-const emptyHashes = new Map<number, Uint8Array>();
-const emptyHash = (depth: number): Uint8Array => {
-  let hash = emptyHashes.get(depth);
-  if (hash === undefined) {
-    hash = sha256Sync(Uint8Array.of(2, depth));
-    emptyHashes.set(depth, hash);
-  }
-  return hash;
-};
+export class Clock {
+  readonly #epoch: bigint;
+  #leaves = new Map<string, ContextLeaf>();
+  #heights = new Map<string, bigint>();
+  #trie = ClockTrie.EMPTY;
+  #resolved = new Map<string, ResolvedContext>();
+  #root: string;
+  #usable = true;
 
-const trie = (entries: readonly ClockEntry[], depth: number): Node => {
-  const [entry] = entries;
-  if (entry === undefined) return { hash: emptyHash(depth), max: 0n };
-  if (depth === DEPTH) {
-    if (entries.length !== 1) throw new IdentityError("nonCanonicalText");
-    return {
-      hash: sha256Sync(
-        concat(Uint8Array.of(0), entry.actor, u64(entry.counter), u64(entry.height)),
-      ),
-      max: entry.height,
-    };
+  constructor(epoch: bigint) {
+    this.#epoch = epoch;
+    this.#root = this.#trie.root(LINEAGE, epoch).slice(3);
+    this.#resolved.set(this.#root, { height: 1n, dependencies: [] });
   }
-  // Entries are sorted by actor bytes, so the first one bit at this depth splits the halves.
-  const ones = entries.findIndex((candidate) => bit(candidate.actor, depth) === 1);
-  const zeros = ones < 0 ? entries.length : ones;
-  const left = trie(entries.slice(0, zeros), depth + 1);
-  const right = trie(entries.slice(zeros), depth + 1);
-  const max = left.max > right.max ? left.max : right.max;
-  return {
-    hash: sha256Sync(concat(Uint8Array.of(1, depth), left.hash, right.hash, u64(max))),
-    max,
-  };
-};
 
-/** The clock's own root, and the greatest height any leaf beneath it proves. */
-export const clockRoot = (entries: readonly ClockEntry[]): Node => {
-  const sorted = [...entries].sort((left, right) => compareBytes(left.actor, right.actor));
-  let previous: ClockEntry | undefined;
-  for (const entry of sorted) {
-    // One actor, one leaf: two leaves for one actor would make membership ambiguous.
-    if (previous !== undefined && compareBytes(previous.actor, entry.actor) === 0) {
-      throw new IdentityError("nonCanonicalText");
+  /** The clock a checkpoint was folded with, restored beside its frames instead of replayed. */
+  static restore(snapshot: ClockSnapshot, groupIds: readonly string[]): Clock {
+    if (snapshot.heights.length !== groupIds.length) {
+      throw new Error("clock snapshot does not cover its checkpoint");
     }
-    previous = entry;
-  }
-  return trie(sorted, 0);
-};
-
-/**
- * The published root: the clock bound to the one field lineage and epoch it belongs to.
- *
- * Scoping it here is what stops a context proven for one field being replayed against another.
- */
-export const contextRoot = (
-  lineageKey: Uint8Array,
-  epoch: bigint,
-  entries: readonly ClockEntry[],
-): string => nodeRoot(lineageKey, epoch, clockRoot(entries));
-
-const nodeRoot = (lineageKey: Uint8Array, epoch: bigint, clock: Node): string => {
-  const root = sha256Sync(
-    concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, u64(epoch), clock.hash, u64(clock.max)),
-  );
-  return `cc_${hex(root)}`;
-};
-
-type TrieNode = Node & { readonly left: TrieNode | null; readonly right: TrieNode | null };
-
-const leafNode = (entry: ClockEntry): TrieNode => ({
-  hash: sha256Sync(concat(Uint8Array.of(0), entry.actor, u64(entry.counter), u64(entry.height))),
-  max: entry.height,
-  left: null,
-  right: null,
-});
-
-const branchNode = (depth: number, left: TrieNode | null, right: TrieNode | null): TrieNode => {
-  const leftHash = left?.hash ?? emptyHash(depth + 1);
-  const rightHash = right?.hash ?? emptyHash(depth + 1);
-  const leftMax = left?.max ?? 0n;
-  const rightMax = right?.max ?? 0n;
-  const max = leftMax > rightMax ? leftMax : rightMax;
-  return {
-    hash: sha256Sync(concat(Uint8Array.of(1, depth), leftHash, rightHash, u64(max))),
-    max,
-    left,
-    right,
-  };
-};
-
-const withEntry = (node: TrieNode | null, entry: ClockEntry, depth: number): TrieNode => {
-  if (depth === DEPTH) return leafNode(entry);
-  if (bit(entry.actor, depth) === 0) {
-    return branchNode(depth, withEntry(node?.left ?? null, entry, depth + 1), node?.right ?? null);
-  }
-  return branchNode(depth, node?.left ?? null, withEntry(node?.right ?? null, entry, depth + 1));
-};
-
-/**
- * The same trie as {@link clockRoot}, kept between roots.
- *
- * A clock advances one actor at a time, so only that actor's path — 128 nodes — is rehashed and
- * every other subtree is shared with the previous trie. Nodes are never mutated, which is what
- * lets a fork of the clock share the whole structure. The hashes are exactly those `clockRoot`
- * produces for the same entries; an empty subtree is `null` here and `emptyHash(depth)` there.
- */
-export class ClockTrie {
-  readonly #root: TrieNode | null;
-
-  private constructor(root: TrieNode | null) {
-    this.#root = root;
+    const clock = new Clock(BigInt(snapshot.epoch));
+    for (const [actorId, counter, height] of snapshot.leaves) {
+      const actor = actorBytes(actorId);
+      if (actor === null) throw new Error("clock snapshot names an invalid actor");
+      const leaf = { actor, counter: BigInt(counter), height: BigInt(height) };
+      clock.#leaves.set(actorId, leaf);
+      clock.#trie = clock.#trie.with(leaf);
+    }
+    for (const [index, id] of groupIds.entries()) {
+      const height = snapshot.heights[index];
+      if (height !== null && height !== undefined) clock.#heights.set(id, BigInt(height));
+    }
+    clock.#root = snapshot.root;
+    clock.#usable = snapshot.usable;
+    return clock;
   }
 
-  static readonly EMPTY = new ClockTrie(null);
-
-  with(entry: ClockEntry): ClockTrie {
-    return new ClockTrie(withEntry(this.#root, entry, 0));
+  get root(): string {
+    return this.#root;
   }
 
-  contextRoot(lineageKey: Uint8Array, epoch: bigint): string {
-    return nodeRoot(lineageKey, epoch, this.#root ?? { hash: emptyHash(0), max: 0n });
+  get usable(): boolean {
+    return this.#usable;
+  }
+
+  /** The context this clock stands on, for the next group authored here. */
+  get context(): Context {
+    return new Context(
+      [...this.#leaves.entries()]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([, leaf]) => leaf),
+    );
+  }
+
+  /** Resolve the context a group claims: its leaves, all applied at the heights they name. */
+  resolve(rootHex: string, claimed: Context): ResolvedContext | undefined {
+    if (!this.#usable) return undefined;
+    const cached = this.#resolved.get(rootHex);
+    if (cached !== undefined) return cached;
+    const context = claimed.resolve(this.#epoch, rootHex, (id) => this.#heights.get(id));
+    if (context !== undefined) this.#resolved.set(rootHex, context);
+    return context;
+  }
+
+  /**
+   * Whether a claimed context names work this clock has not applied. Such a context is not wrong,
+   * only early: the group it names may still arrive, so the claim is deferred rather than refused.
+   */
+  missing(claimed: Context): boolean {
+    return claimed.groupIds.some((id) => !this.#heights.has(id));
+  }
+
+  /** Place one group that resolved to `context`; the clock then stands on it too. */
+  apply(group: ClockGroup, context: ResolvedContext): void {
+    if (!this.#usable) return;
+    const actor = actorBytes(group.actorId);
+    const counter = digits(group.counter);
+    if (actor === null || counter === null) {
+      this.#usable = false;
+      return;
+    }
+    this.#heights.set(group.id, context.height);
+    const held = this.#leaves.get(group.actorId);
+    if (held === undefined || counter >= held.counter) {
+      const leaf = { actor, counter, height: context.height };
+      this.#leaves.set(group.actorId, leaf);
+      this.#trie = this.#trie.with(leaf);
+    }
+    this.#root = this.#trie.root(LINEAGE, this.#epoch).slice(3);
+    if (!this.#resolved.has(this.#root)) {
+      let maximum = 0n;
+      for (const leaf of this.#leaves.values()) if (leaf.height > maximum) maximum = leaf.height;
+      this.#resolved.set(this.#root, {
+        height: maximum + 1n,
+        dependencies: [...this.#leaves.entries()].map(
+          ([actorId, leaf]) => `${actorId}:${leaf.counter}`,
+        ),
+      });
+    }
+  }
+
+  /** Resolve and, when it resolves, apply in one step. */
+  advance(group: ClockGroup, rootHex: string, claimed: Context): ResolvedContext | undefined {
+    const context = this.resolve(rootHex, claimed);
+    if (context !== undefined) this.apply(group, context);
+    return context;
+  }
+
+  copy(): Clock {
+    const copy = new Clock(this.#epoch);
+    copy.#leaves = new Map(this.#leaves);
+    copy.#heights = new Map(this.#heights);
+    copy.#trie = this.#trie;
+    copy.#resolved = new Map(this.#resolved);
+    copy.#root = this.#root;
+    copy.#usable = this.#usable;
+    return copy;
+  }
+
+  snapshot(groupIds: readonly string[]): ClockSnapshot {
+    return {
+      epoch: this.#epoch.toString(),
+      usable: this.#usable,
+      root: this.#root,
+      leaves: [...this.#leaves.entries()].map(([actorId, leaf]) => [
+        actorId,
+        leaf.counter.toString(),
+        leaf.height.toString(),
+      ]),
+      heights: groupIds.map((id) => this.#heights.get(id)?.toString() ?? null),
+    };
   }
 }

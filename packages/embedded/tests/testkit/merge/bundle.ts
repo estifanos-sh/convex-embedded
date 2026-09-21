@@ -8,10 +8,11 @@
  */
 
 import * as domain from "./domain.js";
-import { decodeGroupPrelude, GROUP_PRELUDE_BYTES } from "../../../src/merge/codec.js";
-import { readAuthored } from "../../../src/merge/operation.js";
-import { ByteReader, Refusal, refuse } from "../../../src/merge/value.js";
-import { hex, lineageKeyBytes } from "../../../src/merge/identity.js";
+import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/prelude.js";
+import { Authored } from "../../../src/merge/operation.js";
+import { ByteReader } from "../../../src/merge/reader.js";
+import { Refusal, refuse } from "../../../src/merge/refusal.js";
+import { hex, Lineage } from "../../../src/merge/identity.js";
 
 const LINEAGE_FINAL = 0x00;
 const LINEAGE_PROVISIONAL = 0x01;
@@ -124,7 +125,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
 
     for (let index = 0; index < memberCount; index += 1) {
       const lineage = readLineage(reader);
-      const lineageKey = await lineageKeyBytes(lineage.kind, lineage.body);
+      const lineageKey = await Lineage.keyBytes(lineage.kind, lineage.body);
       const lineageKeyHex = hex(lineageKey);
       lineages.add(lineageKeyHex);
       if (lineages.size > MAX_FIELD_LINEAGES) refuse("limitExceeded");
@@ -136,14 +137,14 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
       if (rawGroupBytes > MAX_RAW_GROUP_BYTES) refuse("limitExceeded");
 
       // The length is derived from the framed member and compared, never accepted as a meter.
-      const prelude = decodeGroupPrelude(groupBytes, groupBytesLength);
+      const prelude = Prelude.decode(groupBytes, groupBytesLength);
       if (prelude.status === "rejected") refuse(`group:${prelude.code}`);
 
       // Operations are concatenated, so the body is read by decoding exactly the declared count
       // and then requiring the reader to be spent; a surplus byte belongs to no operation.
       const body = new ByteReader(groupBytes.subarray(GROUP_PRELUDE_BYTES));
       try {
-        for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) readAuthored(body);
+        for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) Authored.decode(body);
       } catch (error) {
         if (error instanceof Refusal) refuse(`group:${error.code}`);
         throw error;

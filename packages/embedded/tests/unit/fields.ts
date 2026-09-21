@@ -1,4 +1,4 @@
-import { rekeyUpdate } from "../../src/merge/rekey";
+import { Update } from "../../src/merge/checkpoint";
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { convexToJson, type Value } from "convex/values";
@@ -81,7 +81,7 @@ import { GroupAuthor } from "../testkit/merge/author";
 import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
 import { at, bytes as buffer, first, forged, pluck, rows as listed, text } from "../testkit/value";
-import { claimedContextRoot } from "../../src/merge/context";
+import { Context } from "../../src/merge/context";
 import { unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
@@ -980,7 +980,7 @@ describe("merge maintenance", () => {
     ).payload;
     const bytes = checkpointOf(kept);
     const hash = await bytesHash(bytes);
-    const carried = rekeyUpdate(new Uint8Array(bytes), 2n).buffer;
+    const carried = Update.rekey(new Uint8Array(bytes), 2n).buffer;
     const carriedHash = await bytesHash(carried);
     expect(carriedHash).not.toBe(hash);
     const revision = {
@@ -1909,7 +1909,7 @@ async function structuralEffect(input: {
     {
       groupId,
       epoch,
-      authorContextRoot: unhex(claimedContextRoot(epoch, context)),
+      authorContextRoot: unhex(new Context(context).root(epoch)),
       authorContext: context,
     },
     "map",

@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { decodeFrame } from "../../../src/merge/frame.js";
-import { type Operation } from "../../../src/merge/engine.js";
+import { Frame } from "../../../src/merge/frame.js";
+import type { Operation, Scenario } from "../../../src/merge/model.js";
 import { validate } from "../../testkit/merge/validate.js";
-import type { Scenario } from "../../../src/merge/state.js";
-import { Refusal } from "../../../src/merge/value.js";
+import { Refusal } from "../../../src/merge/refusal.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
 import { bytesFromHex as bytes } from "../../testkit/bytes.js";
 
@@ -37,7 +36,7 @@ const observationCorpus = readMergeFixture<{
 
 const read = (hex: string): { status: string; code?: string } => {
   try {
-    decodeFrame(bytes(hex));
+    Frame.decode(bytes(hex));
     return { status: "valid" };
   } catch (error) {
     if (error instanceof Refusal) return { status: "rejected", code: error.code };
@@ -73,7 +72,7 @@ describe("one complete group frame", () => {
 
   it("resolves nested container reference kinds from their creates", () => {
     const vector = observationCorpus.cases[0]!;
-    const operations = decodeFrame(bytes(vector.expectedGroupHex)).group.operations;
+    const operations = Frame.decode(bytes(vector.expectedGroupHex)).group.operations;
     const root = operations.find((operation) => operation.type === "mapAssign");
     expect(root && "value" in root ? root.value : undefined, vector.name).toMatchObject({
       type: "container",
@@ -95,7 +94,7 @@ const ownerOf = (operation: Operation): string => {
 describe("the container owner a frame does not carry", () => {
   for (const vector of corpus.semanticCases) {
     it(vector.name, () => {
-      const decoded = decodeFrame(bytes(vector.fullHex));
+      const decoded = Frame.decode(bytes(vector.fullHex));
       const creates = decoded.group.operations.filter(
         (operation) => operation.type === "containerCreate",
       );

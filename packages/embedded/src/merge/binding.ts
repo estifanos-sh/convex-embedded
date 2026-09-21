@@ -1,8 +1,8 @@
 import { CONTAINER_KINDS, type ContainerKind } from "./operation";
 import { wait } from "../lib/time";
 import {
-  cause,
-  token,
+  Cause,
+  Identity as WireIdentity,
   type Address,
   type Args,
   type Method,
@@ -355,11 +355,11 @@ function copiedStatus(value: FieldStatus): FieldStatus {
   return {
     lifecycle: value.lifecycle,
     draft: value.draft,
-    error: value.error === null ? null : cause(value.error),
+    error: value.error === null ? null : Cause.decode(value.error),
   };
 }
 function copiedToken<S, K>(value: Token | undefined): Identity<S, K> {
-  const wire = token(value);
+  const wire = WireIdentity.encode(value);
   return Object.freeze({ bytes: Uint8Array.from(wire.bytes).buffer, key: wire.key });
 }
 

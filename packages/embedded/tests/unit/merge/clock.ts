@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { ClockTrie, clockRoot, contextRoot, type ClockEntry } from "../../../src/merge/clock.js";
+import { ClockTrie, type ClockEntry } from "../../../src/merge/trie.js";
 import { concat, unhex } from "../../../src/merge/identity.js";
 
 const corpus = JSON.parse(
@@ -69,9 +69,10 @@ describe("sparse causal-context clock", () => {
     expect(corpus.contexts.length).toBeGreaterThan(0);
     for (const context of corpus.contexts) {
       const key = await lineageKey(context.lineage);
-      expect(contextRoot(key, BigInt(context.epoch), expand(context.entryRuns)), context.name).toBe(
-        context.expectedRoot,
-      );
+      expect(
+        ClockTrie.of(expand(context.entryRuns)).root(key, BigInt(context.epoch)),
+        context.name,
+      ).toBe(context.expectedRoot);
     }
   });
 
@@ -87,10 +88,10 @@ describe("sparse causal-context clock", () => {
         trie = trie.with({ ...entry, counter: entry.counter + 7n, height: 0n });
       }
       for (const entry of shuffled) trie = trie.with(entry);
-      expect(trie.contextRoot(key, BigInt(context.epoch)), context.name).toBe(context.expectedRoot);
+      expect(trie.root(key, BigInt(context.epoch)), context.name).toBe(context.expectedRoot);
     }
-    expect(ClockTrie.EMPTY.contextRoot(new Uint8Array(32), 0n)).toBe(
-      contextRoot(new Uint8Array(32), 0n, []),
+    expect(ClockTrie.EMPTY.root(new Uint8Array(32), 0n)).toBe(
+      ClockTrie.of([]).root(new Uint8Array(32), 0n),
     );
   });
 
@@ -98,7 +99,7 @@ describe("sparse causal-context clock", () => {
     for (const vector of corpus.heightDerivation) {
       if (vector.expected.status !== "derived") continue;
       const context = corpus.contexts.find((candidate) => candidate.name === vector.context)!;
-      const { max } = clockRoot(expand(context.entryRuns));
+      const { max } = ClockTrie.of(expand(context.entryRuns));
       expect(derivedHeight(max).toString(), vector.name).toBe(vector.expected.causalHeight);
     }
   });

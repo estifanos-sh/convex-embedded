@@ -1,12 +1,14 @@
-import { encodeGroup, encodeOperation, type GroupHeader } from "../../../src/merge/author.js";
+import { Frame, type GroupHeader } from "../../../src/merge/frame.js";
 import { compareBytes, concat, unhex, hex } from "../../../src/merge/identity.js";
 import {
   CONTAINER_KINDS,
-  readAuthored,
+  Authored,
   type AuthoredOperation,
   type ContainerKind,
 } from "../../../src/merge/operation.js";
-import { ByteReader, refuse, type MergeValue } from "../../../src/merge/value.js";
+import { ByteReader } from "../../../src/merge/reader.js";
+import { refuse } from "../../../src/merge/refusal.js";
+import type { MergeValue } from "../../../src/merge/value.js";
 
 const encoder = new TextEncoder();
 
@@ -281,7 +283,7 @@ export class GroupAuthor {
         current = owner;
       }
     }
-    const bytes = encodeGroup(this.header, this.operations);
+    const bytes = new Frame(this.header, this.operations).bytes;
     if (bytes.length > 262144) refuse("limitExceeded");
     return {
       bytes,
@@ -294,8 +296,8 @@ export class GroupAuthor {
 
   private push(operation: AuthoredOperation): Uint8Array {
     if (this.operations.length >= 256) refuse("limitExceeded");
-    const reader = new ByteReader(encodeOperation(operation));
-    const copied = readAuthored(reader);
+    const reader = new ByteReader(Authored.encode(operation));
+    const copied = Authored.decode(reader);
     if (!reader.exhausted) refuse("trailingBytes");
     const id = concat(this.header.groupId, Uint8Array.of(this.operations.length));
     this.operations.push(copied);

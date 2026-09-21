@@ -179,7 +179,7 @@ export type OpenMergeFieldBackend = <S>(
 
 type Token = Identity<unknown, unknown>;
 const nativeToken = (value: Token): MergeToken => {
-  const id = wire.token(value);
+  const id = wire.Identity.encode(value);
   return { bytes: Uint8Array.from(id.bytes), key: id.key };
 };
 
@@ -358,28 +358,19 @@ export async function openNativeFieldBackend<S>(
   });
   if (await hasPending()) updateStatus({ draft: true });
   const pageRequest = (paginationOpts: PaginationOpts): MergeChangePageRequest => {
-    const page = wire.pagination(paginationOpts);
+    const page = wire.Pagination.encode(paginationOpts);
     return {
       limit: page.numItems,
       ...(page.cursor === null ? {} : { cursor: page.cursor }),
     };
   };
-  const encoders = wire.requests<S>();
-  const decoders = wire.results<S>();
   const read = async <K extends ContainerKind, M extends wire.Method<K>>(
     request: wire.Request<S, K, M>,
   ): Promise<wire.Result<S, K, M>> => {
     ready();
-    const { kind } = request.address;
-    const encoded = await field.read(
-      JSON.stringify({
-        address: wire.address(request.address),
-        method: request.method,
-        args: encoders[kind][request.method](request.args),
-      }),
-    );
+    const encoded = await field.read(JSON.stringify(wire.Request.encode(request)));
     if (encoded === undefined) throw new Error("Authorized merge field has no materialized state");
-    return decoders[kind][request.method](JSON.parse(encoded));
+    return wire.Result.decode(request, JSON.parse(encoded));
   };
   const publish = async <T>(
     run: () => Promise<T>,
@@ -410,7 +401,7 @@ export async function openNativeFieldBackend<S>(
         const executed = await field.author(address.kind, JSON.stringify(plan));
         await apply(executed.update.buffer);
         return {
-          id: wire.identity(executed.groupId),
+          id: wire.Identity.decode(executed.groupId),
           result: nativeAuthorResult(
             typeof executed.result === "string" ? JSON.parse(executed.result) : executed.result,
           ),
@@ -419,7 +410,7 @@ export async function openNativeFieldBackend<S>(
     read,
     changes: async (paginationOpts) => {
       ready();
-      return wire.changes<S>(await store.change.list(at, pageRequest(paginationOpts)));
+      return wire.Changes.decode<S>(await store.change.list(at, pageRequest(paginationOpts)));
     },
     cursor: async () => {
       ready();
@@ -447,8 +438,8 @@ export async function openNativeFieldBackend<S>(
     visibility: ({ targetGroupId, visible }) =>
       publish(async () => {
         const encoded = await field.visibility(address.kind, nativeToken(targetGroupId), visible);
-        const id = wire.identity<S, "group">(encoded.groupId);
-        const operationId = wire.identity<S, "operation">(encoded.operationId);
+        const id = wire.Identity.decode<S, "group">(encoded.groupId);
+        const operationId = wire.Identity.decode<S, "operation">(encoded.operationId);
         await apply(encoded.update.buffer);
         return { id, operationId };
       }),

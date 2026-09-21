@@ -4,21 +4,13 @@ import { bytesFromHex } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
-import {
-  decodeGroupBody,
-  encodeGroup,
-  encodeOperation,
-  encodeValue,
-} from "../../../src/merge/author.js";
+import { Frame } from "../../../src/merge/frame.js";
 import { GroupAuthor } from "../../testkit/merge/author.js";
-import { decodeGroupPrelude } from "../../../src/merge/codec.js";
+import { Prelude } from "../../../src/merge/prelude.js";
 import { hex } from "../../../src/merge/identity.js";
-import {
-  OPERATION_TYPES,
-  readAuthored,
-  type AuthoredOperation,
-} from "../../../src/merge/operation.js";
-import { ByteReader } from "../../../src/merge/value.js";
+import { Authored, OPERATION_TYPES, type AuthoredOperation } from "../../../src/merge/operation.js";
+import { ByteReader } from "../../../src/merge/reader.js";
+import { Value } from "../../../src/merge/value.js";
 
 const operations = readMergeFixture<{
   cases: { name: string; inputHex: string; expected: { status: string; type?: string } }[];
@@ -231,7 +223,7 @@ describe("stateful native-compatible authoring", () => {
       author.sequenceInsertAt(container, position, { kind: "string", value: "Y" });
       if (source === "earlierOrdinals") publish(author, container, "items");
       const result = author.finish();
-      const decoded = decodeGroupBody(result.bytes, result.operationIds.length).operations;
+      const decoded = Frame.decode(result.bytes).operations;
       const inserts = decoded.flatMap((operation, index) =>
         operation.type === "sequenceInsert" ? [{ operation, id: result.operationIds[index]! }] : [],
       );
@@ -299,9 +291,9 @@ describe("stateful native-compatible authoring", () => {
 describe("the operation encoder is the decoder's own grammar", () => {
   for (const scenario of valid(operations.cases)) {
     it(`re-encodes ${scenario.name} byte for byte`, () => {
-      const decoded = readAuthored(new ByteReader(bytesFromHex(scenario.inputHex)));
+      const decoded = Authored.decode(new ByteReader(bytesFromHex(scenario.inputHex)));
       expect(decoded.type).toBe(scenario.expected.type);
-      expect(hex(encodeOperation(decoded))).toBe(scenario.inputHex);
+      expect(hex(Authored.encode(decoded))).toBe(scenario.inputHex);
     });
   }
 
@@ -323,7 +315,7 @@ describe("the value encoder is the decoder's own grammar", () => {
       const decoded = decodeValue(bytesFromHex(scenario.inputHex));
       expect(decoded.status).toBe("valid");
       if (decoded.status !== "valid") return;
-      expect(hex(encodeValue(decoded.value))).toBe(scenario.inputHex);
+      expect(hex(Value.encode(decoded.value))).toBe(scenario.inputHex);
     });
   }
 });
@@ -336,10 +328,10 @@ describe("authoring one atomic group", () => {
   };
 
   it("declares the length of the bytes it actually produced", () => {
-    const frame = encodeGroup(header, [
+    const frame = new Frame(header, [
       { type: "registerAssign", address: null, value: { kind: "string", value: "hi" } },
-    ]);
-    const prelude = decodeGroupPrelude(frame, frame.length);
+    ]).bytes;
+    const prelude = Prelude.decode(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", declaredBytes: frame.length });
   });
 
@@ -391,19 +383,19 @@ describe("authoring one atomic group", () => {
       { type: "treeRetract", address: null, nodeId: operationId },
     ];
     const count = operations.length;
-    const frame = encodeGroup(header, operations);
-    const prelude = decodeGroupPrelude(frame, frame.length);
+    const frame = new Frame(header, operations).bytes;
+    const prelude = Prelude.decode(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", operationCount: count });
 
     // Decoding the group and re-encoding it reproduces the frame exactly, so every verb wrote
     // something the decoder reads back as the same operation.
-    const decoded = decodeGroupBody(frame, count).operations;
+    const decoded = Frame.decode(frame).operations;
     expect(decoded).toHaveLength(count);
-    expect(hex(encodeGroup(header, decoded))).toBe(hex(frame));
+    expect(hex(new Frame(header, decoded).bytes)).toBe(hex(frame));
   });
 
   it("refuses a group with no operations", () => {
-    expect(() => encodeGroup(header, [])).toThrow();
+    expect(() => new Frame(header, [])).toThrow();
   });
 });
 
@@ -416,13 +408,13 @@ describe("authoring a visibility control", () => {
 
   it("is a group of exactly one operation", () => {
     const target = new Uint8Array(24).fill(0x77);
-    const frame = encodeGroup(header, [
+    const frame = new Frame(header, [
       { type: "groupVisibilityAssign", groupId: target, visible: false },
-    ]);
-    const prelude = decodeGroupPrelude(frame, frame.length);
+    ]).bytes;
+    const prelude = Prelude.decode(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", operationCount: 1 });
 
-    const [operation] = decodeGroupBody(frame, 1).operations;
+    const [operation] = Frame.decode(frame).operations;
     // Hiding a group is never an incidental side effect of an edit about something else.
     expect(operation).toMatchObject({ type: "groupVisibilityAssign", visible: false });
     expect(hex((operation as { groupId: Uint8Array }).groupId)).toBe(hex(target));
@@ -431,10 +423,14 @@ describe("authoring a visibility control", () => {
   it("distinguishes hiding from revealing", () => {
     const target = new Uint8Array(24).fill(0x77);
     expect(
-      hex(encodeGroup(header, [{ type: "groupVisibilityAssign", groupId: target, visible: true }])),
+      hex(
+        new Frame(header, [{ type: "groupVisibilityAssign", groupId: target, visible: true }])
+          .bytes,
+      ),
     ).not.toBe(
       hex(
-        encodeGroup(header, [{ type: "groupVisibilityAssign", groupId: target, visible: false }]),
+        new Frame(header, [{ type: "groupVisibilityAssign", groupId: target, visible: false }])
+          .bytes,
       ),
     );
   });

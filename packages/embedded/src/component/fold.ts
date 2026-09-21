@@ -2,7 +2,7 @@ import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
 import { bytesHash } from "../lib/hash";
 import { MAX_SOURCE_CHECKPOINT_CHUNKS, MAX_SOURCE_EFFECTS } from "./bounds";
 import { Checkpoints } from "./merge/checkpoint";
-import { clockEncode } from "./merge/engine";
+import { ClockSnapshot } from "./merge/engine";
 import { Fields } from "./merge/field";
 import type { Id, MutationCtx, QueryCtx } from "./server";
 import { read as readTime } from "./time";
@@ -64,7 +64,7 @@ export class Fold<Ctx extends QueryCtx = QueryCtx> {
       return null;
     return {
       bytes: folded.bytes.buffer,
-      clock: clockEncode(folded.engine.exportClock()),
+      clock: ClockSnapshot.encode(folded.engine.exportClock()),
       through: folded.through,
       supersedes: checkpoint?._id ?? null,
     };

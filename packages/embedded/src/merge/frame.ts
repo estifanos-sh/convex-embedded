@@ -1,18 +1,23 @@
-import { hex } from "./identity.js";
+import { u16be, u32be, u64be } from "./bytes.js";
+import { Context, type ContextLeaf } from "./context.js";
+import { concat, hex, unhex } from "./identity.js";
+import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
+import { Authored, CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
+import { GROUP_PRELUDE_BYTES, Prelude } from "./prelude.js";
+import { ByteReader } from "./reader.js";
+import { refuse } from "./refusal.js";
+import type { MergeValue } from "./value.js";
 import { base64 } from "../lib/base64";
 
 /** Identity spellings must match `crates/merge/src/wire.rs` so hosted and device merges agree. */
-
-import { decodeGroupPrelude } from "./codec.js";
-import { decodeGroupBody, type ContextLeaf } from "./author.js";
-import type { ContainerKind, MergeScalar, Group, Operation, OwnerPath } from "./engine.js";
-import { CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
-import type { MergeValue } from "./value.js";
 
 const ACTOR_BYTES = 16;
 const GROUP_ID_BYTES = 24;
 const OPERATION_ID_BYTES = 25;
 const SCALAR_ID_BYTES = 27;
+const GROUP_ID_AT = 4;
+const EPOCH_AT = 28;
+const ROOT_AT = 36;
 
 /** The address the readable model gives a field's one reserved root container. */
 export const ROOT = "";
@@ -31,10 +36,36 @@ const groupText = (bytes: Uint8Array): string =>
 export const operationText = (bytes: Uint8Array): string =>
   `${groupText(bytes.subarray(0, GROUP_ID_BYTES))}:${bytes[GROUP_ID_BYTES]}`;
 
-/** `actor:counter:ordinal/offset` — one text scalar. */
-const scalarText = (bytes: Uint8Array): string => {
-  const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
-  return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
+/**
+ * The twenty-seven bytes of one text scalar and its `actor:counter:ordinal/offset` spelling.
+ *
+ * A materialized read reports a scalar by that name, and an author that means "after this scalar"
+ * has to put the identity back on the wire.
+ */
+export const ScalarText = {
+  encode(bytes: Uint8Array): string {
+    const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
+    return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
+  },
+  decode(text: string): Uint8Array | undefined {
+    const slash = text.lastIndexOf("/");
+    if (slash < 0) return undefined;
+    const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
+    if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return undefined;
+    const counter = Number(counterText);
+    const ordinal = Number(ordinalText);
+    const offset = Number(text.slice(slash + 1));
+    if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
+      return undefined;
+    }
+    const out = new Uint8Array(SCALAR_ID_BYTES);
+    out.set(unhex(actor));
+    new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
+    out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
+    out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
+    out[OPERATION_ID_BYTES + 1] = offset & 0xff;
+    return out;
+  },
 };
 
 const address = (container: Uint8Array | null): string =>
@@ -85,13 +116,6 @@ const affinity = (bits: number) => ({
   end: (bits & 0b01) === 0 ? "fixed" : "expand",
 });
 
-/**
- * One authored operation as the readable model's operation.
- *
- * The identity is assigned from the group and the ordinal rather than read from the payload: an
- * operation's name is where it sits in the group that carried it, and a payload-chosen one could
- * claim an ordinal another operation already spent.
- */
 /**
  * Point each `container.create` at the operation that publishes its ref, and at where inside that
  * operation's value it sits.
@@ -205,6 +229,13 @@ const publicationsIn = (
   return 0;
 };
 
+/**
+ * One authored operation as the readable model's operation.
+ *
+ * The identity is assigned from the group and the ordinal rather than read from the payload: an
+ * operation's name is where it sits in the group that carried it, and a payload-chosen one could
+ * claim an ordinal another operation already spent.
+ */
 const readable = (authored: AuthoredOperation, id: string): Operation => {
   switch (authored.type) {
     case "containerCreate": {
@@ -279,7 +310,7 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "textInsert",
         id,
         containerId: address(authored.address),
-        afterScalarId: authored.after === null ? null : scalarText(authored.after),
+        afterScalarId: authored.after === null ? null : ScalarText.encode(authored.after),
         text: text(authored.text),
       };
     case "textRetract":
@@ -287,14 +318,14 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "textRetract",
         id,
         containerId: address(authored.address),
-        scalarIds: authored.scalarIds.map(scalarText),
+        scalarIds: authored.scalarIds.map(ScalarText.encode),
       };
     case "textMarkAssign":
       return {
         type: "textMarkAssign",
         id,
         containerId: address(authored.address),
-        scalarIds: authored.scalarIds.map(scalarText),
+        scalarIds: authored.scalarIds.map(ScalarText.encode),
         key: text(authored.key),
         value: scalar(authored.value),
         affinity: affinity(authored.affinity),
@@ -304,7 +335,7 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "textMarkRetract",
         id,
         containerId: address(authored.address),
-        scalarIds: authored.scalarIds.map(scalarText),
+        scalarIds: authored.scalarIds.map(ScalarText.encode),
         key: text(authored.key),
         affinity: affinity(authored.affinity),
       };
@@ -337,92 +368,136 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
   }
 };
 
-export type DecodedFrame = {
-  readonly group: Group;
-  readonly operations: readonly AuthoredOperation[];
-  readonly actor: Uint8Array;
-  readonly counter: bigint;
-  readonly contextRootHex: string;
-  /** The leaves `contextRootHex` digests; empty for a group standing on the empty clock. */
-  readonly context: readonly ContextLeaf[];
+export type GroupHeader = {
+  readonly groupId: Uint8Array;
+  readonly epoch: bigint;
+  readonly authorContextRoot: Uint8Array;
+  /**
+   * The leaves the root digests, sorted by actor; empty for the empty clock. They follow the
+   * operations on the wire so the 70-byte prelude and every zero-leaf frame keep their spelling.
+   */
+  readonly authorContext?: readonly ContextLeaf[];
 };
 
 /**
- * Decode one complete frame.
+ * One complete group frame: its bytes and what they say.
  *
- * The frame owns its whole length: the prelude's declared size is compared against the bytes
- * actually received, which is the one field that catches a frame reassembled from the wrong pieces.
- * Everything past that point is the decoder's own canonicality — a minimal varint, one spelling of
- * zero, ordered object keys, ascending scalar identities — so a frame that decodes at all is the
- * only frame that could have carried these operations.
+ * Authored from a header and operations, the bytes are derived; decoded, the bytes are the source
+ * and the parts are read from them. Either way the frame owns its whole length: the prelude's
+ * declared size is compared against the bytes actually received, which is the one field that
+ * catches a frame reassembled from the wrong pieces. Everything past that point is the decoder's
+ * own canonicality — a minimal varint, one spelling of zero, ordered object keys, ascending scalar
+ * identities — so a frame that decodes at all is the only frame that could have carried these
+ * operations.
  *
  * The wire commits to a causal-context root rather than to a dependency array, so a decoded group
- * carries no dependency labels. Its causal placement travels in `contextRootHex` instead — the
- * digest of the clock over what its author had applied — which `merge/context.ts` resolves
- * against the groups this field holds.
+ * carries no dependency labels. Its causal placement travels in `root` instead — the digest of the
+ * clock over what its author had applied — which `Clock` resolves against the groups a field holds.
  */
-export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
-  const prelude = decodeGroupPrelude(frame, frame.length);
-  if (prelude.status === "rejected") {
-    throw new Error(`merge group is not canonical: ${prelude.code}`);
-  }
-  const { operations, context } = decodeGroupBody(frame, prelude.operationCount);
-  const groupId = frame.subarray(4, 4 + GROUP_ID_BYTES);
-  return {
-    group: readableGroup(groupId, prelude.epoch, operations),
-    operations,
-    actor: groupId.slice(0, ACTOR_BYTES),
-    counter: u64(groupId.subarray(ACTOR_BYTES)),
-    contextRootHex: prelude.authorContextRootHex,
-    context,
-  };
-};
+export class Frame {
+  readonly bytes: Uint8Array;
+  readonly groupId: Uint8Array;
+  readonly actor: Uint8Array;
+  readonly counter: bigint;
+  readonly epoch: bigint;
+  /** The context root digest, as the prelude carries it. */
+  readonly root: string;
+  readonly context: Context;
+  readonly operations: readonly AuthoredOperation[];
+  readonly group: Group;
 
-/** Pending test-client edits and decoded frames use the same identity and ownership derivation. */
-export const readableGroup = (
-  groupId: Uint8Array,
-  epoch: string,
-  operations: readonly AuthoredOperation[],
-): Group => {
-  const id = groupText(groupId);
-  return {
-    id,
-    actorId: hex(groupId.subarray(0, ACTOR_BYTES)),
-    counter: u64(groupId.subarray(ACTOR_BYTES)).toString(10),
-    epoch,
-    dependencyGroupIds: [],
-    operations: withDerivedContainers(
-      operations.map((authored, ordinal) => readable(authored, `${id}:${ordinal}`)),
-    ),
-  };
-};
-
-/**
- * The twenty-seven bytes of one text scalar's `actor:counter:ordinal/offset` spelling.
- *
- * The inverse of {@link scalarText}: a materialized read reports a scalar by that name, and an
- * author that means "after this scalar" has to put the identity back on the wire.
- */
-export const scalarBytes = (text: string): Uint8Array | null => {
-  const slash = text.lastIndexOf("/");
-  if (slash < 0) return null;
-  const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
-  if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return null;
-  const counter = Number(counterText);
-  const ordinal = Number(ordinalText);
-  const offset = Number(text.slice(slash + 1));
-  if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
-    return null;
+  /** `bytes`, when given, are the canonical encoding of exactly this header and these operations. */
+  constructor(header: GroupHeader, operations: readonly AuthoredOperation[], bytes?: Uint8Array) {
+    if (operations.length === 0 || operations.length > 256) refuse("limitExceeded");
+    this.context = new Context(header.authorContext ?? []);
+    this.bytes = bytes ?? Frame.#encode(header, this.context, operations);
+    this.groupId = header.groupId;
+    this.actor = header.groupId.slice(0, ACTOR_BYTES);
+    this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
+    this.epoch = header.epoch;
+    this.root = hex(header.authorContextRoot);
+    this.operations = operations;
+    const id = groupText(header.groupId);
+    this.group = {
+      id,
+      actorId: hex(this.actor),
+      counter: this.counter.toString(10),
+      epoch: header.epoch.toString(10),
+      dependencyGroupIds: [],
+      operations: withDerivedContainers(
+        operations.map((authored, ordinal) => readable(authored, `${id}:${ordinal}`)),
+      ),
+    };
   }
-  const out = new Uint8Array(SCALAR_ID_BYTES);
-  out.set(
-    Uint8Array.from({ length: ACTOR_BYTES }, (_, index) =>
-      Number.parseInt(actor.slice(index * 2, index * 2 + 2), 16),
-    ),
-  );
-  new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
-  out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
-  out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
-  out[OPERATION_ID_BYTES + 1] = offset & 0xff;
-  return out;
-};
+
+  static decode(bytes: Uint8Array): Frame {
+    const prelude = Prelude.decode(bytes, bytes.length);
+    if (prelude.status === "rejected") {
+      throw new Error(`merge group is not canonical: ${prelude.code}`);
+    }
+    const body = bytes.subarray(GROUP_PRELUDE_BYTES);
+    if (prelude.operationCount > body.length) refuse("truncated");
+    const reader = new ByteReader(body);
+    const operations: AuthoredOperation[] = [];
+    for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) {
+      operations.push(Authored.decode(reader));
+    }
+    const context = Context.decode(reader.rest);
+    return new Frame(
+      {
+        groupId: bytes.subarray(GROUP_ID_AT, GROUP_ID_AT + GROUP_ID_BYTES),
+        epoch: BigInt(prelude.epoch),
+        authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
+        authorContext: context.leaves,
+      },
+      operations,
+      bytes,
+    );
+  }
+
+  /** The declared length is derived from finished bytes; the decoder checks it against the frame. */
+  static #encode(
+    header: GroupHeader,
+    context: Context,
+    operations: readonly AuthoredOperation[],
+  ): Uint8Array {
+    const body = concat(...operations.map(Authored.encode));
+    const leaves = context.encode();
+    const declared = GROUP_PRELUDE_BYTES + body.length + leaves.length;
+    return concat(
+      u32be(declared),
+      header.groupId,
+      u64be(header.epoch),
+      header.authorContextRoot,
+      u16be(operations.length),
+      body,
+      leaves,
+    );
+  }
+
+  /**
+   * The same frame in another epoch; the pair of `crates/merge/src/rekey.rs`.
+   *
+   * A restore starts a new field generation on the history a revision kept. Every identity in that
+   * history is epoch-independent, so the frame travels as it is; only the epoch the prelude names
+   * and the context root digested over that epoch change. The deployment and every replica rewrite
+   * the same bytes the same way, so the restored checkpoint hashes the same everywhere.
+   */
+  rekey(epoch: bigint): Frame {
+    const root = unhex(this.context.root(epoch));
+    const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
+    out.set(this.bytes);
+    new DataView(out.buffer).setBigUint64(EPOCH_AT, epoch, false);
+    out.set(root, ROOT_AT);
+    return new Frame(
+      {
+        groupId: this.groupId,
+        epoch,
+        authorContextRoot: root,
+        authorContext: this.context.leaves,
+      },
+      this.operations,
+      out,
+    );
+  }
+}

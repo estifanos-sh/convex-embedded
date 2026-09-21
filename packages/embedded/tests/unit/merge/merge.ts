@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { materialize } from "../../../src/merge/materialize.js";
-import { type Scenario } from "../../../src/merge/state.js";
+import type { Scenario } from "../../../src/merge/model.js";
+import { State } from "../../../src/merge/state.js";
 
 /**
  * Drives the production merge engine against the semantic corpus.
@@ -27,13 +27,14 @@ describe("merge engine against the semantic corpus", () => {
         expected: unknown;
       };
       for (const delivery of scenario.deliveries) {
-        expect(materialize(scenario, delivery), `${path} ${delivery.join(",")}`).toEqual(
-          scenario.expected,
-        );
+        expect(
+          new State(scenario).materialize(delivery).table,
+          `${path} ${delivery.join(",")}`,
+        ).toEqual(scenario.expected);
       }
       for (const prefix of scenario.prefixes ?? []) {
         expect(
-          materialize(scenario, prefix.delivery),
+          new State(scenario).materialize(prefix.delivery).table,
           `${path} prefix ${prefix.delivery.join(",")}`,
         ).toEqual(prefix.expected);
       }

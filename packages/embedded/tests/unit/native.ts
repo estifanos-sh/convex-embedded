@@ -1,9 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { actor, FieldEngine } from "../../src/component/merge/engine";
-import { ContextClock } from "../../src/merge/context";
-import { encodeGroup } from "../../src/merge/author";
-import { contextRoot, type ClockEntry } from "../../src/merge/clock";
+import { Actor, FieldEngine } from "../../src/component/merge/engine";
+import { Clock } from "../../src/merge/clock";
+import { Frame } from "../../src/merge/frame";
+import { ClockTrie, type ClockEntry } from "../../src/merge/trie";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { bytesHash } from "../../src/lib/hash";
 import { compareBytes, hex, unhex } from "../../src/merge/identity";
@@ -36,7 +36,7 @@ const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
  * foot of this file pin the derivation against bytes `crates/storage/src/merge/state.rs` wrote.
  */
 const authorContextRoot = (epoch: bigint, context: readonly ClockEntry[]): Uint8Array =>
-  unhex(contextRoot(new Uint8Array(32), epoch, context).slice(3));
+  unhex(ClockTrie.of(context).root(new Uint8Array(32), epoch).slice(3));
 
 /**
  * One canonical group frame, authored the way the client authors one.
@@ -55,7 +55,7 @@ const frame = async (
   const leaves = [
     ...(context ?? (counter === 0n ? [] : [{ actor, counter: counter - 1n, height: counter }])),
   ].sort((left, right) => compareBytes(left.actor, right.actor));
-  return encodeGroup(
+  return new Frame(
     {
       groupId: groupId(actor, counter),
       epoch,
@@ -63,7 +63,7 @@ const frame = async (
       authorContext: leaves,
     },
     [...operations],
-  );
+  ).bytes;
 };
 
 const scalarId = (
@@ -111,7 +111,7 @@ const textInsert = (after: Uint8Array | null, text: string): AuthoredOperation =
 
 describe("native merge actor identity", () => {
   test("accepts one canonical nonzero actor id", () => {
-    expect(actor(ACTOR)).toEqual(unhex(ACTOR));
+    expect(Actor.decode(ACTOR)).toEqual(unhex(ACTOR));
   });
 
   test.each([
@@ -120,7 +120,7 @@ describe("native merge actor identity", () => {
     "00000000000000000000000000000000",
     "not-an-actor",
   ])("rejects noncanonical actor id %s", (actorId) => {
-    expect(actor(actorId)).toBeUndefined();
+    expect(Actor.decode(actorId)).toBeUndefined();
   });
 });
 
@@ -494,7 +494,7 @@ describe("native merge materialization", () => {
         ]),
       ),
     );
-    const advance = vi.spyOn(ContextClock.prototype, "advance");
+    const advance = vi.spyOn(Clock.prototype, "advance");
     try {
       const checkpointEngine = new FieldEngine();
       checkpointEngine.import(buffer(checkpoint(...frames)));
@@ -670,11 +670,11 @@ describe("native merge author-context admission", () => {
   test("the first edit stands on the empty clock and the next on the first", () => {
     const first = unhex(CLIENT_FIRST).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
     const second = unhex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
-    expect(hex(first)).toBe(contextRoot(new Uint8Array(32), 0n, []).slice(3));
+    expect(hex(first)).toBe(ClockTrie.EMPTY.root(new Uint8Array(32), 0n).slice(3));
     expect(hex(second)).toBe(
-      contextRoot(new Uint8Array(32), 0n, [
-        { actor: unhex(CLIENT_ACTOR), counter: 0n, height: 1n },
-      ]).slice(3),
+      ClockTrie.of([{ actor: unhex(CLIENT_ACTOR), counter: 0n, height: 1n }])
+        .root(new Uint8Array(32), 0n)
+        .slice(3),
     );
   });
 

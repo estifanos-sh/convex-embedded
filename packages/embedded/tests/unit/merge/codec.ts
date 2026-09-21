@@ -4,9 +4,9 @@ import { bytesFromHex as bytes } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
-import { decodeGroupPrelude, GROUP_PRELUDE_BYTES } from "../../../src/merge/codec.js";
+import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/prelude.js";
 import { decodeBundle } from "../../testkit/merge/bundle.js";
-import { valuesEqual } from "../../../src/merge/value.js";
+import { Value } from "../../../src/merge/value.js";
 
 /**
  * Drives the production prelude decoder against the corpus that specifies it.
@@ -34,7 +34,7 @@ describe("group group prelude", () => {
     expect(corpus.cases.length).toBeGreaterThan(0);
     for (const testCase of corpus.cases) {
       expect(
-        decodeGroupPrelude(bytes(testCase.preludeHex), testCase.enclosingFrameBytes),
+        Prelude.decode(bytes(testCase.preludeHex), testCase.enclosingFrameBytes),
         testCase.name,
       ).toEqual(testCase.expected);
     }
@@ -66,7 +66,7 @@ describe("production value body codec", () => {
       // Compared structurally: the key is a diagnostic and the corpus carries a pair that proves
       // it can collapse two distinct structures onto one rendering.
       const equal =
-        left.status === "valid" && right.status === "valid" && valuesEqual(left.value, right.value);
+        left.status === "valid" && right.status === "valid" && Value.equal(left.value, right.value);
       expect(equal, vector.name).toBe(vector.equal);
     }
   });

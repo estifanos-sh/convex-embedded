@@ -1,10 +1,10 @@
 import { expect, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
-import { claimedContextRoot } from "../../../src/merge/context";
-import { decodeFrame } from "../../../src/merge/frame";
+import { Context } from "../../../src/merge/context";
+import { Frame } from "../../../src/merge/frame";
 import { unhex } from "../../../src/merge/identity";
-import { rekeyUpdate } from "../../../src/merge/rekey";
+import { Update } from "../../../src/merge/checkpoint";
 import { GroupAuthor } from "../../testkit/merge/author";
 
 const actor = (byte: number) => new Uint8Array(16).fill(byte);
@@ -22,7 +22,7 @@ function frame(
     {
       groupId,
       epoch,
-      authorContextRoot: unhex(claimedContextRoot(epoch, context)),
+      authorContextRoot: unhex(new Context(context).root(epoch)),
       authorContext: context,
     },
     "map",
@@ -54,7 +54,7 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   const origin = new FieldEngine();
   origin.import(checkpoint([first, second, third]).buffer);
 
-  const carried = rekeyUpdate(checkpoint([first, second, third]), 7n);
+  const carried = Update.rekey(checkpoint([first, second, third]), 7n);
   const restored = new FieldEngine();
   restored.import(carried.buffer);
 
@@ -63,8 +63,8 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   expect(restored.exportClock().root).not.toBe(origin.exportClock().root);
   expect(restored.materialize("doc")).toEqual(origin.materialize("doc"));
 
-  const lone = rekeyUpdate(first, 7n);
+  const lone = Update.rekey(first, 7n);
   expect(lone.length).toBe(first.length);
-  expect(decodeFrame(lone).group.epoch).toBe("7");
-  expect(rekeyUpdate(lone, 3n)).toEqual(first);
+  expect(Frame.decode(lone).group.epoch).toBe("7");
+  expect(Update.rekey(lone, 3n)).toEqual(first);
 });

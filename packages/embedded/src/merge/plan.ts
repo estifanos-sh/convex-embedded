@@ -1,4 +1,4 @@
-import { containerKind, type ContainerKind } from "./operation";
+import { ContainerKind } from "./operation";
 import { base64 } from "../lib/base64";
 
 declare const planBrand: unique symbol;
@@ -592,7 +592,8 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   }
 
   private create<Kind extends ContainerKind>(kind: Kind): PlanContainer<Kind> {
-    if (containerKind(kind) === undefined) throw new Error("Unsupported planned container kind");
+    if (ContainerKind.decode(kind) === undefined)
+      throw new Error("Unsupported planned container kind");
     const created = this.symbol(`container:${kind}`) as PlanContainer<Kind>;
     this.operations.push(
       Object.freeze({ op: "container.create", kind, output: this.encodedSymbol(created) }),

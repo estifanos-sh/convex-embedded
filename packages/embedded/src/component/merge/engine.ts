@@ -7,64 +7,32 @@ import { hex, compareBytes, unhex } from "../../merge/identity.js";
  * that received the same groups in a different order still reads the same field.
  */
 
-import { encodeGroup } from "../../merge/author.js";
+import { Checkpoint, Update } from "../../merge/checkpoint.js";
+import { Clock } from "../../merge/clock.js";
+import type { ResolvedContext } from "../../merge/context.js";
+import { Frame, ROOT, ScalarText } from "../../merge/frame.js";
 import { sha256 } from "../../merge/hash.js";
-import type { ContainerKind, Group } from "../../merge/engine.js";
-import { projectContainer, type ObservationTable } from "../../merge/project.js";
-import { operationKind, type AuthoredOperation } from "../../merge/operation.js";
-import { materialize as materializeScenario } from "../../merge/materialize.js";
-import { type Scenario } from "../../merge/state.js";
-import { Refusal, valuesEqual, type MergeValue } from "../../merge/value.js";
-import {
-  ContextClock,
-  leafGroupId,
-  type ClockSnapshot,
-  type ResolvedContext,
-} from "../../merge/context.js";
-import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
+import type { Materialized } from "../../merge/materialize.js";
+import type { ContainerKind, Group } from "../../merge/model.js";
+import { Authored, type AuthoredOperation } from "../../merge/operation.js";
+import { Refusal } from "../../merge/refusal.js";
+import type { ClockSnapshot } from "../../merge/snapshot.js";
+import { State } from "../../merge/state.js";
+import { Value, type MergeValue } from "../../merge/value.js";
+
+/** The transport's door into the merge toolkit: what a push or a fold hands the engine. */
+export { Update } from "../../merge/checkpoint.js";
+export { ClockSnapshot } from "../../merge/snapshot.js";
 
 export type MergeKind = "text" | "count" | "doc" | "set";
 const MERGE_KINDS: readonly MergeKind[] = ["text", "count", "doc", "set"];
-/** The merge kind a value names, or `undefined`. */
-const mergeKind = (value: unknown): MergeKind | undefined =>
-  MERGE_KINDS.find((kind) => kind === value);
 
-/** The clock a checkpoint was folded with, stored beside it as JSON bytes. */
-export function clockEncode(clock: ClockSnapshot): ArrayBuffer {
-  return new TextEncoder().encode(JSON.stringify(clock)).buffer;
-}
-
-// The clock bytes beside a checkpoint were written by clockEncode; the shape is checked, the
-// strings inside are the clock's own to refuse.
-export function clockDecode(bytes: ArrayBuffer): ClockSnapshot {
-  const clock = record(JSON.parse(new TextDecoder().decode(bytes)));
-  const { epoch, usable, root, leaves, heights } = clock ?? {};
-  if (
-    typeof epoch !== "string" ||
-    typeof usable !== "boolean" ||
-    typeof root !== "string" ||
-    !Array.isArray(leaves) ||
-    !Array.isArray(heights)
-  ) {
-    throw new Error("merge checkpoint clock is malformed.");
-  }
-  return {
-    epoch,
-    usable,
-    root,
-    leaves: leaves.map((leaf) => {
-      const [actorId, counter, height] = Array.isArray(leaf) ? leaf : [];
-      if (typeof actorId !== "string" || typeof counter !== "string" || typeof height !== "string")
-        throw new Error("merge checkpoint clock is malformed.");
-      return [actorId, counter, height];
-    }),
-    heights: heights.map((height) => {
-      if (height !== null && typeof height !== "string")
-        throw new Error("merge checkpoint clock is malformed.");
-      return height;
-    }),
-  };
-}
+export const MergeKind = {
+  /** The merge kind a value names, or `undefined`. */
+  decode(value: unknown): MergeKind | undefined {
+    return MERGE_KINDS.find((kind) => kind === value);
+  },
+};
 
 /**
  * The reserved actor for the deterministic seed group.
@@ -84,27 +52,13 @@ const decoder = new TextDecoder();
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.length === right.length && left.every((byte, index) => byte === right[index]);
 
-const checkpointFrames = (source: Uint8Array): Uint8Array[] => {
-  const frames: Uint8Array[] = [];
-  let at = 0;
-  while (at < source.length) {
-    if (at + 4 > source.length) throw new Error("merge checkpoint is truncated.");
-    const length = new DataView(source.buffer, source.byteOffset + at, 4).getUint32(0);
-    at += 4;
-    if (at + length > source.length) throw new Error("merge checkpoint frame runs past its end.");
-    const frame = source.subarray(at, at + length);
-    decodeFrame(frame);
-    frames.push(frame);
-    at += length;
-  }
-  return frames;
-};
-
-/** The actor bytes an id names, or `undefined` for one that is not canonical and nonzero. */
-export const actor = (actorId: string): Uint8Array | undefined => {
-  if (!/^[0-9a-f]{32}$/.test(actorId)) return undefined;
-  const bytes = unhex(actorId);
-  return bytes.some((byte) => byte !== 0) ? bytes : undefined;
+export const Actor = {
+  /** The sixteen bytes a client declares as its actor; a zero actor is reserved. */
+  decode(actorId: string): Uint8Array | undefined {
+    if (!/^[0-9a-f]{32}$/.test(actorId)) return undefined;
+    const actor = unhex(actorId);
+    return actor.some((byte) => byte !== 0) ? actor : undefined;
+  },
 };
 
 /**
@@ -180,7 +134,7 @@ const valueAdmits = (derived: MergeValue, candidate: MergeValue): boolean => {
       })
     );
   }
-  return valuesEqual(derived, candidate);
+  return Value.equal(derived, candidate);
 };
 
 /** The same admission over one operation. Identities and text are exact; only values have latitude. */
@@ -286,8 +240,7 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
   if (remove > 0) {
     const retracted = scalars
       .slice(index, index + remove)
-      .map(scalarBytes)
-      .filter((bytes): bytes is Uint8Array => bytes !== null)
+      .flatMap((scalar) => ScalarText.decode(scalar) ?? [])
       // The encoder writes a retraction's identities ascending and refuses a repeat, so the
       // derivation has to name them the same way to be comparable with what arrived.
       .sort(compareBytes);
@@ -296,8 +249,8 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
   }
   if (insert.length > 0) {
     const before = index === 0 ? undefined : scalars[index - 1];
-    const anchor = before === undefined ? null : scalarBytes(before);
-    if (index > 0 && anchor === null) return null;
+    const anchor = before === undefined ? null : ScalarText.decode(before);
+    if (anchor === undefined) return null;
     operations.push({
       type: "textInsert",
       address: null,
@@ -308,13 +261,6 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
   return operations;
 };
 
-/**
- * A merge field's causal state, as the component holds it while checking or reading one push.
- *
- * `import` takes either one group frame or a checkpoint — the frames it folds, each behind its own
- * length — because the component feeds both through the same door and a checkpoint is exactly the
- * groups it folds rather than a second encoding that could disagree with them.
- */
 /**
  * What verification concludes about one pushed group.
  *
@@ -327,36 +273,37 @@ export type Verdict = "admitted" | "refused" | "deferred";
 /** Raised inside verification where a boolean check finds a missing prefix; never escapes it. */
 class DeferredContext extends Error {}
 
+/**
+ * A merge field's causal state, as the component holds it while checking or reading one push.
+ *
+ * `import` takes either one group frame or a checkpoint — the frames it folds, each behind its own
+ * length — because the component feeds both through the same door and a checkpoint is exactly the
+ * groups it folds rather than a second encoding that could disagree with them.
+ */
 export class FieldEngine {
   #frames: Uint8Array[] = [];
   #groups: Group[] = [];
   #delivery = new Map<string, Uint8Array>();
-  #clock = new ContextClock(0n);
+  #clock = new Clock(0n);
   #placed: { groupId: string; height: bigint } | undefined;
+
+  /** The field's causal clock over every group it holds. */
+  get clock(): Clock {
+    return this.#clock;
+  }
 
   reset(): void {
     this.#frames = [];
     this.#groups = [];
     this.#delivery = new Map();
-    this.#clock = new ContextClock(0n);
+    this.#clock = new Clock(0n);
     this.#placed = undefined;
   }
 
   import(bytes: ArrayBuffer): void {
     const source = new Uint8Array(bytes);
     if (source.length === 0) throw new Error("merge verification base is empty.");
-    let direct: DecodedFrame | null = null;
-    try {
-      direct = decodeFrame(source);
-    } catch {
-      // The checkpoint path below owns its own length-delimited validation.
-    }
-    if (direct !== null) {
-      this.#preflight([source]);
-      this.#admit(source);
-      return;
-    }
-    const frames = checkpointFrames(source);
+    const frames = Update.frames(Update.decode(source));
     this.#preflight(frames);
     for (const frame of frames) this.#admit(frame);
   }
@@ -377,27 +324,25 @@ export class FieldEngine {
     }
     const source = new Uint8Array(bytes);
     if (source.length === 0) throw new Error("merge verification base is empty.");
-    const frames = checkpointFrames(source);
+    const { frames } = Checkpoint.decode(source);
     this.#preflight(frames);
-    const decoded = frames.map((frame) => decodeFrame(frame));
-    const epoch = decoded[0]?.group.epoch;
+    const epoch = frames[0]?.group.epoch;
     if (epoch !== undefined && clock.epoch !== epoch) {
       throw new Error("merge checkpoint clock belongs to another epoch.");
     }
-    const restored = ContextClock.restore(
+    const restored = Clock.restore(
       clock,
-      decoded.map(({ group }) => group.id),
+      frames.map(({ group }) => group.id),
     );
-    for (const [index, { group, context }] of decoded.entries()) {
-      const frame = frames[index];
-      if (frame === undefined) break;
+    for (const [index, frame] of frames.entries()) {
+      const { group } = frame;
       if (group.epoch !== epoch) throw new Error("merge group wire epoch differs from this field.");
       if (this.#delivery.has(group.id)) continue;
-      const retained = frame.slice();
+      const retained = frame.bytes.slice();
       const admitted =
         clock.heights[index] === null
           ? group
-          : { ...group, dependencyGroupIds: context.map(leafGroupId) };
+          : { ...group, dependencyGroupIds: frame.context.groupIds };
       this.#delivery.set(group.id, retained);
       this.#groups.push(admitted);
       this.#frames.push(retained);
@@ -436,6 +381,25 @@ export class FieldEngine {
     return out;
   }
 
+  /** The fold over every group this field holds, read as a field of `kind`. */
+  state(kind: MergeKind): State {
+    return new State({
+      epoch: this.#epoch(),
+      containers: [{ id: ROOT, kind: rootKind(kind) }],
+      groups: this.#groups,
+    });
+  }
+
+  /**
+   * Every active container's observation, not only the root's.
+   *
+   * A `doc` field's nested containers sit beside the root in this table, so the projection needs
+   * the whole of it to resolve the references the root's own entries carry.
+   */
+  materialized(kind: MergeKind): Materialized {
+    return this.state(kind).materialize(this.#groups.map((group) => group.id));
+  }
+
   /**
    * This field's one root container, read as the value its kind reads as.
    *
@@ -444,8 +408,8 @@ export class FieldEngine {
    */
   materialize(kind: MergeKind): unknown {
     if (this.#groups.length === 0) return emptyValue(kind);
-    const table = this.#observe(kind);
-    return ROOT in table ? projectContainer(table, ROOT) : emptyValue(kind);
+    const materialized = this.materialized(kind);
+    return materialized.has(ROOT) ? materialized.project(ROOT) : emptyValue(kind);
   }
 
   /**
@@ -493,21 +457,17 @@ export class FieldEngine {
     }
     const request = record(parsed);
     if (request === undefined) return false;
-    const kind = mergeKind(request.kind);
-    const author = typeof request.actorId === "string" ? actor(request.actorId) : undefined;
-    if (kind === undefined || author === undefined) return false;
+    const kind = MergeKind.decode(request.kind);
+    const actor = typeof request.actorId === "string" ? Actor.decode(request.actorId) : undefined;
+    if (kind === undefined || actor === undefined) return false;
     const declared: Intent = record(request.intent) ?? {};
 
     if (declared.op === "merge") {
       if (typeof declared["updateHash"] !== "string") return false;
       if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
-      // A structural update is one authored group, or — when a re-offer carries everything durable
-      // state is missing — a container of them, which is the same pair of shapes the local store
-      // admits. Two groups cannot become one without changing their identities, so the alternative
-      // to accepting a container is losing one of them.
-      let frames: UpdateFrame[];
+      let frames: readonly Frame[];
       try {
-        frames = decodeUpdate(bytes);
+        frames = Update.frames(Update.decode(bytes));
       } catch {
         return false;
       }
@@ -525,18 +485,18 @@ export class FieldEngine {
       // group this field has never held is an author whose earlier push is still outstanding,
       // and `#validateUpdate` defers that as an unresolved context rather than admitting a group
       // the clock would then hold at a height no replica agrees on.
-      if (sameBytes(author, SEED_ACTOR)) return false;
+      if (sameBytes(actor, SEED_ACTOR)) return false;
       return frames.every(
-        (each) =>
-          each.decoded.group.epoch === this.#epoch() &&
-          !this.#delivery.has(each.decoded.group.id) &&
-          sameBytes(author, each.decoded.actor),
+        (frame) =>
+          frame.group.epoch === this.#epoch() &&
+          !this.#delivery.has(frame.group.id) &&
+          sameBytes(actor, frame.actor),
       );
     }
 
-    let frame: DecodedFrame;
+    let frame: Frame;
     try {
-      frame = decodeFrame(bytes);
+      frame = Frame.decode(bytes);
     } catch {
       return false;
     }
@@ -562,10 +522,10 @@ export class FieldEngine {
       if (seeded.length > 0) working.#author(SEED_ACTOR, seeded);
     }
 
-    if (sameBytes(author, SEED_ACTOR)) return false;
+    if (sameBytes(actor, SEED_ACTOR)) return false;
     const operations = await working.#intentOperations(kind, declared);
     if (operations === null || operations.length === 0) return false;
-    return this.#placedBy(working, working.#authored(author, operations, frame));
+    return this.#placedBy(working, working.#authored(actor, operations, frame));
   }
 
   #placedBy(working: FieldEngine, admitted: boolean): boolean {
@@ -574,70 +534,67 @@ export class FieldEngine {
   }
 
   /** Admit one frame; the context it resolved to, or `undefined` when it stands on work not held. */
-  #admit(frame: Uint8Array): ResolvedContext | undefined {
-    const decoded = decodeFrame(frame);
+  #admit(frame: Frame): ResolvedContext | undefined {
+    const { group } = frame;
     const epoch = this.#groups[0]?.epoch;
-    if (epoch !== undefined && decoded.group.epoch !== epoch) {
+    if (epoch !== undefined && group.epoch !== epoch) {
       throw new Error("merge group wire epoch differs from this field.");
     }
-    const existing = this.#delivery.get(decoded.group.id);
+    const existing = this.#delivery.get(group.id);
     if (existing !== undefined) {
-      if (!sameBytes(existing, frame)) throw new Error("merge group ID names different bytes.");
-      return this.#clock.resolve(decoded.contextRootHex, decoded.context);
+      if (!sameBytes(existing, frame.bytes)) {
+        throw new Error("merge group ID names different bytes.");
+      }
+      return this.#clock.resolve(frame.root, frame.context);
     }
-    const retained = frame.slice();
-    if (this.#groups.length === 0 && decoded.group.epoch !== "0") {
-      this.#clock = new ContextClock(BigInt(decoded.group.epoch));
-    }
-    const context = this.#clock.advance(decoded.group, decoded.contextRootHex, decoded.context);
+    const retained = frame.bytes.slice();
+    if (this.#groups.length === 0 && group.epoch !== "0") this.#clock = new Clock(frame.epoch);
+    const context = this.#clock.advance(group, frame.root, frame.context);
     const admitted =
-      context === undefined
-        ? decoded.group
-        : { ...decoded.group, dependencyGroupIds: context.dependencies };
-    this.#delivery.set(decoded.group.id, retained);
+      context === undefined ? group : { ...group, dependencyGroupIds: context.dependencies };
+    this.#delivery.set(group.id, retained);
     this.#groups.push(admitted);
     this.#frames.push(retained);
     return context;
   }
 
-  #preflight(frames: readonly Uint8Array[]): void {
+  #preflight(frames: readonly Frame[]): void {
     let epoch = this.#groups[0]?.epoch;
     const delivered = new Map(this.#delivery);
     for (const frame of frames) {
-      const decoded = decodeFrame(frame);
-      if (epoch === undefined) epoch = decoded.group.epoch;
-      else if (decoded.group.epoch !== epoch) {
+      if (epoch === undefined) epoch = frame.group.epoch;
+      else if (frame.group.epoch !== epoch) {
         throw new Error("merge group wire epoch differs from this field.");
       }
-      const existing = delivered.get(decoded.group.id);
-      if (existing !== undefined && !sameBytes(existing, frame)) {
+      const existing = delivered.get(frame.group.id);
+      if (existing !== undefined && !sameBytes(existing, frame.bytes)) {
         throw new Error("merge group ID names different bytes.");
       }
-      delivered.set(decoded.group.id, frame);
+      delivered.set(frame.group.id, frame.bytes);
     }
   }
 
-  #validateUpdate(kind: MergeKind, frames: readonly UpdateFrame[]): void {
-    this.#preflight(frames.map((frame) => frame.source));
+  #validateUpdate(kind: MergeKind, frames: readonly Frame[]): void {
+    this.#preflight(frames);
     const root = rootKind(kind);
     if (
       frames.some((frame) =>
-        frame.decoded.operations.some(
+        frame.operations.some(
           (operation) =>
             "address" in operation &&
             operation.address === null &&
-            operationKind(operation) !== root,
+            Authored.kind(operation) !== root,
         ),
       )
     )
       throw new Error("merge update root does not match the field kind.");
     const candidate = this.#fork();
-    for (const { source, decoded } of frames) {
-      if (candidate.#admit(source) === undefined && candidate.#clock.missing(decoded.context)) {
+    for (const frame of frames) {
+      if (candidate.#admit(frame) === undefined && candidate.#clock.missing(frame.context)) {
         throw new DeferredContext();
       }
     }
-    candidate.#observe(kind);
+    candidate.materialized(kind);
   }
 
   #fork(): FieldEngine {
@@ -653,14 +610,14 @@ export class FieldEngine {
   #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
     // The seed commits to the clock this working copy holds — the same clock the client's own
     // engine derived it against — so every group standing on the seed resolves here too.
-    const { root } = this.#clock;
+    const { root, context } = this.#clock;
     this.#admit(
-      encodeGroup(
+      new Frame(
         {
           groupId: groupId(actor, this.#nextCounter(hex(actor))),
           epoch: BigInt(this.#epoch()),
           authorContextRoot: unhex(root),
-          authorContext: this.#clock.leaves(),
+          authorContext: context.leaves,
         },
         operations,
       ),
@@ -668,11 +625,7 @@ export class FieldEngine {
   }
 
   /** Whether the frame is the group these operations, authored by this actor, would have been. */
-  #authored(
-    actor: Uint8Array,
-    operations: readonly AuthoredOperation[],
-    frame: DecodedFrame,
-  ): boolean {
+  #authored(actor: Uint8Array, operations: readonly AuthoredOperation[], frame: Frame): boolean {
     const authored =
       sameBytes(actor, frame.actor) &&
       frame.counter === this.#nextCounter(hex(actor)) &&
@@ -682,7 +635,7 @@ export class FieldEngine {
         return arrived !== undefined && operationAdmits(operation, arrived);
       });
     if (!authored) return false;
-    const context = this.#clock.resolve(frame.contextRootHex, frame.context);
+    const context = this.#clock.resolve(frame.root, frame.context);
     if (context !== undefined) {
       this.#placed = { groupId: frame.group.id, height: context.height };
       return true;
@@ -716,24 +669,6 @@ export class FieldEngine {
     return this.#groups[0]?.epoch ?? "0";
   }
 
-  /**
-   * Every active container's observation, not only the root's.
-   *
-   * A `doc` field's nested containers sit beside the root in this table, so the projection needs
-   * the whole of it to resolve the references the root's own entries carry.
-   */
-  #observe(kind: MergeKind): ObservationTable {
-    const scenario: Scenario = {
-      epoch: this.#epoch(),
-      containers: [{ id: ROOT, kind: rootKind(kind) }],
-      groups: this.#groups,
-    };
-    return materializeScenario(
-      scenario,
-      this.#groups.map((group) => group.id),
-    );
-  }
-
   async #intentOperations(kind: MergeKind, intent: Intent): Promise<AuthoredOperation[] | null> {
     if (kind === "count" && intent.op === "add") {
       const delta = intent["delta"];
@@ -747,45 +682,12 @@ export class FieldEngine {
       return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
     }
     if (kind === "text" && intent.op === "splice") {
-      const root = this.#groups.length === 0 ? undefined : record(this.#observe("text")[ROOT]);
-      const scalars = root?.scalars;
-      return textSplice(
-        Array.isArray(scalars)
-          ? scalars.flatMap((scalar) => (typeof scalar === "string" ? [scalar] : []))
-          : [],
-        intent,
-      );
+      const root = this.#groups.length === 0 ? undefined : this.materialized("text").text(ROOT);
+      return textSplice(root?.scalars ?? [], intent);
     }
     return null;
   }
 }
-
-/**
- * One update's frames: itself, or each frame a length-prefixed container holds.
- *
- * The same discrimination {@link FieldEngine.import} makes.
- */
-export type UpdateFrame = { decoded: DecodedFrame; source: Uint8Array };
-
-export const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
-  try {
-    return [{ decoded: decodeFrame(bytes), source: bytes }];
-  } catch {
-    // The container path below owns its own length-delimited validation.
-  }
-  const frames: UpdateFrame[] = [];
-  let at = 0;
-  while (at < bytes.length) {
-    if (at + 4 > bytes.length) throw new Error("merge update is truncated.");
-    const length = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0);
-    at += 4;
-    if (at + length > bytes.length) throw new Error("merge update frame runs past its end.");
-    const source = bytes.subarray(at, at + length);
-    frames.push({ decoded: decodeFrame(source), source });
-    at += length;
-  }
-  return frames;
-};
 
 const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
   const out = new Uint8Array(24);

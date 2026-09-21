@@ -3,11 +3,10 @@ import { paginator } from "convex-helpers/server/pagination";
 
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { bytesHash, hashValue } from "../lib/hash";
-import { rekeyUpdate } from "../merge/rekey";
 import { Blobs } from "./blob";
 import { Checkpoints } from "./merge/checkpoint";
 import { Clock } from "./merge/clock";
-import { clockEncode, FieldEngine, type MergeKind } from "./merge/engine";
+import { ClockSnapshot, FieldEngine, Update, type MergeKind } from "./merge/engine";
 import { Fields, MAX_MERGE_FIELDS_PER_ROW } from "./merge/field";
 import { Lineage } from "./merge/lineage";
 import { revisionKey } from "./model";
@@ -153,7 +152,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       const epoch = field ? field.epoch + 1 : prior ? prior.epoch + 1 : 0;
       await lineage.ensure(address, epoch);
       const bytes =
-        kept.byteLength > 0 ? rekeyUpdate(new Uint8Array(kept), BigInt(epoch)).buffer : kept;
+        kept.byteLength > 0 ? Update.rekey(new Uint8Array(kept), BigInt(epoch)).buffer : kept;
       const hash = await bytesHash(bytes);
       if (field) {
         await this.ctx.db.patch("fields", field._id, {
@@ -169,7 +168,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         blobId: await blobs.write(bytes, hash),
         bytes: bytes.byteLength,
         hash,
-        clock: clockEncode(engine.exportClock()),
+        clock: ClockSnapshot.encode(engine.exportClock()),
       });
       await new Clock(this.ctx, field).append(`restore:${revId}`, engine.groupHeights());
     }

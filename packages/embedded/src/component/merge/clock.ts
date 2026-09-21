@@ -1,11 +1,14 @@
-import { leafGroupId, resolveClaimedContext } from "../../merge/context";
+import type { Frame } from "../../merge/frame";
 import type { Doc, MutationCtx } from "../server";
-import type { UpdateFrame } from "./engine";
 
 type Field = Doc<"fields">;
 
 /** One frame of an update with the height the field's clock places it at. */
-export type PlacedFrame = UpdateFrame & { readonly groupId: string; readonly height: bigint };
+export type PlacedFrame = {
+  readonly frame: Frame;
+  readonly groupId: string;
+  readonly height: bigint;
+};
 
 export type Placement =
   | { kind: "placed"; frames: PlacedFrame[] }
@@ -37,18 +40,17 @@ export class Clock {
       .unique();
   }
 
-  async place(frames: readonly UpdateFrame[]): Promise<Placement> {
+  async place(frames: readonly Frame[]): Promise<Placement> {
     const epoch = BigInt(this.field.epoch);
     const heights = new Map<string, bigint>();
     const placed: PlacedFrame[] = [];
     for (const frame of frames) {
-      const { decoded } = frame;
-      if (decoded.group.epoch !== epoch.toString()) {
+      if (frame.group.epoch !== epoch.toString()) {
         return { kind: "refused", reason: "group epoch differs from the field's" };
       }
-      const groupId = decoded.group.id;
+      const groupId = frame.group.id;
       if (heights.has(groupId)) return { kind: "refused", reason: "group identity repeats" };
-      const leafIds = decoded.context.map(leafGroupId).filter((id) => !heights.has(id));
+      const leafIds = frame.context.groupIds.filter((id) => !heights.has(id));
       const [spent, ...leaves] = await Promise.all([
         this.#group(groupId),
         ...leafIds.map((id) => this.#group(id)),
@@ -59,12 +61,10 @@ export class Clock {
         if (leaf === null || leaf === undefined) return { kind: "deferred" };
         heights.set(id, leaf.height);
       }
-      const context = resolveClaimedContext(epoch, decoded.contextRootHex, decoded.context, (id) =>
-        heights.get(id),
-      );
+      const context = frame.context.resolve(epoch, frame.root, (id) => heights.get(id));
       if (context === undefined) return { kind: "refused", reason: "context does not resolve" };
       heights.set(groupId, context.height);
-      placed.push({ ...frame, groupId, height: context.height });
+      placed.push({ frame, groupId, height: context.height });
     }
     return { kind: "placed", frames: placed };
   }

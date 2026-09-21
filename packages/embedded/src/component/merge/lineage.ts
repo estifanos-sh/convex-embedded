@@ -1,9 +1,4 @@
-import {
-  fieldLineageKey,
-  unhex,
-  identityKeyFromSnapshot,
-  provisionalLineage,
-} from "../../merge/identity";
+import { Lineage as lineage, unhex } from "../../merge/identity";
 import type { Doc, MutationCtx } from "../server";
 
 type Address = { table: string; rowId: string; field: string };
@@ -21,7 +16,7 @@ export class Lineage {
 
   async read(address: Address): Promise<Doc<"lineages"> | null> {
     const { table, rowId, field } = address;
-    const finalKey = await fieldLineageKey({ kind: "final", table, rowId, field });
+    const finalKey = await lineage.key({ kind: "final", table, rowId, field });
     return await this.ctx.db
       .query("lineages")
       .withIndex("by_finalkey", (q) => q.eq("finalKey", finalKey))
@@ -32,19 +27,19 @@ export class Lineage {
     if (!Number.isSafeInteger(epoch) || epoch < 0)
       throw new Error("merge lineage epoch is invalid.");
     const { table, rowId, field } = address;
-    const finalKey = await fieldLineageKey({ kind: "final", table, rowId, field });
+    const finalKey = await lineage.key({ kind: "final", table, rowId, field });
     const insert = this.#inserted(settlement, address);
     let key = finalKey;
     if (insert !== undefined) {
-      const identity = await identityKeyFromSnapshot(await this.ctx.auth.getUserIdentity());
-      const provisional = await provisionalLineage(
+      const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
+      const provisional = await lineage.provisional(
         unhex(identity.slice(3)),
         insert.mutationId,
         insert.ordinal,
         address.table,
         address.field,
       );
-      key = await fieldLineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
+      key = await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
     }
     const prior = await this.ctx.db
       .query("lineages")
