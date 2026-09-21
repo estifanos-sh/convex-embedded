@@ -111,7 +111,7 @@
     "clone": 7
   },
   "crates/remote/src/driver/verdict.rs": {
-    "clone": 39
+    "clone": 25
   },
   "crates/remote/src/pull.rs": {
     "clone": 16,

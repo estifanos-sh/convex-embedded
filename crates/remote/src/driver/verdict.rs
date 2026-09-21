@@ -187,8 +187,8 @@ where
                         targets: rejected_write_targets(&queued)
                             .into_iter()
                             .map(|(table, local_document_id)| storage::RemoteRowTarget {
-                                table,
-                                local_document_id,
+                                table: table.to_owned(),
+                                local_document_id: local_document_id.to_owned(),
                                 server_rev_id: None,
                                 // A target that could not invoke its function has no authoritative
                                 // replacement. Preserve every local after-image rather than silently
@@ -238,6 +238,7 @@ where
         committed_at: Option<f64>,
     ) -> RemoteResult<Vec<AuthoritativeRow>> {
         let mut pending = Vec::with_capacity(response.authoritative.len());
+        let mut unresolved_by_table = BTreeMap::<&str, usize>::new();
         for change in &response.authoritative {
             let (table, server_id, fields, plain_hash) = match change {
                 storage::AuthoritativeChange::Put {
@@ -254,6 +255,9 @@ where
             };
             let address =
                 self.local_id_for_authoritative(queued, prepared, response, table, server_id)?;
+            if !matches!(address, AuthoritativeLocalAddress::Matched(_)) {
+                *unresolved_by_table.entry(table).or_default() += 1;
+            }
             let row = fields
                 .map(serde_json::to_string)
                 .transpose()
@@ -261,7 +265,6 @@ where
                     RemoteError::Protocol(format!("authoritative row JSON encode failed: {error}"))
                 })?;
             pending.push((
-                table.clone(),
                 address,
                 AuthoritativeRow {
                     table: table.clone(),
@@ -280,20 +283,13 @@ where
             ));
         }
 
-        let mut unresolved_by_table = BTreeMap::<String, usize>::new();
-        for (table, address, _) in &pending {
-            if !matches!(address, AuthoritativeLocalAddress::Matched(_)) {
-                *unresolved_by_table.entry(table.clone()).or_default() += 1;
-            }
-        }
-        let mut claimed = BTreeSet::new();
         let mut projections = Vec::with_capacity(pending.len());
-        for (table, address, mut projection) in pending {
+        for (address, mut projection) in pending {
             let local_id = match address {
                 AuthoritativeLocalAddress::Matched(local_id) => local_id,
                 AuthoritativeLocalAddress::AdoptHosted => projection.server_document_id.clone(),
                 AuthoritativeLocalAddress::SoleDurable(local_id) => {
-                    if unresolved_by_table.get(&table).copied() != Some(1) {
+                    if unresolved_by_table.get(projection.table.as_str()).copied() != Some(1) {
                         return Err(RemoteError::Protocol(
                             "authoritative rows have an ambiguous durable local address".to_owned(),
                         ));
@@ -301,13 +297,17 @@ where
                     local_id
                 }
             };
-            if !claimed.insert((table, local_id.clone())) {
-                return Err(RemoteError::Protocol(
-                    "authoritative rows resolved to the same local address".to_owned(),
-                ));
-            }
             projection.local_document_id = Some(local_id);
             projections.push(projection);
+        }
+        let claimed = projections
+            .iter()
+            .map(|projection| (&projection.table, &projection.local_document_id))
+            .collect::<BTreeSet<_>>();
+        if claimed.len() != projections.len() {
+            return Err(RemoteError::Protocol(
+                "authoritative rows resolved to the same local address".to_owned(),
+            ));
         }
         Ok(projections)
     }
@@ -417,12 +417,12 @@ where
         Ok(None)
     }
 
-    fn authoritative_structural_local_ids(
-        queued: &PushEnvelope,
+    fn authoritative_structural_local_ids<'q>(
+        queued: &'q PushEnvelope,
         prepared: &PushEnvelope,
         table: &str,
         server_id: &str,
-    ) -> BTreeSet<String> {
+    ) -> BTreeSet<&'q str> {
         let mut structural = BTreeSet::new();
         for prepared_candidate in &prepared.after_images {
             if prepared_candidate.table != table || prepared_candidate.row_id != server_id {
@@ -432,7 +432,7 @@ where
                 if queued_candidate.table == table
                     && queued_candidate.content == prepared_candidate.content
                 {
-                    structural.insert(queued_candidate.row_id.clone());
+                    structural.insert(queued_candidate.row_id.as_str());
                 }
             }
         }
@@ -465,28 +465,31 @@ where
                     && Self::same_logical_clock(*queued_version, *prepared_version)
                     && queued_hash == prepared_hash
                 {
-                    structural.insert(queued_id.clone());
+                    structural.insert(queued_id.as_str());
                 }
             }
         }
         structural
     }
 
-    fn authoritative_durable_local_ids(queued: &PushEnvelope, table: &str) -> BTreeSet<String> {
+    fn authoritative_durable_local_ids<'q>(
+        queued: &'q PushEnvelope,
+        table: &str,
+    ) -> BTreeSet<&'q str> {
         let mut durable = BTreeSet::new();
         durable.extend(
             queued
                 .after_images
                 .iter()
                 .filter(|candidate| candidate.table == table)
-                .map(|candidate| candidate.row_id.clone()),
+                .map(|candidate| candidate.row_id.as_str()),
         );
         durable.extend(queued.read_set.iter().filter_map(|witness| match witness {
             storage::BaseVersion::Point {
                 table: witness_table,
                 id,
                 ..
-            } if witness_table == table => Some(id.clone()),
+            } if witness_table == table => Some(id.as_str()),
             _ => None,
         }));
         durable.extend(
@@ -494,7 +497,7 @@ where
                 .merge
                 .iter()
                 .filter(|effect| effect.table == table)
-                .map(|effect| effect.row_id.clone()),
+                .map(|effect| effect.row_id.as_str()),
         );
         durable
     }
@@ -559,10 +562,10 @@ where
 }
 
 /// The one address a candidate set names, `None` for an empty set, and an error for several.
-fn sole(candidates: BTreeSet<String>, ambiguous: &str) -> RemoteResult<Option<String>> {
+fn sole(candidates: BTreeSet<&str>, ambiguous: &str) -> RemoteResult<Option<String>> {
     let mut candidates = candidates.into_iter();
     match (candidates.next(), candidates.next()) {
-        (Some(only), None) => Ok(Some(only)),
+        (Some(only), None) => Ok(Some(only.to_owned())),
         (Some(_), Some(_)) => Err(RemoteError::Protocol(ambiguous.to_owned())),
         (None, _) => Ok(None),
     }
@@ -627,14 +630,11 @@ fn rejected_outcome(
         schedules: queued.local_schedule_ids.clone(),
         targets: rejected_write_targets(queued)
             .into_iter()
-            .map(|(table, local_document_id)| {
-                let key = (table.clone(), local_document_id.clone());
-                storage::RemoteRowTarget {
-                    retain: rejected_target_should_retain(queued, revisions, &key, !conflict),
-                    server_rev_id: revisions.get(&key).cloned(),
-                    table,
-                    local_document_id,
-                }
+            .map(|key| storage::RemoteRowTarget {
+                retain: rejected_target_should_retain(queued, revisions, key, !conflict),
+                server_rev_id: revision_of(revisions, key).cloned(),
+                table: key.0.to_owned(),
+                local_document_id: key.1.to_owned(),
             })
             .collect(),
         projections,
@@ -823,16 +823,16 @@ fn validate_upload_settlement(
     Ok(())
 }
 
-pub(super) fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(String, String)> {
+pub(super) fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(&str, &str)> {
     envelope
         .after_images
         .iter()
-        .map(|candidate| (candidate.table.clone(), candidate.row_id.clone()))
+        .map(|candidate| (candidate.table.as_str(), candidate.row_id.as_str()))
         .chain(
             envelope
                 .merge
                 .iter()
-                .map(|effect| (effect.table.clone(), effect.row_id.clone())),
+                .map(|effect| (effect.table.as_str(), effect.row_id.as_str())),
         )
         .collect()
 }
@@ -840,13 +840,23 @@ pub(super) fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(Strin
 pub(super) fn rejected_target_should_retain(
     envelope: &PushEnvelope,
     revisions: &BTreeMap<(String, String), String>,
-    key: &(String, String),
+    key: (&str, &str),
     retain_rejected: bool,
 ) -> bool {
     retain_rejected
-        || revisions.contains_key(key)
+        || revision_of(revisions, key).is_some()
         || envelope
             .merge
             .iter()
-            .any(|effect| (&effect.table, &effect.row_id) == (&key.0, &key.1))
+            .any(|effect| (effect.table.as_str(), effect.row_id.as_str()) == key)
+}
+
+fn revision_of<'r>(
+    revisions: &'r BTreeMap<(String, String), String>,
+    key: (&str, &str),
+) -> Option<&'r String> {
+    revisions
+        .iter()
+        .find(|((table, id), _)| (table.as_str(), id.as_str()) == key)
+        .map(|(_, revision)| revision)
 }

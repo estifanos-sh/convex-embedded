@@ -842,37 +842,28 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
     assert_eq!(
         rejected_write_targets(&envelope),
         BTreeSet::from([
-            ("documents".to_owned(), "documents|merge".to_owned()),
-            ("documents".to_owned(), "documents|mixed".to_owned()),
-            ("documents".to_owned(), "documents|plain".to_owned()),
+            ("documents", "documents|merge"),
+            ("documents", "documents|mixed"),
+            ("documents", "documents|plain"),
         ]),
     );
-    let plain = ("documents".to_owned(), "documents|plain".to_owned());
-    let merge = ("documents".to_owned(), "documents|merge".to_owned());
+    let plain = ("documents", "documents|plain");
+    let merge = ("documents", "documents|merge");
+    let none = BTreeMap::new();
+    let revised = BTreeMap::from([(
+        (plain.0.to_owned(), plain.1.to_owned()),
+        "rev:plain".to_owned(),
+    )]);
     assert!(!rejected_target_should_retain(
-        &envelope,
-        &BTreeMap::new(),
-        &plain,
-        false,
+        &envelope, &none, plain, false
     ));
     assert!(rejected_target_should_retain(
-        &envelope,
-        &BTreeMap::new(),
-        &merge,
-        false,
+        &envelope, &none, merge, false
     ));
     assert!(rejected_target_should_retain(
-        &envelope,
-        &BTreeMap::from([(plain.clone(), "rev:plain".to_owned())]),
-        &plain,
-        false,
+        &envelope, &revised, plain, false
     ));
-    assert!(rejected_target_should_retain(
-        &envelope,
-        &BTreeMap::new(),
-        &plain,
-        true,
-    ));
+    assert!(rejected_target_should_retain(&envelope, &none, plain, true));
 }
 
 #[tokio::test]
