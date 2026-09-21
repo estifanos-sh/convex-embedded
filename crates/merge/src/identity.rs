@@ -142,6 +142,10 @@ impl IdentityKey {
 }
 
 impl ActorId {
+    pub(crate) const fn as_bytes(&self) -> &[u8; ACTOR_BYTES] {
+        &self.0
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         let value: [u8; ACTOR_BYTES] = bytes.try_into().map_err(|_| {
             IdentityError::new(
@@ -206,7 +210,8 @@ impl GroupId {
 }
 
 impl OperationId {
-    #[cfg(test)]
+    /// Returns the operation's zero-based group ordinal.
+    #[must_use]
     pub(crate) const fn ordinal(&self) -> u8 {
         self.0[GROUP_BYTES]
     }
