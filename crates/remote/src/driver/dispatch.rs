@@ -173,8 +173,7 @@ impl PushLane {
                 // Re-send a failed direct replay through the push endpoint, which settles the
                 // failure. It keeps its place at the window's front and its original dispatch
                 // time.
-                let resent =
-                    self.send(session, *inflight.envelope, false, inflight.consumed_seq)?;
+                let resent = send(session, *inflight.envelope, false, inflight.consumed_seq)?;
                 self.inflight.push_front(InflightPush {
                     sent_at: inflight.sent_at,
                     ..resent
@@ -217,35 +216,6 @@ impl PushLane {
             self.replay = self.replay.settle_window();
         }
         Ok(tick)
-    }
-
-    /// Put one envelope on the wire: straight to its replicated mutation, or through the push
-    /// endpoint that settles a failed direct call.
-    fn send(
-        &self,
-        session: &mut Session,
-        envelope: PushEnvelope,
-        direct: bool,
-        consumed_seq: i64,
-    ) -> RemoteResult<InflightPush> {
-        let replica = session.replica()?;
-        let (path, args) = if direct {
-            envelope.direct_args(&replica, consumed_seq)?
-        } else {
-            (
-                protocol::push_function()?.into_udf_path(),
-                envelope.args(&replica, consumed_seq)?,
-            )
-        };
-        let (request_id, result) = session.base.mutation_with_request_id(path, args);
-        Ok(InflightPush {
-            envelope: Box::new(envelope),
-            direct,
-            request_id,
-            result,
-            sent_at: session.clock.monotonic_ms(),
-            consumed_seq,
-        })
     }
 
     fn result_read(&mut self) -> RemoteResult<Option<(InflightPush, FunctionResult)>> {
@@ -400,7 +370,7 @@ impl PushLane {
             else {
                 break;
             };
-            let sent = self.send(session, envelope, true, consumed_seq)?;
+            let sent = send(session, envelope, true, consumed_seq)?;
             self.inflight.push_back(sent);
             tick.push_attempted += 1;
         }
@@ -724,4 +694,32 @@ pub(super) fn mutation_push_response(
             Err(function_result_error(&envelope.function, result))
         }
     }
+}
+
+/// Put one envelope on the wire: straight to its replicated mutation, or through the push
+/// endpoint that settles a failed direct call.
+fn send(
+    session: &mut Session,
+    envelope: PushEnvelope,
+    direct: bool,
+    consumed_seq: i64,
+) -> RemoteResult<InflightPush> {
+    let replica = session.replica()?;
+    let (path, args) = if direct {
+        envelope.direct_args(&replica, consumed_seq)?
+    } else {
+        (
+            protocol::push_function()?.into_udf_path(),
+            envelope.args(&replica, consumed_seq)?,
+        )
+    };
+    let (request_id, result) = session.base.mutation_with_request_id(path, args);
+    Ok(InflightPush {
+        envelope: Box::new(envelope),
+        direct,
+        request_id,
+        result,
+        sent_at: session.clock.monotonic_ms(),
+        consumed_seq,
+    })
 }
