@@ -4,7 +4,6 @@ import { commands } from "vitest/browser";
 
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
-import { DevtoolsSource } from "../../dist/devtools/testing.mjs";
 import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
@@ -94,7 +93,11 @@ interface RuntimeClient {
     get(): EmbeddedConnectionState;
     subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
   };
-  readonly devtools: unknown;
+  readonly devtools: {
+    readonly resettable: boolean;
+    resetLocalStore(): Promise<void>;
+    rows(table: string, cursor: string | null): Promise<{ rows: Record<string, unknown>[] }>;
+  };
 }
 
 /** A remote turn or replication transition, in the shape the assertions below read. */
@@ -103,8 +106,6 @@ interface RemoteRecord {
   status?: string;
   tick?: Partial<RemoteTick>;
 }
-
-type DevtoolsSourceClient = ConstructorParameters<typeof DevtoolsSource>[0];
 
 /** Closed `client.*` spans: one per query, mutation, action, or upload the client ran. */
 function operations(client: RuntimeClient, into: Span[]): () => void {
@@ -150,14 +151,10 @@ function remote(client: RuntimeClient, into: RemoteRecord[]): () => void {
   };
 }
 
-async function readDevtoolsSnapshot(client: RuntimeClient): Promise<unknown> {
-  const source = new DevtoolsSource(client as DevtoolsSourceClient);
-  try {
-    await source.refresh();
-    return source.views.storage.get();
-  } finally {
-    source.close();
-  }
+/** The store's id mappings for one local row, as the devtools data tab pages them. */
+async function idMappings(client: RuntimeClient, localId?: string): Promise<unknown[]> {
+  const { rows } = await client.devtools.rows("_id_mappings", null);
+  return localId === undefined ? rows : rows.filter((row) => row.localId === localId);
 }
 
 interface OrphanClient {
@@ -501,23 +498,20 @@ describe("browser runtime", () => {
     );
     const client = track(new ConvexEmbeddedClient());
     await expect(withTimeout(client.open(), "incompatible local store open")).rejects.toThrow();
-    const source = new DevtoolsSource(client as DevtoolsSourceClient);
-    try {
-      await source.refresh();
-      expect(source.resettable).toBe(true);
-      await withTimeout(source.resetFailedLocalStore(), "reset incompatible local store");
-      await waitFor(() => expect(source.views.storage.get().runtime.status).toBe("ready"));
-      const title = `fresh-after-reset-${getTimerTime()}`;
-      await withTimeout(
-        client.mutation(createDocument, { slug: title, title, updatedAt: getTimerTime() }),
-        "fresh local write after reset",
-      );
-      await expect(
-        withTimeout(client.query(listDocuments, {}), "fresh local read after reset"),
-      ).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ title })]));
-    } finally {
-      source.close();
-    }
+    expect(client.devtools.resettable).toBe(true);
+    await withTimeout(client.devtools.resetLocalStore(), "reset incompatible local store");
+    expect(client.connection.get().local.status).toBe("ready");
+    const title = `fresh-after-reset-${getTimerTime()}`;
+    await withTimeout(
+      client.mutation(createDocument, { slug: title, title, updatedAt: getTimerTime() }),
+      "fresh local write after reset",
+    );
+    await expect(
+      withTimeout(client.query(listDocuments, {}), "fresh local read after reset"),
+    ).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ title })]));
+    await expect(client.devtools.rows("documents", null)).resolves.toMatchObject({
+      rows: [expect.objectContaining({ title })],
+    });
   });
 
   test("leaves the runtime event channel inert when a boot is unobserved", async () => {
@@ -840,12 +834,11 @@ describe("browser runtime", () => {
           expect(events.some((event) => (event.tick?.pushAttempted ?? 0) > 0)).toBe(true);
         }, 15_000);
       } catch (error) {
-        const snapshot = (await readDevtoolsSnapshot(convex)) as { storage?: unknown };
         throw new Error(
           `browser remote never attempted its queued push: ${JSON.stringify({
             cause: error instanceof Error ? error.message : String(error),
             events: events.slice(-12),
-            storage: snapshot.storage,
+            idMappings: await idMappings(convex),
           })}`,
         );
       }
@@ -1058,17 +1051,15 @@ describe("browser runtime", () => {
           ).resolves.toBe(false);
         }, 15_000);
       } catch (error) {
-        const snapshot = await readDevtoolsSnapshot(first);
-        const secondSnapshot = await readDevtoolsSnapshot(second);
         throw new Error(
           `hosted merge convergence failed: ${JSON.stringify({
             cause: error instanceof Error ? error.message : String(error),
             first: await read(first),
             firstRemoteEvents,
-            firstStorage: mergeStorageDiagnostic(snapshot, firstId),
+            firstStorage: await idMappings(first, firstId),
             second: await read(second),
             secondRemoteEvents,
-            secondStorage: mergeStorageDiagnostic(secondSnapshot, secondId),
+            secondStorage: await idMappings(second, secondId),
           })}`,
         );
       } finally {
@@ -1126,8 +1117,8 @@ describe("browser runtime", () => {
             ).resolves.toBe(false);
           }, 15_000);
         } catch (error) {
-          const snapshot = await readDevtoolsSnapshot(second);
-          const firstSnapshot = await readDevtoolsSnapshot(first);
+          const snapshot = await idMappings(second);
+          const firstSnapshot = await idMappings(first);
           throw new Error(
             `hosted delete did not converge: ${JSON.stringify({
               cause: error instanceof Error ? error.message : String(error),
@@ -1544,26 +1535,6 @@ function useIsolatedBrowserStorage(label: string): void {
     "convex-embedded.storageId",
     `${label}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`,
   );
-}
-
-function mergeStorageDiagnostic(snapshot: unknown, localId: string | undefined): unknown {
-  const view = snapshot as { merge?: { fields?: unknown }; storage?: Record<string, unknown> };
-  const storage = view.storage;
-  if (!storage) return snapshot;
-  const matches = (value: unknown, key: string) =>
-    Array.isArray(value) && localId
-      ? value.filter(
-          (item) =>
-            item !== null &&
-            typeof item === "object" &&
-            (item as Record<string, unknown>)[key] === localId,
-        )
-      : value;
-  return {
-    fields: matches(view.merge?.fields, "rowId"),
-    idMappings: matches(storage.idMappings, "localId"),
-    projections: matches(storage.projections, "localDocumentId"),
-  };
 }
 
 async function waitFor(assertion: () => void | Promise<void>): Promise<void> {

@@ -285,20 +285,29 @@ export class EmbeddedClient {
    * `client.devtools`: the store as the panel sees it. Every read and write waits for the local
    * runtime to be ready, so a panel mounted before `client.open()` settles once it does. @internal
    */
-  readonly devtools = {
-    resettable: (): boolean =>
-      this.options.runner?.reset !== undefined &&
-      this.opened &&
-      this.state.get().local.status === "failed",
-    resetLocalStore: (): Promise<void> => this.reset(),
-    schema: () => this.ready((runner) => runner.schema.read()),
-    rows: (table: string, cursor: string | null) =>
-      this.ready((runner) => runner.rows.read(table, cursor)),
-    write: (table: string, id: string, fields: Record<string, unknown>) =>
-      this.ready((runner) => runner.rows.write(table, id, fields)),
-    remove: (table: string, id: string) => this.ready((runner) => runner.rows.delete(table, id)),
-    clear: () => this.ready((runner) => runner.rows.clear()),
-  };
+  readonly devtools = this.window();
+
+  /** The devtools window: `resettable` only after the runtime failed to open. */
+  private window() {
+    const client = this;
+    return {
+      get resettable(): boolean {
+        return (
+          client.options.runner?.reset !== undefined &&
+          client.opened &&
+          client.state.get().local.status === "failed"
+        );
+      },
+      resetLocalStore: (): Promise<void> => this.reset(),
+      schema: () => this.ready((runner) => runner.schema.read()),
+      rows: (table: string, cursor: string | null) =>
+        this.ready((runner) => runner.rows.read(table, cursor)),
+      write: (table: string, id: string, fields: Record<string, unknown>) =>
+        this.ready((runner) => runner.rows.write(table, id, fields)),
+      remove: (table: string, id: string) => this.ready((runner) => runner.rows.delete(table, id)),
+      clear: () => this.ready((runner) => runner.rows.clear()),
+    };
+  }
 
   private async ready<T>(call: (runner: Runner) => Promise<T>): Promise<T> {
     const { connection } = this;
@@ -746,7 +755,7 @@ export class EmbeddedClient {
       if (runner?.reset === undefined) {
         throw new Error("This embedded runtime cannot reset its local store.");
       }
-      if (!this.devtools.resettable()) {
+      if (!this.devtools.resettable) {
         throw new Error(
           "Local-store reset is available only after the embedded runtime fails to open.",
         );
