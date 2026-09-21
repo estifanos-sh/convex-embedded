@@ -48,7 +48,7 @@ export class Queries {
             fn.placement === "local" ? "device" : "replicated",
             fn.mergeDisclosure,
           ));
-    const checked = await fn.admit(core.store, args);
+    const checked = await fn.resolve(core.store, args, { query: true });
     let storage: FileReader | undefined;
     const result = await fn.handler(
       {

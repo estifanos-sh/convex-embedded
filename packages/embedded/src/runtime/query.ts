@@ -19,6 +19,7 @@ import {
   type Bound,
   type ColValue,
   type DocPage,
+  type IndexDef,
   PENDING_COMMIT_TS,
   type RuntimeStorageReader,
   type StoredDoc,
@@ -155,9 +156,57 @@ class Range {
     return this.next("lte", field, value);
   }
 
-  export(): readonly RangeExpression[] {
+  /** The store's bounds for `index`: equalities on its leading fields, then at most one range. */
+  bounds(index: IndexDef): Bound[] | undefined {
     this.consume();
-    return this.expressions;
+    const out: Bound[] = [];
+    let at = 0;
+    for (const field of index.fields) {
+      const expression = this.expressions[at];
+      if (!expression) break;
+      if (expression.field !== field) {
+        throw new Error(
+          `index range field ${expression.field} does not match index field ${field}`,
+        );
+      }
+      if (expression.type === "eq") {
+        out.push({ kind: "eq", value: expression.value });
+        at++;
+        continue;
+      }
+      const range: Bound = { kind: "range" };
+      for (
+        let current = this.expressions[at];
+        current?.field === field;
+        current = this.expressions[++at]
+      ) {
+        switch (current.type) {
+          case "gt":
+          case "gte":
+            if (range.lowerInclusive !== undefined)
+              throw new Error(`duplicate lower bound on ${field}`);
+            range.lower = current.value;
+            range.lowerInclusive = current.type === "gte";
+            break;
+          case "lt":
+          case "lte":
+            if (range.upperInclusive !== undefined)
+              throw new Error(`duplicate upper bound on ${field}`);
+            range.upper = current.value;
+            range.upperInclusive = current.type === "lte";
+            break;
+          case "eq":
+            throw new Error(`equality bound follows range bound on ${field}`);
+        }
+      }
+      out.push(range);
+      break;
+    }
+    const unused = this.expressions[at];
+    if (unused !== undefined) {
+      throw new Error(`index range field ${unused.field} is not usable by ${index.name}`);
+    }
+    return out.length ? out : undefined;
   }
 
   private next(type: RangeType, field: string, value: ColValue): Range {
@@ -179,7 +228,7 @@ class Range {
 }
 
 interface QueryPlan {
-  bounds?: readonly RangeExpression[];
+  bounds?: Bound[];
   indexName?: string;
   initializer?: boolean;
   limit?: number;
@@ -198,9 +247,10 @@ export class Query<
   DM extends GenericDataModel,
   T extends TableNamesInDataModel<DM>,
 > implements OrderedQuery<DM, T> {
-  private readonly bounds: readonly RangeExpression[] | undefined;
+  private readonly bounds: Bound[] | undefined;
   private consumed = false;
   private readonly indexName: string | undefined;
+  private readonly indexFields: string[];
   private readonly initializer: boolean;
   private readonly limitCount: number | undefined;
   private readonly orderDir: "asc" | "desc";
@@ -218,6 +268,7 @@ export class Query<
   ) {
     this.bounds = plan.bounds;
     this.indexName = plan.indexName;
+    this.indexFields = def.indexes.find((i) => i.name === plan.indexName)?.fields ?? [];
     this.initializer = plan.initializer ?? true;
     this.limitCount = plan.limit;
     this.orderDir = plan.orderDir ?? "asc";
@@ -241,10 +292,9 @@ export class Query<
     if (!this.initializer) {
       throw new Error("withIndex can only be called on a table query initializer.");
     }
-    if (!this.def.indexes.some((i) => i.name === index)) {
-      throw new Error(`unknown index ${String(index)} on table ${this.def.name}`);
-    }
-    let bounds: readonly RangeExpression[] | undefined;
+    const declared = this.def.indexes.find((i) => i.name === index);
+    if (!declared) throw new Error(`unknown index ${String(index)} on table ${this.def.name}`);
+    let bounds: Bound[] | undefined;
     if (range) {
       // The callback is typed by Convex's own index-range builder; `Range` answers the same calls.
       const builder = range(
@@ -256,7 +306,7 @@ export class Query<
       if (!(builder instanceof Range)) {
         throw new Error("Index range callback must return a range builder.");
       }
-      bounds = builder.export();
+      bounds = builder.bounds(declared);
     }
     return this.withPlan({ bounds, indexName: String(index) });
   }
@@ -297,18 +347,17 @@ export class Query<
     const query = this.consumeForUse();
     query.tracker?.table(query.def.name);
     query.tracker?.authority?.readCount();
-    const bounds = query.buildBounds();
     const overlay = query.activeOverlay();
     if (
       query.store.capabilities?.hasExactBounds === true &&
       !query.predicates.length &&
-      boundsExact(bounds)
+      boundsExact(query.bounds)
     ) {
-      if (overlay) return query.countWithOverlay(bounds, overlay);
+      if (overlay) return query.countWithOverlay(overlay);
       const pushed = await query.store.doc.count.read({
         table: query.def.name,
         index: query.indexName,
-        bounds,
+        bounds: query.bounds,
       });
       if (pushed !== null) return pushed;
     }
@@ -474,7 +523,7 @@ export class Query<
     firstPage: number,
     after: KeyTuple | undefined,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
-    const bounds = this.buildBounds();
+    const { bounds } = this;
     const resumeAfterKey = after?.map((value) => column(value, "index key"));
     const pendingBound = boundsPending(bounds);
     let cursor: string | undefined;
@@ -491,7 +540,6 @@ export class Query<
         merge: this.disclosedMergeFields(),
       });
       await this.recordPage(
-        bounds,
         page,
         pendingBound ? page.docs.filter((doc) => this.matchesBounds(doc)) : page.docs,
       );
@@ -544,10 +592,7 @@ export class Query<
     return overlay && (overlay.staged.length || overlay.deleted.size) ? overlay : undefined;
   }
 
-  private async countWithOverlay(
-    bounds: Bound[] | undefined,
-    overlay: QueryOverlay,
-  ): Promise<number> {
+  private async countWithOverlay(overlay: QueryOverlay): Promise<number> {
     const overridden = new Set(overlay.staged.map((d) => d._id));
     let n = overlay.staged.filter(
       (d) => !overlay.deleted.has(d._id) && this.matchesBounds(d),
@@ -557,7 +602,7 @@ export class Query<
       const page = await this.store.key.page.read({
         table: this.def.name,
         index: this.indexName,
-        bounds,
+        bounds: this.bounds,
         order: this.orderDir,
         cursor,
       });
@@ -570,7 +615,7 @@ export class Query<
   }
 
   private orderFields(): string[] {
-    return [...new Set([...this.indexFields(), "_creationTime", "_id"])];
+    return [...new Set([...this.indexFields, "_creationTime", "_id"])];
   }
 
   private key(doc: StoredDoc, orderFields: readonly string[]): KeyTuple {
@@ -585,12 +630,8 @@ export class Query<
     return 0;
   }
 
-  private indexFields(): string[] {
-    if (!this.indexName) return [];
-    return this.def.indexes.find((i) => i.name === this.indexName)?.fields ?? [];
-  }
-
-  private readRange(bounds: Bound[] | undefined): ReadRange | undefined {
+  private readRange(): ReadRange | undefined {
+    const { bounds, indexFields: fields } = this;
     if (this.indexName === undefined) return undefined;
     const range: ReadRange = {
       table: this.def.name,
@@ -599,7 +640,6 @@ export class Query<
       order: this.orderDir,
       ...(this.limitCount === undefined ? {} : { limit: this.limitCount }),
     };
-    const fields = this.indexFields();
     const wire = (field: string, value: ColValue, inclusive: boolean): ReadBound =>
       typeof value === "object" && value !== null
         ? { field, value: convexToJson(MAX_COMMIT_TS), inclusive, commitTs: true }
@@ -622,15 +662,11 @@ export class Query<
     return range;
   }
 
-  private async recordPage(
-    bounds: Bound[] | undefined,
-    page: DocPage,
-    witnessed: readonly StoredDoc[],
-  ): Promise<void> {
+  private async recordPage(page: DocPage, witnessed: readonly StoredDoc[]): Promise<void> {
     for (const doc of page.docs) this.tracker?.doc?.(this.def.name, doc._id);
     this.tracker?.authority?.readRange(this.indexName !== undefined);
     if (this.tracker?.range === undefined) return;
-    const range = this.readRange(bounds);
+    const range = this.readRange();
     if (range === undefined) return;
     const ids = witnessed.map((doc) => doc._id);
     const allFields = this.mergeFields();
@@ -651,62 +687,6 @@ export class Query<
     );
   }
 
-  private buildBounds(): Bound[] | undefined {
-    if (!this.bounds?.length || !this.indexName) return undefined;
-    const index = this.def.indexes.find((i) => i.name === this.indexName);
-    if (!index) return undefined;
-    const out: Bound[] = [];
-    let expressionIndex = 0;
-    for (const field of index.fields) {
-      const expression = this.bounds[expressionIndex];
-      if (!expression) break;
-      if (expression.field !== field) {
-        throw new Error(
-          `index range field ${expression.field} does not match index field ${field}`,
-        );
-      }
-      if (expression.type === "eq") {
-        out.push({ kind: "eq", value: expression.value });
-        expressionIndex++;
-        continue;
-      }
-      const range: Bound = { kind: "range" };
-      for (
-        let current = this.bounds[expressionIndex];
-        current?.field === field;
-        current = this.bounds[++expressionIndex]
-      ) {
-        switch (current.type) {
-          case "gt":
-          case "gte":
-            if (range.lowerInclusive !== undefined) {
-              throw new Error(`duplicate lower bound on ${field}`);
-            }
-            range.lower = current.value;
-            range.lowerInclusive = current.type === "gte";
-            break;
-          case "lt":
-          case "lte":
-            if (range.upperInclusive !== undefined) {
-              throw new Error(`duplicate upper bound on ${field}`);
-            }
-            range.upper = current.value;
-            range.upperInclusive = current.type === "lte";
-            break;
-          case "eq":
-            throw new Error(`equality bound follows range bound on ${field}`);
-        }
-      }
-      out.push(range);
-      break;
-    }
-    const unused = this.bounds[expressionIndex];
-    if (unused !== undefined) {
-      throw new Error(`index range field ${unused.field} is not usable by ${this.indexName}`);
-    }
-    return out.length ? out : undefined;
-  }
-
   // An index-bounded read is tracked by its bounds so a later write invalidates the watcher only
   // when the written row can fall inside them; anything else reads the table wholesale.
   private track(): void {
@@ -719,9 +699,16 @@ export class Query<
   }
 
   private matchesBounds(doc: StoredDoc): boolean {
-    return (this.bounds ?? []).every(({ type, field, value }) =>
-      compared(type, Value.compare(fieldValue(doc, field), value)),
-    );
+    return (this.bounds ?? []).every((bound, index) => {
+      const value = fieldValue(doc, this.indexFields[index] ?? "");
+      if (bound.kind === "eq") return Value.compare(value, bound.value) === 0;
+      const low = bound.lowerInclusive === undefined ? 1 : Value.compare(value, bound.lower);
+      const high = bound.upperInclusive === undefined ? -1 : Value.compare(value, bound.upper);
+      return (
+        (bound.lowerInclusive === true ? low >= 0 : low > 0) &&
+        (bound.upperInclusive === true ? high <= 0 : high < 0)
+      );
+    });
   }
 
   private withPlan(plan: QueryPlan): Query<DM, T> {

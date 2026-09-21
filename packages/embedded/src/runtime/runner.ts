@@ -332,7 +332,7 @@ export class LocalRunner implements Runner {
       }
       const fn = await core.registry.resolve(resolved.scope, resolved.name);
       fn.callable(ref, kind, {});
-      await fn.admit(store, detached);
+      await fn.resolve(store, detached, { query: true });
       if (fn.placement === "replicated" || fn.placement === "local") {
         return { execution: "local", placement: fn.placement };
       }

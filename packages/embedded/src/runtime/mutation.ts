@@ -181,7 +181,10 @@ export class Mutations {
         { ...options, scope: core.scope, allowInternal: true },
       );
     }
-    const checked = await fn.resolve(store, args, argsChecked, tx !== undefined);
+    const checked = await fn.resolve(store, args, {
+      checked: argsChecked,
+      pending: tx !== undefined,
+    });
     if (componentRevision === "create") {
       await validateRevisionCreate(root.writer(core.scope).rows, checked);
       const snapshots = await captureRevisionSnapshots(checked);

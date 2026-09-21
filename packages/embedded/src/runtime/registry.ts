@@ -302,50 +302,34 @@ export class Runnable {
   }
 
   /**
-   * A query's arguments with every hosted id the store maps swapped for its local id; an unmapped
-   * one validates as a placeholder and reaches the handler as it came.
+   * The arguments with every hosted id the store maps swapped for its local id. A query admits an
+   * unmapped id by validating a placeholder in its place and handing the handler the id as it
+   * came; a mutation refuses it.
    */
-  async admit(
-    store: RuntimeStorageReader,
-    args: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const hosted = store.remote === undefined ? [] : this.hostedIds(args);
-    if (hosted.length === 0) return this.args(args);
-    const handlerArgs = Value.clone(args);
-    const validationArgs = Value.clone(args);
-    for (const ref of hosted) {
-      const localId = await mapped(store, ref.table, ref.id);
-      if (localId !== undefined) {
-        jsonPointerSlot(handlerArgs, ref.path)?.write(localId);
-        jsonPointerSlot(validationArgs, ref.path)?.write(localId);
-      } else {
-        jsonPointerSlot(validationArgs, ref.path)?.write(`${ref.table}|${"0".repeat(32)}`);
-      }
-    }
-    this.args(validationArgs);
-    return handlerArgs;
-  }
-
-  /** A mutation's arguments with every hosted id swapped for its local id; an unmapped one refuses. */
   async resolve(
     store: RuntimeStorageReader,
     args: Record<string, unknown>,
-    argsChecked: boolean,
-    allowPending = false,
+    options: { checked?: boolean; pending?: boolean; query?: boolean } = {},
   ): Promise<Record<string, unknown>> {
     const hosted = store.remote === undefined ? [] : this.hostedIds(args);
-    if (hosted.length === 0) return this.args(args, argsChecked, allowPending);
+    if (hosted.length === 0) return this.args(args, options.checked, options.pending);
     const resolved = Value.clone(args);
+    const validated = options.query ? Value.clone(args) : resolved;
     for (const ref of hosted) {
       const localId = await mapped(store, ref.table, ref.id);
-      if (localId === undefined) {
+      if (localId !== undefined) {
+        jsonPointerSlot(resolved, ref.path)?.write(localId);
+        jsonPointerSlot(validated, ref.path)?.write(localId);
+      } else if (options.query) {
+        jsonPointerSlot(validated, ref.path)?.write(`${ref.table}|${"0".repeat(32)}`);
+      } else {
         throw new EmbeddedUnsupportedError(
           `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,
         );
       }
-      jsonPointerSlot(resolved, ref.path)?.write(localId);
     }
-    return this.args(resolved, false, allowPending);
+    const checked = this.args(validated, false, options.pending);
+    return options.query ? resolved : checked;
   }
 
   result(value: unknown, allowPending = false): unknown {
