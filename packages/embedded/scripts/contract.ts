@@ -277,8 +277,8 @@ function mobileSurface(): unknown {
         ],
       },
       {
-        file: "packages/embedded/src/expo/module.ts",
-        names: ["NativeStoreObject", "NativeModule", "createNativeModuleLoader"],
+        file: "packages/embedded/src/expo/runtime.ts",
+        names: ["NativeStoreObject", "NativeModule", "ExpoRuntime"],
       },
       { file: "packages/embedded/src/expo/store.ts", names: ["ExpoStore", "ExpoMergeField"] },
     ]),

@@ -1,19 +1,12 @@
 import {
-  EmbeddedAuthState,
   EmbeddedClient,
-  type ConvexLocalModules,
   type ConvexModules,
   type OpenTelemetry,
   validateLoadedSetupIdentity,
 } from "./client";
-import { record } from "../lib/record";
-import { localGraphHash, localReferenceName } from "../local/internal";
+import { LocalModules } from "./local-modules";
 import type { ConvexEmbeddedSchema } from "../schema/define";
-import {
-  openArtifactStore,
-  validateStorageArtifact,
-  type StorageArtifactModule,
-} from "../storage/artifact";
+import { openArtifactStore, type StorageArtifactModule } from "../storage/artifact";
 
 /**
  * Shared configuration shape behind the Node and Bun public client options.
@@ -47,58 +40,29 @@ export interface NativeClientOptions {
   otel?: OpenTelemetry;
 }
 
-/** @internal */
+/** The Node and Bun client: one loaded storage artifact, opened at the durable path. @internal */
 export class NativeEmbeddedClient extends EmbeddedClient {
-  constructor(options: NativeClientOptions, loadNativeModule: () => StorageArtifactModule) {
-    const authState = new EmbeddedAuthState();
+  constructor(options: NativeClientOptions, artifact: StorageArtifactModule) {
     super({
-      authState,
       hosted:
         options.url === undefined
           ? undefined
           : { url: options.url, convexClientHeader: options.convexClientHeader },
       otel: options.otel,
       start: async (setup) => {
-        const local = options.local ? await namespaceLocalModules(options.local) : undefined;
+        const local =
+          options.local === undefined
+            ? undefined
+            : await LocalModules.open(options.local, "local/");
         validateLoadedSetupIdentity(setup, local?.setupIdentities);
-        const native =
-          options.native === undefined
-            ? loadNativeModule()
-            : validateStorageArtifact(options.native, "ConvexEmbeddedClientOptions.native");
         return {
           schema: options.schema,
           modules: options.modules,
           localModules: local?.modules,
           localSetupIdentities: local?.setupIdentities,
-          store: openArtifactStore(native.Store, options.path),
+          store: openArtifactStore(artifact.Store, options.path),
         };
       },
     });
   }
-}
-
-async function namespaceLocalModules(local: NonNullable<NativeClientOptions["local"]>): Promise<{
-  modules: ConvexLocalModules;
-  setupIdentities: Record<string, string>;
-}> {
-  const setupIdentities: Record<string, string> = {};
-  const entries = await Promise.all(
-    Object.entries(local).map(async ([modulePath, load]) => {
-      const loaded = record(await load());
-      if (loaded !== undefined) {
-        for (const value of Object.values(loaded)) {
-          const reference = localReferenceName(value);
-          const graphHash = localGraphHash(value);
-          if (reference !== undefined && graphHash !== undefined) {
-            setupIdentities[reference] = graphHash;
-          }
-        }
-      }
-      return [`local/${modulePath}`, async () => loaded] as const;
-    }),
-  );
-  return {
-    modules: Object.fromEntries(entries),
-    setupIdentities,
-  };
 }

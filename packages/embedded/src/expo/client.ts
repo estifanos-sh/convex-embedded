@@ -1,10 +1,12 @@
+import { requireOptionalNativeModule } from "expo";
+import * as Crypto from "expo-crypto";
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { record } from "../lib/record";
 import { EmbeddedClient, validateLoadedSetupIdentity, type OpenTelemetry } from "../runtime/client";
-import { localGraphHash, localReferenceName } from "../local/internal";
-import { openExpoStore } from "./store";
+import { LocalModules } from "../runtime/local-modules";
+import { ExpoCrypto } from "./crypto";
+import { ExpoRuntime, type NativeModule } from "./runtime";
 
 export type {
   EmbeddedConnectionError,
@@ -62,6 +64,12 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
     if (path.length === 0 || path.includes("\0")) {
       throw new Error("Convex Embedded Expo database path must be a non-empty string.");
     }
+    ExpoCrypto.open(globalThis, {
+      digest: async (_algorithm, data) =>
+        await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, data),
+      getRandomValues: (value) => Crypto.getRandomValues(value),
+      randomUUID: () => Crypto.randomUUID(),
+    });
     super({
       hosted:
         options.url === undefined
@@ -74,36 +82,21 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
             },
       otel: options.otel,
       start: async (setup) => {
-        const local = await localModuleMetadata(localModules);
+        const local = await LocalModules.open(localModules);
         validateLoadedSetupIdentity(setup, local.setupIdentities, embeddedIdentity.moduleGraphHash);
+        const runtime = ExpoRuntime.open(
+          requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative"),
+        );
         return {
-          localModules,
+          localModules: local.modules,
           localSetupIdentities: local.setupIdentities,
           manifest: embeddedManifest,
           moduleGraphHash: embeddedIdentity.moduleGraphHash,
           modules,
           storeSchema: embeddedSchema.runtimeStoreSchema,
-          store: openExpoStore(path),
+          store: runtime.store(path),
         };
       },
     });
   }
-}
-
-async function localModuleMetadata(moduleLoaders: Record<string, () => Promise<unknown>>): Promise<{
-  setupIdentities: Record<string, string>;
-}> {
-  const setupIdentities: Record<string, string> = {};
-  for (const load of Object.values(moduleLoaders)) {
-    const module = record(await load());
-    if (module === undefined) continue;
-    for (const value of Object.values(module)) {
-      const reference = localReferenceName(value);
-      const graphHash = localGraphHash(value);
-      if (reference !== undefined && graphHash !== undefined) {
-        setupIdentities[reference] = graphHash;
-      }
-    }
-  }
-  return { setupIdentities };
 }

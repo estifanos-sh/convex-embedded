@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { bunNativeTarget, absoluteArtifactPath } from "../../src/bun/native";
+import { BunArtifact } from "../../src/bun/artifact";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { validateStorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
@@ -12,20 +12,25 @@ const contracts = {
 
 describe("Bun native artifact targets", () => {
   test("names one published addon package per target", () => {
-    expect(bunNativeTarget("darwin", "arm64")).toBe("darwin-arm64");
-    expect(bunNativeTarget("linux", "x64")).toBe("linux-x64-gnu");
-    expect(bunNativeTarget("linux", "arm64")).toBe("linux-arm64-gnu");
-    expect(bunNativeTarget("win32", "x64")).toBe("win32-x64");
+    expect(new BunArtifact({ platform: "darwin", arch: "arm64" }).target).toBe("darwin-arm64");
+    expect(new BunArtifact({ platform: "linux", arch: "x64" }).target).toBe("linux-x64-gnu");
+    expect(new BunArtifact({ platform: "linux", arch: "arm64" }).target).toBe("linux-arm64-gnu");
+    expect(new BunArtifact({ platform: "win32", arch: "x64" }).target).toBe("win32-x64");
   });
 
   test("accepts only an absolute .node override", () => {
-    expect(absoluteArtifactPath("/opt/convex-embedded.node")).toBe("/opt/convex-embedded.node");
-    expect(absoluteArtifactPath("C:\\addons\\convex-embedded.node")).toBe(
+    const candidates = (explicit: string) => new BunArtifact({ explicit }).candidates;
+    expect(candidates("/opt/convex-embedded.node")).toEqual(["/opt/convex-embedded.node"]);
+    expect(candidates("C:\\addons\\convex-embedded.node")).toEqual([
       "C:\\addons\\convex-embedded.node",
-    );
-    expect(absoluteArtifactPath("./convex-embedded.node")).toBeUndefined();
-    expect(absoluteArtifactPath("dist/native/convex-embedded.node")).toBeUndefined();
-    expect(absoluteArtifactPath("/opt/convex-embedded.dylib")).toBeUndefined();
+    ]);
+    for (const relative of [
+      "./convex-embedded.node",
+      "dist/native/convex-embedded.node",
+      "/opt/convex-embedded.dylib",
+    ]) {
+      expect(() => candidates(relative)).toThrow("absolute path to a .node artifact");
+    }
   });
 });
 

@@ -670,21 +670,21 @@ describe("browser runtime", () => {
 
   test("uploads files through explicit local embedded upload fetch", async () => {
     useIsolatedBrowserStorage("upload");
-    const { ConvexEmbeddedClient, createConvexEmbeddedUploadFetch } = await withTimeout(
+    const { ConvexEmbeddedClient, UploadFetch } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
       "browser package import",
     );
     const convex = await openClient(new ConvexEmbeddedClient());
-    const uploadFetch = createConvexEmbeddedUploadFetch(convex);
+    const upload = new UploadFetch(convex);
     const uploadUrl = await withTimeout(
       convex.mutation(generateUploadUrl, {}),
       "generate upload url",
     );
 
-    const rejected = await uploadFetch(uploadUrl, { method: "GET" });
+    const rejected = await upload.fetch(uploadUrl, { method: "GET" });
     expect(rejected.status).toBe(405);
 
-    const uploaded = await uploadFetch(uploadUrl, {
+    const uploaded = await upload.fetch(uploadUrl, {
       body: new Blob(["hello"], { type: "text/plain" }),
       method: "POST",
     });
@@ -692,7 +692,7 @@ describe("browser runtime", () => {
     const { storageId } = (await uploaded.json()) as { storageId: string };
     expect(storageId.startsWith("_storage|")).toBe(true);
 
-    const reused = await uploadFetch(uploadUrl, {
+    const reused = await upload.fetch(uploadUrl, {
       body: new Blob(["again"], { type: "text/plain" }),
       method: "POST",
     });

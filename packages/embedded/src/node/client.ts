@@ -1,5 +1,6 @@
 import { NativeEmbeddedClient, type NativeClientOptions } from "../runtime/native";
-import { loadNativeModule } from "./artifact";
+import { validateStorageArtifact } from "../storage/artifact";
+import { NodeArtifact } from "./artifact";
 
 export type {
   ConvexLocalModules,
@@ -35,11 +36,16 @@ export type ConvexEmbeddedClientOptions = NativeClientOptions;
  */
 export class ConvexEmbeddedClient extends NativeEmbeddedClient {
   /**
-   * Creates a Node client without opening its durable store.
+   * Loads the Node addon without opening the durable store.
    *
    * @param options Module graph, store, and optional hosted replication settings.
    */
   constructor(options: NativeClientOptions) {
-    super(options, loadNativeModule);
+    super(
+      options,
+      options.native === undefined
+        ? new NodeArtifact().open()
+        : validateStorageArtifact(options.native, "ConvexEmbeddedClientOptions.native"),
+    );
   }
 }

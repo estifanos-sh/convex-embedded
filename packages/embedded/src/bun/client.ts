@@ -1,5 +1,6 @@
 import { NativeEmbeddedClient, type NativeClientOptions } from "../runtime/native";
-import { loadBunNativeModule } from "./native";
+import { validateStorageArtifact } from "../storage/artifact";
+import { BunArtifact } from "./artifact";
 
 export type {
   ConvexLocalModules,
@@ -35,11 +36,16 @@ export type ConvexEmbeddedClientOptions = NativeClientOptions;
  */
 export class ConvexEmbeddedClient extends NativeEmbeddedClient {
   /**
-   * Creates a Bun client without opening its durable store.
+   * Loads the Bun addon without opening the durable store.
    *
    * @param options Module graph, store, and optional hosted replication settings.
    */
   constructor(options: NativeClientOptions) {
-    super(options, loadBunNativeModule);
+    super(
+      options,
+      options.native === undefined
+        ? new BunArtifact().open()
+        : validateStorageArtifact(options.native, "ConvexEmbeddedClientOptions.native"),
+    );
   }
 }

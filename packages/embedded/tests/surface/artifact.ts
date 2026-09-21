@@ -7,11 +7,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 
 import { loadWasmModule } from "../../src/browser/artifact";
-import {
-  loadNativeModule,
-  nativeArtifactCandidates,
-  nativePlatformUnsupported,
-} from "../../src/node/artifact";
+import { NodeArtifact } from "../../src/node/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 const MISMATCHED_BINDING_CONTRACT_DIGEST = "0".repeat(64);
@@ -91,17 +87,20 @@ function writeMismatchedArtifact(source: string, directory: string): string {
   return path;
 }
 
+const unsupported = (platform: NodeJS.Platform, arch: NodeJS.Architecture): string | undefined =>
+  new NodeArtifact({ platform, arch }).unsupported;
+
 describe("Node native artifact platforms", () => {
   test("requires an explicitly supplied artifact on Intel macOS", () => {
-    expect(nativePlatformUnsupported("darwin", "x64")).toContain("does not ship a prebuilt");
-    expect(nativePlatformUnsupported("darwin", "x64")).toContain("CONVEX_EMBEDDED_NATIVE");
+    expect(unsupported("darwin", "x64")).toContain("does not ship a prebuilt");
+    expect(unsupported("darwin", "x64")).toContain("CONVEX_EMBEDDED_NATIVE");
   });
 
   test("keeps package-owned artifacts on supported Node platforms", () => {
-    expect(nativePlatformUnsupported("darwin", "arm64")).toBeUndefined();
-    expect(nativePlatformUnsupported("linux", "x64")).toBeUndefined();
-    expect(nativePlatformUnsupported("linux", "arm64")).toBeUndefined();
-    expect(nativePlatformUnsupported("win32", "x64")).toBeUndefined();
+    expect(unsupported("darwin", "arm64")).toBeUndefined();
+    expect(unsupported("linux", "x64")).toBeUndefined();
+    expect(unsupported("linux", "arm64")).toBeUndefined();
+    expect(unsupported("win32", "x64")).toBeUndefined();
   });
 
   test("rejects a browser module without the binding contract", async () => {
@@ -216,14 +215,14 @@ describe("Published component artifacts", () => {
  */
 describe("Node native artifact loading", () => {
   test("loads the addon in place rather than from a staged copy", () => {
-    for (const candidate of nativeArtifactCandidates()) {
+    for (const candidate of new NodeArtifact().candidates) {
       expect(candidate.startsWith(tmpdir())).toBe(false);
     }
   });
 
   test("resolves one artifact path across opens in a process", () => {
-    expect(nativeArtifactCandidates()).toEqual(nativeArtifactCandidates());
-    expect(loadNativeModule()).toBe(loadNativeModule());
+    expect(new NodeArtifact().candidates).toEqual(new NodeArtifact().candidates);
+    expect(new NodeArtifact().open()).toBe(new NodeArtifact().open());
   });
 
   /**
@@ -239,14 +238,14 @@ describe("Node native artifact loading", () => {
     "refuses an explicitly named artifact whose binding contract does not match",
     { timeout: 30_000 },
     () => {
-      const packaged = nativeArtifactCandidates().find((candidate) => existsSync(candidate));
+      const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
       expect(packaged).toBeTypeOf("string");
       const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
       const previous = process.env.CONVEX_EMBEDDED_NATIVE;
       try {
         const mismatched = writeMismatchedArtifact(packaged as string, directory);
         process.env.CONVEX_EMBEDDED_NATIVE = mismatched;
-        expect(() => loadNativeModule()).toThrow(
+        expect(() => new NodeArtifact().open()).toThrow(
           `storage artifact binding contract mismatch at ${mismatched}`,
         );
       } finally {
@@ -262,12 +261,14 @@ describe("Node native artifact loading", () => {
    * explicitly named artifact would satisfy the refusal completely.
    */
   test("loads an explicitly named artifact whose binding contract matches", () => {
-    const packaged = nativeArtifactCandidates().find((candidate) => existsSync(candidate));
+    const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
     expect(packaged).toBeTypeOf("string");
     const previous = process.env.CONVEX_EMBEDDED_NATIVE;
     try {
       process.env.CONVEX_EMBEDDED_NATIVE = packaged;
-      expect(loadNativeModule().bindingContractId()).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
+      expect(new NodeArtifact().open().bindingContractId()).toBe(
+        CURRENT_STORAGE_BINDING_CONTRACT_ID,
+      );
     } finally {
       if (previous === undefined) delete process.env.CONVEX_EMBEDDED_NATIVE;
       else process.env.CONVEX_EMBEDDED_NATIVE = previous;

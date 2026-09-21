@@ -2,9 +2,8 @@ import { describe, expect, test, vi } from "vitest";
 
 import { decodeResponse, encodeRequest } from "../../src/expo/codec";
 import { decodeRequest } from "../testkit/mobile";
-import { installExpoCrypto } from "../../src/expo/cryptography";
-import { createNativeModuleLoader, type NativeModule } from "../../src/expo/module";
-import type { NativeStoreObject } from "../../src/expo/module";
+import { ExpoCrypto } from "../../src/expo/crypto";
+import { ExpoRuntime, type NativeModule, type NativeStoreObject } from "../../src/expo/runtime";
 import { ExpoStore } from "../../src/expo/store";
 import { Store } from "../../src/storage/store";
 import { at, forged } from "../testkit/value";
@@ -13,8 +12,6 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
 } from "../../src/expo/contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-
-vi.mock("../../src/expo/native", () => ({ loadNativeModule: vi.fn() }));
 
 const address = { table: "notes", rowId: "note-1", field: "body" };
 
@@ -244,49 +241,50 @@ describe("Expo native bridge", () => {
     ]);
   });
 
-  test("loads once and rejects missing or stale native modules", () => {
+  test("admits the linked module and rejects a missing or stale one", async () => {
+    const opened: string[] = [];
     const native = module();
-    const resolve = vi.fn(() => native);
-    const load = createNativeModuleLoader(resolve);
+    native.open = async (path, selectorKey, defaultIdentityKey) => {
+      opened.push(path, selectorKey, defaultIdentityKey);
+      return {
+        call: async () => response("null", []),
+        clockRead: () => 0,
+        close: async () => undefined,
+        release: () => undefined,
+      };
+    };
+    const runtime = ExpoRuntime.open(native);
 
-    expect(load()).toBe(native);
-    expect(load()).toBe(native);
-    expect(resolve).toHaveBeenCalledOnce();
-    expect(() => createNativeModuleLoader(() => null)()).toThrow("not linked");
-    expect(() => createNativeModuleLoader(() => module(`sha256:${"0".repeat(64)}`))()).toThrow(
+    await expect(runtime.store("app.sqlite3")).resolves.toBeInstanceOf(Store);
+    expect(opened).toEqual(["app.sqlite3", "app.sqlite3", "unauthenticated"]);
+    expect(() => ExpoRuntime.open(null)).toThrow("not linked");
+    expect(() => ExpoRuntime.open(module(`sha256:${"0".repeat(64)}`))).toThrow(
       "does not match this JavaScript package",
     );
+    expect(() => ExpoRuntime.open(forged<NativeModule>({ apiVersion: () => 10 }))).toThrow(
+      "missing bridgeContractId",
+    );
     expect(() =>
-      createNativeModuleLoader(() => forged<NativeModule>({ apiVersion: () => 10 }))(),
-    ).toThrow("missing bridgeContractId");
-    expect(() =>
-      createNativeModuleLoader(() => ({ ...module(), bridgeContractId: () => "not-a-contract" }))(),
+      ExpoRuntime.open({ ...module(), bridgeContractId: () => "not-a-contract" }),
     ).toThrow("invalid bridgeContractId");
     expect(() =>
-      createNativeModuleLoader(() =>
-        forged<NativeModule>({ ...module(), wireContractId: undefined }),
-      )(),
+      ExpoRuntime.open(forged<NativeModule>({ ...module(), wireContractId: undefined })),
     ).toThrow("missing wireContractId");
     expect(() =>
-      createNativeModuleLoader(() => ({
-        ...module(),
-        wireContractId: () => `sha256:${"1".repeat(64)}`,
-      }))(),
+      ExpoRuntime.open({ ...module(), wireContractId: () => `sha256:${"1".repeat(64)}` }),
     ).toThrow("does not match this JavaScript package");
     expect(() =>
-      createNativeModuleLoader(() =>
-        forged<NativeModule>({ ...module(), storageBindingContractId: undefined }),
-      )(),
+      ExpoRuntime.open(forged<NativeModule>({ ...module(), storageBindingContractId: undefined })),
     ).toThrow("missing storageBindingContractId");
     expect(() =>
-      createNativeModuleLoader(() => ({
+      ExpoRuntime.open({
         ...module(),
         storageBindingContractId: () => `sha256:${"2".repeat(64)}`,
-      }))(),
+      }),
     ).toThrow("native storage does not match this JavaScript package");
-    expect(() =>
-      createNativeModuleLoader(() => forged<NativeModule>({ ...module(), open: undefined }))(),
-    ).toThrow("missing open");
+    expect(() => ExpoRuntime.open(forged<NativeModule>({ ...module(), open: undefined }))).toThrow(
+      "missing open",
+    );
   });
 
   test("decodes response buffers and exact integers", () => {
@@ -303,7 +301,7 @@ describe("Expo native bridge", () => {
 
   test("installs the Hermes Web Crypto subset from Expo Crypto", async () => {
     const target: { crypto?: Crypto } = {};
-    installExpoCrypto(target, {
+    ExpoCrypto.open(target, {
       digest: async (_algorithm, data) => {
         const view =
           data instanceof ArrayBuffer
@@ -334,7 +332,7 @@ describe("Expo native bridge", () => {
       subtle: { encrypt },
     });
     const target = { crypto: existing };
-    installExpoCrypto(target, {
+    ExpoCrypto.open(target, {
       digest: async () => new ArrayBuffer(32),
       getRandomValues: <T extends Uint8Array>(value: T): T => value,
       randomUUID: () => "00000000-0000-4000-8000-000000000000",

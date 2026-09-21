@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 
 import { ConvexEmbeddedClient } from "../../src/bun";
-import { bunNativeTarget, absoluteArtifactPath, loadBunNativeModule } from "../../src/bun/native";
+import { BunArtifact } from "../../src/bun/artifact";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { validateStorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
@@ -39,25 +39,26 @@ function databasePath(name: string): string {
 
 describe("Bun native artifact", () => {
   test("loads an addon speaking both compiled-in contracts", () => {
-    const native = loadBunNativeModule();
+    const native = new BunArtifact().open();
     expect(native.bindingContractId()).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
     expect(native.contractId()).toBe(CURRENT_WIRE_CONTRACT_ID);
     expect(typeof native.Store.open).toBe("function");
   });
 
   test("names the published addon package for each target", () => {
-    expect(bunNativeTarget("darwin", "arm64")).toBe("darwin-arm64");
-    expect(bunNativeTarget("linux", "x64")).toBe("linux-x64-gnu");
-    expect(bunNativeTarget("win32", "x64")).toBe("win32-x64");
+    expect(new BunArtifact({ platform: "darwin", arch: "arm64" }).target).toBe("darwin-arm64");
+    expect(new BunArtifact({ platform: "linux", arch: "x64" }).target).toBe("linux-x64-gnu");
+    expect(new BunArtifact({ platform: "win32", arch: "x64" }).target).toBe("win32-x64");
   });
 
   test("accepts only an absolute .node override", () => {
-    expect(absoluteArtifactPath("/opt/convex-embedded.node")).toBe("/opt/convex-embedded.node");
-    expect(absoluteArtifactPath("C:\\addons\\convex-embedded.node")).toBe(
+    const candidates = (explicit: string) => new BunArtifact({ explicit }).candidates;
+    expect(candidates("/opt/convex-embedded.node")).toEqual(["/opt/convex-embedded.node"]);
+    expect(candidates("C:\\addons\\convex-embedded.node")).toEqual([
       "C:\\addons\\convex-embedded.node",
-    );
-    expect(absoluteArtifactPath("./convex-embedded.node")).toBe(undefined);
-    expect(absoluteArtifactPath("/opt/convex-embedded.dylib")).toBe(undefined);
+    ]);
+    expect(() => candidates("./convex-embedded.node")).toThrow("absolute path");
+    expect(() => candidates("/opt/convex-embedded.dylib")).toThrow("absolute path");
   });
 
   test("refuses a module that does not speak the storage binding contract", () => {
@@ -101,7 +102,7 @@ describe("Bun native artifact", () => {
 
 describe("Bun threadsafe function crossings", () => {
   test("resolves and rejects promises posted from the storage thread", async () => {
-    const native = loadBunNativeModule();
+    const native = new BunArtifact().open();
     const store = (await native.Store.open(
       databasePath("tsfn"),
       "selector",
@@ -157,7 +158,7 @@ describe("ConvexEmbeddedClient", () => {
     const path = databasePath("native-option");
     const client = new ConvexEmbeddedClient({
       modules,
-      native: loadBunNativeModule(),
+      native: new BunArtifact().open(),
       path,
       schema,
     });
@@ -167,13 +168,15 @@ describe("ConvexEmbeddedClient", () => {
     await client.close();
   });
 
-  test("rejects an addon that does not speak the compiled-in contracts", async () => {
-    const client = new ConvexEmbeddedClient({
-      modules,
-      native: { Store: { open: () => undefined }, contractId: () => CURRENT_WIRE_CONTRACT_ID },
-      path: databasePath("native-refused"),
-      schema,
-    });
-    await expect(client.open()).rejects.toThrow("did not export bindingContractId");
+  test("rejects an addon that does not speak the compiled-in contracts", () => {
+    expect(
+      () =>
+        new ConvexEmbeddedClient({
+          modules,
+          native: { Store: { open: () => undefined }, contractId: () => CURRENT_WIRE_CONTRACT_ID },
+          path: databasePath("native-refused"),
+          schema,
+        }),
+    ).toThrow("did not export bindingContractId");
   });
 });

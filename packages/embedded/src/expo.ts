@@ -1,5 +1,3 @@
-import "./expo/crypto";
-
 export { ConvexEmbeddedClient } from "./expo/client";
 export { EmbeddedError, embeddedError } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";

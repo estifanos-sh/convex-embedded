@@ -24,7 +24,7 @@ export type {
   PlanToken,
 } from "./merge/plan";
 export {
-  createConvexEmbeddedUploadFetch,
+  UploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,
 } from "./runtime/upload";

@@ -1,5 +1,3 @@
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { storageError } from "../lib/error";
 import type { StoreBinding, StorePath } from "../storage/binding";
 import {
   Batch,
@@ -40,7 +38,6 @@ import {
   Value,
   Visibility,
 } from "../storage/shape";
-import { Store } from "../storage/store";
 import type {
   CommitOptions,
   CommitResult,
@@ -55,19 +52,7 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { decodeResponse, encodeRequest } from "./codec";
-import type { NativeStoreObject } from "./module";
-import { loadNativeModule } from "./native";
-
-export async function openExpoStore(path: string): Promise<Store<ExpoStore>> {
-  const native = loadNativeModule();
-  try {
-    return new Store(
-      new ExpoStore(await native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)),
-    );
-  } catch (error) {
-    throw storageError(error);
-  }
-}
+import type { NativeStoreObject } from "./runtime";
 
 /**
  * The port over the mobile bridge: every operation crosses as `invoke(path, args)` where `path`

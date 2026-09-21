@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 
 import {
-  createConvexEmbeddedUploadFetch,
+  UploadFetch,
   type EmbeddedConnectionState,
   type EmbeddedRevision,
 } from "@estifanos-sh/convex-embedded/browser";
@@ -48,7 +48,7 @@ import type { EditorStatus } from "./lib/editor";
 import { client } from "./lib/client";
 
 const embeddedFilePath = "/__convex_embedded/file/";
-const uploadFetch = createConvexEmbeddedUploadFetch(client);
+const upload = new UploadFetch(client);
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   hour: "numeric",
@@ -111,7 +111,7 @@ export function App(): ReactElement {
       writeUploadNotice({ fileName: file.name, phase: "queued" });
       try {
         const uploadUrl = await client.mutation(api.files.generateUploadUrl, {});
-        const response = await uploadFetch(uploadUrl, {
+        const response = await upload.fetch(uploadUrl, {
           body: file,
           headers: { "content-type": file.type || "application/octet-stream" },
           method: "POST",

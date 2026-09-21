@@ -2,21 +2,13 @@
 
 import type { EmbeddedClient } from "./client";
 import { errorMessage } from "../lib/error";
-import { record, text } from "../lib/record";
-
-/**
- * The local URL path intercepted by {@link createConvexEmbeddedUploadFetch}.
- *
- * @remarks Requests below this path are fulfilled by the client-side upload bridge rather than
- * forwarded to the network.
- */
-export const EMBEDDED_UPLOAD_PATH = "/__convex_embedded/upload/";
+import { UploadToken } from "./upload-token";
 
 /**
  * A fetch-compatible function that handles local Convex Embedded upload URLs.
  *
- * @remarks Requests outside {@link EMBEDDED_UPLOAD_PATH} are forwarded with their original input
- * and init arguments.
+ * @remarks Requests outside the embedded upload path are forwarded with their original input and
+ * init arguments.
  */
 export type ConvexEmbeddedUploadFetch = (
   input: RequestInfo | URL,
@@ -24,7 +16,7 @@ export type ConvexEmbeddedUploadFetch = (
 ) => Promise<Response>;
 
 /**
- * Options for {@link createConvexEmbeddedUploadFetch}.
+ * Options for {@link UploadFetch}.
  *
  * @remarks Provide `fetch` when forwarded requests must use an application-specific transport.
  */
@@ -33,23 +25,30 @@ export interface ConvexEmbeddedUploadFetchOptions {
 }
 
 /**
- * Creates a fetch wrapper that fulfills local upload URLs through `client` and forwards every
- * other request to the configured fetch implementation.
+ * The application's transport boundary for uploads: a local upload URL is fulfilled through the
+ * client, every other request is forwarded to the configured fetch implementation.
  *
- * @param client The open client that resolves local upload URLs.
- * @param options An optional fetch implementation for forwarded requests.
- * @returns A fetch-compatible function suitable for the application's transport boundary.
- * @throws Never throws for a recognized upload request; failures are encoded as an HTTP response.
+ * @remarks `fetch` is bound to its instance, so hand it to any API that takes a fetch function. It
+ * never throws for a recognized upload request; a failure is encoded as an HTTP response.
  */
-export function createConvexEmbeddedUploadFetch(
-  client: EmbeddedClient,
-  options: ConvexEmbeddedUploadFetchOptions = {},
-): ConvexEmbeddedUploadFetch {
-  const nativeFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-  return async (input, init) => {
-    if (uploadPath(input) === undefined) return nativeFetch(input, init);
+export class UploadFetch {
+  private readonly forward: typeof globalThis.fetch;
+
+  /**
+   * @param client The open client that resolves local upload URLs.
+   * @param options An optional fetch implementation for forwarded requests.
+   */
+  constructor(
+    private readonly client: EmbeddedClient,
+    options: ConvexEmbeddedUploadFetchOptions = {},
+  ) {
+    this.forward = options.fetch ?? globalThis.fetch.bind(globalThis);
+  }
+
+  readonly fetch: ConvexEmbeddedUploadFetch = async (input, init) => {
+    if (UploadToken.decode(input) === undefined) return this.forward(input, init);
     const request = new Request(input, init);
-    if (uploadPath(request.url) === undefined) return nativeFetch(input, init);
+    if (UploadToken.decode(request.url) === undefined) return this.forward(input, init);
     if (request.method.toUpperCase() !== "POST") {
       return json({ error: "Embedded upload URLs only accept POST." }, 405);
     }
@@ -58,44 +57,11 @@ export function createConvexEmbeddedUploadFetch(
       const blob = new Blob([await request.arrayBuffer()], {
         type: contentType || undefined,
       });
-      return json(await client.upload(request.url, blob), 200);
+      return json(await this.client.upload(request.url, blob), 200);
     } catch (error) {
       return json({ error: errorMessage(error) }, 404);
     }
   };
-}
-
-// A page's own origin; a worker or Node has no location and gets a placeholder host.
-function origin(): string {
-  return text(record(record(globalThis)?.location)?.origin) ?? "http://convex-embedded.local";
-}
-
-/** @internal */
-export function uploadUrl(token: string): string {
-  return `${origin()}${EMBEDDED_UPLOAD_PATH}${encodeURIComponent(token)}`;
-}
-
-/** @internal */
-export function uploadToken(url: string): string | undefined {
-  let parsed: URL;
-  try {
-    parsed = new URL(url, origin());
-  } catch {
-    return undefined;
-  }
-  if (!parsed.pathname.startsWith(EMBEDDED_UPLOAD_PATH)) return undefined;
-  return decodeURIComponent(parsed.pathname.slice(EMBEDDED_UPLOAD_PATH.length));
-}
-
-/** The request's path when it targets the embedded upload endpoint. */
-function uploadPath(input: RequestInfo | URL): string | undefined {
-  const url = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
-  try {
-    const { pathname } = new URL(url, globalThis.location?.origin);
-    return pathname.startsWith(EMBEDDED_UPLOAD_PATH) ? pathname : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function json(value: unknown, status: number): Response {

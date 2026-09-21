@@ -1,5 +1,5 @@
 import { storageError } from "../../src/lib/error";
-import { loadNativeModule } from "../../src/node/artifact";
+import { NodeArtifact } from "../../src/node/artifact";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
 import {
   NativeStore,
@@ -17,7 +17,7 @@ type FieldSketch = Partial<Omit<NativeBinding, "mergeManifestRead">> & {
 let cached: StorageArtifactModule | undefined;
 
 export function nativeModule(): StorageArtifactModule {
-  if (!cached) cached = loadNativeModule();
+  if (!cached) cached = new NodeArtifact().open();
   return cached;
 }
 

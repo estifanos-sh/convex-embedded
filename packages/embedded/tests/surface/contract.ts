@@ -119,23 +119,23 @@ describe("generated contracts", () => {
     // identical addon, each with its own resolver and its own client, so neither is hashed. These
     expectNoHashedInput(
       "packages/embedded/src/node/artifact.ts",
-      "export function loadNativeModule",
-      "export function loadNativeModuleProbe",
+      "export class NodeArtifact",
+      "export class NodeArtifactProbe",
     );
     expectNoHashedInput(
       "packages/embedded/src/node/client.ts",
-      'import { loadNativeModule } from "./artifact";',
-      'import { loadNativeModule as probe } from "./artifact";',
+      'import { NodeArtifact } from "./artifact";',
+      'import { NodeArtifact as probe } from "./artifact";',
     );
     expectNoHashedInput(
-      "packages/embedded/src/bun/native.ts",
-      "export function loadBunNativeModule",
-      "export function loadBunNativeModuleProbe",
+      "packages/embedded/src/bun/artifact.ts",
+      "export class BunArtifact",
+      "export class BunArtifactProbe",
     );
     expectNoHashedInput(
       "packages/embedded/src/bun/client.ts",
-      'import { loadBunNativeModule } from "./native";',
-      'import { loadBunNativeModule as probe } from "./native";',
+      'import { BunArtifact } from "./artifact";',
+      'import { BunArtifact as probe } from "./artifact";',
     );
 
     expectNoHashedInput(

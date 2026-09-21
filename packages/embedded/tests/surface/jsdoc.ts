@@ -60,7 +60,7 @@ const CONNECTION_SURFACE = [
 const UPLOAD_SURFACE = [
   "ConvexEmbeddedUploadFetch",
   "ConvexEmbeddedUploadFetchOptions",
-  "createConvexEmbeddedUploadFetch",
+  "UploadFetch",
 ] as const;
 
 const BINDING_SURFACE = [
@@ -249,7 +249,7 @@ const SEMANTIC_SURFACES = {
     embeddedError: ["@param", "@returns"],
     ConvexEmbeddedUploadFetch: ["@remarks"],
     ConvexEmbeddedUploadFetchOptions: ["@remarks"],
-    createConvexEmbeddedUploadFetch: ["@param", "@returns"],
+    UploadFetch: ["@remarks"],
   },
   "expo/index.d.mts": {
     DocHandle: ["@typeParam", "@remarks"],

@@ -1,5 +1,9 @@
-import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
+import { storageError } from "../lib/error";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
+import { Store } from "../storage/store";
+import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
+import { ExpoStore } from "./store";
 
 export interface NativeStoreObject {
   call(request: Uint8Array): Promise<Uint8Array>;
@@ -15,11 +19,17 @@ export interface NativeModule {
   open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
 }
 
-export function createNativeModuleLoader(resolve: () => NativeModule | null): () => NativeModule {
-  let loaded: NativeModule | undefined;
-  return () => {
-    if (loaded) return loaded;
-    const native = resolve();
+const CONTRACTS = [
+  ["bridgeContractId", CURRENT_MOBILE_BRIDGE_CONTRACT_ID, "bridge"],
+  ["wireContractId", CURRENT_WIRE_CONTRACT_ID, "runtime"],
+  ["storageBindingContractId", CURRENT_STORAGE_BINDING_CONTRACT_ID, "storage"],
+] as const;
+
+/** The linked native module, admitted only once it has proved it was built from this package. */
+export class ExpoRuntime {
+  private constructor(private readonly native: NativeModule) {}
+
+  static open(native: NativeModule | null): ExpoRuntime {
     if (!native) {
       throw new Error(
         [
@@ -29,38 +39,33 @@ export function createNativeModuleLoader(resolve: () => NativeModule | null): ()
         ].join(" "),
       );
     }
-    const bridgeContractId = readContractId(native, "bridgeContractId");
-    if (bridgeContractId !== CURRENT_MOBILE_BRIDGE_CONTRACT_ID) {
-      throw new Error(
-        "Convex Embedded native bridge does not match this JavaScript package. Rebuild the native application.",
-      );
-    }
-    const wireContractId = readContractId(native, "wireContractId");
-    if (wireContractId !== CURRENT_WIRE_CONTRACT_ID) {
-      throw new Error(
-        "Convex Embedded native runtime does not match this JavaScript package. Rebuild the native application.",
-      );
-    }
-    const storageBindingContractId = readContractId(native, "storageBindingContractId");
-    if (storageBindingContractId !== CURRENT_STORAGE_BINDING_CONTRACT_ID) {
-      throw new Error(
-        "Convex Embedded native storage does not match this JavaScript package. Rebuild the native application.",
-      );
+    for (const [name, expected, part] of CONTRACTS) {
+      if (contractId(native, name) !== expected) {
+        throw new Error(
+          `Convex Embedded native ${part} does not match this JavaScript package. Rebuild the native application.`,
+        );
+      }
     }
     if (typeof native.open !== "function") {
       throw new Error(
         "Convex Embedded native module is missing open(). Rebuild the native application after installing this package.",
       );
     }
-    loaded = native;
-    return native;
-  };
+    return new ExpoRuntime(native);
+  }
+
+  async store(path: string): Promise<Store<ExpoStore>> {
+    try {
+      return new Store(
+        new ExpoStore(await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)),
+      );
+    } catch (error) {
+      throw storageError(error);
+    }
+  }
 }
 
-function readContractId(
-  native: NativeModule,
-  name: "bridgeContractId" | "storageBindingContractId" | "wireContractId",
-): string {
+function contractId(native: NativeModule, name: (typeof CONTRACTS)[number][0]): string {
   const read = native[name];
   if (typeof read !== "function") {
     throw new Error(

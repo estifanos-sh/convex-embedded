@@ -1,7 +1,7 @@
 import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../storage/types";
 import { changeSpan, type Core } from "./core";
 import { getTimerTime } from "../lib/time";
-import { uploadToken, uploadUrl } from "./upload";
+import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
 import { copyArrayBuffer, localStorageId, sha256Hex } from "../storage/file";
 import { fullStore, type ServiceStore } from "./service";
@@ -113,13 +113,13 @@ export class FileWriter extends FileReader implements StorageWriterService {
       source: "generateUploadUrl",
       used: false,
     });
-    const url = uploadUrl(token);
+    const url = UploadToken.encode(token);
     this.options.generated?.push(url);
     return url;
   }
 
   async _handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    const token = uploadToken(url);
+    const token = UploadToken.decode(url);
     if (!token) throw new Error("Embedded upload URL is not local to this runtime.");
     const entry = this.core.uploads.get(token);
     if (!entry || entry.used || entry.expiresAt < getTimerTime()) {

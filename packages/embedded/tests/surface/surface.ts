@@ -54,7 +54,7 @@ const ENTRYPOINTS = {
     class: "stable app API",
     signatures: [
       "declare class ConvexEmbeddedClient extends EmbeddedClient {",
-      "declare function createConvexEmbeddedUploadFetch(client: EmbeddedClient, options?: ConvexEmbeddedUploadFetchOptions): ConvexEmbeddedUploadFetch;",
+      "declare class UploadFetch {",
     ],
   },
   bun: {

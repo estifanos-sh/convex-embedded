@@ -23,7 +23,7 @@ export type {
   TextOptions,
 } from "./runtime/client";
 export {
-  createConvexEmbeddedUploadFetch,
+  UploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,
 } from "./runtime/upload";
