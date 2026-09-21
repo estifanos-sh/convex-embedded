@@ -30,7 +30,7 @@ import {
   type EmbeddedSchema,
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
-import { withEmptyMergeValues } from "../schema/field";
+import { fillMergeValues } from "../schema/field";
 import { capability } from "../schema/document";
 import {
   componentPath,
@@ -589,7 +589,7 @@ class QueryCapture implements Projection {
       if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
       const materialized = {
         ...record,
-        ...withEmptyMergeValues(this.selectedRequiredFields(table), byId.get(record._id) ?? {}),
+        ...fillMergeValues(this.selectedRequiredFields(table), byId.get(record._id) ?? {}),
       };
       const visible = guardDisclosure(table, materialized, declared, fields);
       this.rows.set(memberKey(table, record._id), {

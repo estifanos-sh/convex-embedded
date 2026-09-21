@@ -69,7 +69,7 @@ export function emptyMergeValue(kind: EmbeddedMergeKind): "" | 0 | [] | Record<s
   }
 }
 
-export function withEmptyMergeValues<T extends Record<string, unknown>>(
+export function fillMergeValues<T extends Record<string, unknown>>(
   required: ReadonlyMap<string, EmbeddedMergeKind> | undefined,
   values: T,
 ): T {

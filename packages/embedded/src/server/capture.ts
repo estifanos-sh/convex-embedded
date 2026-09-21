@@ -11,7 +11,7 @@ import {
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { disclosedFields, guardDisclosure } from "../schema/disclosure";
-import { emptyMergeValue, withEmptyMergeValues } from "../schema/field";
+import { emptyMergeValue, fillMergeValues } from "../schema/field";
 import { diffStorageIds, readStorageIds } from "../storage/id";
 import {
   ProjectedQuery,
@@ -384,10 +384,7 @@ export class WriteCapture implements Projection {
     const memo = this.materialized.get(key);
     if (memo !== undefined) return memo;
     const [hydrated] = await this.hydrate([{ table, rowId: id, fields }]);
-    const values = withEmptyMergeValues(
-      this.requiredMergeFields.get(table),
-      hydrated?.values ?? {},
-    );
+    const values = fillMergeValues(this.requiredMergeFields.get(table), hydrated?.values ?? {});
     this.materialized.set(key, values);
     return values;
   }
