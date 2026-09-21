@@ -596,22 +596,6 @@ const messages = {
       throw new Error("query failed");
     },
   }),
-  seedCategoryCount: mutation({
-    args: {},
-    handler: async (ctx) => {
-      await ctx.db.insert("tags", { name: "missing" });
-      await ctx.db.insert("tags", { name: "nulled", category: null });
-      await ctx.db.insert("tags", { name: "string", category: "a" });
-    },
-  }),
-  categoryAfterUndefinedCount: query({
-    args: {},
-    handler: (ctx) =>
-      ctx.db
-        .query("tags")
-        .withIndex("by_category", (q) => q.gt("category", undefined))
-        .count(),
-  }),
   badReturn: query({
     args: {},
     returns: v.string(),
@@ -2996,8 +2980,6 @@ describe("runtime", () => {
     });
 
     expect(pluck(at(second, "page"), "body")).toEqual(["second"]);
-  });
-
   });
 
   test("a backend that reports no exact bounds is not asked for a pushed-down count", async () => {
