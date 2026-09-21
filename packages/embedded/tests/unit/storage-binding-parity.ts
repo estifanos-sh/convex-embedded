@@ -107,7 +107,7 @@ describe("storage binding parity corpus", () => {
     let setupSchema: Parameters<NativeBinding["setup"]>[0] | undefined;
     const binding = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       setup: async (schema) => {
         setupSchema = schema;
@@ -116,14 +116,16 @@ describe("storage binding parity corpus", () => {
         captured = batch;
         return hydrate(corpus.commit.result);
       },
-      mergeManifestRead: async () => hydrate(corpus.merge.manifest),
-      mergeEffectRead: async () => hydrate(corpus.merge.effect),
-      mergeEffectPageRead: async () => ({
-        entries: [hydrate(corpus.merge.effect)],
-        cursor: null,
-        isDone: true,
+      merge: () => ({
+        manifestRead: async () => hydrate(corpus.merge.manifest),
+        effectRead: async () => hydrate(corpus.merge.effect),
+        effectPageRead: async () => ({
+          entries: [hydrate(corpus.merge.effect)],
+          cursor: null,
+          isDone: true,
+        }),
+        materializationRead: async () => hydrate(corpus.merge.materialization),
       }),
-      mergeMaterializeRead: async () => hydrate(corpus.merge.materialization),
     });
     await binding.setup(corpus.schema);
     expect(setupSchema).toEqual(corpus.schema);
@@ -210,7 +212,7 @@ describe("storage binding parity corpus", () => {
     mutate(fields(at(result, "mergeOps", 0)));
     const binding = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       setup: async () => undefined,
       commit: async () => result,
@@ -229,21 +231,23 @@ describe("storage binding parity corpus", () => {
     };
     const binding = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       setup: async () => undefined,
-      mergeManifestRead: async () => undefined,
-      mergeMaterializeRead: async () => [],
-      mergeMaterializedRead: async () => undefined,
-      mergeFieldHasPending: async () => false,
-      mergeFieldAuthorExecute: (request, plan) => {
-        authored = request;
-        expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
-        return Promise.resolve(execution);
-      },
-      mergeFieldVisibilityEncode: async () => forged({}),
-      mergeChangeCursor: async () => "cursor:1",
-      mergeChangeList: async () => corpus.merge.changePage,
+      merge: () => ({
+        manifestRead: async () => undefined,
+        materializationRead: async () => [],
+        fieldRead: async () => undefined,
+        fieldHas: async () => false,
+        fieldAuthor: (request: BindingFieldAuthorRequest, plan: string) => {
+          authored = request;
+          expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
+          return Promise.resolve(execution);
+        },
+        fieldVisibility: async () => forged({}),
+        changeCursor: async () => "cursor:1",
+        changeList: async () => corpus.merge.changePage,
+      }),
     });
     const { kind, ...at } = corpus.merge.author;
     const field = nativeSurface(binding).field(at);

@@ -170,7 +170,7 @@
     "as": 1
   },
   "packages/embedded/tests/bench/runtime.bench.ts": {
-    "nonNull": 36,
+    "nonNull": 34,
     "as": 3
   },
   "packages/embedded/tests/bench/runtime.ts": {
@@ -301,7 +301,7 @@
     "as": 5
   },
   "packages/embedded/tests/runtime/scope.ts": {
-    "as": 5
+    "as": 3
   },
   "packages/embedded/tests/runtime/seam.ts": {
     "any": 2
@@ -356,8 +356,8 @@
   },
   "packages/embedded/tests/surface/tools.ts": {
     "nonNull": 1,
-    "asUnknown": 2,
-    "as": 4
+    "asUnknown": 1,
+    "as": 2
   },
   "packages/embedded/tests/testkit/browser/context.ts": {
     "as": 2
@@ -444,9 +444,7 @@
     "as": 2
   },
   "packages/embedded/tests/unit/components.ts": {
-    "nonNull": 1,
-    "asUnknown": 1,
-    "as": 1
+    "nonNull": 1
   },
   "packages/embedded/tests/unit/devtools-diagnostics.ts": {
     "asUnknown": 1,
@@ -505,14 +503,12 @@
   "packages/embedded/tests/unit/merge/observation.ts": {
     "any": 7,
     "nonNull": 2,
-    "asUnknown": 1,
-    "as": 2
+    "as": 1
   },
   "packages/embedded/tests/unit/merge/project.ts": {
     "nonNull": 2,
     "asNever": 1,
-    "asUnknown": 1,
-    "as": 8
+    "as": 7
   },
   "packages/embedded/tests/unit/merge/provenance.ts": {
     "asNever": 1
@@ -555,10 +551,6 @@
     "as": 5
   },
   "packages/embedded/tests/unit/runner-registry.ts": {
-    "asUnknown": 1,
-    "as": 1
-  },
-  "packages/embedded/tests/unit/storageerror.ts": {
     "asUnknown": 1,
     "as": 1
   },

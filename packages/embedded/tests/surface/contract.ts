@@ -75,7 +75,7 @@ describe("generated contracts", () => {
     );
     expectSurfaceDrift(
       "storage",
-      "crates/node/src/lib.rs",
+      "crates/node/src/remote.rs",
       "const REMOTE_INGRESS_FRAMES: usize = 128;",
       "const REMOTE_INGRESS_FRAMES: usize = 129;",
     );
@@ -87,9 +87,9 @@ describe("generated contracts", () => {
     );
     expectSurfaceDrift(
       "storage",
-      "crates/node/src/lib.rs",
-      "fn merge_materialized_read",
-      "fn changed_merge_materialized_read",
+      "crates/node/src/merge.rs",
+      "fn field_read",
+      "fn changed_field_read",
     );
     expectSurfaceDrift(
       "storage",
@@ -106,7 +106,7 @@ describe("generated contracts", () => {
       "// kept out of the semantic source\nconst ACTOR_BYTES = 16;",
     );
     expectNoSurfaceDrift(
-      "crates/node/src/lib.rs",
+      "crates/node/src/remote.rs",
       "const REMOTE_INGRESS_FRAMES: usize = 128;",
       "// kept out of the semantic source\nconst REMOTE_INGRESS_FRAMES: usize = 128;",
     );

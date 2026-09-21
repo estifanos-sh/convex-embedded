@@ -180,21 +180,23 @@ describe("native storage details", () => {
   test("rejects an impossible upload lease from a native adapter", async () => {
     const store = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       setup: async () => undefined,
-      uploadRead: async () => [
-        {
-          localStorageId: "_storage|local",
-          sha256: "sha256:abc",
-          size: 3,
-          state: "claimed",
-          owner: null,
-          leaseUntil: 10,
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
+      upload: () => ({
+        list: async () => [
+          {
+            localStorageId: "_storage|local",
+            sha256: "sha256:abc",
+            size: 3,
+            state: "claimed",
+            owner: null,
+            leaseUntil: 10,
+            createdTime: 1,
+            updatedTime: 1,
+          },
+        ],
+      }),
     });
 
     await expect(store.upload.read()).rejects.toThrow("Invalid upload lease for state claimed");
@@ -203,21 +205,23 @@ describe("native storage details", () => {
   test("rejects an impossible scheduled lease from a native adapter", async () => {
     const store = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
-      scheduleRead: async () => [
-        {
-          jobId: "_scheduled_functions|local",
-          kind: "mutation",
-          name: "tasks:run",
-          args: "{}",
-          dueTime: 1,
-          state: "running",
-          leaseUntil: null,
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
+      schedule: () => ({
+        list: async () => [
+          {
+            jobId: "_scheduled_functions|local",
+            kind: "mutation",
+            name: "tasks:run",
+            args: "{}",
+            dueTime: 1,
+            state: "running",
+            leaseUntil: null,
+            createdTime: 1,
+            updatedTime: 1,
+          },
+        ],
+      }),
       setup: async () => undefined,
     });
 
@@ -229,15 +233,17 @@ describe("native storage details", () => {
   test("rejects an impossible mapped ID from a native adapter", async () => {
     const store = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
-      idRead: async () => ({
-        table: "issues",
-        localId: "issues|local",
-        convexId: null,
-        state: "mapped",
-        createdTime: 1,
-        updatedTime: 1,
+      id: () => ({
+        read: async () => ({
+          table: "issues",
+          localId: "issues|local",
+          convexId: null,
+          state: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        }),
       }),
       setup: async () => undefined,
     });
@@ -1108,15 +1114,17 @@ describe("native storage details", () => {
     let pageReads = 0;
     const store = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       commit: async () => ({ changedTables: ["issues"], changes: [], commitSeq: 1 }),
-      docPageRead: async () => {
-        pageReads += 1;
-        return await new Promise<{ text: string; cursor: null }>((resolve) => {
-          releasePage = resolve;
-        });
-      },
+      doc: () => ({
+        pageRead: async () => {
+          pageReads += 1;
+          return await new Promise<{ text: string; cursor: null }>((resolve) => {
+            releasePage = resolve;
+          });
+        },
+      }),
       setup: async () => undefined,
     });
 
@@ -1393,16 +1401,18 @@ describe("native storage details", () => {
     };
     const store = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
-      docPageRead: async () => {
-        const index = pageReads++;
-        if (index === 0) return firstPage;
-        return await new Promise<{ text: string; cursor: string | null }>((resolve) => {
-          releasePage = resolve;
-        });
-      },
+      doc: () => ({
+        pageRead: async () => {
+          const index = pageReads++;
+          if (index === 0) return firstPage;
+          return await new Promise<{ text: string; cursor: string | null }>((resolve) => {
+            releasePage = resolve;
+          });
+        },
+      }),
       setup: async () => undefined,
     });
     await store.setup(cacheSchema);
@@ -1437,16 +1447,18 @@ describe("native storage details", () => {
     let pageReads = 0;
     const store = adapter({
       clear: async () => undefined,
-      clockRead: () => 1,
+      clock: () => ({ read: () => 1 }),
       close: async () => undefined,
       commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
-      docPageRead: async () => {
-        pageReads += 1;
-        return {
-          text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]',
-          cursor: "c",
-        };
-      },
+      doc: () => ({
+        pageRead: async () => {
+          pageReads += 1;
+          return {
+            text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]',
+            cursor: "c",
+          };
+        },
+      }),
       setup: async () => undefined,
     });
     await store.setup(cacheSchema);

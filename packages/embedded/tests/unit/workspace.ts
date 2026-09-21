@@ -2,12 +2,12 @@ import { describe, expect, test, vi } from "vitest";
 
 import { Migration, type MigrationStore } from "../../src/storage/migrations";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
-import { NativeStore, type NativeBinding } from "../../src/storage/native";
-import { forged } from "../testkit/value";
+import { NativeStore } from "../../src/storage/native";
+import { sketch, type NativeSketch } from "../testkit/native";
 import type { StoreSchema } from "../../src/storage/types";
 
 /** The migration port over a piecemeal native fake. */
-const port = (fake: Partial<NativeBinding>): NativeStore => new NativeStore(forged(fake));
+const port = (fake: NativeSketch): NativeStore => new NativeStore(sketch(fake));
 
 const source: StoreSchema = {
   hash: "source",
@@ -59,13 +59,14 @@ function queuedMutationBinding(
   records: unknown[],
 ): NativeStore {
   return port({
-    migrationPrepare: async () => "{}",
-    migrationCutover: async () => undefined,
-    migrationQueuePolicyStateRead: async () =>
-      JSON.stringify({ cursor: null, done: false, state: "collecting" }),
-    migrationQueuePolicyWrite: policy,
-    migrationRecordDispositionWrite: async () => undefined,
-    originPageRead: async () => JSON.stringify({ cursor: null, records }),
+    migration: () => ({
+      prepare: async () => "{}",
+      cutover: async () => undefined,
+      policyRead: async () => JSON.stringify({ cursor: null, done: false, state: "collecting" }),
+      policyWrite: policy,
+      dispositionWrite: async () => undefined,
+    }),
+    origin: () => ({ pageRead: async () => JSON.stringify({ cursor: null, records }) }),
   });
 }
 
@@ -168,10 +169,12 @@ describe("candidate setup workspace", () => {
     };
     const store = {
       binding: port({
-        migrationPrepare: async () => "{}",
-        migrationCutover: async () => undefined,
-        migrationRecordDispositionWrite: async () => undefined,
-        originPageRead: async () => JSON.stringify({ cursor: null, records: [] }),
+        migration: () => ({
+          prepare: async () => "{}",
+          cutover: async () => undefined,
+          dispositionWrite: async () => undefined,
+        }),
+        origin: () => ({ pageRead: async () => JSON.stringify({ cursor: null, records: [] }) }),
       }),
       doc: {
         read: async () => undefined,
@@ -204,24 +207,28 @@ describe("candidate setup workspace", () => {
     };
     const disposition = vi.fn(async () => undefined);
     const binding = port({
-      migrationPrepare: async () => "{}",
-      migrationCutover: async () => undefined,
-      migrationRecordDispositionWrite: disposition,
-      originPageRead: async () =>
-        JSON.stringify({
-          cursor: null,
-          records: [
-            {
-              identityKey: "anonymous",
-              kind: 3,
-              recordKey: btoa("docs\0docs:missing\0draft"),
-              flags: 0,
-              payload: btoa(
-                JSON.stringify({ table: "docs", id: "docs:missing", field: "draft", value: 7 }),
-              ),
-            },
-          ],
-        }),
+      migration: () => ({
+        prepare: async () => "{}",
+        cutover: async () => undefined,
+        dispositionWrite: disposition,
+      }),
+      origin: () => ({
+        pageRead: async () =>
+          JSON.stringify({
+            cursor: null,
+            records: [
+              {
+                identityKey: "anonymous",
+                kind: 3,
+                recordKey: btoa("docs\0docs:missing\0draft"),
+                flags: 0,
+                payload: btoa(
+                  JSON.stringify({ table: "docs", id: "docs:missing", field: "draft", value: 7 }),
+                ),
+              },
+            ],
+          }),
+      }),
     });
 
     const store = {
@@ -233,15 +240,16 @@ describe("candidate setup workspace", () => {
     };
 
     await expect(new Migration(store, targetSchema, 1).validate()).resolves.toBeUndefined();
-    expect(disposition).toHaveBeenCalledWith(
-      1,
-      "anonymous",
-      3,
-      expect.any(Uint8Array),
-      "__embedded_target_contract__",
-      "target contract does not accept docs.draft without a base document: docs.draft must be a string; received a number",
-      false,
-    );
+    expect(disposition).toHaveBeenCalledWith({
+      generation: 1,
+      identityKey: "anonymous",
+      kind: 3,
+      recordKey: expect.any(Uint8Array),
+      migrationId: "__embedded_target_contract__",
+      reason:
+        "target contract does not accept docs.draft without a base document: docs.draft must be a string; received a number",
+      discard: false,
+    });
   });
 
   test("marks the first validator-incompatible queued mutation per identity", async () => {

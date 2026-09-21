@@ -574,7 +574,7 @@ function registerBindingScenarios(): void {
     const harness = await createBindingBenchHarness({ seedRows: options.rows });
     let cursor = 0;
     return bindingCase(harness, () =>
-      harness.binding.docRead("messages", harness.ids[cursor++ % harness.ids.length]!),
+      harness.binding.doc().read("messages", harness.ids[cursor++ % harness.ids.length]!),
     );
   });
 
@@ -662,7 +662,7 @@ function registerBindingScenarios(): void {
 
   benchScenario("binding.clock.next", async () => {
     const harness = await createBindingBenchHarness({ seedRows: 0 });
-    return bindingCase(harness, () => harness.binding.clockRead());
+    return bindingCase(harness, () => harness.binding.clock().read());
   });
 
   benchScenario("binding.commit.patch.data_only", async () => {
@@ -718,7 +718,7 @@ function registerBindingScenarios(): void {
     let sequence = 0;
     return bindingCase(harness, () => {
       const index = sequence++;
-      return harness.binding.mutationCacheWrite!({
+      return harness.binding.mutation().cacheWrite({
         args: `{"body":"message ${index}","channel":"${harness.channel}","sequence":${index}}`,
         mutationId: `bench-mutation:${index}`,
         name: "messages:send",
@@ -1041,11 +1041,11 @@ function emptyBindingBatch(): BindingWriteBatch {
 }
 
 function bindingDocPageRead(harness: BindingBenchHarness, spec: BindingReadSpec) {
-  return harness.binding.docPageRead(spec);
+  return harness.binding.doc().pageRead(spec);
 }
 
 function bindingDocCountRead(harness: BindingBenchHarness, spec: BindingCountSpec) {
-  return harness.binding.docCountRead(spec);
+  return harness.binding.doc().countRead(spec);
 }
 
 function bindingCommit(
@@ -1075,21 +1075,21 @@ function bindingCommitOneDocWrite(
   commitOptions: BindingCommitOptions,
 ) {
   const docWrite = write.batch.docWrites[0]!;
-  return harness.binding.commitOneDocWriteEncoded!(
-    docWrite.table,
-    docWrite.id,
-    docWrite.data,
-    write.encodedCols,
-    docWrite.creationTime,
-    commitOptions.source,
-    commitOptions.mutationId,
-    commitOptions.mutationName,
-    commitOptions.mutationArgs,
-    commitOptions.mutationResult,
-    write.batch.freshIds.length === 1,
-    write.batch.dataOnlyIds?.length === 1,
-    commitOptions.mutationIsFresh,
-  );
+  return harness.binding.doc().commit({
+    table: docWrite.table,
+    id: docWrite.id,
+    data: docWrite.data,
+    encodedCols: write.encodedCols,
+    creationTime: docWrite.creationTime,
+    source: commitOptions.source,
+    mutationId: commitOptions.mutationId,
+    mutationName: commitOptions.mutationName,
+    mutationArgs: commitOptions.mutationArgs,
+    mutationResult: commitOptions.mutationResult,
+    fresh: write.batch.freshIds.length === 1,
+    dataOnly: write.batch.dataOnlyIds?.length === 1,
+    mutationIsFresh: commitOptions.mutationIsFresh,
+  });
 }
 
 /**

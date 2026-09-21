@@ -452,7 +452,7 @@ describe("current embedded client", () => {
     };
     const binding = await openBinding(native.Store, path, path, anonymousKey);
     await binding.setup(schema.runtime);
-    await binding.identityWrite("accepted-key", JSON.stringify(accepted));
+    await binding.identity().write("accepted-key", JSON.stringify(accepted));
     await binding.close();
 
     const client = new ConvexEmbeddedClient({
@@ -1332,7 +1332,7 @@ function prebuiltRunner(localConfigured: boolean): Runner {
  * The packaged artifact with one method of the real binding counted.
  *
  * @remarks
- * The real addon, the real store, one own property shadowing one prototype method — a scheduler
+ * The real addon, the real store, one own property shadowing one receiver method — a scheduler
  * lease is only observable where it is issued, and a substitute binding would answer for a store
  * that was never closed (the rule).
  */
@@ -1344,13 +1344,19 @@ function leaseCountingNative(counts: { lease: number }): unknown {
     Store: {
       open: async (path: string, selectorKey?: string, defaultIdentityKey?: string) => {
         const binding = await native.Store.open(path, selectorKey, defaultIdentityKey);
-        const issue = method(binding, "scheduleLeaseWrite");
-        Object.defineProperty(binding, "scheduleLeaseWrite", {
+        const schedule = binding.schedule();
+        const issue = method(schedule, "leaseWrite");
+        Object.defineProperty(schedule, "leaseWrite", {
           configurable: true,
           value: (nowMs: number) => {
             counts.lease += 1;
             return issue(nowMs);
           },
+          writable: true,
+        });
+        Object.defineProperty(binding, "schedule", {
+          configurable: true,
+          value: () => schedule,
           writable: true,
         });
         return binding;

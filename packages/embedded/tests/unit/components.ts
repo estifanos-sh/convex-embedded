@@ -2,9 +2,10 @@ import { describe, expect, test } from "vitest";
 
 import { Ledger } from "../../src/component/ledger";
 import { namespaceBatch, namespaceStore } from "../../src/runtime/components";
-import { NativeStore, type NativeBinding } from "../../src/storage/native";
+import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { ScheduledJob, WriteBatch } from "../../src/storage/types";
+import { sketch } from "../testkit/native";
 
 const schedule: ScheduledJob = {
   jobId: "job_1",
@@ -40,16 +41,20 @@ describe("namespaceStore", () => {
     const committed: unknown[] = [];
     const reads: string[] = [];
     const adapter = new Store(
-      new NativeStore({
-        commit: (namespaced: unknown) => {
-          committed.push(namespaced);
-          return Promise.resolve({ changedTables: [], changes: [], commitSeq: 1 });
-        },
-        docRead: (table: string) => {
-          reads.push(table);
-          return Promise.resolve(null);
-        },
-      } as unknown as NativeBinding),
+      new NativeStore(
+        sketch({
+          commit: (namespaced) => {
+            committed.push(namespaced);
+            return Promise.resolve({ changedTables: [], changes: [], commitSeq: 1 });
+          },
+          doc: () => ({
+            read: (table) => {
+              reads.push(table);
+              return Promise.resolve(null);
+            },
+          }),
+        }),
+      ),
     );
 
     const scoped = namespaceStore(adapter, "embedded");

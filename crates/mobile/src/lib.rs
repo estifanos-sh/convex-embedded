@@ -3,7 +3,6 @@
 //! The foreign-language layer owns opaque integer handles. A process registry resolves those
 //! handles to stores, and every database operation is serialized through one FIFO worker.
 
-mod convert;
 mod ffi;
 mod host;
 #[cfg(target_os = "android")]
@@ -21,8 +20,8 @@ use std::collections::BTreeMap;
 
 use storage::FieldAt;
 use storage::{
-    CommitResult, DirtyHeadDebug, FileMetadata, IdMapping, MergeMaterialization, MutationRecord,
-    MutationStatus, PendingUpload, ResultEntry, RowChange, RowHead, ScheduledJob,
+    CommitResult, DirtyHeadDebug, MergeMaterialization, MutationRecord, MutationStatus,
+    ResultEntry, RowChange, RowHead, ScheduledJob,
 };
 use thiserror::Error;
 
@@ -212,7 +211,7 @@ fn step_json(step: &storage::MigrationStep) -> BridgeResult<Response> {
 
 fn setup(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
-    let schema = convert::schema(schema)?;
+    let schema = model::schema(schema)?;
     host.run(move |store| store.setup(&schema))?;
     unit()
 }
@@ -224,7 +223,7 @@ fn commit(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
         .as_ref()
         .and_then(|options| options.include_changes)
         .unwrap_or(true);
-    let options = convert::commit_options(options)?;
+    let options = model::CommitOptions::decode(options)?;
     let result = host.run(move |store| store.commit(batch, &options))?;
     Response::value(&commit_result(result, include_changes))
 }
@@ -258,7 +257,7 @@ fn identity_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Res
 
 fn migration_prepare(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
-    let schema = convert::schema(schema)?;
+    let schema = model::schema(schema)?;
     let candidate = host.run(move |store| store.migration().prepare(&schema))?;
     Response::value(&serde_json::to_string(&serde_json::json!({
         "activeGeneration": candidate.active_generation,
@@ -281,7 +280,7 @@ fn migration_copy(host: &host::StoreHost, request: &Request) -> BridgeResult<Res
 
 fn migration_bind(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
-    let schema = convert::schema(schema)?;
+    let schema = model::schema(schema)?;
     host.run(move |store| store.migration().bind(&schema, generation))?;
     unit()
 }
@@ -304,14 +303,14 @@ fn migration_complete(host: &host::StoreHost, request: &Request) -> BridgeResult
 
 fn migration_finalize(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
-    let schema = convert::schema(schema)?;
+    let schema = model::schema(schema)?;
     host.run(move |store| store.migration().finalize(&schema, generation))?;
     unit()
 }
 
 fn migration_cutover(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (schema, generation): (storage::StoreSchema, i64) = wire::payload(request)?;
-    let schema = convert::schema(schema)?;
+    let schema = model::schema(schema)?;
     host.run(move |store| store.migration().cutover(&schema, generation))?;
     unit()
 }
@@ -685,7 +684,7 @@ fn result_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Respon
 
 fn result_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (entry,): (model::ResultEntry,) = wire::payload(request)?;
-    let entry = result_entry(entry);
+    let entry = entry.decode();
     let written = host.run(move |store| store.result().write(&entry))?;
     Response::value(&written)
 }
@@ -705,13 +704,18 @@ fn id_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response>
 fn id_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, local_id): (String, String) = wire::payload(request)?;
     let value = host.run(move |store| store.id().read(&table, &local_id))?;
-    Response::value(&value.map(id_mapping))
+    Response::value(&value.map(model::IdMapping::encode))
 }
 
 fn id_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table,): (String,) = wire::payload(request)?;
     let values = host.run(move |store| store.id().list(&table))?;
-    Response::value(&values.into_iter().map(id_mapping).collect::<Vec<_>>())
+    Response::value(
+        &values
+            .into_iter()
+            .map(model::IdMapping::encode)
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn id_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -724,7 +728,7 @@ fn file_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Respons
     let (input,): (model::FileStore,) = wire::payload(request)?;
     let input = storage::FileStore {
         bytes: input.bytes,
-        metadata: file_metadata(input.metadata),
+        metadata: input.metadata.decode(),
     };
     host.run(move |store| store.file().write(&input))?;
     unit()
@@ -732,7 +736,7 @@ fn file_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Respons
 
 fn file_meta_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (metadata,): (model::FileMetadata,) = wire::payload(request)?;
-    let metadata = file_metadata(metadata);
+    let metadata = metadata.decode();
     host.run(move |store| store.file().meta().write(&metadata))?;
     unit()
 }
@@ -740,7 +744,7 @@ fn file_meta_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Re
 fn file_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (storage_id,): (String,) = wire::payload(request)?;
     let value = host.run(move |store| store.file().read(&storage_id))?;
-    Response::value(&value.map(file_metadata_out))
+    Response::value(&value.map(model::FileMetadata::encode))
 }
 
 fn file_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -751,21 +755,26 @@ fn file_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Respon
 
 fn upload_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (upload,): (model::PendingUpload,) = wire::payload(request)?;
-    let upload = convert::upload(upload)?;
+    let upload = upload.decode()?;
     host.run(move |store| store.upload().write(&upload))?;
     unit()
 }
 
 fn upload_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
     let values = host.run(|store| store.upload().list())?;
-    Response::value(&values.into_iter().map(upload_out).collect::<Vec<_>>())
+    Response::value(
+        &values
+            .into_iter()
+            .map(model::PendingUpload::encode)
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn upload_lease_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (lease,): (model::UploadLeaseWrite,) = wire::payload(request)?;
-    let lease = convert::upload_lease(lease)?;
+    let lease = lease.decode()?;
     let value = host.run(move |store| store.upload().lease().write(lease))?;
-    Response::value(&value.map(upload_out))
+    Response::value(&value.map(model::PendingUpload::encode))
 }
 
 fn upload_complete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -793,7 +802,12 @@ fn schedule_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Res
 
 fn schedule_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
     let values = host.run(|store| store.schedule().list())?;
-    Response::value(&values.into_iter().map(schedule_out).collect::<Vec<_>>())
+    Response::value(
+        &values
+            .into_iter()
+            .map(model::ScheduledJob::encode)
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn schedule_wake_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
@@ -803,7 +817,7 @@ fn schedule_wake_read(host: &host::StoreHost, _request: &Request) -> BridgeResul
 fn schedule_lease_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (now_ms,): (i64,) = wire::payload(request)?;
     let value = host.run(move |store| store.schedule().lease().write(now_ms))?;
-    Response::value(&value.map(schedule_out))
+    Response::value(&value.map(model::ScheduledJob::encode))
 }
 
 fn schedule_transition(
@@ -817,7 +831,7 @@ fn schedule_transition(
 ) -> BridgeResult<Response> {
     let (job_id, now_ms): (String, i64) = wire::payload(request)?;
     let value = host.run(move |store| transition(store, &job_id, now_ms))?;
-    Response::value(&value.map(schedule_out))
+    Response::value(&value.map(model::ScheduledJob::encode))
 }
 
 fn schedule_complete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -1070,20 +1084,6 @@ fn effect_page_response(page: storage::MergeEffectPage) -> BridgeResult<Response
     )
 }
 
-fn result_entry(value: model::ResultEntry) -> ResultEntry {
-    ResultEntry {
-        key: value.key,
-        function: value.function,
-        args: value.args,
-        schema_hash: value.schema_hash,
-        module_hash: value.module_hash,
-        skeleton: value.skeleton,
-        paths: value.paths,
-        skeleton_hash: value.skeleton_hash,
-        clock: value.clock,
-    }
-}
-
 fn result_response(value: Option<ResultEntry>) -> BridgeResult<Response> {
     let Some(value) = value else {
         return Response::value(&Option::<()>::None);
@@ -1100,69 +1100,6 @@ fn result_response(value: Option<ResultEntry>) -> BridgeResult<Response> {
         "clock": value.clock,
     });
     Response::with_buffers(&json, vec![value.skeleton, value.paths])
-}
-
-fn id_mapping(value: IdMapping) -> model::IdMapping {
-    model::IdMapping {
-        convex_id: value.convex_id().map(str::to_owned),
-        state: value.mapping.as_str().to_owned(),
-        table: value.table,
-        local_id: value.local_id,
-        created_time: value.created_time,
-        updated_time: value.updated_time,
-    }
-}
-
-fn file_metadata(value: model::FileMetadata) -> FileMetadata {
-    FileMetadata {
-        storage_id: value.storage_id,
-        sha256: value.sha256,
-        size: value.size,
-        content_type: value.content_type,
-        source: value.source,
-        created_time: value.created_time,
-        updated_time: value.updated_time,
-    }
-}
-
-fn file_metadata_out(value: FileMetadata) -> model::FileMetadata {
-    model::FileMetadata {
-        storage_id: value.storage_id,
-        sha256: value.sha256,
-        size: value.size,
-        content_type: value.content_type,
-        source: value.source,
-        created_time: value.created_time,
-        updated_time: value.updated_time,
-    }
-}
-
-fn upload_out(value: PendingUpload) -> model::PendingUpload {
-    model::PendingUpload {
-        local_storage_id: value.local_storage_id,
-        sha256: value.sha256,
-        size: value.size,
-        content_type: value.content_type,
-        state: value.lease.as_str().to_owned(),
-        owner: value.lease.owner().map(str::to_owned),
-        lease_until: value.lease.lease_until(),
-        created_time: value.created_time,
-        updated_time: value.updated_time,
-    }
-}
-
-fn schedule_out(value: ScheduledJob) -> model::ScheduledJob {
-    model::ScheduledJob {
-        job_id: value.job_id,
-        kind: value.kind.as_str().to_owned(),
-        name: value.name,
-        args: value.args,
-        due_time: value.due_time,
-        state: value.state.as_str().to_owned(),
-        lease_until: value.state.lease_until(),
-        created_time: value.created_time,
-        updated_time: value.updated_time,
-    }
 }
 
 fn dirty_head(value: &DirtyHeadDebug) -> serde_json::Value {

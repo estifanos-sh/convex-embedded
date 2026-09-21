@@ -5,14 +5,50 @@ import {
   NativeStore,
   type BindingMergeManifest,
   type NativeBinding,
+  type NativeMerge,
 } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { FieldRef, MergeFieldPort } from "../../src/storage/types";
 import { forged } from "./value";
 
-type FieldSketch = Partial<Omit<NativeBinding, "mergeManifestRead">> & {
-  mergeManifestRead?: (at: FieldRef) => Promise<Partial<BindingMergeManifest> | null | undefined>;
+type Receiver = Exclude<keyof NativeBinding, "setup" | "commit" | "clear" | "close">;
+
+const RECEIVERS: readonly Receiver[] = [
+  "clock",
+  "identity",
+  "migration",
+  "origin",
+  "mutation",
+  "doc",
+  "merge",
+  "ledger",
+  "wal",
+  "blob",
+  "result",
+  "id",
+  "file",
+  "upload",
+  "schedule",
+  "remote",
+  "fence",
+  "debug",
+];
+
+/** A native binding drawn piecemeal: each receiver carries only the operations a test exercises. */
+export type NativeSketch = Partial<Pick<NativeBinding, "setup" | "commit" | "clear" | "close">> & {
+  [K in Receiver]?: () => Partial<ReturnType<NativeBinding[K]>>;
 };
+
+type FieldSketch = Partial<Omit<NativeMerge, "manifestRead">> & {
+  manifestRead?: (at: FieldRef) => Promise<Partial<BindingMergeManifest> | null | undefined>;
+};
+
+/** The sketch as a binding: a receiver the test never drew answers with no operations. */
+export function sketch(partial: NativeSketch): NativeBinding {
+  const complete: NativeSketch = { ...partial };
+  for (const receiver of RECEIVERS) complete[receiver] ??= () => ({});
+  return forged(complete);
+}
 
 let cached: StorageArtifactModule | undefined;
 
@@ -28,8 +64,8 @@ interface NativeStoreOptions {
 }
 
 /** A store over a partial native binding: each test supplies the operations it exercises. */
-export const adapter = (inner: Partial<NativeBinding>): Store<NativeStore> =>
-  new Store(new NativeStore(forged(inner)));
+export const adapter = (inner: NativeSketch): Store<NativeStore> =>
+  new Store(new NativeStore(sketch(inner)));
 
 /** The merge field port a store exposes. */
 export function native(store: Store): MergeFieldPort {
@@ -74,14 +110,14 @@ export async function openNativeStore(
  * a manifest completed to the shape the artifact answers with and no pending work by default.
  */
 export function surface(partial: FieldSketch): MergeFieldPort {
-  const manifestRead = partial.mergeManifestRead;
-  const binding: Partial<NativeBinding> = {
-    mergeFieldHasPending: async () => false,
+  const manifestRead = partial.manifestRead;
+  const merge: Partial<NativeMerge> = {
+    fieldHas: async () => false,
     ...partial,
-    mergeManifestRead: undefined,
+    manifestRead: undefined,
     ...(manifestRead
       ? {
-          mergeManifestRead: async (at) => {
+          manifestRead: async (at: FieldRef) => {
             const manifest = await manifestRead(at);
             if (manifest === null || manifest === undefined) return manifest;
             return {
@@ -100,5 +136,5 @@ export function surface(partial: FieldSketch): MergeFieldPort {
         }
       : {}),
   };
-  return new NativeStore(forged(binding)).merge;
+  return new NativeStore(sketch({ merge: () => merge })).merge;
 }

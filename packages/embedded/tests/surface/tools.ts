@@ -1,5 +1,5 @@
 import { declarationClosure } from "../testkit/declarations";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -119,12 +119,26 @@ function snake(name: string): string {
 const STORAGE_METHODS = portMethods(["StoreBinding", "StorageBackend"]);
 /** The runner is the port a page drives; a browser page reaches it through the worker. */
 const RUNNER_METHODS = portMethods(["Runner"]);
-const BINDING_METHODS = Object.getOwnPropertyNames(
-  (nativeModule() as unknown as { Store: { prototype: object } }).Store.prototype,
-)
-  .filter((name) => name !== "constructor")
-  .sort();
-const BINDING_SOURCE = readFileSync(join(packageRoot, "../../crates/node/src/lib.rs"), "utf8");
+/** Every napi class the artifact exports, with its instance methods: the receiver tree. */
+const BINDING_CLASSES = Object.entries(nativeModule())
+  .filter(
+    (entry): entry is [string, { prototype: object }] =>
+      /^[A-Z]/.test(entry[0]) && typeof entry[1] === "function",
+  )
+  .map(([name, cls]) => ({
+    name,
+    methods: Object.getOwnPropertyNames(cls.prototype)
+      .filter((method) => method !== "constructor")
+      .sort(),
+  }))
+  .sort((a, b) => a.name.localeCompare(b.name));
+const BINDING_METHODS = BINDING_CLASSES.flatMap(({ name, methods }) =>
+  methods.map((method) => `${name}.${method}`),
+);
+const BINDING_SOURCE = readdirSync(join(packageRoot, "../../crates/node/src"))
+  .filter((entry) => entry.endsWith(".rs"))
+  .map((entry) => readFileSync(join(packageRoot, "../../crates/node/src", entry), "utf8"))
+  .join("\n");
 const NATIVE_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/storage/native.ts"), "utf8");
 const EXPO_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/expo/store.ts"), "utf8");
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
@@ -214,8 +228,8 @@ describe("the devtools surface and the binding were read", () => {
       7,
     );
     expect(STORAGE_METHODS.length).toBeGreaterThanOrEqual(30);
-    expect(BINDING_METHODS).toEqual(expect.arrayContaining(["docRead", "remotePull"]));
-    expect(declaresRustMethod(BINDING_SOURCE, "doc_read")).toBe(true);
+    expect(BINDING_METHODS).toEqual(expect.arrayContaining(["Doc.read", "Remote.pull"]));
+    expect(declaresRustMethod(BINDING_SOURCE, "manifest_read")).toBe(true);
   });
 });
 
@@ -287,14 +301,26 @@ describe("the tabs that read the device only", () => {
 
 describe("the storage FFI seam", () => {
   test("every binding method is spelled in the flattened form", () => {
-    expect(BINDING_METHODS.filter((name) => !/^[a-z][A-Za-z0-9]*$/.test(name))).toEqual([]);
+    expect(BINDING_METHODS.filter((name) => !/^[A-Z]\w*\.[a-z][A-Za-z0-9]*$/.test(name))).toEqual(
+      [],
+    );
   });
 
   test("the Rust source declares the snake_case twin of every binding method", () => {
     const absent = BINDING_METHODS.filter(
-      (name) => !declaresRustMethod(BINDING_SOURCE, snake(name)),
+      (name) => !declaresRustMethod(BINDING_SOURCE, snake(name.slice(name.indexOf(".") + 1))),
     );
     expect(absent).toEqual([]);
+  });
+
+  test("the store hands out every receiver class the artifact exports", () => {
+    const store = BINDING_CLASSES.find(({ name }) => name === "Store");
+    const receivers = BINDING_CLASSES.filter(({ name }) => name !== "Store").map(
+      ({ name }) => name,
+    );
+    expect(receivers.length).toBeGreaterThanOrEqual(18);
+    const accessors = receivers.map((name) => (name === "Results" ? "result" : name.toLowerCase()));
+    expect(accessors.filter((accessor) => !store?.methods.includes(accessor))).toEqual([]);
   });
 
   /**
@@ -326,9 +352,14 @@ describe("the storage FFI seam", () => {
   ];
 
   test("the native adapter is the one caller of every binding method", () => {
-    const uncalled = BINDING_METHODS.filter(
-      (name) => !NATIVE_ADAPTER_SOURCE.includes(`this.native.${name}(`),
-    );
+    const uncalled = BINDING_METHODS.filter((name) => {
+      const receiver = name.slice(0, name.indexOf("."));
+      const method = name.slice(name.indexOf(".") + 1);
+      const instance = receiver === "Results" ? "result" : receiver.toLowerCase();
+      return receiver === "Store"
+        ? !NATIVE_ADAPTER_SOURCE.includes(`native.${method}(`)
+        : !NATIVE_ADAPTER_SOURCE.includes(`${instance}.${method}(`);
+    });
     expect(uncalled).toEqual([]);
   });
 

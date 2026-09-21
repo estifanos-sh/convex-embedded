@@ -2,8 +2,9 @@ import { describe, expect, test } from "vitest";
 
 import { WasmStore } from "../../src/browser/store";
 import { embeddedError } from "../../src/lib/error";
-import { NativeStore, type NativeBinding } from "../../src/storage/native";
+import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
+import { sketch } from "../testkit/native";
 
 const foreignLayout = new Error(
   "[convex-embedded:EMBEDDED_STORAGE] active contract does not match the current exact physical layout; the store was preserved",
@@ -21,11 +22,11 @@ describe("storage open error boundaries", () => {
     expect(embeddedError(error, "EMBEDDED_STORAGE")).toBe(error);
   });
 
-  test("normalizes an incompatible-layout failure raised by migrationPrepare after open", async () => {
+  test("normalizes an incompatible-layout failure raised by migration prepare after open", async () => {
     const store = new Store(
-      new NativeStore({
-        migrationPrepare: () => Promise.reject(foreignLayout),
-      } as unknown as NativeBinding),
+      new NativeStore(
+        sketch({ migration: () => ({ prepare: () => Promise.reject(foreignLayout) }) }),
+      ),
     );
     const error = await store.candidate
       .prepare({ hash: "f".repeat(64), setupHash: "", tables: [] })

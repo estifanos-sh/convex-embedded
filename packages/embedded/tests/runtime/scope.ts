@@ -86,22 +86,36 @@ async function drain(calls: Map<string, number>): Promise<void> {
   }
 }
 
+/**
+ * The binding with every call tallied by `receiver.method`; a receiver the binding hands out is
+ * counted through, so `identity.read` names the identity receiver's read.
+ */
+function counted<T extends object>(target: T, calls: Map<string, number>, prefix = ""): T {
+  return new Proxy(target, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if (typeof value !== "function" || typeof property !== "string") return value;
+      return (...args: unknown[]) => {
+        const name = `${prefix}${property}`;
+        calls.set(name, (calls.get(name) ?? 0) + 1);
+        const result = (value as (this: unknown, ...rest: unknown[]) => unknown).apply(
+          target,
+          args,
+        );
+        return prefix === "" && typeof result === "object" && result !== null && !("then" in result)
+          ? counted(result, calls, `${name}.`)
+          : result;
+      };
+    },
+  });
+}
+
 async function openCountedStore(
   path: string,
 ): Promise<{ store: Store; calls: Map<string, number> }> {
   const inner = await nativeModule().Store.open(path, undefined, undefined);
   const calls = new Map<string, number>();
-  const counted = new Proxy(inner, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver) as unknown;
-      if (typeof value !== "function" || typeof property !== "string") return value;
-      return (...args: unknown[]) => {
-        calls.set(property, (calls.get(property) ?? 0) + 1);
-        return (value as (this: unknown, ...rest: unknown[]) => unknown).apply(target, args);
-      };
-    },
-  });
-  return { store: new Store(new NativeStore(counted)), calls };
+  return { store: new Store(new NativeStore(counted(inner, calls))), calls };
 }
 
 function runnerWithEvents(store: Store) {
@@ -155,8 +169,8 @@ async function turnCost(
     for (const stop of stops) stop();
     await drain(calls);
     return {
-      identityRead: (calls.get("identityRead") ?? 0) / turns,
-      idRead: (calls.get("idRead") ?? 0) / turns,
+      identityRead: (calls.get("identity.read") ?? 0) / turns,
+      idRead: (calls.get("id.read") ?? 0) / turns,
       total: [...calls.values()].reduce((sum, count) => sum + count, 0) / turns,
       remoteEvents: events.filter((event) => event.name.startsWith("remote.")).length / turns,
     };
@@ -205,21 +219,21 @@ describe("local-only watch scope", () => {
     const path = temporaryPath("scope-isolation");
     const inner = await nativeModule().Store.open(path, undefined, undefined);
     const published: Array<{ subscriptions: Array<{ fn: string }> }> = [];
-    const binding = new Proxy(inner, {
-      get(target, property, receiver) {
-        if (property === "remoteScopeWrite") {
-          return (json: string): Promise<void> => {
-            published.push(JSON.parse(json) as (typeof published)[number]);
-            return Promise.resolve();
-          };
-        }
-        const value = Reflect.get(target, property, receiver) as unknown;
-        if (typeof value !== "function") return value;
-        return (...args: unknown[]) =>
-          (value as (this: unknown, ...rest: unknown[]) => unknown).apply(target, args);
+    const remote = inner.remote();
+    Object.defineProperty(remote, "scopeWrite", {
+      configurable: true,
+      value: (json: string): Promise<void> => {
+        published.push(JSON.parse(json) as (typeof published)[number]);
+        return Promise.resolve();
       },
+      writable: true,
     });
-    const store = new Store(new NativeStore(binding));
+    Object.defineProperty(inner, "remote", {
+      configurable: true,
+      value: () => remote,
+      writable: true,
+    });
+    const store = new Store(new NativeStore(inner));
     try {
       await store.setup(runtimeSchema);
       const { events, runner } = runnerWithEvents(store);

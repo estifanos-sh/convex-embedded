@@ -1,13 +1,17 @@
 import { storageError } from "../lib/error";
-import { NativeStore, type NativeBinding } from "../storage/native";
+import { NativeStore, type NativeBinding, type NativeRemote } from "../storage/native";
 import type { RemoteTransportIngress } from "../storage/types";
 
-/** What the WASM artifact exports beyond the flat store: the resident remote actor's transport. */
+/** What the WASM artifact's remote receiver adds: the resident actor and its transport ingress. */
+export interface WasmRemote extends NativeRemote {
+  run?(): Promise<void>;
+  transportClosed?(reason: string): void;
+  transportFrame?(message: string): boolean;
+  transportWake?(): void;
+}
+
 export interface WasmBinding extends NativeBinding {
-  remoteRun?(): Promise<void>;
-  remoteTransportClosed?(reason: string): void;
-  remoteTransportFrame?(message: string): boolean;
-  remoteTransportWake?(): void;
+  remote(): WasmRemote;
 }
 
 export interface WasmArtifactStore {
@@ -21,10 +25,11 @@ export class WasmStore extends NativeStore {
 
   private constructor(inner: WasmBinding) {
     super(inner);
-    this.remoteRun = inner.remoteRun?.bind(inner);
-    const closed = inner.remoteTransportClosed?.bind(inner);
-    const frame = inner.remoteTransportFrame?.bind(inner);
-    const wake = inner.remoteTransportWake?.bind(inner);
+    const remote = inner.remote();
+    this.remoteRun = remote.run?.bind(remote);
+    const closed = remote.transportClosed?.bind(remote);
+    const frame = remote.transportFrame?.bind(remote);
+    const wake = remote.transportWake?.bind(remote);
     this.remoteIngress = closed && frame && wake ? { closed, frame, wake } : undefined;
   }
 

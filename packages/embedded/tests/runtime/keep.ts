@@ -192,9 +192,10 @@ async function durable<T>(path: string, read: (store: NativeBinding) => Promise<
 
 /** The bytes of every stored causal effect of one field, oldest first. */
 async function effects(store: NativeBinding, rowId: string, field: string): Promise<number[][]> {
-  const manifest = await store.mergeManifestRead({ table: "documents", rowId, field });
+  const merge = store.merge();
+  const manifest = await merge.manifestRead({ table: "documents", rowId, field });
   if (manifest === null || manifest === undefined) return [];
-  const page = await store.mergeEffectPageRead({
+  const page = await merge.effectPageRead({
     table: "documents",
     rowId,
     field,
@@ -393,7 +394,7 @@ describe("a runtime nobody asked to maintain anything", () => {
     const path = temporaryPath("keep_no_schedule");
     try {
       await load(path);
-      expect(await durable(path, (store) => store.scheduleRead())).toEqual([]);
+      expect(await durable(path, (store) => store.schedule().list())).toEqual([]);
     } finally {
       rmSync(path, { force: true });
     }
@@ -406,7 +407,7 @@ describe("a runtime nobody asked to maintain anything", () => {
       // The fold is bounded to a push that has already read the field's checkpoint and tail. A
       // local-only runtime never pushes, so nothing may fold and no checkpoint may exist.
       const checkpoint = await durable(path, (store) =>
-        store.mergeCheckpointRead({ table: "documents", rowId: id, field: "body", epoch: 0 }),
+        store.merge().checkpointRead({ table: "documents", rowId: id, field: "body", epoch: 0 }),
       );
       expect(checkpoint ?? null).toBeNull();
     } finally {

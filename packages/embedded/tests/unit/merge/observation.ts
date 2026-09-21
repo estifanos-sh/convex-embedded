@@ -5,10 +5,11 @@ import { ClockTrie } from "../../../src/merge/trie.js";
 import { concat, unhex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
 import type { MergeValue } from "../../../src/merge/value.js";
-import { NativeStore, type NativeBinding } from "../../../src/storage/native";
+import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import type { MergeSurface } from "../../../src/storage/types.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
+import { sketch } from "../../testkit/native";
 const encoder = new TextEncoder();
 
 type ObservationCase = {
@@ -206,19 +207,17 @@ describe("production observation corpus", () => {
 
     it(`${vector.name} crosses the storage binding without projected identity`, async () => {
       const produced = producer(vector);
-      const binding = {
-        mergeObservationRead: async (table: string, rowId: string, field: string) => {
-          expect({ table, rowId, field }).toEqual({
-            table: "notes",
-            rowId: "note-1",
-            field: "body",
-          });
-          return JSON.stringify(produced.expected);
-        },
-        mergeValueRead: async () => {
-          throw new Error("plain projection is not an identity source");
-        },
-      } as unknown as NativeBinding;
+      const binding = sketch({
+        merge: () => ({
+          observationRead: async (at) => {
+            expect(at).toEqual({ table: "notes", rowId: "note-1", field: "body" });
+            return JSON.stringify(produced.expected);
+          },
+          valueRead: async () => {
+            throw new Error("plain projection is not an identity source");
+          },
+        }),
+      });
       const store = new Store(new NativeStore(binding));
       const merge = store.merge as MergeSurface & {
         observation: {

@@ -303,10 +303,34 @@ function mobileSurface(): unknown {
 function storageSurface(): unknown {
   return {
     declarations: typescriptDeclarations([
-      { file: "packages/embedded/src/storage/native.ts", names: ["NativeBinding"] },
+      {
+        file: "packages/embedded/src/storage/native.ts",
+        names: [
+          "NativeBinding",
+          "NativeClock",
+          "NativeIdentity",
+          "NativeMigration",
+          "NativeOrigin",
+          "NativeMutation",
+          "NativeDoc",
+          "NativeMerge",
+          "NativeLedger",
+          "NativeWal",
+          "NativeBlob",
+          "NativeResult",
+          "NativeId",
+          "NativeFile",
+          "NativeUpload",
+          "NativeSchedule",
+          "NativeRemote",
+          "NativeFence",
+          "NativeDebug",
+        ],
+      },
+      { file: "packages/embedded/src/browser/store.ts", names: ["WasmRemote", "WasmBinding"] },
       { file: "packages/embedded/src/storage/artifact.ts", names: ["StorageArtifactModule"] },
     ]),
-    napi: napiSurface("crates/node/src/lib.rs"),
+    napi: napiSurface("crates/node/src"),
     opfsImports: opfsImportSurface(),
     implementation: rustImplementations([
       "crates/node/src",
@@ -505,17 +529,26 @@ function rustSerdeShapes(files: string[]): string[] {
     .sort(compareStrings);
 }
 
-function napiSurface(file: string): string[] {
-  return [
-    ...sourceText(file).matchAll(/#\[napi(?:\([^\n]*\))?\][\s\S]*?^pub (?:fn|struct)\s+[^{]+/gm),
-  ]
-    .map((match) =>
-      match[0]
-        .replace(/\/\/[^\n]*/g, "")
-        .replace(/\s+/g, " ")
-        .trim(),
-    )
-    .sort(compareStrings);
+/** Every napi-exported struct and method, by the receiver file that declares it. */
+function napiSurface(directory: string): string[] {
+  return readdirSync(resolve(root, directory))
+    .filter((entry) => entry.endsWith(".rs") && entry !== "tests.rs")
+    .sort(compareStrings)
+    .flatMap((entry) =>
+      [
+        ...sourceText(`${directory}/${entry}`).matchAll(
+          /#\[napi(?:\([^\n]*\))?\][\s\S]*?^ *pub (?:async )?fn\s+[^{]+|#\[napi(?:\([^\n]*\))?\][\s\S]*?^pub struct\s+[^{]+/gm,
+        ),
+      ]
+        .map(
+          (match) =>
+            `${entry}: ${match[0]
+              .replace(/\/\/[^\n]*/g, "")
+              .replace(/\s+/g, " ")
+              .trim()}`,
+        )
+        .sort(compareStrings),
+    );
 }
 
 function opfsImportSurface(): string[] {

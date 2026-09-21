@@ -108,15 +108,14 @@ describe("Bun threadsafe function crossings", () => {
       "selector",
       "unauthenticated",
     )) as {
-      clockRead(): number;
+      clock(): { read(): number };
       close(): Promise<void>;
-      docCountRead(spec: { table: string }): Promise<number | null>;
-      leaderFenceWrite(): Promise<string>;
+      fence(): { write(): Promise<string> };
     };
     // `Store.open` and every method below resolve on the JS thread from napi-rs's tokio runtime,
     // which is the threadsafe-function path the whole engine depends on.
-    expect(typeof store.clockRead()).toBe("number");
-    await expect(store.leaderFenceWrite()).rejects.toThrow();
+    expect(typeof store.clock().read()).toBe("number");
+    await expect(store.fence().write()).rejects.toThrow();
     await store.close();
   });
 

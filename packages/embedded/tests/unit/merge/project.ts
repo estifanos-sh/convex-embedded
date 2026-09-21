@@ -7,8 +7,9 @@ import type { Group, MergeScalar, Operation, Scenario } from "../../../src/merge
 import { Materialized, type ObservationTable } from "../../../src/merge/materialize.js";
 import { State } from "../../../src/merge/state.js";
 import { Refusal } from "../../../src/merge/refusal";
-import { NativeStore, type NativeBinding } from "../../../src/storage/native";
+import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
+import { sketch } from "../../testkit/native";
 import { fields } from "../../testkit/value";
 
 const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeScalar => ({
@@ -98,15 +99,17 @@ describe("observation projection", () => {
 });
 
 test("the storage adapter decodes projected document float tags", async () => {
-  const binding = {
-    mergeValueRead: async () =>
-      JSON.stringify({
-        nan: { $float: "AAAAAAAA+H8=" },
-        negativeInfinity: { $float: "AAAAAAAA8P8=" },
-        negativeZero: { $float: "AAAAAAAAAIA=" },
-        positiveInfinity: { $float: "AAAAAAAA8H8=" },
-      }),
-  } as unknown as NativeBinding;
+  const binding = sketch({
+    merge: () => ({
+      valueRead: async () =>
+        JSON.stringify({
+          nan: { $float: "AAAAAAAA+H8=" },
+          negativeInfinity: { $float: "AAAAAAAA8P8=" },
+          negativeZero: { $float: "AAAAAAAAAIA=" },
+          positiveInfinity: { $float: "AAAAAAAA8H8=" },
+        }),
+    }),
+  });
   const at = { table: "notes", rowId: "note-1", field: "body" };
   const read = await new Store(new NativeStore(binding)).merge.value.read(at);
   const value = fields(read);
