@@ -56,12 +56,7 @@ export class Annotated<Value> {
   }
 
   write<Marked extends object>(target: object, value: Value): Marked {
-    Object.defineProperty(target, this.key, {
-      configurable: false,
-      enumerable: false,
-      value,
-      writable: false,
-    });
+    Object.defineProperty(target, this.key, { value });
     return target as Marked;
   }
 

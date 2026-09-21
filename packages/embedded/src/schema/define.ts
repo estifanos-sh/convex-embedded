@@ -395,19 +395,9 @@ export interface EmbeddedSchemaAnalysis {
 export type MergeField = NonNullable<StoreSchema["tables"][number]["mergeFields"]>[number];
 
 /**
- * A Convex schema annotated with table and field placement metadata.
- *
- * @remarks
- * Pass the default export from a Convex `schema.ts` module to the Node client or worker
- * runtime. It is also the schema Convex deploys: `tables` and `export()` carry the hosted
- * projection, with local tables dropped and replicated tables reduced to their server fields.
- *
- * @example
- * ```ts
- * // `schema` is your app's Convex schema definition
- * const client = new ConvexEmbeddedClient({ schema, modules, path: "local.db" });
- * await client.open();
- * ```
+ * A Convex schema annotated with table and field placement metadata: what an embedded client
+ * opens, and what Convex deploys, since `tables` and `export()` carry the hosted projection with
+ * local tables dropped and replicated tables reduced to their server fields.
  *
  * @typeParam Tables The source table definitions passed to {@link defineEmbeddedSchema}.
  * @public

@@ -42,12 +42,8 @@ function annotate<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
   }
   const optional: unknown = Reflect.get(validator, "asOptional");
   if (typeof optional !== "function") throw new Error("validator has no asOptional");
-  const asOptional = () => annotate(optional.call(validator), meta);
   Object.defineProperty(validator, "asOptional", {
-    configurable: false,
-    enumerable: false,
-    value: asOptional,
-    writable: false,
+    value: () => annotate(optional.call(validator), meta),
   });
   Object.freeze(meta);
   return fieldMeta.write(validator, meta);
