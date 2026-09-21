@@ -1089,6 +1089,6 @@ fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
 #[test]
 fn a_seventeen_digit_float_survives_the_storage_crate_alone() {
     let value: serde_json::Value = serde_json::from_str("1758400000000.5159").unwrap();
-    assert_eq!(value.as_f64(), Some(1_758_400_000_000.5159_f64));
+    assert_eq!(value.as_f64(), Some(1_758_400_000_000.515_9_f64));
     assert_eq!(serde_json::to_string(&value).unwrap(), "1758400000000.5159");
 }
