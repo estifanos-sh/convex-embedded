@@ -40,7 +40,6 @@ import {
   validatorJson,
   type EmbeddedMergeMeta,
   type EmbeddedMergeValidator,
-  type EmbeddedFieldPlacement,
   type EmbeddedValidator,
 } from "./meta";
 import { sha256Text } from "../lib/sha";
@@ -190,25 +189,12 @@ type DeviceIndexes<Indexes, Fields extends EmbeddedFields> = {
     Name in keyof Indexes as HasRemoteFieldPath<Fields, Indexes[Name]> extends true ? never : Name
   ]: Indexes[Name];
 };
-type DeviceSearchIndexes<Indexes, Fields extends EmbeddedFields> = {
+type DeviceFilteredIndexes<Indexes, Fields extends EmbeddedFields> = {
   [
     Name in keyof Indexes as Indexes[Name] extends {
-      searchField: infer SearchField;
       filterFields: infer FilterFields;
-    }
-      ? HasRemoteFieldPath<Fields, SearchField | FilterFields> extends true
-        ? never
-        : Name
-      : Name
-  ]: Indexes[Name];
-};
-type DeviceVectorIndexes<Indexes, Fields extends EmbeddedFields> = {
-  [
-    Name in keyof Indexes as Indexes[Name] extends {
-      vectorField: infer VectorField;
-      filterFields: infer FilterFields;
-    }
-      ? HasRemoteFieldPath<Fields, VectorField | FilterFields> extends true
+    } & ({ searchField: infer Field } | { vectorField: infer Field })
+      ? HasRemoteFieldPath<Fields, Field | FilterFields> extends true
         ? never
         : Name
       : Name
@@ -229,10 +215,10 @@ type ProjectTable<
         VObject<ObjectType<Fields>, Fields>,
         RemoveRemoteIndexes extends true ? DeviceIndexes<Indexes, TableFields<Table>> : Indexes,
         RemoveRemoteIndexes extends true
-          ? DeviceSearchIndexes<SearchIndexes, TableFields<Table>>
+          ? DeviceFilteredIndexes<SearchIndexes, TableFields<Table>>
           : SearchIndexes,
         RemoveRemoteIndexes extends true
-          ? DeviceVectorIndexes<VectorIndexes, TableFields<Table>>
+          ? DeviceFilteredIndexes<VectorIndexes, TableFields<Table>>
           : VectorIndexes
       >
     : never;
@@ -476,54 +462,42 @@ function analyzePlacement(
   };
   for (const [name, table] of Object.entries(tables)) {
     const placement = placementOf(table);
-    if (placement === "local") placements.localTables.push(name);
-    else if (placement === "replicated") placements.replicatedTables.push(name);
-    else placements.remoteTables.push(name);
-
-    const fields = placement === "remote" ? {} : (tryObjectFields(table) ?? {});
-    const fieldPlacement: EmbeddedFieldPlacements = {
-      merge: [],
+    placements[`${placement}Tables`].push(name);
+    const fields: EmbeddedFieldPlacements = {
+      merge: mergeFieldsForValidator(table.validator).map(({ field }) => field),
       local: [],
       remote: [],
       replicated: [],
     };
     const validators: Record<string, ValidatorJSON> = {};
-    for (const [field, validator] of Object.entries(fields)) {
+    for (const [field, validator] of Object.entries(
+      placement === "remote" ? {} : (tryObjectFields(table) ?? {}),
+    )) {
       const meta = fieldMeta.decode(validator);
-      if (meta?.placement === "replicated") fieldPlacement.merge.push(field);
-      else fieldPlacement[meta?.placement ?? "replicated"].push(field);
+      if (meta?.placement !== "replicated") fields[meta?.placement ?? "replicated"].push(field);
       validators[field] = validatorJson(validator);
     }
-    fieldPlacement.merge = mergeFieldsForValidator(table.validator).map(({ field }) => field);
-    for (const values of Object.values(fieldPlacement)) values.sort();
-    placements.fields[name] = fieldPlacement;
-    placements.validators[name] = validators;
-
     const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
-    const classifyIndex = (name: string, paths: readonly string[]) => {
-      if (placement === "local") indexes.local.push(name);
-      else if (placement === "remote") indexes.remote.push(name);
-      else {
-        const roots = paths.map((field) => field.split(".")[0] ?? field);
-        const indexPlacement: EmbeddedFieldPlacement = roots.some((field) =>
-          fieldPlacement.remote.includes(field),
-        )
-          ? "remote"
-          : "replicated";
-        indexes[indexPlacement].push(name);
-      }
-    };
     const exported = exportDefinition<ExportedTableDefinition>(table);
-    for (const index of [...exported.indexes, ...exported.stagedDbIndexes]) {
-      classifyIndex(index.indexDescriptor, index.fields);
+    for (const [index, paths] of [
+      ...[...exported.indexes, ...exported.stagedDbIndexes].map(
+        (index) => [index.indexDescriptor, index.fields] as const,
+      ),
+      ...[...exported.searchIndexes, ...exported.stagedSearchIndexes].map(
+        (index) => [index.indexDescriptor, [index.searchField, ...index.filterFields]] as const,
+      ),
+      ...[...exported.vectorIndexes, ...exported.stagedVectorIndexes].map(
+        (index) => [index.indexDescriptor, [index.vectorField, ...index.filterFields]] as const,
+      ),
+    ]) {
+      const remote = paths.some((path) => fields.remote.includes(path.split(".")[0] ?? path));
+      indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
+        index,
+      );
     }
-    for (const index of [...exported.searchIndexes, ...exported.stagedSearchIndexes]) {
-      classifyIndex(index.indexDescriptor, [index.searchField, ...index.filterFields]);
-    }
-    for (const index of [...exported.vectorIndexes, ...exported.stagedVectorIndexes]) {
-      classifyIndex(index.indexDescriptor, [index.vectorField, ...index.filterFields]);
-    }
-    for (const names of Object.values(indexes)) names.sort();
+    for (const list of [...Object.values(fields), ...Object.values(indexes)]) list.sort();
+    placements.fields[name] = fields;
+    placements.validators[name] = validators;
     placements.indexes[name] = indexes;
   }
   for (const list of [

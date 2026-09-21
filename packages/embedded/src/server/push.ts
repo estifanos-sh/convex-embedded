@@ -10,10 +10,10 @@ import {
 import { authoritativeChange, settlementValidator } from "../component/model";
 import { ReplicaId } from "../component/replica";
 import { currentRuntime } from "../contract/wire";
-import { hashDocument, hashValue } from "../lib/hash";
-import { projectWireDoc } from "../schema/define";
+import { hashDocument } from "../lib/hash";
 import type { Installation } from "./define";
-import { assertReplicatedTarget } from "./query";
+import { wireChange } from "./capture";
+import { assertReplicated } from "./query";
 import {
   REPLAY_FIELD,
   assertWireAfterImages,
@@ -48,9 +48,7 @@ const pushRequestValidator = v.union(
   }),
 );
 
-type Change =
-  | { op: "put"; table: string; rowId: string; fields: unknown; contentHash: string }
-  | { op: "del"; table: string; rowId: string; contentHash: string };
+type Change = Awaited<ReturnType<typeof wireChange>>;
 
 /** The hosted endpoint a client pushes through: replayed mutations and reclamation progress. */
 export class Push {
@@ -101,7 +99,7 @@ export class Push {
     // The replicated mutation replays the request itself and returns the wire settlement;
     // this call only survives its failure, which rolls the replay back and settles here.
     try {
-      assertReplicatedTarget(manifest, functionName, "mutation");
+      assertReplicated(manifest, functionName, "mutation");
       assertWireAfterImages(replay.afterImages, placements);
       if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
         throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
@@ -175,7 +173,7 @@ export class Push {
     ctx: GenericMutationCtx<GenericDataModel>,
     targets: Array<{ table: string; rowId: string }>,
   ): Promise<Change[]> {
-    const { tableNames, mergeFields, placements } = this.installation;
+    const { tableNames } = this.installation;
     if (targets.length > MAX_TRACKED_ROWS) {
       throw new Error(`Embedded failure settlement accepts at most ${MAX_TRACKED_ROWS} targets.`);
     }
@@ -185,19 +183,9 @@ export class Push {
       if (!allowed.has(table)) throw new Error(`Unknown Embedded table ${table}.`);
       const known = ctx.db.normalizeId(table, rowId);
       if (known === null) throw new Error(`Invalid Embedded row ID for ${table}.`);
-      const row = await ctx.db.get(table, known);
-      if (row === null) {
-        changes.push({ op: "del", table, rowId, contentHash: await hashValue(null) });
-      } else {
-        const wire = projectWireDoc(placements, table, row);
-        changes.push({
-          op: "put",
-          table,
-          rowId,
-          fields: wire,
-          contentHash: await hashDocument(wire, mergeFields.get(table)?.keys()),
-        });
-      }
+      changes.push(
+        await wireChange(this.installation, table, rowId, await ctx.db.get(table, known)),
+      );
     }
     return changes;
   }
@@ -241,34 +229,13 @@ function failureSettlement(
   code: ReplayFailureCode,
   reason?: string,
 ): FailureSettlementInput {
-  const base = {
-    mutationId,
-    inserts: [],
-    schedules: [],
-    uploads: [],
-    revisions: [],
-  };
-  switch (code) {
-    case "EMBEDDED_CONFLICT": {
-      const bounded = boundedRejectionReason(reason);
-      return {
-        ...base,
-        outcome: "conflict",
-        error: { code, ...(bounded === undefined ? {} : { reason: bounded }) },
-      };
-    }
-    case "EMBEDDED_REBASE":
-      return { ...base, outcome: "rebase", error: { code } };
-    case "EMBEDDED_DIVERGENCE":
-    case "EMBEDDED_REJECTED": {
-      const bounded = boundedRejectionReason(reason);
-      return {
-        ...base,
-        outcome: "rejected",
-        error: { code, ...(bounded === undefined ? {} : { reason: bounded }) },
-      };
-    }
-  }
+  const base = { mutationId, inserts: [], schedules: [], uploads: [], revisions: [] };
+  if (code === "EMBEDDED_REBASE") return { ...base, outcome: "rebase", error: { code } };
+  const bounded = boundedRejectionReason(reason);
+  const detail = bounded === undefined ? {} : { reason: bounded };
+  return code === "EMBEDDED_CONFLICT"
+    ? { ...base, outcome: "conflict", error: { code, ...detail } }
+    : { ...base, outcome: "rejected", error: { code, ...detail } };
 }
 
 function uniqueTargets(

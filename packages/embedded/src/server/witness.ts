@@ -80,7 +80,6 @@ export async function inspectWitnesses(
   disclosure?: QueryMergeDisclosure,
 ): Promise<{
   conflict: boolean;
-  conflicts: Array<{ table: string; rowId: string }>;
   /** What the first conflicting witness saw against what the deployment holds, for the settlement. */
   reason?: string;
   merge: Array<{
@@ -92,7 +91,6 @@ export async function inspectWitnesses(
     genesis: boolean;
   }>;
   unsupported: boolean;
-  verifiedPoints: Array<{ table: string; rowId: string }>;
 }> {
   const points = witnesses.filter(
     (witness): witness is Extract<ReadWitness, { kind: "point" }> => witness.kind === "point",
@@ -103,7 +101,6 @@ export async function inspectWitnesses(
       message: `A mutation may carry at most ${MAX_TRACKED_ROWS} point witnesses.`,
     });
   }
-  const conflicts: Array<{ table: string; rowId: string }> = [];
   let conflict = false;
   let reason: string | undefined;
   const merge: Array<{
@@ -114,7 +111,6 @@ export async function inspectWitnesses(
     cursor?: string;
     genesis: boolean;
   }> = [];
-  const verifiedPoints: Array<{ table: string; rowId: string }> = [];
   for (const witness of points) {
     if (
       !tableNames.includes(witness.table) ||
@@ -131,12 +127,9 @@ export async function inspectWitnesses(
     const currentHash = await hashDocument(current, mergeFields.get(witness.table)?.keys());
     if (witness.plainHash !== currentHash) {
       conflict = true;
-      conflicts.push({ table: witness.table, rowId: witness.rowId });
       reason ??= boundedRejectionReason(
         `${witness.table}/${witness.rowId}: the mutation read plain hash ${witness.plainHash} but the deployment holds ${currentHash}: ${JSON.stringify(current)}`,
       );
-    } else {
-      verifiedPoints.push({ table: witness.table, rowId: witness.rowId });
     }
     // A field the handler cannot read cannot have shaped the mutation, so its witness is not
     // verified: verifying one means reading the field's newest effects, which contends with
@@ -216,25 +209,11 @@ export async function inspectWitnesses(
             };
           }),
         );
-        if ((await hashValue(members)) !== witness.membersHash) {
-          conflict = true;
-          conflicts.push(
-            ...members.flatMap(({ id }) =>
-              typeof id === "string" ? [{ table: witness.table, rowId: id }] : [],
-            ),
-          );
-        }
+        if ((await hashValue(members)) !== witness.membersHash) conflict = true;
       }
     } catch {
       unsupported = true;
     }
   }
-  return {
-    conflict,
-    conflicts,
-    ...(reason === undefined ? {} : { reason }),
-    merge,
-    unsupported,
-    verifiedPoints,
-  };
+  return { conflict, ...(reason === undefined ? {} : { reason }), merge, unsupported };
 }

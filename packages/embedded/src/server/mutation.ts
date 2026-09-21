@@ -22,8 +22,7 @@ import { EffectCursor } from "./effect";
 import { componentPath } from "./hosted";
 import type { Installation } from "./define";
 import {
-  assertReplicatedReference,
-  assertReplicatedTarget,
+  assertReplicated,
   projectComponentQueryResult,
   queryCall,
   type QueryMergeDisclosure,
@@ -130,7 +129,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       if (ReplicaId.decode(replay.replicaId) === undefined) {
         throw new Error("Replica ID must be a nonzero lowercase 32-hex value.");
       }
-      assertReplicatedTarget(manifest, functionName, "mutation");
+      assertReplicated(manifest, functionName, "mutation");
       assertWireAfterImages(replay.afterImages, placements);
       const runtime = currentRuntime(replay.runtime);
       const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
@@ -327,7 +326,7 @@ function replicatedMutationQuery(
         await ctx.runQuery(reference, args),
       );
     }
-    assertReplicatedReference(manifest, reference, "query");
+    assertReplicated(manifest, reference, "query");
     return await ctx.runQuery(reference, args);
   });
 }

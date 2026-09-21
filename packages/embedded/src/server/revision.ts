@@ -7,7 +7,7 @@ import type { WriteCapture } from "./capture";
 import { componentPath, row } from "./hosted";
 import type { Installation } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
-import { assertReplicatedReference, mutationCall, projectRevision } from "./query";
+import { assertReplicated, mutationCall, projectRevision } from "./query";
 import type { ReplayRequest } from "./replay";
 
 export type RevisionCheckpoint = {
@@ -127,7 +127,7 @@ export class RevisionCapture {
     }
     if (operation === undefined) {
       if (componentPath(ref) === undefined) {
-        assertReplicatedReference(this.manifest, ref, "mutation");
+        assertReplicated(this.manifest, ref, "mutation");
         throw new Error(
           "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
         );

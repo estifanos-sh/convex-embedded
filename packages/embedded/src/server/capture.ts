@@ -13,13 +13,7 @@ import {
 import { disclosedFields, guardDisclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { diffStorageIds, readStorageIds } from "../storage/id";
-import {
-  ProjectedQuery,
-  ProjectedTable,
-  locate,
-  type HostedReader,
-  type Projection,
-} from "./hosted";
+import { CapturedTable, ProjectedQuery, ProjectedReader, type Capture } from "./hosted";
 import type { Installation, MergeFields } from "./define";
 import type { QueryMergeDisclosure } from "./query";
 import type { RevisionExpectation } from "./revision";
@@ -28,7 +22,7 @@ export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
 // Convex does not export its `PatchValue`; this is its definition.
 export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 
-export class WriteCapture implements Projection {
+export class WriteCapture implements Capture {
   private readonly touched = new Map<
     string,
     {
@@ -55,7 +49,7 @@ export class WriteCapture implements Projection {
   private hostedOnly = false;
   readonly db: CapturedWriter;
 
-  private readonly tableNames: string[];
+  readonly tableNames: string[];
   private readonly mergeFields: MergeFields;
   private readonly requiredMergeFields: MergeFields;
   private readonly storageIdPaths: Installation["storageIdPaths"];
@@ -63,17 +57,17 @@ export class WriteCapture implements Projection {
 
   constructor(
     private readonly real: HostedWriter,
-    { tableNames, mergeFields, requiredMergeFields, storageIdPaths, placements }: Installation,
+    private readonly installation: Installation,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
     private readonly disclosure?: QueryMergeDisclosure,
   ) {
-    this.tableNames = tableNames;
-    this.mergeFields = mergeFields;
-    this.requiredMergeFields = requiredMergeFields;
-    this.storageIdPaths = storageIdPaths;
-    this.placements = placements;
+    this.tableNames = installation.tableNames;
+    this.mergeFields = installation.mergeFields;
+    this.requiredMergeFields = installation.requiredMergeFields;
+    this.storageIdPaths = installation.storageIdPaths;
+    this.placements = installation.placements;
     this.db = new CapturedWriter(this, real);
   }
 
@@ -119,31 +113,12 @@ export class WriteCapture implements Projection {
     this.materialized.clear();
   }
 
-  async changes() {
-    const changes: Array<
-      | { op: "put"; table: string; rowId: string; fields: unknown; contentHash: string }
-      | { op: "del"; table: string; rowId: string; contentHash: string }
-    > = [];
+  async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
+    const changes = [];
     for (const touched of this.touched.values()) {
       const current = await this.known(touched.table, touched.id);
-      if (current === null) {
-        if (touched.inserted) continue;
-        changes.push({
-          op: "del",
-          table: touched.table,
-          rowId: touched.id,
-          contentHash: await hashValue(null),
-        });
-      } else {
-        const wire = projectWireDoc(this.placements, touched.table, current);
-        changes.push({
-          op: "put",
-          table: touched.table,
-          rowId: touched.id,
-          fields: wire,
-          contentHash: await hashDocument(wire, this.mergeFields.get(touched.table)?.keys()),
-        });
-      }
+      if (current === null && touched.inserted) continue;
+      changes.push(await wireChange(this.installation, touched.table, touched.id, current));
     }
     return changes;
   }
@@ -273,14 +248,6 @@ export class WriteCapture implements Projection {
     return new ProjectedQuery(this, table, this.real.query(table));
   }
 
-  locate(id: string): { table: string; id: GenericId<string> } {
-    const row = locate(this.real, this.tableNames, id);
-    if (row === undefined) {
-      throw new Error("Unable to resolve the table for an unqualified document ID.");
-    }
-    return row;
-  }
-
   async projectRows(table: string, rows: GenericDocument[]): Promise<GenericDocument[]> {
     const projected = await Promise.all(rows.map((row) => this.project(table, row)));
     return projected.flatMap((row) => (row === null ? [] : [row]));
@@ -407,39 +374,24 @@ export class WriteCapture implements Projection {
   }
 }
 
-class CapturedWriter implements HostedWriter {
+class CapturedWriter extends ProjectedReader implements HostedWriter {
   constructor(
-    private readonly capture: WriteCapture,
-    private readonly real: HostedWriter,
-  ) {}
-
-  get system(): HostedWriter["system"] {
-    return this.real.system;
+    private readonly writes: WriteCapture,
+    real: HostedWriter,
+  ) {
+    super(writes, real, writes.tableNames);
+    this.vars = real.vars;
   }
 
-  get vars(): HostedWriter["vars"] {
-    return this.real.vars;
-  }
+  readonly vars: HostedWriter["vars"];
 
-  normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
-    return this.real.normalizeId(table, id);
-  }
-
-  async get(tableOrId: string, maybeId?: GenericId<string>): Promise<GenericDocument | null> {
-    const [table, id] = this.address(tableOrId, maybeId);
-    return this.capture.read(table, id);
-  }
-
-  query(table: string): ProjectedQuery {
-    return this.capture.query(table);
-  }
-
-  table(table: string): CapturedTable {
-    return new CapturedTable(this.capture, this.real, table);
+  override table(table: string): CapturedTable {
+    assertReplicatedTable(this.writes.tableNames, table);
+    return new CapturedTable(this.writes, this.real, table);
   }
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
-    return await this.capture.insert(table, value);
+    return await this.writes.insert(table, value);
   }
 
   async patch(
@@ -448,7 +400,7 @@ class CapturedWriter implements HostedWriter {
     maybeValue?: PatchValue<GenericDocument>,
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
-    await this.capture.patch(table, id, value);
+    await this.writes.patch(table, id, value);
   }
 
   async replace(
@@ -457,21 +409,20 @@ class CapturedWriter implements HostedWriter {
     maybeValue?: GenericDocument,
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
-    await this.capture.replace(table, id, value);
+    await this.writes.replace(table, id, value);
   }
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
-    const [table, id] = this.address(tableOrId, maybeId);
-    await this.capture.delete(table, id);
+    const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
+    await this.writes.delete(table, id);
   }
 
-  private address(
-    tableOrId: string,
-    maybeId: GenericId<string> | undefined,
-  ): [table: string, id: GenericId<string>] {
-    if (maybeId !== undefined) return [tableOrId, maybeId];
-    const { table, id } = this.capture.locate(tableOrId);
-    return [table, id];
+  private located(id: string): [table: string, id: GenericId<string>] {
+    const [table, known] = this.address(id);
+    if (table === undefined || known === undefined) {
+      throw new Error("Unable to resolve the table for an unqualified document ID.");
+    }
+    return [table, known];
   }
 
   private write<V extends PatchValue<GenericDocument>>(
@@ -483,35 +434,21 @@ class CapturedWriter implements HostedWriter {
       if (maybeValue === undefined) throw new Error("A table write needs the document value.");
       return [tableOrId, idOrValue, maybeValue];
     }
-    const { table, id } = this.capture.locate(tableOrId);
-    return [table, id, idOrValue];
+    return [...this.located(tableOrId), idOrValue];
   }
 }
 
-class CapturedTable extends ProjectedTable {
-  constructor(
-    private readonly capture: WriteCapture,
-    real: HostedReader,
-    table: string,
-  ) {
-    super(capture, real, table);
-  }
-
-  insert(value: GenericDocument): Promise<GenericId<string>> {
-    return this.capture.insert(this.table, value);
-  }
-
-  patch(id: GenericId<string>, value: PatchValue<GenericDocument>): Promise<void> {
-    return this.capture.patch(this.table, id, value);
-  }
-
-  replace(id: GenericId<string>, value: GenericDocument): Promise<void> {
-    return this.capture.replace(this.table, id, value);
-  }
-
-  delete(id: GenericId<string>): Promise<void> {
-    return this.capture.delete(this.table, id);
-  }
+/** One row's replicated state as the wire carries it: its projected fields, or its absence. */
+export async function wireChange(
+  { placements, mergeFields }: Installation,
+  table: string,
+  rowId: string,
+  row: GenericDocument | null,
+) {
+  if (row === null) return { op: "del" as const, table, rowId, contentHash: await hashValue(null) };
+  const fields = projectWireDoc(placements, table, row);
+  const contentHash = await hashDocument(fields, mergeFields.get(table)?.keys());
+  return { op: "put" as const, table, rowId, fields, contentHash };
 }
 
 const DELETE_FIELD = Symbol("delete field");

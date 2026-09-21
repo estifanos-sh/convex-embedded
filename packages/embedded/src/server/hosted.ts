@@ -11,7 +11,12 @@ import type {
 } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { assertReplicatedIndex, type EmbeddedSchemaPlacements } from "../schema/define";
+import {
+  assertReplicatedIndex,
+  assertReplicatedTable,
+  type EmbeddedSchemaPlacements,
+} from "../schema/define";
+import type { PatchValue, WriteCapture } from "./capture";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
@@ -132,8 +137,56 @@ export class ProjectedQuery implements HostedQuery {
   }
 }
 
+/** The capture behind one replicated function's `ctx.db`: what its reads project through. */
+export interface Capture extends Projection {
+  readonly tableNames: string[];
+  read(table: string, id: GenericId<string>): Promise<GenericDocument | null>;
+  query(table: string): ProjectedQuery;
+}
+
+/** The `ctx.db` a replicated function sees: every read projected and recorded for replication. */
+export class ProjectedReader implements HostedReader {
+  constructor(
+    protected readonly capture: Capture,
+    protected readonly real: HostedReader,
+    private readonly tables: readonly string[],
+  ) {}
+
+  get system(): HostedReader["system"] {
+    return this.real.system;
+  }
+
+  normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
+    return this.real.normalizeId(table, id);
+  }
+
+  async get(
+    ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
+  ): Promise<GenericDocument | null> {
+    const [table, id] = address.length === 2 ? address : this.address(address[0]);
+    if (table === undefined || id === undefined) return null;
+    assertReplicatedTable(this.capture.tableNames, table);
+    return this.capture.read(table, id);
+  }
+
+  query(table: string): ProjectedQuery {
+    return this.capture.query(table);
+  }
+
+  table(table: string): ProjectedTable {
+    assertReplicatedTable(this.capture.tableNames, table);
+    return new ProjectedTable(this.capture, this.real, table);
+  }
+
+  /** The table an unqualified id addresses, or none when no visible table claims it. */
+  protected address(id: string): [table?: string, id?: GenericId<string>] {
+    const known = locate(this.real, this.tables, id);
+    return known === undefined ? [] : [known.table, known.id];
+  }
+}
+
 /** One table of a projected reader. */
-export class ProjectedTable {
+class ProjectedTable {
   constructor(
     protected readonly projection: Projection,
     protected readonly real: HostedReader,
@@ -146,5 +199,32 @@ export class ProjectedTable {
 
   query(): HostedQuery {
     return new ProjectedQuery(this.projection, this.table, this.real.query(this.table));
+  }
+}
+
+/** One table of a captured writer. */
+export class CapturedTable extends ProjectedTable {
+  constructor(
+    private readonly capture: WriteCapture,
+    real: HostedReader,
+    table: string,
+  ) {
+    super(capture, real, table);
+  }
+
+  insert(value: GenericDocument): Promise<GenericId<string>> {
+    return this.capture.insert(this.table, value);
+  }
+
+  patch(id: GenericId<string>, value: PatchValue<GenericDocument>): Promise<void> {
+    return this.capture.patch(this.table, id, value);
+  }
+
+  replace(id: GenericId<string>, value: GenericDocument): Promise<void> {
+    return this.capture.replace(this.table, id, value);
+  }
+
+  delete(id: GenericId<string>): Promise<void> {
+    return this.capture.delete(this.table, id);
   }
 }

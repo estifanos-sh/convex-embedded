@@ -17,19 +17,24 @@ import { readWitnessValidator } from "./witness";
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 export const REPLAY_FIELD = "embeddedReplay";
 const REJECTION_REASON_MAX = 512;
+const REPLAY_FAILURE_CODES = [
+  "EMBEDDED_CONFLICT",
+  "EMBEDDED_REBASE",
+  "EMBEDDED_DIVERGENCE",
+  "EMBEDDED_REJECTED",
+] as const;
+const REPLAY_FAILURE_MESSAGES: Record<ReplayFailureCode, string> = {
+  EMBEDDED_CONFLICT: "An authoritative plain read changed after the local mutation ran.",
+  EMBEDDED_REBASE: "An authoritative merge dependency advanced after the local mutation ran.",
+  EMBEDDED_DIVERGENCE: "The authoritative mutation result diverged from the local mutation result.",
+  EMBEDDED_REJECTED: "The authoritative mutation rejected the optimistic local write.",
+};
 
 export type ReplayRequest = Infer<typeof replayRequestValidator>;
 export type Settlement = Infer<typeof settlementValidator>;
 export type FailureSettlementInput = Infer<typeof failureSettlementInputValidator>;
-export type RevisionCandidate =
-  | { content: "value"; table: string; rowId: string; value: unknown }
-  | { content: "deleted"; table: string; rowId: string };
-export type InsertRef = { mutationId: string; ordinal: number; table: string };
-export type ReplayFailureCode =
-  | "EMBEDDED_CONFLICT"
-  | "EMBEDDED_REJECTED"
-  | "EMBEDDED_REBASE"
-  | "EMBEDDED_DIVERGENCE";
+export type RevisionCandidate = ReplayRequest["afterImages"][number];
+export type ReplayFailureCode = (typeof REPLAY_FAILURE_CODES)[number];
 export type ReplayFailure = {
   code: ReplayFailureCode;
   targets: Array<{ table: string; rowId: string }>;
@@ -42,6 +47,13 @@ export const runtimeRequestValidator = v.object({
   contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
 });
 
+/** A runtime identity as a replay carries it; `currentRuntime` checks it against this deployment. */
+export const replayRuntimeValidator = v.object({
+  schemaHash: v.string(),
+  moduleGraphHash: v.string(),
+  contractId: v.string(),
+});
+
 const replayValidator = v.object({
   replicaId: v.string(),
   commitSeq: v.int64(),
@@ -49,11 +61,7 @@ const replayValidator = v.object({
   mutationId: v.string(),
   replayId: v.string(),
   logicalFingerprint: v.string(),
-  runtime: v.object({
-    schemaHash: v.string(),
-    moduleGraphHash: v.string(),
-    contractId: v.string(),
-  }),
+  runtime: replayRuntimeValidator,
   resultHash: v.string(),
   mutationTime: v.number(),
   randomSeed: v.string(),
@@ -144,7 +152,7 @@ export function assertWireAfterImages(
 
 export function assertExpectedInserts(
   mutationId: string,
-  expected: InsertRef[],
+  expected: ReplayRequest["inserts"],
   actual: Array<{ ordinal: number; table: string; id: string }>,
 ): void {
   if (
@@ -183,7 +191,7 @@ export function replayFailure(
   return new ConvexError({
     kind: "embeddedReplayFailure",
     code,
-    message: replayFailureMessage(code),
+    message: REPLAY_FAILURE_MESSAGES[code],
     targets: changes.map(({ table, rowId }) => ({ table, rowId })),
     ...(reason === undefined ? {} : { reason }),
   });
@@ -205,15 +213,8 @@ export function convexErrorData(error: unknown): Record<string, unknown> | null 
 }
 
 function replayFailureData(data: Record<string, unknown>): ReplayFailure | null {
-  const code = data.code;
-  if (
-    code !== "EMBEDDED_CONFLICT" &&
-    code !== "EMBEDDED_REJECTED" &&
-    code !== "EMBEDDED_REBASE" &&
-    code !== "EMBEDDED_DIVERGENCE"
-  ) {
-    return null;
-  }
+  const code = REPLAY_FAILURE_CODES.find((known) => known === data.code);
+  if (code === undefined) return null;
   const targets = Array.isArray(data.targets)
     ? data.targets.flatMap((target) => {
         const { table, rowId } = record(target) ?? {};
@@ -261,17 +262,4 @@ export async function replayHashes(
     hashValue({ requestId, functionName }),
   ]);
   return { fingerprint, logicalFingerprint, tokenHash };
-}
-
-function replayFailureMessage(code: ReplayFailureCode): string {
-  if (code === "EMBEDDED_CONFLICT") {
-    return "An authoritative plain read changed after the local mutation ran.";
-  }
-  if (code === "EMBEDDED_REBASE") {
-    return "An authoritative merge dependency advanced after the local mutation ran.";
-  }
-  if (code === "EMBEDDED_DIVERGENCE") {
-    return "The authoritative mutation result diverged from the local mutation result.";
-  }
-  return "The authoritative mutation rejected the optimistic local write.";
 }

@@ -6,12 +6,7 @@ import {
   type RegisteredQuery,
 } from "convex/server";
 
-import {
-  mergeCheckpointManifestValidator,
-  pullChangeValidator,
-  pullMergeValidator,
-  resultRowValidator,
-} from "../component/model";
+import { mergeCheckpointManifestValidator } from "../component/model";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -23,9 +18,10 @@ import { record } from "../lib/record";
 import { fieldValue } from "../schema/field";
 import type { Installation } from "./define";
 import {
-  assertReplicatedTarget,
+  assertReplicated,
   completeQueryRows,
   invokeQueryCapture,
+  liveResultValidator,
   replicatedMergeRow,
 } from "./query";
 import { runtimeRequestValidator } from "./replay";
@@ -83,42 +79,26 @@ const pullRequestValidator = v.union(
   }),
 );
 
+const effectsValidator = v.array(
+  v.object({ effectId: v.string(), cursor: v.string(), bytes: v.bytes(), hash: v.string() }),
+);
+
 const pullReturnsValidator = v.union(
   v.object({
     identity: v.any(),
     identityKey: v.optional(v.string()),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
   }),
-  v.object({
-    members: v.array(v.object({ table: v.string(), rowId: v.string() })),
-    changes: v.array(pullChangeValidator),
-    merge: v.array(pullMergeValidator),
-    result: v.any(),
-    resultRows: v.array(resultRowValidator),
-  }),
+  liveResultValidator,
   v.object({
     checkpoint: mergeCheckpointManifestValidator,
     chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
-    effects: v.array(
-      v.object({
-        effectId: v.string(),
-        cursor: v.string(),
-        bytes: v.bytes(),
-        hash: v.string(),
-      }),
-    ),
+    effects: effectsValidator,
     continueCursor: v.union(v.string(), v.null()),
     isDone: v.boolean(),
   }),
   v.object({
-    effects: v.array(
-      v.object({
-        effectId: v.string(),
-        cursor: v.string(),
-        bytes: v.bytes(),
-        hash: v.string(),
-      }),
-    ),
+    effects: effectsValidator,
     continueCursor: v.union(v.string(), v.null()),
     isDone: v.boolean(),
   }),
@@ -169,7 +149,7 @@ export class Pull {
       };
     }
     const runtime = currentRuntime(args.runtime);
-    assertReplicatedTarget(manifest, args.functionName, "query");
+    assertReplicated(manifest, args.functionName, "query");
     if (args.kind === "cursor") {
       const queryArgs = paginationArgs(args.args, args.path, args.cursor);
       const { result, rows } = await invokeQueryCapture(

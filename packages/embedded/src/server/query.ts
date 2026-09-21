@@ -23,6 +23,7 @@ import {
 import { pullChangeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
+import { replayRuntimeValidator } from "./replay";
 import { pointerPart } from "../schema/id";
 import {
   projectWireDoc,
@@ -34,11 +35,10 @@ import { capability } from "../schema/document";
 import {
   componentPath,
   ProjectedQuery,
-  ProjectedTable,
+  ProjectedReader,
   referencePath,
-  locate,
+  type Capture,
   type HostedReader,
-  type Projection,
 } from "./hosted";
 import type { Installation, MergeFields } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
@@ -71,32 +71,10 @@ export type FunctionManifest = Record<
     }
   >
 >;
-export type QueryRow = {
-  table: string;
-  rowId: string;
-  fields: unknown;
-  mergeFields: string[];
-  /**
-   * The merge fields the query disclosed, when narrower than `mergeFields`. A field outside it is
-   * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
-   * not, so a keystroke in it never re-executes this query.
-   */
-  disclosedFields?: string[];
-};
-
 type QueryTransport = Infer<typeof transportValidator>;
 
-type QueryTransportResult =
-  | {
-      embeddedResult: "eligible";
-      installation: string;
-      result: unknown;
-      rows: QueryRow[];
-    }
-  | {
-      embeddedResult: "ineligible";
-      reason: "foreign" | "hosted" | "internal" | "cycle";
-    };
+type QueryTransportResult = Infer<typeof transportResultValidator>;
+export type QueryRow = Infer<typeof trackedRowValidator>;
 
 export type QueryMergeDisclosure = DisclosureMap;
 
@@ -116,12 +94,6 @@ type QueryHandler = (
   args: Record<string, unknown>,
 ) => unknown;
 
-const runtimeValidator = v.object({
-  schemaHash: v.string(),
-  moduleGraphHash: v.string(),
-  contractId: v.string(),
-});
-
 const transportValidator = v.union(
   v.object({
     kind: v.literal("direct"),
@@ -137,7 +109,7 @@ const transportValidator = v.union(
   v.object({
     kind: v.literal("live"),
     component: v.string(),
-    runtime: runtimeValidator,
+    runtime: replayRuntimeValidator,
     stack: v.array(v.string()),
     topLevel: v.boolean(),
   }),
@@ -148,6 +120,11 @@ const trackedRowValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
+  /**
+   * The merge fields the query disclosed, when narrower than `mergeFields`. A field outside it is
+   * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
+   * not, so a keystroke in it never re-executes this query.
+   */
   disclosedFields: v.optional(v.array(v.string())),
 });
 
@@ -169,7 +146,7 @@ const transportResultValidator = v.union(
   }),
 );
 
-const liveResultValidator = v.object({
+export const liveResultValidator = v.object({
   members: v.array(v.object({ table: v.string(), rowId: v.string() })),
   changes: v.array(pullChangeValidator),
   merge: v.array(pullMergeValidator),
@@ -260,7 +237,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                 await runQuery(ctx, reference, args),
               );
             }
-            assertReplicatedReference(manifest, reference, "query");
+            assertReplicated(manifest, reference, "query");
             const nested = transportResult(
               await runQuery(
                 ctx,
@@ -280,7 +257,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         };
         const result = await handler(appCtx, authoredArgs);
         if (given === undefined) return result;
-        const rows = discloseCapabilities(capture.read(), result);
+        const rows = discloseCapabilities(capture.captured(), result);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
@@ -380,46 +357,34 @@ function transportResult(value: unknown): QueryTransportResult | undefined {
     : undefined;
 }
 
-export function assertReplicatedReference(
+/**
+ * Refuses a call from a replicated function to an app function the manifest does not place as a
+ * replicated one of `kind`. A name the manifest omits is refused when it arrived as a reference
+ * from a handler, and allowed when it is the wire's own target, which the deployment resolves.
+ */
+export function assertReplicated(
   manifest: FunctionManifest | undefined,
-  reference: FunctionReference<"query" | "mutation", "public" | "internal">,
+  target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
   kind: "query" | "mutation",
 ): void {
-  const name = getFunctionName(reference);
-  const declared = manifestPlacement(manifest, name);
-  if (!declared) {
+  const name = typeof target === "string" ? target : getFunctionName(target);
+  const separator = name.indexOf(":");
+  const moduleId = separator < 0 ? name : name.slice(0, separator);
+  const exportName = separator < 0 ? "default" : name.slice(separator + 1);
+  const declared = manifest?.[moduleId]?.[exportName];
+  if (declared === undefined) {
+    if (typeof target === "string") return;
     throw new Error(
       `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
     );
   }
   if (declared.kind !== kind || declared.placement !== "replicated") {
     throw new Error(
-      `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
+      typeof target === "string"
+        ? `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${name}.`
+        : `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
     );
   }
-}
-
-export function assertReplicatedTarget(
-  manifest: FunctionManifest | undefined,
-  functionName: string,
-  kind: "query" | "mutation",
-): void {
-  const declared = manifestPlacement(manifest, functionName);
-  if (declared !== undefined && (declared.kind !== kind || declared.placement !== "replicated")) {
-    throw new Error(
-      `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${functionName}.`,
-    );
-  }
-}
-
-function manifestPlacement(
-  manifest: FunctionManifest | undefined,
-  name: string,
-): FunctionManifest[string][string] | undefined {
-  const separator = name.indexOf(":");
-  const moduleId = separator < 0 ? name : name.slice(0, separator);
-  const exportName = separator < 0 ? "default" : name.slice(separator + 1);
-  return manifest?.[moduleId]?.[exportName];
 }
 
 export function projectComponentQueryResult(
@@ -468,7 +433,7 @@ export function projectRevision(
     : { ...fields, value: projectWireDoc(placements, table, value) };
 }
 
-class QueryCapture implements Projection {
+class QueryCapture implements Capture {
   private readonly rows = new Map<string, QueryRow>();
   readonly tableNames: string[];
   private readonly mergeFields: MergeFields;
@@ -506,12 +471,16 @@ class QueryCapture implements Projection {
     return (await this.projectRows(table, [row]))[0] ?? null;
   }
 
+  async read(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+    return this.project(table, await this.db.get(table, id));
+  }
+
   add(rows: QueryRow[]): void {
     for (const row of rows) this.rows.set(memberKey(row.table, row.rowId), row);
     this.assertBound();
   }
 
-  read(): QueryRow[] {
+  captured(): QueryRow[] {
     return [...this.rows.values()];
   }
 
@@ -560,54 +529,6 @@ class QueryCapture implements Projection {
     if (this.rows.size > MAX_CAPTURED_ROWS) {
       throw new Error(`Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`);
     }
-  }
-}
-
-/** The `ctx.db` a replicated query sees: every read projected and recorded for replication. */
-class ProjectedReader implements HostedReader {
-  constructor(
-    private readonly capture: QueryCapture,
-    private readonly real: HostedReader,
-    private readonly tables: readonly string[],
-  ) {}
-
-  get system(): HostedReader["system"] {
-    return this.real.system;
-  }
-
-  normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
-    return this.real.normalizeId(table, id);
-  }
-
-  async get(
-    ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
-  ): Promise<GenericDocument | null> {
-    if (address.length === 2) {
-      const [table, id] = address;
-      assertReplicatedTable(this.capture.tableNames, table);
-      return this.capture.project(table, await this.real.get(table, id));
-    }
-    const known = locate(this.real, this.tables, address[0]);
-    if (known === undefined) {
-      // An id no replicated table claims must not exist anywhere the function can see.
-      if ((await this.real.get(address[0])) !== null) {
-        throw new Error("Replicated functions cannot read an unresolved document ID.");
-      }
-      return null;
-    }
-    const { table, id } = known;
-    const row = await this.real.get(table, id);
-    assertReplicatedTable(this.capture.tableNames, table);
-    return this.capture.project(table, row);
-  }
-
-  query(table: string): ProjectedQuery {
-    return this.capture.query(table);
-  }
-
-  table(table: string): ProjectedTable {
-    assertReplicatedTable(this.capture.tableNames, table);
-    return new ProjectedTable(this.capture, this.real, table);
   }
 }
 
