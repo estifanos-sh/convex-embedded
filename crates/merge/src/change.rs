@@ -302,92 +302,91 @@ pub fn retained_version_floor(
         .ok_or_else(|| "retained change floor exceeds u64".to_owned())
 }
 
-pub fn encode_change_cursor(
-    scope: ChangeCursorScope<'_>,
-    value: &ChangeCursor,
-) -> Result<String, String> {
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&scope.replica_id);
-    payload.extend_from_slice(
-        &u32::try_from(scope.lineage.len())
-            .map_err(|_| "lineage is too long".to_owned())?
-            .to_be_bytes(),
-    );
-    payload.extend_from_slice(&lineage_hash(scope.lineage));
-    match &value.phase {
-        ChangeCursorPhase::Baseline { materialized_key } => {
-            if materialized_key.len() > 64 {
-                return Err("materialized key is too long".to_owned());
-            }
-            payload.push(0);
-            payload.extend_from_slice(&value.version.to_be_bytes());
-            if materialized_key.is_empty() {
+impl ChangeCursor {
+    pub fn encode(&self, scope: ChangeCursorScope<'_>) -> Result<String, String> {
+        let value = self;
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&scope.replica_id);
+        payload.extend_from_slice(
+            &u32::try_from(scope.lineage.len())
+                .map_err(|_| "lineage is too long".to_owned())?
+                .to_be_bytes(),
+        );
+        payload.extend_from_slice(&lineage_hash(scope.lineage));
+        match &value.phase {
+            ChangeCursorPhase::Baseline { materialized_key } => {
+                if materialized_key.len() > 64 {
+                    return Err("materialized key is too long".to_owned());
+                }
                 payload.push(0);
-            } else {
+                payload.extend_from_slice(&value.version.to_be_bytes());
+                if materialized_key.is_empty() {
+                    payload.push(0);
+                } else {
+                    payload.push(1);
+                    payload.push(
+                        u8::try_from(materialized_key.len())
+                            .map_err(|_| "materialized key is too long")?,
+                    );
+                    payload.extend_from_slice(materialized_key);
+                }
+            }
+            ChangeCursorPhase::Steady { ordinal } => {
                 payload.push(1);
-                payload.push(
-                    u8::try_from(materialized_key.len())
-                        .map_err(|_| "materialized key is too long")?,
-                );
-                payload.extend_from_slice(materialized_key);
+                payload.extend_from_slice(&value.version.to_be_bytes());
+                payload.extend_from_slice(&ordinal.to_be_bytes());
             }
         }
-        ChangeCursorPhase::Steady { ordinal } => {
-            payload.push(1);
-            payload.extend_from_slice(&value.version.to_be_bytes());
-            payload.extend_from_slice(&ordinal.to_be_bytes());
+        let seal = hmac_sha256(&scope.cursor_key, &[CURSOR_SEAL_DOMAIN, &payload]);
+        payload.extend_from_slice(&seal);
+        let encoded = URL_SAFE_NO_PAD.encode(payload);
+        if encoded.len() > MAX_CURSOR_BYTES {
+            return Err("change cursor is too long".to_owned());
         }
+        Ok(encoded)
     }
-    let seal = hmac_sha256(&scope.cursor_key, &[CURSOR_SEAL_DOMAIN, &payload]);
-    payload.extend_from_slice(&seal);
-    let encoded = URL_SAFE_NO_PAD.encode(payload);
-    if encoded.len() > MAX_CURSOR_BYTES {
-        return Err("change cursor is too long".to_owned());
-    }
-    Ok(encoded)
-}
 
-pub fn decode_change_cursor(
-    scope: ChangeCursorScope<'_>,
-    encoded: &str,
-) -> Result<ChangeCursor, String> {
-    if encoded.is_empty() || encoded.len() > MAX_CURSOR_BYTES || encoded.contains('=') {
-        return Err("change cursor encoding is invalid".to_owned());
+    pub fn decode(scope: ChangeCursorScope<'_>, encoded: &str) -> Result<Self, String> {
+        if encoded.is_empty() || encoded.len() > MAX_CURSOR_BYTES || encoded.contains('=') {
+            return Err("change cursor encoding is invalid".to_owned());
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|_| "change cursor encoding is invalid")?;
+        if URL_SAFE_NO_PAD.encode(&bytes) != encoded || bytes.len() < 32 {
+            return Err("change cursor encoding is not canonical".to_owned());
+        }
+        let (payload, seal) = bytes.split_at(bytes.len() - 32);
+        if seal != hmac_sha256(&scope.cursor_key, &[CURSOR_SEAL_DOMAIN, payload]) {
+            return Err("change cursor seal is invalid".to_owned());
+        }
+        let mut reader = CursorReader::new(payload);
+        if reader.take(16)? != scope.replica_id {
+            return Err("change cursor replica differs".to_owned());
+        }
+        let encoded_length =
+            u32::from_be_bytes(reader.take(4)?.try_into().map_err(|_| "lineage length")?);
+        if usize::try_from(encoded_length).map_err(|_| "lineage length")? != scope.lineage.len()
+            || reader.take(32)? != lineage_hash(scope.lineage)
+        {
+            return Err("change cursor lineage differs".to_owned());
+        }
+        let phase = reader.take(1)?[0];
+        let version = u64::from_be_bytes(reader.take(8)?.try_into().map_err(|_| "cursor version")?);
+        let phase = match phase {
+            0 => decode_baseline(&mut reader)?,
+            1 => ChangeCursorPhase::Steady {
+                ordinal: u16::from_be_bytes(
+                    reader.take(2)?.try_into().map_err(|_| "cursor ordinal")?,
+                ),
+            },
+            _ => return Err("change cursor phase is unknown".to_owned()),
+        };
+        if !reader.is_done() {
+            return Err("change cursor has trailing bytes".to_owned());
+        }
+        Ok(ChangeCursor { version, phase })
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(encoded)
-        .map_err(|_| "change cursor encoding is invalid")?;
-    if URL_SAFE_NO_PAD.encode(&bytes) != encoded || bytes.len() < 32 {
-        return Err("change cursor encoding is not canonical".to_owned());
-    }
-    let (payload, seal) = bytes.split_at(bytes.len() - 32);
-    if seal != hmac_sha256(&scope.cursor_key, &[CURSOR_SEAL_DOMAIN, payload]) {
-        return Err("change cursor seal is invalid".to_owned());
-    }
-    let mut reader = CursorReader::new(payload);
-    if reader.take(16)? != scope.replica_id {
-        return Err("change cursor replica differs".to_owned());
-    }
-    let encoded_length =
-        u32::from_be_bytes(reader.take(4)?.try_into().map_err(|_| "lineage length")?);
-    if usize::try_from(encoded_length).map_err(|_| "lineage length")? != scope.lineage.len()
-        || reader.take(32)? != lineage_hash(scope.lineage)
-    {
-        return Err("change cursor lineage differs".to_owned());
-    }
-    let phase = reader.take(1)?[0];
-    let version = u64::from_be_bytes(reader.take(8)?.try_into().map_err(|_| "cursor version")?);
-    let phase = match phase {
-        0 => decode_baseline(&mut reader)?,
-        1 => ChangeCursorPhase::Steady {
-            ordinal: u16::from_be_bytes(reader.take(2)?.try_into().map_err(|_| "cursor ordinal")?),
-        },
-        _ => return Err("change cursor phase is unknown".to_owned()),
-    };
-    if !reader.is_done() {
-        return Err("change cursor has trailing bytes".to_owned());
-    }
-    Ok(ChangeCursor { version, phase })
 }
 
 fn decode_baseline(reader: &mut CursorReader<'_>) -> Result<ChangeCursorPhase, String> {
@@ -727,43 +726,46 @@ fn change_nullable<T>(
     }
 }
 
-pub fn encode_change_item(item: &ChangeItem, actors: &ChangeActors) -> Result<Vec<u8>, String> {
-    macro_rules! common {
-        ($change:expr, $tag:expr) => {
-            (
-                $tag,
-                $change.version.as_str(),
-                $change.is_last,
-                &$change.origin,
-                &$change.container,
-                $change.owners.as_slice(),
-            )
+impl ChangeItem {
+    pub fn encode(&self, actors: &ChangeActors) -> Result<Vec<u8>, String> {
+        let item = self;
+        macro_rules! common {
+            ($change:expr, $tag:expr) => {
+                (
+                    $tag,
+                    $change.version.as_str(),
+                    $change.is_last,
+                    &$change.origin,
+                    &$change.container,
+                    $change.owners.as_slice(),
+                )
+            };
+        }
+        let (tag, version, is_last, origin, container, owners) = match item {
+            ChangeItem::Reset(change) => common!(change, 0_u8),
+            ChangeItem::Register(change) => common!(change, 1),
+            ChangeItem::Count(change) => common!(change, 2),
+            ChangeItem::Set(change) => common!(change, 3),
+            ChangeItem::Map(change) => common!(change, 4),
+            ChangeItem::Sequence(change) => common!(change, 5),
+            ChangeItem::Text(change) => common!(change, 6),
+            ChangeItem::TextMark(change) => common!(change, 7),
+            ChangeItem::Tree(change) => common!(change, 8),
+            ChangeItem::Container(change) => common!(change, 9),
         };
+        let mut output = Vec::new();
+        output.push(tag);
+        output.extend_from_slice(&change_decimal_u64(version)?.to_be_bytes());
+        output.push(u8::from(is_last));
+        change_origin(origin, actors, &mut output)?;
+        change_address(container, actors, &mut output)?;
+        output.push(u8::try_from(owners.len()).map_err(|_| "owner count exceeds u8".to_owned())?);
+        for owner in owners {
+            change_address(owner, actors, &mut output)?;
+        }
+        change_payload(item, actors, &mut output)?;
+        Ok(output)
     }
-    let (tag, version, is_last, origin, container, owners) = match item {
-        ChangeItem::Reset(change) => common!(change, 0_u8),
-        ChangeItem::Register(change) => common!(change, 1),
-        ChangeItem::Count(change) => common!(change, 2),
-        ChangeItem::Set(change) => common!(change, 3),
-        ChangeItem::Map(change) => common!(change, 4),
-        ChangeItem::Sequence(change) => common!(change, 5),
-        ChangeItem::Text(change) => common!(change, 6),
-        ChangeItem::TextMark(change) => common!(change, 7),
-        ChangeItem::Tree(change) => common!(change, 8),
-        ChangeItem::Container(change) => common!(change, 9),
-    };
-    let mut output = Vec::new();
-    output.push(tag);
-    output.extend_from_slice(&change_decimal_u64(version)?.to_be_bytes());
-    output.push(u8::from(is_last));
-    change_origin(origin, actors, &mut output)?;
-    change_address(container, actors, &mut output)?;
-    output.push(u8::try_from(owners.len()).map_err(|_| "owner count exceeds u8".to_owned())?);
-    for owner in owners {
-        change_address(owner, actors, &mut output)?;
-    }
-    change_payload(item, actors, &mut output)?;
-    Ok(output)
 }
 
 /// The change-type payload that follows the shared prefix.
@@ -874,13 +876,14 @@ fn change_payload(
     Ok(())
 }
 
+/// The encoded size of one change version's items, what its retention is measured in.
 pub fn measure_change_version(
     items: &[ChangeItem],
     actors: &ChangeActors,
 ) -> Result<usize, String> {
     items.iter().try_fold(0_usize, |total, item| {
         total
-            .checked_add(encode_change_item(item, actors)?.len())
+            .checked_add(item.encode(actors)?.len())
             .ok_or_else(|| "change version byte count overflows usize".to_owned())
     })
 }
@@ -1017,8 +1020,8 @@ mod tests {
                 version: vector.version.parse().expect("cursor version"),
                 phase,
             };
-            assert_eq!(encode_change_cursor(scope, &value).unwrap(), vector.cursor);
-            assert_eq!(decode_change_cursor(scope, &vector.cursor).unwrap(), value);
+            assert_eq!(value.encode(scope).unwrap(), vector.cursor);
+            assert_eq!(ChangeCursor::decode(scope, &vector.cursor).unwrap(), value);
         }
     }
 
@@ -1026,7 +1029,9 @@ mod tests {
     fn production_change_item_matches_every_registered_vector() {
         let fixture = fixture();
         for vector in fixture.item_encoding.vectors {
-            let encoded = encode_change_item(&vector.item, &fixture.item_encoding.actors)
+            let encoded = vector
+                .item
+                .encode(&fixture.item_encoding.actors)
                 .unwrap_or_else(|error| panic!("{}: {error}", vector.name));
             assert_eq!(encoded.len(), vector.byte_length, "{}", vector.name);
             assert_eq!(
@@ -1047,8 +1052,8 @@ mod tests {
             replica_id: fixed(&fixture.replica_id),
             cursor_key: fixed(&fixture.cursor_key),
         };
-        assert!(decode_change_cursor(scope, &format!("{valid}=")).is_err());
-        assert!(decode_change_cursor(
+        assert!(ChangeCursor::decode(scope, &format!("{valid}=")).is_err());
+        assert!(ChangeCursor::decode(
             ChangeCursorScope {
                 replica_id: [0x55; 16],
                 ..scope
@@ -1056,7 +1061,7 @@ mod tests {
             valid,
         )
         .is_err());
-        assert!(decode_change_cursor(
+        assert!(ChangeCursor::decode(
             ChangeCursorScope {
                 lineage: "another-lineage",
                 ..scope
@@ -1064,7 +1069,7 @@ mod tests {
             valid,
         )
         .is_err());
-        assert!(decode_change_cursor(
+        assert!(ChangeCursor::decode(
             ChangeCursorScope {
                 cursor_key: [0x66; 32],
                 ..scope

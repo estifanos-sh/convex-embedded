@@ -733,14 +733,11 @@ pub fn encode_cursor(
     cursor_key_hex: &str,
     value: &CursorValue,
 ) -> Result<String, String> {
-    merge::change::encode_change_cursor(
-        merge::change::ChangeCursorScope {
-            lineage,
-            replica_id: decode_hex(replica_hex)?,
-            cursor_key: decode_hex(cursor_key_hex)?,
-        },
-        value,
-    )
+    value.encode(merge::change::ChangeCursorScope {
+        lineage,
+        replica_id: decode_hex(replica_hex)?,
+        cursor_key: decode_hex(cursor_key_hex)?,
+    })
 }
 
 pub fn decode_cursor(
@@ -749,7 +746,7 @@ pub fn decode_cursor(
     cursor_key_hex: &str,
     encoded: &str,
 ) -> Result<CursorValue, String> {
-    merge::change::decode_change_cursor(
+    merge::change::ChangeCursor::decode(
         merge::change::ChangeCursorScope {
             lineage,
             replica_id: decode_hex(replica_hex)?,
@@ -1355,15 +1352,16 @@ fn encode_change_item_oracle(item: &ChangeItem, actors: &Actors) -> Result<Vec<u
 }
 
 pub fn encode_change_item(item: &ChangeItem, actors: &Actors) -> Result<Vec<u8>, String> {
-    let encoded = merge::change::encode_change_item(item, actors)?;
+    let encoded = item.encode(actors)?;
     debug_assert_eq!(encoded, encode_change_item_oracle(item, actors)?);
     Ok(encoded)
 }
 
 pub fn measure_change_version(items: &[ChangeItem], actors: &Actors) -> Result<usize, String> {
-    items.iter().try_fold(0_usize, |total, item| {
-        Ok(total + encode_change_item(item, actors)?.len())
-    })
+    items.iter().try_fold(
+        0_usize,
+        |total, item| Ok(total + item.encode(actors)?.len()),
+    )
 }
 
 pub fn overflow_disposition(
@@ -1450,7 +1448,7 @@ pub fn change_items_totaling(total: usize, actors: &Actors) -> Result<Vec<Change
         let solved = (17..=19).rev().find_map(|framing| {
             let padding = remaining.checked_sub(framing)?;
             let item = change_pad_item(padding);
-            (encode_change_item(&item, actors).ok()?.len() == remaining).then_some(item)
+            (item.encode(actors).ok()?.len() == remaining).then_some(item)
         });
         if let Some(item) = solved {
             items.push(item);
@@ -1461,7 +1459,7 @@ pub fn change_items_totaling(total: usize, actors: &Actors) -> Result<Vec<Change
             return Ok(items);
         }
         let filler = small_change_item();
-        let filler_bytes = encode_change_item(&filler, actors)?.len();
+        let filler_bytes = filler.encode(actors)?.len();
         remaining = remaining
             .checked_sub(filler_bytes)
             .ok_or_else(|| format!("cannot reach {total} bytes exactly"))?;

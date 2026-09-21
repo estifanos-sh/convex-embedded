@@ -172,8 +172,7 @@ fn change_page_with_cursor(
     Ok(MergeChangePage {
         page,
         is_done: false,
-        continue_cursor: merge::change::encode_change_cursor(scope, cursor)
-            .map_err(StorageError::Unsatisfiable)?,
+        continue_cursor: cursor.encode(scope).map_err(StorageError::Unsatisfiable)?,
     })
 }
 
@@ -747,19 +746,17 @@ impl Txn<'_> {
         let next_version = manifest.version.checked_add(1).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT change version overflow".to_owned())
         })?;
-        merge::change::encode_change_cursor(
-            merge::change::ChangeCursorScope {
-                lineage: &lineage,
-                replica_id,
-                cursor_key,
-            },
-            &merge::change::ChangeCursor {
-                version: u64::try_from(next_version).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
-                })?,
-                phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
-            },
-        )
+        merge::change::ChangeCursor {
+            version: u64::try_from(next_version).map_err(|_| {
+                StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
+            })?,
+            phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+        }
+        .encode(merge::change::ChangeCursorScope {
+            lineage: &lineage,
+            replica_id,
+            cursor_key,
+        })
         .map_err(StorageError::Unsatisfiable)
     }
 
@@ -800,7 +797,7 @@ impl Txn<'_> {
             cursor_key,
         };
         let cursor = cursor
-            .map(|value| merge::change::decode_change_cursor(cursor_scope, value))
+            .map(|value| merge::change::ChangeCursor::decode(cursor_scope, value))
             .transpose()
             .map_err(StorageError::Unsatisfiable)?;
         let source = ChangeSource {
@@ -962,15 +959,13 @@ impl Txn<'_> {
         Ok(MergeChangePage {
             page,
             is_done: true,
-            continue_cursor: merge::change::encode_change_cursor(
-                cursor_scope,
-                &merge::change::ChangeCursor {
-                    version: u64::try_from(next_version).map_err(|_| {
-                        StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
-                    })?,
-                    phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
-                },
-            )
+            continue_cursor: merge::change::ChangeCursor {
+                version: u64::try_from(next_version).map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
+                })?,
+                phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+            }
+            .encode(cursor_scope)
             .map_err(StorageError::Unsatisfiable)?,
         })
     }
@@ -1796,20 +1791,18 @@ mod tests {
         let identity_hash = Sha256::digest(store.identity_key.read().as_bytes());
         let mut replica_id = [0; 16];
         replica_id.copy_from_slice(&identity_hash[..16]);
-        let cursor = merge::change::encode_change_cursor(
-            merge::change::ChangeCursorScope {
-                lineage: &lineage,
-                replica_id,
-                cursor_key: store
-                    .lock()
-                    .merge_materialized_cursor_key()
-                    .expect("cursor key"),
-            },
-            &merge::change::ChangeCursor {
-                version: 1,
-                phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
-            },
-        )
+        let cursor = merge::change::ChangeCursor {
+            version: 1,
+            phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+        }
+        .encode(merge::change::ChangeCursorScope {
+            lineage: &lineage,
+            replica_id,
+            cursor_key: store
+                .lock()
+                .merge_materialized_cursor_key()
+                .expect("cursor key"),
+        })
         .expect("encode steady cursor");
 
         let page = store
