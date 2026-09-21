@@ -810,7 +810,7 @@ impl Author<'_> {
                     "merge encoded group does not match its reserved scope".to_owned(),
                 ));
             }
-            let authored = author.validate_frame(&frame).map_err(StorageError::from)?;
+            let authored = author.replay(&frame).map_err(StorageError::from)?;
             if store_instance != txn.instance || generation != txn.driver.generation() {
                 return Err(StorageError::Unsatisfiable(
                     "merge group draft belongs to another store generation".to_owned(),
@@ -898,7 +898,7 @@ impl Visibility<'_> {
             })?;
             let epoch = doc.authoring_epoch(scope.epoch)?;
             let (context_root, context) = doc.author_context(field.kind, epoch)?;
-            let authored = merge::author_visibility_group(
+            let authored = merge::AuthoredGroup::visibility(
                 &merge::GroupHeader {
                     actor,
                     counter: reservation.counter,

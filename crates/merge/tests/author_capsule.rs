@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use merge::{
     protocol::{CanonicalValue, ContainerKind},
-    GroupAuthor, GroupAuthorView, GroupHeader,
+    Author, AuthorView, GroupHeader,
 };
 use serde_json::json;
 
@@ -13,7 +13,7 @@ fn native_authoring_fixture() -> serde_json::Value {
         .expect("native authoring JSON")
 }
 
-fn stage(author: &mut GroupAuthor) {
+fn stage(author: &mut Author) {
     let text = author
         .container_create(ContainerKind::Text)
         .expect("create text");
@@ -22,7 +22,7 @@ fn stage(author: &mut GroupAuthor) {
         .map_assign(None, "text", value)
         .expect("publish text");
     author
-        .text_insert(&text, None, "hello")
+        .text_insert(Some(&text), None, "hello")
         .expect("insert text");
     author
         .map_assign(
@@ -52,22 +52,22 @@ fn rust_group_author_encodes_and_validates_a_complete_frame() {
         context_root: [0x71; 32],
         context: Vec::new(),
     };
-    let view = GroupAuthorView::from_observation(
+    let view = AuthorView::decode(
         ContainerKind::Map,
         &json!({"": {"kind": "map", "entries": []}}),
     )
     .expect("root map view");
-    let worker = GroupAuthor::new(header, view).expect("worker author");
+    let worker = Author::new(header, view).expect("worker author");
     let capsule = worker.capsule().expect("fresh author capsule");
     let copied = capsule.clone();
-    let mut caller = GroupAuthor::from_capsule(&copied).expect("rehydrate caller author");
+    let mut caller = Author::decode(&copied).expect("rehydrate caller author");
 
     stage(&mut caller);
     let frame = caller.finish().expect("caller finish").frame().to_vec();
     assert_eq!(
-        GroupAuthor::from_capsule(&capsule)
+        Author::decode(&capsule)
             .expect("worker validator")
-            .validate_frame(&frame)
+            .replay(&frame)
             .expect("validate exact frame")
             .frame(),
         frame
@@ -82,24 +82,42 @@ fn rust_group_author_encodes_and_validates_a_complete_frame() {
             json!(10)
         };
         let mismatched = serde_json::to_vec(&wrong).expect("mismatched capsule");
-        assert!(GroupAuthor::from_capsule(&mismatched)
+        assert!(Author::decode(&mismatched)
             .expect("valid mismatched capsule")
-            .validate_frame(&frame)
+            .replay(&frame)
             .is_err());
         wrong[field] = original;
     }
 
     let mut forged_frame = frame;
     forged_frame[0] ^= 0x01;
-    assert!(GroupAuthor::from_capsule(&capsule)
+    assert!(Author::decode(&capsule)
         .expect("forged frame validator")
-        .validate_frame(&forged_frame)
+        .replay(&forged_frame)
         .is_err());
 
     let mut forged = capsule;
     let last = forged.last_mut().expect("nonempty capsule");
     *last ^= 0xff;
-    assert!(GroupAuthor::from_capsule(&forged).is_err());
+    assert!(Author::decode(&forged).is_err());
+}
+
+/// An execution view reads the field container by container and renders nothing whole.
+struct Empty;
+
+impl merge::AuthorSource for Empty {
+    fn container_kind(&self, _: &str) -> Option<ContainerKind> {
+        None
+    }
+    fn scalars(&self, _: &str) -> Option<Vec<merge::RawScalar>> {
+        None
+    }
+    fn sequence(&self, _: &str) -> Option<Vec<merge::RawPosition>> {
+        None
+    }
+    fn tree(&self, _: &str) -> Option<merge::AuthorTree> {
+        None
+    }
 }
 
 #[test]
@@ -111,12 +129,8 @@ fn execution_author_cannot_be_exported_as_a_capsule() {
         context_root: [0x72; 32],
         context: Vec::new(),
     };
-    let view = GroupAuthorView::from_execution_observation(
-        ContainerKind::Map,
-        &json!({"": {"kind": "map", "entries": []}}),
-    )
-    .expect("root map execution view");
-    let mut author = GroupAuthor::new(header, view).expect("execution author");
+    let view = AuthorView::new(ContainerKind::Map, std::sync::Arc::new(Empty));
+    let mut author = Author::new(header, view).expect("execution author");
 
     assert!(author.capsule().is_err());
 

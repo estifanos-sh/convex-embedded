@@ -1,8 +1,8 @@
 use merge::protocol::{CanonicalValue, ObjectEntry};
-use merge::{GroupAuthor, GroupAuthorView, GroupHeader};
+use merge::{Author, AuthorView, GroupHeader};
 
-fn author() -> GroupAuthor {
-    GroupAuthor::new(
+fn author() -> Author {
+    Author::new(
         GroupHeader {
             actor: [0x31; 16],
             counter: 1,
@@ -10,7 +10,7 @@ fn author() -> GroupAuthor {
             context_root: merge::engine::empty_context_root(7),
             context: Vec::new(),
         },
-        GroupAuthorView::from_observation(
+        AuthorView::decode(
             merge::protocol::ContainerKind::Map,
             &serde_json::json!({"": {"kind": "map", "entries": {}}}),
         )

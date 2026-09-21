@@ -19,9 +19,8 @@ pub mod token;
 mod wire;
 
 pub use author::{
-    author_visibility_group, raw_position, raw_scalar, raw_scalar_at, scalar_text, AuthorSource,
-    AuthorTree, AuthoredGroup, GroupAuthor, GroupAuthorView, GroupPosition, RawPosition, RawScalar,
-    TextInsertion,
+    raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource, AuthorTree,
+    AuthorView, AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
 };
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 

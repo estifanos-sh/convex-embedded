@@ -4,7 +4,7 @@ use merge::{
     decode_group,
     protocol::{CanonicalValue, ContainerKind, MarkBoundaryAffinity, TextMarkAffinity},
     token::PositionAffinity,
-    GroupAuthor, GroupAuthorView, GroupHeader,
+    Author, AuthorView, GroupHeader,
 };
 use serde_json::{json, Value};
 
@@ -15,8 +15,8 @@ fn operation_vectors() -> Value {
         .expect("operation vector json")
 }
 
-fn author() -> GroupAuthor {
-    GroupAuthor::new(
+fn author() -> Author {
+    Author::new(
         GroupHeader {
             actor: [0x31; 16],
             counter: 9,
@@ -24,7 +24,7 @@ fn author() -> GroupAuthor {
             context_root: [0x41; 32],
             context: Vec::new(),
         },
-        GroupAuthorView::from_observation(
+        AuthorView::decode(
             ContainerKind::Map,
             &json!({"": {"kind": "map", "entries": []}}),
         )
@@ -39,7 +39,7 @@ fn string(value: &str) -> CanonicalValue {
     }
 }
 
-fn publish(author: &mut GroupAuthor, container: &merge::ContainerId, key: &str) {
+fn publish(author: &mut Author, container: &merge::ContainerId, key: &str) {
     let value = author.container_value(container).expect("container value");
     author.map_assign(None, key, value).expect("publication");
 }

@@ -371,16 +371,13 @@ impl Txn<'_> {
         let (view, epoch, (context_root, context)) =
             self.merge_field_current_read(&manifest, |doc| {
                 let view = if retain_capsule {
-                    merge::GroupAuthorView::from_observation(
+                    merge::AuthorView::decode(
                         merge_root_kind(field.kind),
                         &doc.author_observation(field.kind)?,
                     )
                     .map_err(StorageError::from)?
                 } else {
-                    merge::GroupAuthorView::from_source(
-                        merge_root_kind(field.kind),
-                        doc.author_source(),
-                    )
+                    merge::AuthorView::new(merge_root_kind(field.kind), doc.author_source())
                 };
                 let epoch = doc.authoring_epoch(reservation_epoch)?;
                 Ok((view, epoch, doc.author_context(field.kind, epoch)?))
@@ -388,7 +385,7 @@ impl Txn<'_> {
         let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
         })?;
-        let author = merge::GroupAuthor::new(
+        let author = merge::Author::new(
             merge::GroupHeader {
                 actor,
                 counter: reservation.counter,

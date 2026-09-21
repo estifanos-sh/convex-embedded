@@ -130,7 +130,7 @@ struct MergeGroupPublication {
 
 pub(crate) struct MergeGroupDraft {
     authority: Option<MergeDraftAuthority>,
-    author: merge::GroupAuthor,
+    author: merge::Author,
 }
 
 struct MergeDraftAuthority {
@@ -157,7 +157,7 @@ impl MergeGroupDraft {
     pub(crate) fn from_capsule(bytes: &[u8]) -> Result<Self, StorageError> {
         Ok(Self {
             authority: None,
-            author: merge::GroupAuthor::from_capsule(bytes).map_err(StorageError::from)?,
+            author: merge::Author::decode(bytes).map_err(StorageError::from)?,
         })
     }
 
@@ -262,7 +262,7 @@ impl MergeGroupDraft {
         value: merge::protocol::CanonicalValue,
     ) -> Result<merge::NodeId, StorageError> {
         self.author
-            .tree_insert(container, parent, after, value)
+            .tree_insert(Some(container), parent, after, value)
             .map_err(StorageError::from)
     }
 
@@ -273,7 +273,7 @@ impl MergeGroupDraft {
         text: impl Into<String>,
     ) -> Result<merge::TextInsertion, StorageError> {
         self.author
-            .text_insert(container, after, text)
+            .text_insert(Some(container), after, text)
             .map_err(StorageError::from)
     }
 

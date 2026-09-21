@@ -6,7 +6,7 @@ use merge::{
     token::{
         decode_position_token, IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor,
     },
-    GroupAuthor, GroupAuthorView, GroupHeader,
+    Author, AuthorView, GroupHeader,
 };
 use serde_json::{json, Value};
 
@@ -17,8 +17,8 @@ fn corpus() -> Value {
         .expect("binding behavior json")
 }
 
-fn author(counter: u64, observation: &Value) -> GroupAuthor {
-    GroupAuthor::new(
+fn author(counter: u64, observation: &Value) -> Author {
+    Author::new(
         GroupHeader {
             actor: [0x11; 16],
             counter,
@@ -26,7 +26,7 @@ fn author(counter: u64, observation: &Value) -> GroupAuthor {
             context_root: [0x22; 32],
             context: Vec::new(),
         },
-        GroupAuthorView::from_observation(ContainerKind::Map, observation).expect("valid view"),
+        AuthorView::decode(ContainerKind::Map, observation).expect("valid view"),
     )
     .expect("valid author")
 }
@@ -55,7 +55,7 @@ fn container(raw: [u8; 25]) -> merge::ContainerId {
     .expect("container identity")
 }
 
-fn publish(author: &mut GroupAuthor, container: &merge::ContainerId, key: &str) {
+fn publish(author: &mut Author, container: &merge::ContainerId, key: &str) {
     let value = author
         .container_value(container)
         .expect("created container");
@@ -90,7 +90,7 @@ fn registered_fresh_ordered_containers_capture_their_first_gap_without_authoring
         let parent = if kind == "tree" {
             Some(
                 draft
-                    .tree_insert(&container, None, None, value("parent"))
+                    .tree_insert(Some(&container), None, None, value("parent"))
                     .expect("parent"),
             )
         } else {
@@ -245,7 +245,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
 
     let tree = first.container_create(ContainerKind::Tree).expect("tree");
     let unknown_parent = first
-        .tree_insert(&tree, None, None, value("known"))
+        .tree_insert(Some(&tree), None, None, value("known"))
         .expect("known parent");
     let another_tree = first
         .container_create(ContainerKind::Tree)
@@ -277,7 +277,9 @@ fn text_marks_refuse_container_ownership_without_consuming_an_ordinal() {
     let child = draft
         .container_create(ContainerKind::Map)
         .expect("child container");
-    let insertion = draft.text_insert(&text, None, "x").expect("text insert");
+    let insertion = draft
+        .text_insert(Some(&text), None, "x")
+        .expect("text insert");
     let child_value = draft.container_value(&child).expect("child value");
     assert!(draft
         .text_mark_assign(

@@ -85,7 +85,7 @@ enum Loaded {
     Flat,
 }
 
-pub struct GroupAuthorView {
+pub struct AuthorView {
     root_kind: ContainerKind,
     containers: HashMap<RawPosition, ContainerKind>,
     nodes: HashMap<Scope, HashSet<RawPosition>>,
@@ -98,7 +98,7 @@ pub struct GroupAuthorView {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GroupAuthorCapsule {
+struct AuthorCapsule {
     actor: [u8; 16],
     counter: u64,
     epoch: u64,
@@ -117,9 +117,10 @@ struct CapsuleLeaf {
     terminal_height: u64,
 }
 
-impl GroupAuthorView {
+impl AuthorView {
     /// A view that reads each container from `source` the first time the group touches it.
-    pub fn from_source(root_kind: ContainerKind, source: Arc<dyn AuthorSource>) -> Self {
+    #[must_use]
+    pub fn new(root_kind: ContainerKind, source: Arc<dyn AuthorSource>) -> Self {
         Self {
             root_kind,
             containers: HashMap::new(),
@@ -132,24 +133,10 @@ impl GroupAuthorView {
         }
     }
 
-    pub fn from_observation(
+    /// A view of the field rendered whole, kept so the author can be exported as a capsule.
+    pub fn decode(
         root_kind: ContainerKind,
         observation: &serde_json::Value,
-    ) -> Result<Self, EncodeError> {
-        Self::from_observation_with_capsule(root_kind, observation, true)
-    }
-
-    pub fn from_execution_observation(
-        root_kind: ContainerKind,
-        observation: &serde_json::Value,
-    ) -> Result<Self, EncodeError> {
-        Self::from_observation_with_capsule(root_kind, observation, false)
-    }
-
-    fn from_observation_with_capsule(
-        root_kind: ContainerKind,
-        observation: &serde_json::Value,
-        retain_capsule: bool,
     ) -> Result<Self, EncodeError> {
         let entries = observation
             .as_object()
@@ -161,7 +148,7 @@ impl GroupAuthorView {
             sequence_order: HashMap::new(),
             tree_order: HashMap::new(),
             scalars: HashMap::new(),
-            capsule_observation: retain_capsule.then(|| observation.clone()),
+            capsule_observation: Some(observation.clone()),
             source: None,
         };
         for (container_id, value) in entries {
@@ -235,32 +222,35 @@ impl AuthoredGroup {
     }
 }
 
-pub fn author_visibility_group(
-    header: &GroupHeader,
-    target: &GroupId,
-    visible: bool,
-) -> Result<AuthoredGroup, EncodeError> {
-    let actor = ActorId::decode(&header.actor).map_err(|_| EncodeError::InvalidReference)?;
-    if target.actor() != actor || target.counter() >= header.counter {
-        return Err(EncodeError::InvalidReference);
+impl AuthoredGroup {
+    /// A group whose one operation shows or hides an earlier group of the same actor.
+    pub fn visibility(
+        header: &GroupHeader,
+        target: &GroupId,
+        visible: bool,
+    ) -> Result<Self, EncodeError> {
+        let actor = ActorId::decode(&header.actor).map_err(|_| EncodeError::InvalidReference)?;
+        if target.actor() != actor || target.counter() >= header.counter {
+            return Err(EncodeError::InvalidReference);
+        }
+        let group_id = GroupId::from_parts(actor, header.counter);
+        let operation_id = OperationId::from_parts(group_id, 0);
+        let frame = encode_group(
+            header,
+            &[AuthoredOperation::GroupVisibilityAssign {
+                group: *target.as_bytes(),
+                visible,
+            }],
+        )?;
+        Ok(Self {
+            group_id,
+            operation_ids: vec![operation_id],
+            frame,
+        })
     }
-    let group_id = GroupId::from_parts(actor, header.counter);
-    let operation_id = OperationId::from_parts(group_id, 0);
-    let frame = encode_group(
-        header,
-        &[AuthoredOperation::GroupVisibilityAssign {
-            group: *target.as_bytes(),
-            visible,
-        }],
-    )?;
-    Ok(AuthoredGroup {
-        group_id,
-        operation_ids: vec![operation_id],
-        frame,
-    })
 }
 
-pub struct GroupAuthor {
+pub struct Author {
     header: GroupHeader,
     group_id: GroupId,
     root_kind: ContainerKind,
@@ -282,10 +272,10 @@ pub struct GroupAuthor {
     loaded: HashSet<Scope>,
 }
 
-impl GroupAuthor {
-    pub fn new(header: GroupHeader, view: GroupAuthorView) -> Result<Self, EncodeError> {
+impl Author {
+    pub fn new(header: GroupHeader, view: AuthorView) -> Result<Self, EncodeError> {
         let actor = ActorId::decode(&header.actor).map_err(|_| EncodeError::InvalidReference)?;
-        let GroupAuthorView {
+        let AuthorView {
             root_kind,
             containers: observed,
             nodes,
@@ -410,7 +400,7 @@ impl GroupAuthor {
         if !self.operations.is_empty() {
             return Err(EncodeError::InvalidReference);
         }
-        serde_json::to_vec(&GroupAuthorCapsule {
+        serde_json::to_vec(&AuthorCapsule {
             actor: self.header.actor,
             counter: self.header.counter,
             epoch: self.header.epoch,
@@ -434,8 +424,9 @@ impl GroupAuthor {
         .map_err(|_| EncodeError::InvalidReference)
     }
 
-    pub fn from_capsule(bytes: &[u8]) -> Result<Self, EncodeError> {
-        let capsule = serde_json::from_slice::<GroupAuthorCapsule>(bytes)
+    /// The author a capsule carried, rebuilt on the observation it kept.
+    pub fn decode(bytes: &[u8]) -> Result<Self, EncodeError> {
+        let capsule = serde_json::from_slice::<AuthorCapsule>(bytes)
             .map_err(|_| EncodeError::InvalidReference)?;
         Self::new(
             GroupHeader {
@@ -453,11 +444,12 @@ impl GroupAuthor {
                     })
                     .collect(),
             },
-            GroupAuthorView::from_observation(capsule.root_kind, &capsule.observation)?,
+            AuthorView::decode(capsule.root_kind, &capsule.observation)?,
         )
     }
 
-    pub fn validate_frame(mut self, frame: &[u8]) -> Result<AuthoredGroup, EncodeError> {
+    /// Re-author `frame` operation by operation and require the same bytes back.
+    pub fn replay(mut self, frame: &[u8]) -> Result<AuthoredGroup, EncodeError> {
         let decoded = crate::decode_group(frame).map_err(|_| EncodeError::InvalidReference)?;
         let expected_group = format!("{}:{}", hex(&self.header.actor), self.header.counter);
         if decoded.id != expected_group
@@ -472,7 +464,7 @@ impl GroupAuthor {
         }
         for operation in decoded.operations {
             let expected_id = operation.id().to_owned();
-            if self.replay(operation)? != expected_id {
+            if self.replay_operation(operation)? != expected_id {
                 return Err(EncodeError::InvalidReference);
             }
         }
@@ -484,7 +476,7 @@ impl GroupAuthor {
     }
 
     /// Re-authors one decoded operation and returns the id it produced.
-    fn replay(&mut self, operation: ProtocolOperation) -> Result<String, EncodeError> {
+    fn replay_operation(&mut self, operation: ProtocolOperation) -> Result<String, EncodeError> {
         let id = match operation {
             ProtocolOperation::ContainerCreate { kind, .. } => {
                 *self.container_create(kind)?.operation()
@@ -572,7 +564,7 @@ impl GroupAuthor {
                 text,
                 ..
             } => {
-                self.text_insert_raw(
+                self.text_insert(
                     container(&container_id)?.as_ref(),
                     after_scalar_id.as_deref().map(scalar).transpose()?.as_ref(),
                     text,
@@ -861,16 +853,6 @@ impl GroupAuthor {
 
     pub fn tree_insert(
         &mut self,
-        container: &ContainerId,
-        parent: Option<&NodeId>,
-        after: Option<&NodeId>,
-        value: CanonicalValue,
-    ) -> Result<NodeId, EncodeError> {
-        self.tree_insert_raw(Some(container), parent, after, value)
-    }
-
-    fn tree_insert_raw(
-        &mut self,
         container: Option<&ContainerId>,
         parent: Option<&NodeId>,
         after: Option<&NodeId>,
@@ -1059,23 +1041,6 @@ impl GroupAuthor {
 
     pub fn text_insert(
         &mut self,
-        container: &ContainerId,
-        after: Option<&ScalarId>,
-        text: impl Into<String>,
-    ) -> Result<TextInsertion, EncodeError> {
-        self.text_insert_raw(Some(container), after, text)
-    }
-
-    pub fn text_insert_root(
-        &mut self,
-        after: Option<&ScalarId>,
-        text: impl Into<String>,
-    ) -> Result<TextInsertion, EncodeError> {
-        self.text_insert_raw(None, after, text)
-    }
-
-    fn text_insert_raw(
-        &mut self,
         container: Option<&ContainerId>,
         after: Option<&ScalarId>,
         text: impl Into<String>,
@@ -1138,7 +1103,7 @@ impl GroupAuthor {
                 return Err(EncodeError::InvalidReference);
             }
         };
-        self.text_insert_raw(container, after.as_ref(), text)
+        self.text_insert(container, after.as_ref(), text)
     }
 
     pub fn tree_insert_at(
@@ -1167,7 +1132,7 @@ impl GroupAuthor {
                     .map_err(|_| EncodeError::InvalidReference)
             })
             .transpose()?;
-        self.tree_insert_raw(container, parent.as_ref(), after.as_ref(), value)
+        self.tree_insert(container, parent.as_ref(), after.as_ref(), value)
     }
 
     pub fn tree_move_at(
