@@ -39,7 +39,6 @@ export class Core {
   readonly mode: RunnerMode;
   readonly remoteEnabled: boolean;
   readonly moduleGraphHash: string;
-  readonly manifest: RuntimeFunctionManifest | undefined;
   readonly tables: ReadonlySet<InvalidationKey>;
   readonly replicated: readonly string[];
   readonly mergeFields: MergeFieldsByTable;
@@ -58,13 +57,12 @@ export class Core {
     readonly schema: StoreSchema,
     options: CoreOptions,
   ) {
-    this.registry = new Registry(modules, schema, options.localModules);
+    this.registry = new Registry(modules, schema, options.localModules, options.manifest);
     this.ids = this.registry.ids;
     this.scope = this.registry.root;
     this.mode = options.mode ?? "active";
     this.remoteEnabled = options.remote === true;
     this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";
-    this.manifest = options.manifest;
     this.tables = new Set(this.scope.schema.keys());
     this.replicated = schema.tables
       .filter((table) => table.placement === "replicated")

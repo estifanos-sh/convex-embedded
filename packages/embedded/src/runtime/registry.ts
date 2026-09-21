@@ -4,7 +4,7 @@ import { embeddedComponentModules } from "../component/local";
 import { EmbeddedSchema } from "../schema/define";
 import { EmbeddedUnsupportedError } from "../lib/error";
 import { Local, stampLocal } from "../local/internal";
-import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
+import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import type { RuntimeStorageReader, StoreSchema } from "../storage/types";
 import { Value } from "./value";
 import { Ids, owner } from "./doc";
@@ -49,8 +49,6 @@ export interface RuntimeScope {
   schema: Schema;
 }
 
-export type FunctionKind = "query" | "mutation" | "action";
-
 /**
  * Owns the scopes a runtime can execute in — the application's root and the embedded component's —
  * and loads and caches the functions each scope's modules register; device-only modules load once.
@@ -68,6 +66,7 @@ export class Registry {
     modules: ModuleMap,
     storeSchema: StoreSchema,
     localModules: LocalModuleMap | undefined,
+    readonly manifest?: RuntimeFunctionManifest,
   ) {
     this.root = {
       instancePath: ROOT_INSTANCE,
@@ -77,7 +76,7 @@ export class Registry {
         tables: storeSchema.tables.filter((table) => !table.name.startsWith(EMBEDDED_TABLE_PREFIX)),
       }),
     };
-    const ready = localModules ? ingestLocalModules(localModules, this.device) : undefined;
+    const ready = localModules ? this.ingest(localModules) : undefined;
     if (ready) void ready.catch(() => undefined);
     this.local = { configured: Object.keys(localModules ?? {}).length > 0, ready };
   }
@@ -116,6 +115,12 @@ export class Registry {
       throw new Error(`Unsupported component function reference: ${referencePath}`);
     }
     return { name: `${modulePath.join("/")}:${name}`, scope: this.scope(instance) };
+  }
+
+  /** What the bundler's manifest declares for a root function, when a manifest was given. */
+  declared(fullName: string): RuntimeFunctionManifest[string][string] | undefined {
+    const [file, name] = split(fullName);
+    return this.manifest?.[file]?.[name];
   }
 
   async resolve(scope: RuntimeScope, name: string): Promise<Runnable> {
@@ -157,6 +162,17 @@ export class Registry {
     return kept;
   }
 
+  /**
+   * The arguments as a hosted call carries them: every local id swapped for its hosted id, or
+   * `undefined` when one is still local-only and the call has to wait.
+   */
+  async hosted(
+    store: RuntimeStorageReader,
+    value: Record<string, unknown>,
+  ): Promise<Record<string, unknown> | undefined> {
+    return record(await hostedValue(store, value));
+  }
+
   /** The reference's name for a message; a reference that has none is shown whole. */
   static describe(ref: FunctionReference): string {
     try {
@@ -174,9 +190,7 @@ export class Registry {
   }
 
   private async load(scope: RuntimeScope, fullName: string): Promise<Runnable> {
-    const sep = fullName.indexOf(":");
-    const file = sep < 0 ? fullName : fullName.slice(0, sep);
-    const name = sep < 0 ? "default" : fullName.slice(sep + 1);
+    const [file, name] = split(fullName);
     const module = await this.module(scope, file);
     const registered = Runnable.decode(
       module[name],
@@ -185,6 +199,48 @@ export class Registry {
     if (!registered) throw new Error(`not a registered function: ${fullName}`);
     return registered;
   }
+
+  private async ingest(localModules: LocalModuleMap): Promise<void> {
+    await Promise.all(
+      Object.entries(localModules).map(async ([moduleId, load]) => {
+        const exports = record(await load()) ?? {};
+        stampLocal(moduleId, exports);
+        for (const [exportName, value] of Object.entries(exports)) {
+          if (Local.decode(value) === undefined) continue;
+          const registration = Runnable.decode(value);
+          if (registration) this.device.set(`${moduleId}:${exportName}`, registration);
+        }
+      }),
+    );
+  }
+}
+
+/** A function's `file:export` name split; a bare file names its default export. */
+function split(fullName: string): [file: string, name: string] {
+  const sep = fullName.indexOf(":");
+  return sep < 0 ? [fullName, "default"] : [fullName.slice(0, sep), fullName.slice(sep + 1)];
+}
+
+// A local-only id blocks the whole value; an absent field is dropped, which is what it means.
+async function hostedValue(store: RuntimeStorageReader, value: unknown): Promise<unknown> {
+  if (typeof value === "string") {
+    const table = owner(value);
+    const mapping = table === undefined ? undefined : await store.id.read(table, value);
+    if (mapping === undefined) return value;
+    return mapping.mapping === "local" ? undefined : mapping.convexId;
+  }
+  if (Array.isArray(value)) {
+    const items = await Promise.all(value.map((item) => hostedValue(store, item)));
+    return items.includes(undefined) ? undefined : items;
+  }
+  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
+  const entries = await Promise.all(
+    Object.entries(value)
+      .filter(([, child]) => child !== undefined)
+      .map(async ([key, child]) => [key, await hostedValue(store, child)] as const),
+  );
+  if (entries.some(([, child]) => child === undefined)) return undefined;
+  return Object.fromEntries(entries);
 }
 
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
@@ -203,15 +259,10 @@ export const SYSTEM_MODULES: ReadonlySet<string> = new Set([
   "http",
 ]);
 
-export interface CallOptions {
-  allowInternal?: boolean;
-  callerPlacement?: FunctionPlacement;
-}
-
 /** One registered function as the runtime runs it: its metadata, and the checks on a call. */
 export class Runnable {
   constructor(
-    readonly kind: FunctionKind,
+    readonly kind: "query" | "mutation" | "action",
     readonly placement: FunctionPlacement,
     readonly visibility: "public" | "internal",
     readonly handler: (ctx: unknown, args: Record<string, unknown>) => unknown,
@@ -253,9 +304,17 @@ export class Runnable {
             ? "action"
             : undefined;
     if (!kind) return undefined;
+    const declared = field("__embeddedPlacement");
+    const placement =
+      declared === "replicated" || declared === "remote" || declared === "local"
+        ? declared
+        : builtInPlacement;
+    if (placement === undefined) {
+      throw new Error("Embedded function registration is missing explicit placement metadata.");
+    }
     return new Runnable(
       kind,
-      embeddedPlacement(field("__embeddedPlacement"), builtInPlacement),
+      placement,
       field("isInternal") === true ? "internal" : "public",
       handler as Runnable["handler"],
       exported(field("exportArgs")) ?? undefined,
@@ -265,7 +324,11 @@ export class Runnable {
   }
 
   /** Refuses a call of the wrong kind, of an internal function from outside, or across placements. */
-  callable(ref: FunctionReference, kind: FunctionKind, options: CallOptions): void {
+  callable(
+    ref: FunctionReference,
+    kind: Runnable["kind"],
+    options: { allowInternal?: boolean; callerPlacement?: FunctionPlacement },
+  ): void {
     if (this.kind !== kind) {
       throw this.placement === "local"
         ? new Error(
@@ -293,33 +356,23 @@ export class Runnable {
     return [...new Set(references.map((reference) => reference.path))].sort();
   }
 
-  /** The arguments as the handler receives them: checked, settled, and validated. */
-  args(
-    args: Record<string, unknown>,
-    argsChecked = false,
-    allowPending = false,
-  ): Record<string, unknown> {
-    const checked = argsChecked ? args : Value.object(args);
-    if (!allowPending) Value.settled(checked, "function arguments");
-    if (this.argsJson) validateJson(checked, this.argsJson, "args");
-    else Value.verify(checked, "args");
-    return checked;
-  }
-
   /**
-   * The arguments with every hosted id the store maps swapped for its local id. A query admits an
-   * unmapped id by validating a placeholder in its place and handing the handler the id as it
-   * came; a mutation refuses it.
+   * The arguments as the handler receives them: checked, settled unless `pending`, validated, and
+   * with every hosted id the store maps swapped for its local id. A query admits an unmapped id
+   * by validating a placeholder in its place and handing the handler the id as it came; a
+   * mutation refuses it.
    */
   async resolve(
     store: RuntimeStorageReader,
     args: Record<string, unknown>,
     options: { checked?: boolean; pending?: boolean; query?: boolean } = {},
   ): Promise<Record<string, unknown>> {
-    const hosted = store.remote === undefined ? [] : this.hostedIds(args);
-    if (hosted.length === 0) return this.args(args, options.checked, options.pending);
-    const resolved = Value.clone(args);
-    const validated = options.query ? Value.clone(args) : resolved;
+    const hosted =
+      store.remote === undefined
+        ? []
+        : validatorIdValues(this.argsJson, args).filter((ref) => owner(ref.id) === undefined);
+    const resolved = hosted.length === 0 ? args : Value.clone(args);
+    const validated = options.query && hosted.length ? Value.clone(args) : resolved;
     for (const ref of hosted) {
       const localId = await mapped(store, ref.table, ref.id);
       if (localId !== undefined) {
@@ -333,8 +386,11 @@ export class Runnable {
         );
       }
     }
-    const checked = this.args(validated, false, options.pending);
-    return options.query ? resolved : checked;
+    const checked = options.checked && hosted.length === 0 ? validated : Value.object(validated);
+    if (!options.pending) Value.settled(checked, "function arguments");
+    if (this.argsJson) validateJson(checked, this.argsJson, "args");
+    else Value.verify(checked, "args");
+    return options.query && hosted.length ? resolved : checked;
   }
 
   result(value: unknown, allowPending = false): unknown {
@@ -342,10 +398,6 @@ export class Runnable {
     if (!allowPending) Value.settled(checked, "function return value");
     if (this.returnsJson) validateJson(checked, this.returnsJson, "return value");
     return checked;
-  }
-
-  private hostedIds(args: Record<string, unknown>): ValidatorIdValue[] {
-    return validatorIdValues(this.argsJson, args).filter((ref) => owner(ref.id) === undefined);
   }
 }
 
@@ -363,79 +415,6 @@ function disclosure(value: unknown): Readonly<Record<string, readonly string[]>>
     out[table] = declared;
   }
   return out;
-}
-
-export function manifestFunction(
-  manifest: RuntimeFunctionManifest | undefined,
-  fullName: string,
-): RuntimeFunctionManifest[string][string] | undefined {
-  if (!manifest) return undefined;
-  const separator = fullName.indexOf(":");
-  const moduleId = separator < 0 ? fullName : fullName.slice(0, separator);
-  const exportName = separator < 0 ? "default" : fullName.slice(separator + 1);
-  return manifest[moduleId]?.[exportName];
-}
-
-export async function mapHostedArguments(
-  store: RuntimeStorageReader,
-  value: Record<string, unknown>,
-): Promise<Record<string, unknown> | undefined> {
-  const hosted = await mapHostedValue(store, value);
-  return hosted === blockedHostedValue ? undefined : record(hosted);
-}
-
-const blockedHostedValue = Symbol("blockedHostedValue");
-
-async function mapHostedValue(store: RuntimeStorageReader, value: unknown): Promise<unknown> {
-  if (typeof value === "string") {
-    const table = owner(value);
-    if (!table) return value;
-    const mapping = await store.id.read(table, value);
-    if (!mapping) return value;
-    if (mapping.mapping === "mapped") return mapping.convexId;
-    if (mapping.mapping === "deleted" && mapping.convexId !== undefined) return mapping.convexId;
-    return blockedHostedValue;
-  }
-  if (Array.isArray(value)) {
-    const items = await Promise.all(value.map((item) => mapHostedValue(store, item)));
-    return items.includes(blockedHostedValue) ? blockedHostedValue : items;
-  }
-  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
-  const entries = await Promise.all(
-    Object.entries(value).map(
-      async ([key, child]) => [key, await mapHostedValue(store, child)] as const,
-    ),
-  );
-  if (entries.some(([, child]) => child === blockedHostedValue)) return blockedHostedValue;
-  return Object.fromEntries(entries);
-}
-
-async function ingestLocalModules(
-  localModules: LocalModuleMap,
-  table: Map<string, Runnable>,
-): Promise<void> {
-  await Promise.all(
-    Object.entries(localModules).map(async ([moduleId, load]) => {
-      const exports = record(await load()) ?? {};
-      stampLocal(moduleId, exports);
-      for (const [exportName, value] of Object.entries(exports)) {
-        if (Local.decode(value) === undefined) continue;
-        const registration = Runnable.decode(value);
-        if (registration) table.set(`${moduleId}:${exportName}`, registration);
-      }
-    }),
-  );
-}
-
-function embeddedPlacement(
-  placement: unknown,
-  builtInPlacement?: FunctionPlacement,
-): FunctionPlacement {
-  if (placement === "replicated" || placement === "remote" || placement === "local") {
-    return placement;
-  }
-  if (builtInPlacement !== undefined) return builtInPlacement;
-  throw new Error("Embedded function registration is missing explicit placement metadata.");
 }
 
 // Convex's registered functions carry their validators as `exportArgs()`/`exportReturns()`

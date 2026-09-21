@@ -14,24 +14,6 @@ export interface ResultRow {
   rowId: string;
 }
 
-export interface IdScope {
-  tables: readonly string[];
-  returns?: unknown;
-}
-
-/** The local standing of a retained result's members. */
-export interface Disclosure {
-  members: ReadonlySet<string>;
-  deletedMembers: ReadonlySet<string>;
-  unmapped: number;
-  covered: boolean;
-}
-
-export interface ReadMemo {
-  coveredMemo: string | undefined;
-  unresolved?: { key: string; skeletonHash: string; reported: boolean };
-}
-
 export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
 
 type LocalIds = ReadonlyMap<string, { localId: string; deleted: boolean }>;
@@ -92,7 +74,7 @@ export class Retained {
   }
 
   /** The hosted result with every referenced row and id translated to its local counterpart. */
-  async reconstruct(scope: IdScope): Promise<unknown> {
+  async reconstruct(scope: { tables: readonly string[]; returns?: unknown }): Promise<unknown> {
     let root = Retained.skeleton(this.entry.skeleton);
     for (const row of this.rows) {
       const localId = (await this.local(row.table)).get(row.rowId)?.localId;
@@ -114,10 +96,20 @@ export class Retained {
     return await this.localizeIds(root, scope);
   }
 
-  /** Which referenced rows the local store maps, and whether the skeleton names any it does not. */
-  async disclosure(): Promise<Disclosure> {
+  /**
+   * Whether this result is served over the local evaluation that read with `authority` and
+   * produced `outputIds`: a read the local store could not answer defers to it; otherwise the
+   * local evaluation stands when a covered result agrees with it row for row, or when an
+   * uncovered one shows no local optimistic edit worth keeping. `covered` is whether every id the
+   * skeleton names is one of its rows.
+   */
+  async stands(
+    authority: ReadAuthority,
+    outputIds: ReadonlySet<string>,
+    mergeFields: MergeFieldsByTable,
+  ): Promise<{ retained: boolean; covered: boolean }> {
     const members = new Set<string>();
-    const deletedMembers = new Set<string>();
+    const deleted = new Set<string>();
     let unmapped = 0;
     for (const row of this.rows) {
       const local = (await this.local(row.table)).get(row.rowId);
@@ -126,59 +118,33 @@ export class Retained {
         continue;
       }
       members.add(local.localId);
-      if (local.deleted) deletedMembers.add(local.localId);
+      if (local.deleted) deleted.add(local.localId);
     }
-    const covered = new Set(this.rows.map((row) => row.path));
-    return {
-      members,
-      deletedMembers,
-      unmapped,
-      covered: !uncoveredId(Retained.skeleton(this.entry.skeleton), "", covered),
-    };
-  }
-
-  /**
-   * Whether the retained result still stands against the local evaluation's `outputIds`: a
-   * covered result must agree with it row for row, an uncovered one only needs a local
-   * optimistic edit to be worth serving.
-   */
-  async stands(
-    disclosure: Disclosure,
-    outputIds: ReadonlySet<string>,
-    mergeFields: MergeFieldsByTable,
-  ): Promise<boolean> {
-    if (!disclosure.covered) {
-      if (disclosure.deletedMembers.size > 0) return true;
-      for (const id of outputIds) {
-        if (await this.optimistic(id, mergeFields)) return true;
+    const paths = new Set(this.rows.map((row) => row.path));
+    const covered = !uncoveredId(Retained.skeleton(this.entry.skeleton), "", paths);
+    const agrees = async (): Promise<boolean> => {
+      if (!covered) {
+        if (deleted.size > 0) return true;
+        for (const id of outputIds) if (await this.optimistic(id, mergeFields)) return true;
+        return false;
       }
-      return false;
-    }
-    if (disclosure.unmapped > 0) return false;
-    for (const member of disclosure.members) {
-      if (!outputIds.has(member) && !(await this.optimistic(member, mergeFields))) return false;
-    }
-    for (const id of outputIds) {
-      if (!disclosure.members.has(id) && !(await this.optimistic(id, mergeFields))) return false;
-    }
-    return true;
-  }
-
-  /** Whether a reconstruction failure against this entry is the first the memo has seen. */
-  reportable(memo: ReadMemo): boolean {
-    const { entry } = this;
-    const seen = memo.unresolved;
-    if (seen !== undefined && seen.key === entry.key && seen.skeletonHash === entry.skeletonHash) {
-      if (seen.reported) return false;
-      seen.reported = true;
+      if (unmapped > 0) return false;
+      for (const member of members) {
+        if (!outputIds.has(member) && !(await this.optimistic(member, mergeFields))) return false;
+      }
+      for (const id of outputIds) {
+        if (!members.has(id) && !(await this.optimistic(id, mergeFields))) return false;
+      }
       return true;
-    }
-    memo.unresolved = { key: entry.key, skeletonHash: entry.skeletonHash, reported: false };
-    memo.coveredMemo = undefined;
-    return false;
+    };
+    const foreign = authority.foreign || [...authority.misses].some((id) => !deleted.has(id));
+    return { retained: foreign || !(await agrees()), covered: members.size > 0 && covered };
   }
 
-  private async localizeIds(root: unknown, scope: IdScope): Promise<unknown> {
+  private async localizeIds(
+    root: unknown,
+    scope: { tables: readonly string[]; returns?: unknown },
+  ): Promise<unknown> {
     const positions = idPositions(root);
     for (const reference of validatorIdReferences(scope.returns, root)) {
       if (scope.tables.includes(reference.table)) positions.add(reference.path);

@@ -4,7 +4,7 @@ import { Signal } from "../lib/signal";
 import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import type { RemoteScope, RemoteSubscription, StoredDoc } from "../storage/types";
+import type { RemoteScope, RemoteSubscription, ResultEntry, StoredDoc } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, InvalidationKey, Stop } from "./core";
@@ -69,34 +69,20 @@ class Reads implements ReadTracker {
     return this.whole.has(key) || this.docs.has(key) || this.scans.has(key);
   }
 
-  hit(change: Change): boolean {
-    for (const key of change.tables) if (this.touches(key)) return true;
-    for (const [key, rows] of change.rows) {
-      if (this.whole.has(key)) return true;
-      const ids = this.docs.get(key);
-      const matchers = this.scans.get(key);
-      if (ids === undefined && matchers === undefined) continue;
-      for (const [id, doc] of rows) {
-        if (ids?.has(id)) return true;
-        if (doc !== undefined && matchers?.some((match) => match(doc))) return true;
-      }
-    }
-    return false;
-  }
-
-  /** The changed rows this read set already held, or `undefined` when the result's shape may move. */
+  /**
+   * The changed rows this read set already held: `undefined` when the result's shape may move,
+   * empty when nothing it read changed.
+   */
   changed(change: Change): Set<string> | undefined {
     for (const key of change.tables) if (this.touches(key)) return undefined;
-    let out: Set<string> | undefined;
+    const out = new Set<string>();
     for (const [key, rows] of change.rows) {
       if (this.whole.has(key)) return undefined;
       const ids = this.docs.get(key);
       const matchers = this.scans.get(key);
       for (const [id, doc] of rows) {
-        if (ids?.has(id)) {
-          out ??= new Set();
-          out.add(id);
-        } else if (doc !== undefined && matchers?.some((match) => match(doc))) return undefined;
+        if (ids?.has(id)) out.add(id);
+        else if (doc !== undefined && matchers?.some((match) => match(doc))) return undefined;
       }
     }
     return out;
@@ -131,9 +117,22 @@ class Watcher {
 
   // A rerun in flight has an incomplete read set, so any touched table counts as a hit.
   hit(change: Change): boolean {
-    if (this.inflight === null) return this.reads.hit(change);
+    if (this.inflight === null) return this.reads.changed(change)?.size !== 0;
     for (const key of change.tables) if (this.inflight.touches(key)) return true;
     for (const key of change.rows.keys()) if (this.inflight.touches(key)) return true;
+    return false;
+  }
+
+  /** Whether a reconstruction failure against `entry` is a repeat worth reporting. */
+  report(entry: ResultEntry): boolean {
+    const seen = this.unresolved;
+    if (seen !== undefined && seen.key === entry.key && seen.skeletonHash === entry.skeletonHash) {
+      if (seen.reported) return false;
+      seen.reported = true;
+      return true;
+    }
+    this.unresolved = { key: entry.key, skeletonHash: entry.skeletonHash, reported: false };
+    this.coveredMemo = undefined;
     return false;
   }
 }
@@ -399,14 +398,9 @@ export class Watch {
     const entry = key === undefined ? undefined : await store.result?.read(key);
     if (!entry) return { value, cache: false };
     const retained = new Retained(entry, store);
-    const disclosure = await retained.disclosure();
-    const foreign =
-      authority.foreign || [...authority.misses].some((id) => !disclosure.deletedMembers.has(id));
-    watcher.coveredMemo =
-      disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
-    const outputIds = visibleDocIds(value);
-    const defer = foreign || !(await retained.stands(disclosure, outputIds, core.mergeFields));
-    if (!defer) return { value, cache: false };
+    const standing = await retained.stands(authority, visibleDocIds(value), core.mergeFields);
+    watcher.coveredMemo = standing.covered ? entry.skeletonHash : undefined;
+    if (!standing.retained) return { value, cache: false };
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
@@ -418,7 +412,7 @@ export class Watch {
       return { value: reconstructed, cache: true };
     } catch (error) {
       if (error instanceof UnattributableIdError) return { value, cache: false };
-      if (!retained.reportable(watcher)) return { value, cache: false };
+      if (!watcher.report(entry)) return { value, cache: false };
       core.trace.close(
         core.trace.open("cache.serve", {}),
         `EMBEDDED_DESYNC: ${errorMessage(error)}`,

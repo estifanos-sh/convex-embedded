@@ -21,8 +21,6 @@ import { Ledger } from "./ledger";
 import { Mutations, type RunMutationOptions } from "./mutation";
 import {
   LOCAL_FUNCTION_PREFIX as REGISTRY_LOCAL_FUNCTION_PREFIX,
-  manifestFunction,
-  mapHostedArguments,
   Registry,
   ROOT_INSTANCE,
   type ModuleMap,
@@ -311,9 +309,14 @@ export class LocalRunner implements Runner {
       const local = resolved.name.startsWith(LOCAL_FUNCTION_PREFIX);
       const declared =
         !local && resolved.scope.instancePath === ROOT_INSTANCE
-          ? manifestFunction(core.manifest, resolved.name)
+          ? core.registry.declared(resolved.name)
           : undefined;
-      if (!local && core.manifest && resolved.scope.instancePath === ROOT_INSTANCE && !declared) {
+      if (
+        !local &&
+        core.registry.manifest &&
+        resolved.scope.instancePath === ROOT_INSTANCE &&
+        !declared
+      ) {
         throw new Error(`unknown embedded function: ${resolved.name}`);
       }
       if (declared) {
@@ -324,7 +327,7 @@ export class LocalRunner implements Runner {
           );
         }
         if (declared.placement === "remote") {
-          const hosted = await mapHostedArguments(store, detached);
+          const hosted = await core.registry.hosted(store, detached);
           return hosted === undefined
             ? { execution: "blocked" }
             : { execution: "hosted", args: hosted };
@@ -337,7 +340,7 @@ export class LocalRunner implements Runner {
         return { execution: "local", placement: fn.placement };
       }
     }
-    const hosted = await mapHostedArguments(store, detached);
+    const hosted = await core.registry.hosted(store, detached);
     return hosted === undefined ? { execution: "blocked" } : { execution: "hosted", args: hosted };
   }
 
@@ -426,7 +429,7 @@ export class LocalRunner implements Runner {
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "action", options);
-    const checked = fn.args(args);
+    const checked = await fn.resolve(store, args);
     const nested = this.calls(resolved.scope, {
       ...options,
       allowInternal: true,
