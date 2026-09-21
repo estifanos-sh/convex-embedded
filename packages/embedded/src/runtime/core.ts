@@ -1,9 +1,8 @@
-import type { CommitResult, RuntimeStorageWriter, StoreSchema } from "../storage/types";
+import type { RuntimeStorageWriter, StoreSchema } from "../storage/types";
 import type { RunnerMode } from "../storage/setup";
 import { withEntropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
-import type { CommitSource } from "./change";
 import { invalidationKey } from "./components";
 import type { UploadUrl } from "./file";
 import {
@@ -28,13 +27,6 @@ export interface CoreOptions {
   trace?: Trace;
 }
 
-export interface CacheCounters {
-  entries: Set<string>;
-  serves: number;
-  misses: number;
-  foreign: number;
-}
-
 /**
  * Everything the executors share: the store, the schema, the function registry, diagnostics, and
  * the two runner-wide serialization points (the mutation queue and the entropy span). Built once
@@ -52,7 +44,6 @@ export class Core {
   readonly mergeFields: MergeFieldsByTable;
   readonly uploads = new Map<string, UploadUrl>();
   readonly objects = new Map<string, string>();
-  readonly cache: CacheCounters = { entries: new Set(), serves: 0, misses: 0, foreign: 0 };
   readonly trace: Trace;
   readonly defer: (run: () => void) => void;
   private queued: Promise<void> | null = null;
@@ -96,7 +87,7 @@ export class Core {
 
   queue<T>(task: () => Promise<T>): Promise<T> {
     const previous = this.queued;
-    const run = previous ? previous.then(task, task) : settled(task);
+    const run = previous ? previous.then(task, task) : Promise.resolve().then(task);
     const next = run.then(
       () => undefined,
       () => undefined,
@@ -122,36 +113,5 @@ export class Core {
 
   async settle(): Promise<void> {
     while (this.span) await this.span;
-  }
-}
-
-/** Traces one store commit; the span names the tables it changed once the commit returns. */
-export function commitSpan<T extends Pick<CommitResult, "changedTables" | "commitSeq">>(
-  trace: Trace,
-  counts: { writes: number; deletes: number },
-  run: () => Promise<T>,
-): Promise<T> {
-  return trace.span("store.commit", { source: "local", ...counts }, async (live) => {
-    const commit = await run();
-    live.set({ commit_seq: commit.commitSeq, tables: commit.changedTables });
-    return commit;
-  });
-}
-
-/** Records a change that reached the store outside `commitSpan`: a remote apply, a cache serve. */
-export function changeSpan(
-  trace: Trace,
-  source: CommitSource,
-  tables: readonly string[],
-  counts: { writes?: number; deletes?: number } = {},
-): void {
-  trace.close(trace.open("store.commit", { source, tables: [...tables], ...counts }));
-}
-
-function settled<T>(task: () => Promise<T>): Promise<T> {
-  try {
-    return task();
-  } catch (error) {
-    return Promise.reject(error);
   }
 }

@@ -1,5 +1,5 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
-import { changeSpan, type Core } from "./core";
+import type { Core } from "./core";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { checkObject, decode, encode, plain } from "./codec";
@@ -227,7 +227,7 @@ export class Pump {
 }
 
 function jobSpan(trace: Trace): void {
-  changeSpan(trace, "local", ["_scheduled_jobs"], { writes: 1 });
+  trace.change("local", ["_scheduled_jobs"], { writes: 1 });
 }
 
 function clampSchedulerDelay(delayMs: number): number {

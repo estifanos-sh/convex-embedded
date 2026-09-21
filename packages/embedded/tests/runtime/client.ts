@@ -1314,7 +1314,7 @@ function prebuiltRunner(localConfigured: boolean): Runner {
         runtime: { role: "client", tableCount: 0 },
         scheduler: { jobs: [] },
         schema: [],
-        storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+        storage: { files: [], idMappings: [], uploads: [] },
       }),
       counts: async () => ({}),
       rows: async (table) => ({ cursor: null, isDone: true, rows: [], table }),

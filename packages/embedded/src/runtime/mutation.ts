@@ -13,7 +13,7 @@ import type {
 import { decode, decodeError, encode, encodeError, equals, jsonValue, plain } from "./codec";
 import { namespaceStore } from "./components";
 import type { Writer } from "./database";
-import { commitSpan, type Core } from "./core";
+import type { Core } from "./core";
 import type { Queries } from "./execute";
 import { FileWriter, type StorageWriterService } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
@@ -163,19 +163,27 @@ export class Mutations {
       const batch = root.batch().rootBatch;
       return await store.merge.materialize.read(table, rowId, batch.mergeOps ?? []);
     };
+    const checkpoint = (
+      operation: "create" | "retain",
+      row: Record<string, unknown>,
+      snapshots: MergeRevisionSnapshot[],
+    ): void => {
+      const replay = options.revisionReplay;
+      if (!replay) return;
+      replay.checkpoints.push({
+        ordinal: replay.nextCheckpointOrdinal,
+        operation,
+        rowId: String(row.rowId),
+        table: String(row.table),
+        snapshots,
+      });
+      replay.nextCheckpointOrdinal += 1;
+    };
     if (componentRevision === "create" && options.revisionReplay) {
       await validateRevisionCreate(root.writer(core.scope).rows, args);
       const ordinal = options.revisionReplay.nextOrdinal;
-      const checkpointOrdinal = options.revisionReplay.nextCheckpointOrdinal;
       const snapshots = await captureRevisionSnapshots(args);
-      options.revisionReplay.checkpoints.push({
-        ordinal: checkpointOrdinal,
-        operation: "create",
-        rowId: String(args.rowId),
-        table: String(args.table),
-        snapshots,
-      });
-      options.revisionReplay.nextCheckpointOrdinal += 1;
+      checkpoint("create", args, snapshots);
       const replay = {
         createdAt: options.revisionReplay.createdAt,
         mutationId: options.revisionReplay.mutationId,
@@ -205,16 +213,7 @@ export class Mutations {
       );
     } else if (componentRevision === "retain") {
       const snapshots = await captureRevisionSnapshots(checked);
-      if (options.revisionReplay) {
-        options.revisionReplay.checkpoints.push({
-          ordinal: options.revisionReplay.nextCheckpointOrdinal,
-          operation: "retain",
-          rowId: String(checked.rowId),
-          table: String(checked.table),
-          snapshots,
-        });
-        options.revisionReplay.nextCheckpointOrdinal += 1;
-      }
+      checkpoint("retain", checked, snapshots);
       return await this.run(
         embeddedComponentReference("rev/retainLocal"),
         { ...checked, snapshots },
@@ -291,6 +290,14 @@ export class Mutations {
           }
         : undefined);
     try {
+      const nested = {
+        ...options,
+        scope: resolved.scope,
+        allowInternal: true,
+        callerPlacement: fn.placement,
+      };
+      const runQuery = (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+        query.run(childRef, childArgs, { ...nested, db: resolvedWriter.db, tx: root });
       const scheduler = (): SchedulerService =>
         (schedulerService ??= new Scheduler(
           core,
@@ -298,24 +305,9 @@ export class Mutations {
             kind: deps.kind,
             mutation: (childRef, childArgs = {}) =>
               core.queue(() =>
-                this.run(childRef, childArgs, {
-                  ...options,
-                  scope: resolved.scope,
-                  tx: undefined,
-                  argsChecked: false,
-                  allowInternal: true,
-                  callerPlacement: fn.placement,
-                }),
+                this.run(childRef, childArgs, { ...nested, tx: undefined, argsChecked: false }),
               ),
-            query: (childRef, childArgs = {}) =>
-              query.run(childRef, childArgs, {
-                ...options,
-                scope: resolved.scope,
-                db: resolvedWriter.db,
-                tx: root,
-                allowInternal: true,
-                callerPlacement: fn.placement,
-              }),
+            query: runQuery,
           },
           {
             wake: wake.scheduler,
@@ -330,26 +322,11 @@ export class Mutations {
             auth: { getUserIdentity: async () => options.auth ?? null },
             db: resolvedWriter.db,
             meta: {},
-            runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-              query.run(childRef, childArgs, {
-                ...options,
-                scope: resolved.scope,
-                db: resolvedWriter.db,
-                tx: root,
-                allowInternal: true,
-                callerPlacement: fn.placement,
-              }),
+            runQuery,
             runSnapshotQuery: (
               childRef: FunctionReference,
               childArgs: Record<string, unknown> = {},
-            ) =>
-              query.run(childRef, childArgs, {
-                ...options,
-                scope: resolved.scope,
-                tx: root,
-                allowInternal: true,
-                callerPlacement: fn.placement,
-              }),
+            ) => query.run(childRef, childArgs, { ...nested, tx: root }),
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
               fn.placement === "replicated" && extractReferencePath(childRef) === null
                 ? Promise.reject(
@@ -358,12 +335,9 @@ export class Mutations {
                     ),
                   )
                 : this.run(childRef, childArgs, {
-                    ...options,
-                    scope: resolved.scope,
+                    ...nested,
                     tx: root,
                     argsChecked: false,
-                    allowInternal: true,
-                    callerPlacement: fn.placement,
                     revisionReplay,
                   }),
             get scheduler(): SchedulerService {
@@ -524,27 +498,29 @@ export class Mutations {
           })),
         });
       }
+      const push =
+        pushEnvelopeJson === undefined || pushEnvelopeNowMs === undefined
+          ? undefined
+          : {
+              json: pushEnvelopeJson,
+              nowMs: pushEnvelopeNowMs,
+              ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
+            };
+      const commitTs = requiresCommitTs;
       const commitOptions: CommitOptions =
         fn.placement === "local"
-          ? { changes: "omit", source: "device", commitTs: requiresCommitTs }
-          : options.mutationId !== undefined &&
-              options.mutationIsFresh &&
-              pushEnvelopeJson !== undefined &&
-              pushEnvelopeNowMs !== undefined
+          ? { changes: "omit", source: "device", commitTs }
+          : options.mutationId !== undefined && options.mutationIsFresh && push !== undefined
             ? {
                 changes: "omit",
                 mutation: "push",
                 mutationId: options.mutationId,
-                push: {
-                  json: pushEnvelopeJson,
-                  nowMs: pushEnvelopeNowMs,
-                  ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
-                },
+                push,
                 source: "local",
-                commitTs: requiresCommitTs,
+                commitTs,
               }
             : record === undefined
-              ? { changes: "omit", mutation: "none", source: "local", commitTs: requiresCommitTs }
+              ? { changes: "omit", mutation: "none", source: "local", commitTs }
               : {
                   changes: "omit",
                   mutation: "terminal",
@@ -554,26 +530,15 @@ export class Mutations {
                   mutationName: resolved.name,
                   mutationResult: record.result,
                   ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
-                  ...(pushEnvelopeJson === undefined || pushEnvelopeNowMs === undefined
-                    ? {}
-                    : {
-                        push: {
-                          json: pushEnvelopeJson,
-                          nowMs: pushEnvelopeNowMs,
-                          ...(afterImagesHaveCommitTs
-                            ? { afterImagesCommitTs: true as const }
-                            : {}),
-                        },
-                      }),
+                  ...(push === undefined ? {} : { push }),
                   source: "local",
-                  commitTs: requiresCommitTs,
+                  commitTs,
                 };
       if (localSchedules) batched().batch.schedules = pendingScheduleRows;
       const commit =
         oneDocWrite && store.doc.commit
           ? await store.doc.commit(oneDocWrite, commitOptions)
-          : await commitSpan(
-              core.trace,
+          : await core.trace.commit(
               {
                 writes:
                   batched().batch.docWrites.length + (batched().batch.idMappings?.length ?? 0),

@@ -54,7 +54,7 @@ const EMPTY_RUNTIME: RunnerDevtoolsSnapshot = {
   runtime: { role: "unknown", tableCount: 0 },
   scheduler: { jobs: [] },
   schema: [],
-  storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+  storage: { files: [], idMappings: [], uploads: [] },
 };
 
 /**

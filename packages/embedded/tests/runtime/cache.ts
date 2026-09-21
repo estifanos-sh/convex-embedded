@@ -16,7 +16,7 @@ import { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { branded, hostedId, localIdForKey } from "../testkit/id";
-import { at, fields, pluck, text } from "../testkit/value";
+import { at, pluck, text } from "../testkit/value";
 import { resultCacheKey } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -307,14 +307,26 @@ async function firstResultKey(store: CacheStore): Promise<string> {
   return store.subscription.resultCacheKey;
 }
 
+const traces = new WeakMap<Runner, Span[]>();
+
+// A served result is the closed `store.commit` span with source `cache`.
 async function cacheStats(r: Runner) {
-  const runtime = fields(at(await r.devtools.snapshot(), "runtime"));
-  return { cacheServes: runtime.cacheServes, foreignEvaluations: runtime.foreignEvaluations };
+  const spans = traces.get(r) ?? [];
+  const cacheServes = spans.filter(
+    (span) =>
+      span.name === "store.commit" && span.end !== undefined && span.attributes.source === "cache",
+  ).length;
+  return { cacheServes };
 }
 
 function runner(store: CacheStore, spans?: Span[]): Runner {
   const r = new LocalRunner({ cache: functions }, store, runtimeSchema, { remote: true });
-  if (spans) r.trace.subscribe((span) => spans.push(span));
+  const all: Span[] = [];
+  r.trace.subscribe((span) => {
+    all.push(span);
+    spans?.push(span);
+  });
+  traces.set(r, all);
   return r;
 }
 
@@ -533,7 +545,6 @@ describe("retained-result cache read path", () => {
       { _id: local, channel: "live", title: "server" },
     ]);
     const snapshot = await cacheStats(r);
-    expect(snapshot.foreignEvaluations).toBe(0);
     expect(snapshot.cacheServes).toBe(1);
     off();
   });
@@ -554,7 +565,6 @@ describe("retained-result cache read path", () => {
 
     expect(await nextUpdate(updates, 1)).toEqual([{ _id: id, channel: "live", title: "server" }]);
     const snapshot = await cacheStats(r);
-    expect(snapshot.foreignEvaluations).toBe(0);
     expect(snapshot.cacheServes).toBe(1);
     off();
   });
@@ -1129,7 +1139,6 @@ describe("retained-result cache read path", () => {
     const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
     expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
     const snapshot = await cacheStats(r);
-    expect(snapshot.foreignEvaluations).toBe(0);
     expect(snapshot.cacheServes).toBe(0);
     off();
   });

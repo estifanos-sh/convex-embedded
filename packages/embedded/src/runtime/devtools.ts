@@ -1,19 +1,13 @@
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
-import type {
-  MergeEffectPage,
-  DirtyHeadDebug,
-  ScheduledJob,
-  TableDef,
-  WriteBatch,
-} from "../storage/types";
+import type { MergeEffectPage, ScheduledJob, TableDef, WriteBatch } from "../storage/types";
 import { errorMessage } from "../lib/error";
 import { Frame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { checkObject } from "./codec";
 import { Writer } from "./database";
 import { Change } from "./change";
-import { commitSpan, type Core } from "./core";
+import type { Core } from "./core";
 import type { Watch } from "./watch";
 import { fullStore, type ServiceStore } from "./service";
 import { SYSTEM_MODULES, runnable, type RunnableFunction } from "./registry";
@@ -79,10 +73,8 @@ export interface RunnerDevtoolsMergeEffect {
 }
 
 export interface RunnerDevtoolsStorage {
-  dirtyHeads: DirtyHeadDebug[];
   files: Record<string, unknown>[];
   idMappings: Record<string, unknown>[];
-  projections: Record<string, unknown>[];
   uploads: Record<string, unknown>[];
 }
 
@@ -109,10 +101,6 @@ export interface RunnerDevtoolsFunction {
 export interface RunnerDevtoolsRuntime {
   role: string;
   tableCount: number;
-  cacheEntries?: number;
-  cacheServes?: number;
-  cacheMisses?: number;
-  foreignEvaluations?: number;
 }
 
 export interface RunnerDevtoolsSnapshot {
@@ -263,8 +251,7 @@ export class Devtools implements RunnerDevtools {
 
   private async commit(table: string, batch: WriteBatch): Promise<void> {
     const { core } = this;
-    const commit = await commitSpan(
-      core.trace,
+    const commit = await core.trace.commit(
       { writes: batch.docWrites.length, deletes: batch.deletes.length },
       () =>
         core.store.commit(
@@ -297,14 +284,7 @@ export class Devtools implements RunnerDevtools {
       merge,
       data,
       functions,
-      runtime: {
-        role: "runtime",
-        tableCount: appTables.length,
-        cacheEntries: core.cache.entries.size,
-        cacheServes: core.cache.serves,
-        cacheMisses: core.cache.misses,
-        foreignEvaluations: core.cache.foreign,
-      },
+      runtime: { role: "runtime", tableCount: appTables.length },
       scheduler: { jobs },
       schema: appTables.map((table) => ({
         indexes: table.indexes.map((index) => ({ fields: [...index.fields], name: index.name })),
@@ -371,15 +351,6 @@ export class Devtools implements RunnerDevtools {
     const uploads = service.upload
       ? (await service.upload.read()).map((upload) => checkObject(upload))
       : [];
-    const dirtyHeads = service.debug ? await service.debug.heads.read() : [];
-    const projections: Record<string, unknown>[] = [];
-    if (service.debug) {
-      for (const mapping of idMappings) {
-        if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
-        const projection = await service.debug.doc.read(mapping.table, mapping.localId);
-        if (projection) projections.push(checkObject(projection));
-      }
-    }
     const storageIds = new Set<string>();
     for (const mapping of idMappings) {
       if (mapping.table === "_storage" && typeof mapping.localId === "string") {
@@ -396,7 +367,7 @@ export class Devtools implements RunnerDevtools {
         if (metadata) files.push(checkObject(metadata));
       }
     }
-    return { dirtyHeads, files, idMappings, projections, uploads };
+    return { files, idMappings, uploads };
   }
 
   private async merge(): Promise<RunnerDevtoolsMergeField[]> {

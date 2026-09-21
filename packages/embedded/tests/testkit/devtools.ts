@@ -19,7 +19,7 @@ export function emptyRuntime(): RunnerDevtoolsSnapshot {
     runtime: { role: "leader", tableCount: 0 },
     scheduler: { jobs: [] },
     schema: [],
-    storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+    storage: { files: [], idMappings: [], uploads: [] },
   };
 }
 

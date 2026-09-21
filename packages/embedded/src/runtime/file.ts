@@ -1,5 +1,5 @@
 import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../storage/types";
-import { changeSpan, type Core } from "./core";
+import type { Core } from "./core";
 import { getTimerTime } from "../lib/time";
 import { UploadToken } from "./upload-token";
 import { randomId } from "../lib/random";
@@ -90,7 +90,7 @@ export class FileReader implements StorageReaderService {
     };
     const input: FileStore = { bytes, metadata };
     await this.service.file.write(input);
-    changeSpan(this.core.trace, "local", STORAGE_TABLES, { writes: 3 });
+    this.core.trace.change("local", STORAGE_TABLES, { writes: 3 });
     return storageId;
   }
 }
@@ -103,7 +103,7 @@ export class FileWriter extends FileReader implements StorageWriterService {
     if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
     this.core.objects.delete(storageId);
     await this.service.file.delete(storageId);
-    changeSpan(this.core.trace, "local", STORAGE_TABLES, { deletes: 2 });
+    this.core.trace.change("local", STORAGE_TABLES, { deletes: 2 });
   }
 
   async generateUploadUrl(): Promise<string> {

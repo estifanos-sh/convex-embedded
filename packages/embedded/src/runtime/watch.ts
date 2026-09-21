@@ -10,7 +10,7 @@ import { callSafely } from "./call";
 import { Change, type Commit, type CommitSource } from "./change";
 import { checkObject, equals, jsonValue } from "./codec";
 import { invalidationKey } from "./components";
-import { changeSpan, type Core, type InvalidationKey, type Stop } from "./core";
+import type { Core, InvalidationKey, Stop } from "./core";
 import type { RawDoc } from "./doc";
 import type { Queries } from "./execute";
 import type { FunctionReference } from "./functions";
@@ -277,9 +277,9 @@ export class Watch {
             change = undefined;
             watcher.reads = reads;
             void this.publish();
+            if (served.cache) core.trace.change("cache", [...reads.tables]);
             if (watcher.last?.kind !== "value" || !equals(watcher.last.value, served.value)) {
               watcher.last = { kind: "value", value: served.value };
-              if (served.cache) changeSpan(core.trace, "cache", [...reads.tables]);
               for (const subscriber of watcher.subscribers) {
                 callSafely(() => subscriber.callback(served.value, { changedDocIds }));
               }
@@ -410,25 +410,16 @@ export class Watch {
     const identity = await this.identityKey();
     const key = (await this.describe(watcher, identity))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
-    if (!entry) {
-      if (authority.foreign || authority.misses.size > 0) {
-        core.cache.foreign += 1;
-        core.cache.misses += 1;
-      }
-      return { value, cache: false };
-    }
+    if (!entry) return { value, cache: false };
     const retained = new Retained(entry, store);
     const disclosure = await retained.disclosure();
     const foreign =
       authority.foreign || [...authority.misses].some((id) => !disclosure.deletedMembers.has(id));
-    if (foreign) core.cache.foreign += 1;
     watcher.coveredMemo =
       disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
     const outputIds = visibleDocIds(value);
     const defer = foreign || !(await disclosure.stands(outputIds, store, core.mergeFields));
     if (!defer) return { value, cache: false };
-    core.cache.entries.add(entry.key);
-    core.cache.serves += 1;
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);

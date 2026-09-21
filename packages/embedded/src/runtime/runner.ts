@@ -12,7 +12,7 @@ import { Change, type Commit, type CommitSource } from "./change";
 import { checkObject } from "./codec";
 import { namespaceStore, ROOT_INSTANCE } from "./components";
 import type { ConnectionFrame } from "./connection";
-import { changeSpan, Core, type CoreOptions } from "./core";
+import { Core, type CoreOptions } from "./core";
 import { Devtools, type RunnerDevtools } from "./devtools";
 import { Queries, type RunOptions } from "./execute";
 import { NativeField, type MergeFieldAddress } from "./field";
@@ -418,7 +418,7 @@ export class LocalRunner implements Runner {
 
   invalidate(changedTables: string[], source: CommitSource): void {
     if (!changedTables.length) return;
-    changeSpan(this.core.trace, source, changedTables);
+    this.core.trace.change(source, changedTables);
     this.watches.invalidate(Change.wholesale(changedTables), source);
   }
 
