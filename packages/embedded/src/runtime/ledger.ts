@@ -2,7 +2,7 @@ import type { OptionalProperty, Validator } from "convex/values";
 
 import { validatorJson } from "../schema/meta";
 import { validateJson } from "./validate";
-import type { RuntimeStorage, StoredDoc } from "../storage/types";
+import type { RuntimeStorage } from "../storage/types";
 
 export type LedgerDoc<Value extends object> = Readonly<
   Value & {
@@ -52,9 +52,13 @@ export class Ledger {
       pageSize,
       table: request.table,
     });
+    const validator = validatorJson(request.validator);
     return {
       cursor: page.cursor,
-      docs: page.docs.map((doc) => decodeLedgerDoc(doc, request)),
+      docs: page.docs.map(({ _creationTime, _id, ...value }) => {
+        validateJson(value, validator, `ledger ${request.table}:${_id}`);
+        return { ...value, _creationTime, _id } as LedgerDoc<Value>;
+      }),
     };
   }
 
@@ -65,13 +69,4 @@ export class Ledger {
     if (!table) throw new Error(missing);
     if (!this.device(table)) throw new Error("ctx.ledger only permits device table records.");
   }
-}
-
-function decodeLedgerDoc<Value extends object>(
-  doc: StoredDoc,
-  request: LedgerRead<Value>,
-): LedgerDoc<Value> {
-  const { _creationTime, _id, ...value } = doc;
-  validateJson(value, validatorJson(request.validator), `ledger ${request.table}:${_id}`);
-  return { ...value, _creationTime, _id } as LedgerDoc<Value>;
 }

@@ -17,7 +17,6 @@ export interface RunOptions {
 export interface QueryRun extends RunOptions {
   scope?: RuntimeScope;
   tracker?: ReadTracker;
-  db?: Reader<GenericDataModel>;
   tx?: Transaction;
 }
 
@@ -31,35 +30,31 @@ export class Queries {
     options: QueryRun = {},
   ): Promise<unknown> {
     const { core } = this;
-    const { scope = core.scope, tracker, db, tx } = options;
+    const { scope = core.scope, tracker, tx } = options;
     if (tx === undefined) await core.settle();
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "query", options);
-    const txDb = tx?.writer(resolved.scope);
-    const activeDb =
-      txDb ??
-      (db && resolved.scope.instancePath === scope.instancePath
-        ? db
-        : new Reader<GenericDataModel>(
-            core.store,
-            resolved.scope.schema,
-            tracker,
-            fn.placement === "local" ? "device" : "replicated",
-            fn.mergeDisclosure,
-          ));
+    const db =
+      tx?.writer(resolved.scope) ??
+      new Reader<GenericDataModel>(
+        core.store,
+        resolved.scope.schema,
+        tracker,
+        fn.placement === "local" ? "device" : "replicated",
+        fn.mergeDisclosure,
+      );
     const checked = await fn.resolve(core.store, args, { query: true });
     let storage: FileReader | undefined;
     const result = await fn.handler(
       {
         auth: { getUserIdentity: async () => options.auth ?? null },
-        db: activeDb,
+        db,
         meta: {},
         runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
           this.run(childRef, childArgs, {
             ...options,
             scope: resolved.scope,
-            db: activeDb,
             allowInternal: true,
             callerPlacement: fn.placement,
           }),

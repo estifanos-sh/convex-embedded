@@ -249,7 +249,7 @@ export class Mutations {
         callerPlacement: fn.placement,
       };
       const runQuery = (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-        query.run(childRef, childArgs, { ...child, db, tx: root });
+        query.run(childRef, childArgs, { ...child, tx: root });
       const scheduler = (): Scheduler =>
         (schedulerService ??= new Scheduler(
           core,
@@ -275,10 +275,7 @@ export class Mutations {
             db,
             meta: {},
             runQuery,
-            runSnapshotQuery: (
-              childRef: FunctionReference,
-              childArgs: Record<string, unknown> = {},
-            ) => query.run(childRef, childArgs, { ...child, tx: root }),
+            runSnapshotQuery: runQuery,
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
               fn.placement === "replicated" && Registry.path(childRef) === null
                 ? Promise.reject(
