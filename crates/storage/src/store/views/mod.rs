@@ -1,4 +1,4 @@
-use super::{EmbeddedStore, Txn};
+use super::{EmbeddedStore, StorageError, Txn};
 
 pub mod blob;
 pub mod clock;
@@ -54,6 +54,16 @@ impl<'a> FieldAt<'a> {
             row_id,
             field,
         }
+    }
+
+    /// A merge repository key: every component present.
+    pub(crate) fn decode(at: &Self) -> Result<Self, StorageError> {
+        if at.table.is_empty() || at.row_id.is_empty() || at.field.is_empty() {
+            return Err(StorageError::Unsatisfiable(
+                "merge repository key cannot contain an empty component".to_owned(),
+            ));
+        }
+        Ok(*at)
     }
 }
 

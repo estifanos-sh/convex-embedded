@@ -1,13 +1,22 @@
 #[cfg(any(test, feature = "testkit"))]
 use super::FAIL_NEXT_MERGE_PUBLISH;
 use super::{
-    blob_at, int_at, json_decode, lock, merge_checkpoint_content_matches,
-    merge_checkpoint_fold_advances, merge_hydrated_field_key, merge_hydration_effects, millis,
-    optional_text_at, sql, text_at, text_value, validate_merge_checkpoint, validate_merge_effect,
-    validate_merge_manifest, wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn, Value,
-    MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
+    blob_at, int_at, json_decode, lock, merge_hydrated_field_key, merge_hydration_effects, millis,
+    optional_text_at, sql, text_at, text_value, wall_ms, FieldAt, MergeField, MergeOp,
+    StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP,
+    REPOSITORY_HYDRATE_MAX_BYTES,
 };
 use turso_core::Row;
+
+/// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
+/// `existing`; a checkpoint without a cursor never advances.
+fn fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
+    match (existing, incoming) {
+        (None, Some(_)) => true,
+        (Some(existing), Some(incoming)) => incoming > existing,
+        (_, None) => false,
+    }
+}
 
 /// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
 /// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
@@ -49,7 +58,7 @@ fn merge_manifest_from_row(
         checkpoint,
         held: int_at(row, base + 8)? != 0,
     };
-    validate_merge_manifest(&manifest)?;
+    crate::types::MergeFieldManifest::decode(&manifest)?;
     Ok(manifest)
 }
 
@@ -58,7 +67,7 @@ impl Txn<'_> {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<bool, StorageError> {
-        validate_merge_manifest(manifest)?;
+        crate::types::MergeFieldManifest::decode(manifest)?;
         if let Some(existing) = self.merge_manifest_read(&manifest.at())? {
             if existing == *manifest {
                 return Ok(false);
@@ -190,9 +199,9 @@ impl Txn<'_> {
         &self,
         checkpoint: &crate::types::MergeCheckpoint,
     ) -> Result<bool, StorageError> {
-        validate_merge_checkpoint(checkpoint)?;
+        crate::types::MergeCheckpoint::decode(checkpoint)?;
         if let Some(existing) = self.merge_checkpoint_read(&checkpoint.at(), checkpoint.epoch)? {
-            if merge_checkpoint_content_matches(&existing, checkpoint) {
+            if existing.matches(checkpoint) {
                 return Ok(false);
             }
             if existing.kind != checkpoint.kind {
@@ -200,7 +209,7 @@ impl Txn<'_> {
                     "merge checkpoint kind is immutable within one epoch".to_owned(),
                 ));
             }
-            if !merge_checkpoint_fold_advances(
+            if !fold_advances(
                 existing.through_cursor.as_deref(),
                 checkpoint.through_cursor.as_deref(),
             ) {
@@ -219,7 +228,7 @@ impl Txn<'_> {
                 if let Some(reference) = manifest.checkpoint {
                     if (reference.hash != checkpoint.hash
                         || reference.through_cursor != checkpoint.through_cursor)
-                        && !merge_checkpoint_fold_advances(
+                        && !fold_advances(
                             reference.through_cursor.as_deref(),
                             checkpoint.through_cursor.as_deref(),
                         )
@@ -284,7 +293,7 @@ impl Txn<'_> {
                     bytes: blob_at(row, 3)?,
                     created_time: int_at(row, 4)?,
                 };
-                validate_merge_checkpoint(&checkpoint)?;
+                crate::types::MergeCheckpoint::decode(&checkpoint)?;
                 Ok(checkpoint)
             },
         )
@@ -469,7 +478,7 @@ impl Txn<'_> {
                     payload: blob_at(row, 7)?,
                     created_time: int_at(row, 8)?,
                 };
-                validate_merge_effect(&effect)?;
+                crate::types::MergeEffectRecord::decode(&effect)?;
                 effects.push(effect);
                 Ok(())
             },

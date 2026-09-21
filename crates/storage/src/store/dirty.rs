@@ -1,5 +1,5 @@
 use super::{
-    durable_doc_data, is_fresh_id, lock, map_json_path, millis, parse_json_row, row_to_dirty_head,
+    durable_doc_data, lock, map_json_path, millis, parse_json_row, row_to_dirty_head,
     set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead, MergeField, RevKey,
     RowChangeOp, RowKey, StorageError, TableDef, Txn, Value, WriteBatch,
 };
@@ -65,7 +65,10 @@ impl Txn<'_> {
                 commit_seq,
                 now_ms,
                 logical_clock,
-                is_fresh_id(&batch.fresh_ids, &doc_write.table, &doc_write.id),
+                batch
+                    .fresh_ids
+                    .iter()
+                    .any(|row| row.is(&doc_write.table, &doc_write.id)),
             )?;
         }
         for delete in &batch.deletes {

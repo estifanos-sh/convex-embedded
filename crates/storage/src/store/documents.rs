@@ -5,13 +5,12 @@ use super::int_at;
 use super::{
     append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
     combine_rollback, compile_page_read, decode_cursor, durable_doc_data, encode_cursor, hex,
-    is_data_only_id, key_positions, lock, materialized_row, millis, order_col_value_at, origin_key,
-    read_page_key, read_page_params, read_page_shape, real_at, resolve_pending_commit_ts,
-    row_changes, sql, text_at, text_ref_at, text_value, validate_table_commit_source, wall_ms,
-    wall_ns, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore,
-    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp,
-    RowKey, Sha256, StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch,
-    DEFAULT_READ_PAGE, READ_CAP,
+    key_positions, lock, materialized_row, millis, order_col_value_at, origin_key, read_page_key,
+    read_page_params, read_page_shape, real_at, resolve_pending_commit_ts, row_changes, sql,
+    text_at, text_ref_at, text_value, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
+    DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident, MergeField, OriginKind, Page,
+    Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256, StorageError, TableDef,
+    TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use super::{blob_at, rev_lifecycle_at, row_to_rev_frontier, FxHashSet, RevKey, RevState};
@@ -230,7 +229,7 @@ impl EmbeddedStore {
             .chain(batch.deletes.iter().map(|delete| delete.table.as_str()))
         {
             let definition = self.def(table_name)?;
-            validate_table_commit_source(&definition, options)?;
+            definition.commit_source(options)?;
         }
         for (table_name, field) in batch
             .local_field_writes
@@ -660,7 +659,7 @@ impl Txn<'_> {
             creation_time,
         } = *write;
         let table = self.store().runtime(table_name)?;
-        validate_table_commit_source(&table.def, options)?;
+        table.def.commit_source(options)?;
         if fresh {
             self.merge_capture_insert_provenance(
                 &WriteBatch {
@@ -721,7 +720,10 @@ impl Txn<'_> {
         if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
             let doc_write = &batch.doc_writes[0];
             let table = self.store().runtime(&doc_write.table)?;
-            let data_only = is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
+            let data_only = batch
+                .data_only_ids
+                .iter()
+                .any(|row| row.is(&doc_write.table, &doc_write.id));
             self.doc_write(doc_write, &table, data_only)?;
         } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
             let delete = &batch.deletes[0];
@@ -738,8 +740,10 @@ impl Txn<'_> {
 
             for doc_write in &batch.doc_writes {
                 let table = &tables[doc_write.table.as_str()];
-                let data_only =
-                    is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
+                let data_only = batch
+                    .data_only_ids
+                    .iter()
+                    .any(|row| row.is(&doc_write.table, &doc_write.id));
                 self.doc_write(doc_write, table, data_only)?;
             }
             for delete in &batch.deletes {

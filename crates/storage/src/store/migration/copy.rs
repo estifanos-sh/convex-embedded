@@ -385,7 +385,9 @@ impl Txn<'_> {
                 Ok(())
             },
         )?;
-        page.iter().try_for_each(validate_merge_checkpoint)?;
+        for checkpoint in &page {
+            crate::types::MergeCheckpoint::decode(checkpoint)?;
+        }
         Ok(page)
     }
 
@@ -433,7 +435,9 @@ impl Txn<'_> {
                 Ok(())
             },
         )?;
-        page.iter().try_for_each(validate_merge_manifest)?;
+        for manifest in &page {
+            crate::types::MergeFieldManifest::decode(manifest)?;
+        }
         Ok(page)
     }
 
@@ -486,7 +490,9 @@ impl Txn<'_> {
                 Ok(())
             },
         )?;
-        page.iter().try_for_each(validate_merge_effect)?;
+        for effect in &page {
+            crate::types::MergeEffectRecord::decode(effect)?;
+        }
         Ok(page)
     }
 

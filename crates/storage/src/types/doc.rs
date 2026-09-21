@@ -1,4 +1,9 @@
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{de, Deserialize, Deserializer, Serialize};
+
+use super::CommitOptions;
+use crate::store::Ident;
+use crate::StorageError;
 
 /// A value extracted for an indexed/queryable column or bound. User-extracted index columns are
 /// stored as the order-preserving byte key produced by [`ColValue::encode_key`] (see below);
@@ -920,5 +925,228 @@ mod tests {
                 .expect_err("a malformed marker is refused");
             assert!(error.to_string().contains("16 hexadecimal digits"));
         }
+    }
+}
+
+impl StoreSchema {
+    /// Refuses a schema whose hash, table, column, field, or index names cannot be laid out.
+    pub(crate) fn decode(schema: &Self) -> Result<&Self, StorageError> {
+        if schema.hash.len() != 64 || !schema.hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(StorageError::Unsatisfiable(
+                "store schema hash must be a 64-character hexadecimal SHA-256 digest".to_owned(),
+            ));
+        }
+        let mut tables = FxHashSet::default();
+        for table in &schema.tables {
+            Ident::decode(&table.name)?;
+            if !tables.insert(table.name.as_str()) {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "duplicate table definition {}",
+                    table.name
+                )));
+            }
+            table.decode_layout()?;
+        }
+        Ok(schema)
+    }
+}
+
+impl TableDef {
+    fn decode_layout(&self) -> Result<(), StorageError> {
+        let mut columns = FxHashSet::default();
+        for column in &self.columns {
+            Ident::decode(&column.name)?;
+            if crate::sql::documents::RESERVED.contains(&column.name.as_str()) {
+                return Err(StorageError::ReservedColumn(column.name.clone()));
+            }
+            if !columns.insert(column.name.as_str()) {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "duplicate column definition {}.{}",
+                    self.name, column.name
+                )));
+            }
+        }
+        let mut merge_fields = FxHashSet::default();
+        for field in &self.merge_fields {
+            if field.field.is_empty() || !merge_fields.insert(field.field.as_str()) {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "invalid or duplicate merge field definition {}.{}",
+                    self.name, field.field
+                )));
+            }
+        }
+        let mut local_fields = FxHashSet::default();
+        for field in &self.local_fields {
+            if self.placement != TablePlacement::Replicated
+                || field.field.is_empty()
+                || !local_fields.insert(field.field.as_str())
+                || merge_fields.contains(field.field.as_str())
+            {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "invalid, duplicate, or conflicting device field definition {}.{}",
+                    self.name, field.field
+                )));
+            }
+        }
+        if self.placement == TablePlacement::Device
+            && (!self.merge_fields.is_empty() || !self.local_fields.is_empty())
+        {
+            return Err(StorageError::Unsatisfiable(format!(
+                "device table {} cannot declare replicated merge or overlay fields",
+                self.name
+            )));
+        }
+        let mut indexes = FxHashSet::default();
+        for index in &self.indexes {
+            Ident::decode(&index.name)?;
+            if !indexes.insert(index.name.as_str()) {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "duplicate index definition {}.{}",
+                    self.name, index.name
+                )));
+            }
+            let keys = index.keys();
+            if keys.is_empty() {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "index {}.{} has no columns",
+                    self.name, index.name
+                )));
+            }
+            if index.name == "by_id" && !index.built_in() {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "index {}.by_id must target only id",
+                    self.name
+                )));
+            }
+            for column in keys {
+                Ident::decode(column)?;
+                if !matches!(column.as_str(), "id" | "creation_time_ms")
+                    && !columns.contains(column.as_str())
+                {
+                    return Err(StorageError::Unsatisfiable(format!(
+                        "index {}.{} references unknown column {column}",
+                        self.name, index.name
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a commit whose source cannot write this table's placement.
+    pub(crate) fn commit_source<'a>(
+        &self,
+        options: &'a CommitOptions,
+    ) -> Result<&'a CommitOptions, StorageError> {
+        let valid = match self.placement {
+            TablePlacement::Replicated => !options.is_device(),
+            TablePlacement::Device => options.is_device(),
+        };
+        if valid {
+            Ok(options)
+        } else {
+            Err(StorageError::Unsatisfiable(format!(
+                "{:?} commit cannot write {:?} table {}",
+                options.source, self.placement, self.name
+            )))
+        }
+    }
+
+    /// Refuses replicated document data that carries one of this table's device-only fields.
+    pub(crate) fn replicated_data<'a>(&self, data: &'a str) -> Result<&'a str, StorageError> {
+        if self.placement != TablePlacement::Replicated || self.local_fields.is_empty() {
+            return Ok(data);
+        }
+        let object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
+            .map_err(|error| StorageError::Decode {
+                expected: "replicated document JSON object",
+                index: 0,
+                got: error.to_string(),
+            })?;
+        if let Some(field) = self
+            .local_fields
+            .iter()
+            .find(|field| object.contains_key(&field.field))
+        {
+            return Err(StorageError::Unsatisfiable(format!(
+                "replicated document write contains device-only field {}.{}",
+                self.name, field.field
+            )));
+        }
+        Ok(data)
+    }
+
+    /// The physical indexes this table's layout declares, by lowercase name.
+    pub(crate) fn physical_indexes(&self) -> FxHashMap<String, Vec<String>> {
+        let mut indexes = FxHashMap::default();
+        indexes.insert(
+            "by_id".to_owned(),
+            vec!["identity_key".to_owned(), "id".to_owned()],
+        );
+        for index in &self.indexes {
+            if index.built_in() {
+                continue;
+            }
+            let mut physical = vec!["identity_key".to_owned()];
+            physical.extend(index.physical());
+            indexes.insert(index.name.to_ascii_lowercase(), physical);
+        }
+        indexes
+    }
+}
+
+impl IndexDef {
+    /// The columns the index keys on, as declared.
+    pub(crate) fn keys(&self) -> &[String] {
+        self.columns.as_ref().unwrap_or(&self.fields)
+    }
+
+    /// The store's own `by_id` index, which every table has without declaring it.
+    pub(crate) fn built_in(&self) -> bool {
+        self.name == "by_id" && matches!(self.keys(), [id] if id == "id")
+    }
+
+    /// The physical key columns: the declared keys, then the creation time and id that make
+    /// every index a total order.
+    pub(crate) fn physical(&self) -> Vec<String> {
+        let mut out = self.keys().to_vec();
+        for column in ["creation_time_ms", "id"] {
+            if !out.iter().any(|candidate| candidate == column) {
+                out.push(column.to_owned());
+            }
+        }
+        out
+    }
+}
+
+impl RowKey {
+    pub(crate) fn is(&self, table: &str, document_id: &str) -> bool {
+        self.table == table && self.document_id == document_id
+    }
+}
+
+/// A local document id the store minted for a projected server row: the table, then 32 hex
+/// characters of the server id's digest.
+#[derive(Clone, Copy)]
+pub(crate) struct LocalDocumentId<'a>(&'a str);
+
+impl std::ops::Deref for LocalDocumentId<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+
+impl<'a> LocalDocumentId<'a> {
+    pub(crate) fn decode(table: &str, document_id: &'a str) -> Option<Self> {
+        let suffix = document_id
+            .strip_prefix(table)
+            .and_then(|rest| rest.strip_prefix('|'))?;
+        (suffix.len() == 32
+            && suffix
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+        .then_some(Self(document_id))
     }
 }

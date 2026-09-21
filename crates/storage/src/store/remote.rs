@@ -1,19 +1,20 @@
 use super::{
-    blob_at, cols_are_in_table_order, count, durable_doc_data, hex, int_at,
-    is_local_document_id_for_table, json_array_values_mut, json_bytes, json_decode, json_map_str,
-    json_str, lock, merge_effect_reference_encode, merge_hydrated_field_key, optional_text_at,
-    origin_key, projection_logical_clock, real_at, record_order, remote_cursor_key_encode,
-    remote_doc_encode, remote_doc_id_encode, remote_member_projection_hash, result_disclosed_rows,
-    result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys,
-    row_to_id_mapping, sql, text_at, text_value, ArchivedRev, AuthoritativeApplyResult,
-    AuthoritativeRow, BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, DeleteIn,
-    Digest, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase,
-    MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemoteSeedRecord, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
-    RowHead, Sha256, Sha256Hex, StorageError, SubscriptionStateDigest, TableDef, Txn, Value,
-    WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
+    blob_at, cols_are_in_table_order, count, durable_doc_data, hex, int_at, json_array_values_mut,
+    json_bytes, json_decode, json_map_str, json_str, lock, merge_effect_reference_encode,
+    merge_hydrated_field_key, optional_text_at, origin_key, projection_logical_clock, real_at,
+    record_order, remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
+    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
+    result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
+    text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue,
+    CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, EmbeddedStore, FieldAt, FxHashSet,
+    IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
+    ProjectionRemoteIdMapping, RecordOrder, RemoteMember, RemotePageWrite, RemotePageWriteResult,
+    RemoteSeedRecord, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
+    ResultEntry, RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest,
+    TableDef, Txn, Value, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH,
+    REMOTE_SEED_PARAMETER_BUDGET,
 };
+use crate::types::Sha256Hex;
 
 /// What the retained result owning a subscription still discloses: the rows it keeps, the rows
 /// its previous version disclosed and this one no longer does, and its key.
@@ -2492,7 +2493,7 @@ impl Txn<'_> {
                 ],
                 |row| {
                     let mapping = row_to_id_mapping(row)?;
-                    if is_local_document_id_for_table(table, &mapping.local_id)
+                    if crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
                         && mapping.local_id != server_document_id
                     {
                         Ok(Some(mapping.local_id))
@@ -2521,7 +2522,7 @@ impl Txn<'_> {
                 ),
             };
         let proposed_local_id = proposed_local_document_id
-            .filter(|id| is_local_document_id_for_table(table, id))
+            .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
             .filter(|id| *id != server_document_id);
         let generated_local_id = remote_doc_id_encode(table, server_document_id);
         let local_id = match (mapped_local_id.as_deref(), proposed_local_id) {
@@ -2618,7 +2619,7 @@ impl Txn<'_> {
             ],
             |row| {
                 let mapping = row_to_id_mapping(row)?;
-                if is_local_document_id_for_table(table, &mapping.local_id)
+                if crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
                     && mapping.local_id != server_document_id
                     && local_id.is_none()
                 {

@@ -721,7 +721,7 @@ struct ChangeBaselineKey {
 }
 
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
-    validate_replicated_doc_data(table, data)?;
+    table.replicated_data(data)?;
     if table.merge_fields.is_empty() {
         return Ok(data.to_owned());
     }
@@ -817,7 +817,6 @@ mod codec;
 mod helpers;
 pub(super) mod lineage;
 mod migration;
-mod validate;
 
 use codec::{
     decode_base64_field, direct_merge_effect_id, json_array_values, json_array_values_mut,
@@ -829,25 +828,19 @@ use codec::{
     remote_member_projection_hash, remote_result_content_hash, resolve_pending_commit_ts,
     revision_checkpoint_blob_keys,
 };
-use validate::{
-    expected_doc_indexes, merge_checkpoint_content_matches, merge_checkpoint_fold_advances,
-    require_doc_base_columns, validate_merge_checkpoint, validate_merge_effect,
-    validate_merge_manifest, validate_merge_repository_intent, validate_merge_repository_key,
-    validate_replicated_doc_data, validate_store_schema, validate_table_commit_source, Sha256Hex,
-};
 
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use helpers::row_to_rev_frontier;
+pub(crate) use helpers::Ident;
 use helpers::{
     append_doc, append_f64, append_json_string, blob_at, changed_tables, cols_are_in_table_order,
-    combine_rollback, commit_seq_key, count, create_replica_id, hex, int_at, is_built_in_index,
-    is_data_only_id, is_fresh_id, is_local_document_id_for_table, key_positions, lock, lock_key,
-    materialized_row, max_commit_seq_params, optional_int_at, optional_text_at, order_col_value_at,
-    path_lock, physical_index_columns, projection_logical_clock, real_at, record_order,
+    combine_rollback, commit_seq_key, count, create_replica_id, hex, int_at, key_positions, lock,
+    lock_key, materialized_row, max_commit_seq_params, optional_int_at, optional_text_at,
+    order_col_value_at, path_lock, projection_logical_clock, real_at, record_order,
     remote_doc_encode, remote_doc_id_encode, replica_id_from_bytes, require_terminal_mutation_call,
     rev_lifecycle_at, row_changes, row_to_dirty_head, row_to_file_metadata, row_to_id_mapping,
     row_to_mutation_record, row_to_pending_upload, row_to_rev_state, row_to_scheduled_job,
-    schedule_lease_params, text_at, text_ref_at, text_value, Ident, RecordOrder,
+    schedule_lease_params, text_at, text_ref_at, text_value, RecordOrder,
 };
 
 fn bootstrap_i64_read(driver: &TursoDriver, key: &str) -> Result<Option<i64>, StorageError> {

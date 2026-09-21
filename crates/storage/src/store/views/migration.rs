@@ -15,8 +15,8 @@ use crate::store::migration::policy::{
 };
 use crate::store::{
     decode_base64_field, json_decode, json_i64, json_str, lock, origin_cursor_json, sql,
-    text_value, validate_store_schema, Arc, BTreeMap, EmbeddedStore, MigrationCandidate,
-    MigrationStep, OriginCursor, OriginKind, StorageError, StoreContract, StoreSchema, Value,
+    text_value, Arc, BTreeMap, EmbeddedStore, MigrationCandidate, MigrationStep, OriginCursor,
+    OriginKind, StorageError, StoreContract, StoreSchema, Value,
 };
 
 #[derive(Clone, Copy)]
@@ -52,7 +52,7 @@ impl<'a> Migration<'a> {
 
     pub fn prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
         self.scope.run(|txn| {
-        validate_store_schema(schema)?;
+        StoreSchema::decode(schema)?;
         let target = StoreContract::for_schema(schema);
         let target_contract_hash = target
             .hash()
@@ -215,7 +215,7 @@ impl<'a> Migration<'a> {
 
     pub fn finalize(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.scope.run(|txn| {
-            validate_store_schema(schema)?;
+            StoreSchema::decode(schema)?;
             txn.ensure_candidate(generation)?;
             if txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY)? != Some(txn.driver.generation()) {
                 return Err(StorageError::Unsatisfiable(
@@ -277,7 +277,7 @@ impl<'a> Migration<'a> {
 
     pub fn cutover(&self, schema: &StoreSchema, generation: i64) -> Result<(), StorageError> {
         self.scope.run(|txn| {
-            validate_store_schema(schema)?;
+            StoreSchema::decode(schema)?;
             txn.ensure_candidate(generation)?;
             let active_generation =
                 txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY)?

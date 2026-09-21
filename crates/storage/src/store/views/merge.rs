@@ -2,9 +2,8 @@ use super::{FieldAt, Scope};
 use crate::store::{
     blob_at, direct_merge_effect_id, hex, int_at, json_decode, lock, merge_hydrated_field_key,
     merge_intent_needs_writer, optional_text_at, parse_json_row, read_json_path, sql, text_at,
-    text_value, validate_merge_effect, validate_merge_repository_intent,
-    validate_merge_repository_key, MergeDraftAuthority, MergeGroupDraft, MergeOp, MergeOperation,
-    Sha256, StorageError, Txn, Value, READ_CAP,
+    text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp, MergeOperation, Sha256,
+    StorageError, Txn, Value, READ_CAP,
 };
 use sha2::Digest;
 
@@ -302,7 +301,7 @@ impl Effect<'_> {
                         append_cursor: optional_text_at(row, 6)?,
                         created_time: int_at(row, 8)?,
                     };
-                    validate_merge_effect(&effect)?;
+                    crate::types::MergeEffectRecord::decode(&effect)?;
                     if effect.kind != manifest.kind {
                         return Err(StorageError::Unsatisfiable(
                             "merge effect repository kind does not match its manifest".to_owned(),
@@ -348,14 +347,14 @@ impl Change<'_> {
         cursor: Option<&str>,
     ) -> Result<crate::field::MergeChangePage, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             txn.atomic(|| txn.merge_change_page_read(at, limit, cursor))
         })
     }
 
     pub fn cursor(&self, at: &FieldAt<'_>) -> Result<String, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             txn.atomic(|| txn.merge_change_cursor_read(at))
         })
     }
@@ -367,7 +366,7 @@ impl Change<'_> {
         cursor: Option<&str>,
     ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             txn.atomic(|| txn.merge_tokenized_change_page_read(at, limit, cursor))
         })
     }
@@ -561,7 +560,7 @@ impl Intent<'_> {
         request: &crate::types::MergeRepositoryIntent,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_intent(request)?;
+            crate::types::MergeRepositoryIntent::decode(request)?;
             let reservation = merge_intent_needs_writer(&request.intent)
                 .then(|| txn.merge_writer_reserve(request))
                 .transpose()?;
@@ -961,7 +960,7 @@ impl Materialized<'_> {
         request: crate::MergeMaterializedReadRequest,
     ) -> Result<Option<crate::MergeMaterializedReadResult>, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             txn.atomic(|| {
                 let definition = txn.store().def(at.table)?;
                 let definition = definition
@@ -1049,7 +1048,7 @@ impl Lineage<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn read(&self, at: &FieldAt<'_>) -> Result<Option<CausalScope>, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             txn.atomic(|| txn.merge_lineage_scope(at))
         })
     }
@@ -1057,7 +1056,7 @@ impl Lineage<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn ensure(&self, at: &FieldAt<'_>) -> Result<CausalScope, StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             if !txn
                 .store()
                 .def(at.table)?
@@ -1088,7 +1087,7 @@ impl Lineage<'_> {
         insert_ordinal: u32,
     ) -> Result<(), StorageError> {
         self.scope.run(|txn| {
-            validate_merge_repository_key(at)?;
+            FieldAt::decode(at)?;
             txn.atomic(|| {
                 txn.merge_insert_provenance_write(
                     at,

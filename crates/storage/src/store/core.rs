@@ -3,13 +3,11 @@ use super::documents::TableRuntime;
 use super::owner_lease;
 use super::{
     blob_at, bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
-    create_replica_id, expected_doc_indexes, int_at, is_built_in_index, lock, lock_key,
-    max_commit_seq_params, path_lock, physical_index_columns, real_at, require_doc_base_columns,
-    sql, text_at, text_ref_at, text_value, validate_store_schema, Arc, Clock, CommitResult,
-    EmbeddedStore, FxHashMap, FxHashSet, Ident, Mutex, Ordering, ReadPlan, StorageError,
-    StoreContract, StoreSchema, TableDef, TablePlacement, TursoDriver, Txn, Value,
-    COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
-    SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    create_replica_id, int_at, lock, lock_key, max_commit_seq_params, path_lock, real_at, sql,
+    text_at, text_ref_at, text_value, Arc, Clock, CommitResult, EmbeddedStore, FxHashMap,
+    FxHashSet, Ident, Mutex, Ordering, ReadPlan, StorageError, StoreContract, StoreSchema,
+    TableDef, TablePlacement, TursoDriver, Txn, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META,
+    NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 
 pub(super) struct MutableKey(Mutex<String>);
@@ -168,7 +166,7 @@ impl EmbeddedStore {
     }
 
     fn setup_inner(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        validate_store_schema(schema)?;
+        StoreSchema::decode(schema)?;
         let current_signature = schema.hash.clone();
         let schema_manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
@@ -694,16 +692,11 @@ impl Txn<'_> {
             Vec::new(),
         )?;
         for index in &table.indexes {
-            let columns = index.columns.as_ref().unwrap_or(&index.fields);
-            if is_built_in_index(&index.name, columns) {
+            if index.built_in() {
                 continue;
             }
             self.driver.execute(
-                &sql::documents::create_doc_index(
-                    &table.name,
-                    &index.name,
-                    &physical_index_columns(columns),
-                )?,
+                &sql::documents::create_doc_index(&table.name, &index.name, &index.physical())?,
                 Vec::new(),
             )?;
         }
@@ -736,7 +729,14 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         for table in &schema.tables {
             let columns = self.read_doc_columns(&table.name)?;
-            require_doc_base_columns(&table.name, &columns)?;
+            for expected in ["id", "identity_key", "creation_time_ms", "data"] {
+                if !columns.contains(expected) {
+                    return Err(StorageError::IncompatibleStore(format!(
+                        "the physical table for {} is missing column {expected}; the store was preserved",
+                        table.name
+                    )));
+                }
+            }
             let mut expected = ["id", "identity_key", "creation_time_ms", "data"]
                 .into_iter()
                 .collect::<FxHashSet<_>>();
@@ -747,7 +747,7 @@ impl Txn<'_> {
                     table.name
                 )));
             }
-            if self.read_doc_indexes(table)? != expected_doc_indexes(table) {
+            if self.read_doc_indexes(table)? != table.physical_indexes() {
                 return Err(StorageError::IncompatibleStore(format!(
                     "the physical indexes for {} do not match the active contract; the store was preserved",
                     table.name

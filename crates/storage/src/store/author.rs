@@ -1,9 +1,8 @@
 use super::{
-    hex, is_fresh_id, lock, merge_effect_id_for_intent, merge_hydrated_field_key,
-    merge_repository_intent_json, merge_root_kind, merge_wire_op, parse_json_row, read_json_path,
-    validate_merge_repository_intent, validate_merge_repository_key, Digest, EmbeddedStore,
-    FieldAt, FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority,
-    MergeField, MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
+    hex, lock, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
+    merge_root_kind, merge_wire_op, parse_json_row, read_json_path, Digest, EmbeddedStore, FieldAt,
+    FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
+    MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
 };
 #[cfg(any(test, feature = "testkit"))]
 use super::{MergeGroupPublication, MergeGroupRequest};
@@ -14,7 +13,7 @@ impl EmbeddedStore {
         &self,
         request: &MergeGroupRequest,
     ) -> Result<(), StorageError> {
-        validate_merge_repository_key(&request.at())?;
+        FieldAt::decode(&request.at())?;
         if request.effect_id.is_empty()
             || crate::field::actor_id_bytes(&request.actor_id).is_none()
             || request.actor_id == crate::field::SEED_ACTOR_ID
@@ -48,7 +47,7 @@ impl EmbeddedStore {
             field: request.field,
             kind: request.kind,
         };
-        validate_merge_repository_key(&field.at())?;
+        FieldAt::decode(&field.at())?;
         let definition = self.def(&field.table)?;
         if definition
             .merge_fields
@@ -152,7 +151,11 @@ impl Txn<'_> {
     ) -> Result<Vec<InitialMergeValue>, StorageError> {
         let mut values = Vec::new();
         for write in &batch.doc_writes {
-            if !is_fresh_id(&batch.fresh_ids, &write.table, &write.id) {
+            if !batch
+                .fresh_ids
+                .iter()
+                .any(|row| row.is(&write.table, &write.id))
+            {
                 continue;
             }
             let row = serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
@@ -416,7 +419,7 @@ impl Txn<'_> {
         ),
         StorageError,
     > {
-        validate_merge_repository_intent(request)?;
+        crate::types::MergeRepositoryIntent::decode(request)?;
         let manifest = self.ensure_merge_manifest(request)?;
         require_held(&manifest)?;
         if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {

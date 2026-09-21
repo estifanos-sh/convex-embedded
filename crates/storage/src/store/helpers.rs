@@ -151,18 +151,6 @@ pub(crate) fn cols_are_in_table_order(doc_write: &DocWrite, table: &TableRuntime
             .all(|(column, (name, _))| column.name == *name)
 }
 
-pub(crate) fn is_data_only_id(data_only_ids: &[RowKey], table: &str, id: &str) -> bool {
-    data_only_ids
-        .iter()
-        .any(|row| row.table == table && row.document_id == id)
-}
-
-pub(crate) fn is_fresh_id(fresh_ids: &[RowKey], table: &str, id: &str) -> bool {
-    fresh_ids
-        .iter()
-        .any(|row| row.table == table && row.document_id == id)
-}
-
 pub(crate) fn replica_id_from_bytes(bytes: &[u8]) -> Result<[u8; 16], StorageError> {
     let replica: [u8; 16] = bytes.try_into().map_err(|_| {
         StorageError::IncompatibleStore(format!(
@@ -290,19 +278,6 @@ pub(crate) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
     format!("{table}|{}", hex(&digest[..16]))
 }
 
-pub(crate) fn is_local_document_id_for_table(table: &str, document_id: &str) -> bool {
-    let Some(suffix) = document_id
-        .strip_prefix(table)
-        .and_then(|rest| rest.strip_prefix('|'))
-    else {
-        return false;
-    };
-    suffix.len() == 32
-        && suffix
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 pub(crate) fn key_positions(order_cols: &[String], projection: Projection) -> Vec<usize> {
     let mut next = match projection {
         Projection::Docs => 3,
@@ -366,20 +341,6 @@ impl<'a> Ident<'a> {
             .then_some(Self(name))
             .ok_or_else(|| StorageError::InvalidIdent(name.to_owned()))
     }
-}
-
-pub(crate) fn is_built_in_index(name: &str, columns: &[String]) -> bool {
-    name == "by_id" && matches!(columns, [id] if id == "id")
-}
-
-pub(crate) fn physical_index_columns(columns: &[String]) -> Vec<String> {
-    let mut out = columns.to_vec();
-    for column in ["creation_time_ms", "id"] {
-        if !out.iter().any(|candidate| candidate == column) {
-            out.push(column.to_owned());
-        }
-    }
-    out
 }
 
 pub(crate) fn text_value(value: impl Into<String>) -> Value {

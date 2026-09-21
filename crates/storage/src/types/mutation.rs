@@ -1,4 +1,5 @@
 use serde_json::Value as JsonValue;
+use sha2::{Digest, Sha256};
 
 use super::doc::{MergeFieldKind, MergeOperation, Order, RowChange};
 use crate::store::FieldAt;
@@ -1000,4 +1001,160 @@ impl MutationStatus {
 pub struct DeleteResult {
     pub commits_deleted: i64,
     pub mutations_deleted: i64,
+}
+
+/// A lowercase hex SHA-256 digest as the wire carries it.
+#[derive(Clone, Copy)]
+pub(crate) struct Sha256Hex<'a>(&'a str);
+
+impl std::ops::Deref for Sha256Hex<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+
+impl<'a> Sha256Hex<'a> {
+    pub(crate) fn decode(value: &'a str) -> Option<Self> {
+        (value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')))
+        .then_some(Self(value))
+    }
+}
+
+impl MergeFieldManifest {
+    /// Refuses a manifest whose key, epoch, version, accepted cursor, or checkpoint reference is
+    /// malformed.
+    pub(crate) fn decode(manifest: &Self) -> Result<&Self, StorageError> {
+        FieldAt::decode(&manifest.at())?;
+        if manifest.epoch < 0 || manifest.version < 1 {
+            return Err(StorageError::Unsatisfiable(
+                "merge manifest epoch must be nonnegative and version must be positive".to_owned(),
+            ));
+        }
+        if manifest
+            .accepted_cursor
+            .as_deref()
+            .is_some_and(str::is_empty)
+            || manifest.checkpoint.as_ref().is_some_and(|reference| {
+                Sha256Hex::decode(&reference.hash).is_none()
+                    || reference
+                        .through_cursor
+                        .as_deref()
+                        .is_some_and(str::is_empty)
+            })
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge manifest has an invalid checkpoint or accepted cursor".to_owned(),
+            ));
+        }
+        Ok(manifest)
+    }
+}
+
+impl MergeRepositoryIntent {
+    /// Refuses an intent whose key, effect id, creation time, or actor does not fit its kind: an
+    /// initializer is authored by the seed actor and nothing else is.
+    pub(crate) fn decode(request: &Self) -> Result<&Self, StorageError> {
+        FieldAt::decode(&request.at())?;
+        if request.effect_id.is_empty() || request.created_time < 0 {
+            return Err(StorageError::Unsatisfiable(
+                "merge repository effect id and creation time are invalid".to_owned(),
+            ));
+        }
+        let actor_id = request.actor_id.as_str();
+        if crate::field::actor_id_bytes(actor_id).is_none() {
+            return Err(StorageError::Unsatisfiable(
+                "merge actor ID must be a nonzero lowercase 32-hex string".to_owned(),
+            ));
+        }
+        match &request.intent {
+            MergeRepositoryIntentKind::Initializer { .. }
+                if actor_id != crate::field::SEED_ACTOR_ID =>
+            {
+                Err(StorageError::Unsatisfiable(
+                    "merge initializer must use the reserved seed actor".to_owned(),
+                ))
+            }
+            MergeRepositoryIntentKind::Operation(_)
+            | MergeRepositoryIntentKind::SeededOperation { .. }
+                if actor_id == crate::field::SEED_ACTOR_ID =>
+            {
+                Err(StorageError::Unsatisfiable(
+                    "merge operation cannot use the reserved seed actor".to_owned(),
+                ))
+            }
+            _ => Ok(request),
+        }
+    }
+}
+
+impl MergeCheckpoint {
+    /// Refuses a checkpoint whose key, epoch, cursor, or content hash is invalid.
+    pub(crate) fn decode(checkpoint: &Self) -> Result<&Self, StorageError> {
+        FieldAt::decode(&checkpoint.at())?;
+        if checkpoint.epoch < 0
+            || checkpoint.created_time < 0
+            || Sha256Hex::decode(&checkpoint.hash).is_none()
+            || checkpoint
+                .through_cursor
+                .as_deref()
+                .is_some_and(str::is_empty)
+            || merge::bytes::hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge checkpoint identity, hash, or cursor is invalid".to_owned(),
+            ));
+        }
+        Ok(checkpoint)
+    }
+
+    /// Whether two checkpoints of one epoch carry the same fold.
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.through_cursor == other.through_cursor
+            && self.hash == other.hash
+            && self.bytes == other.bytes
+    }
+}
+
+impl MergeEffectRecord {
+    /// Refuses an effect whose key, payload hash, cursor, or metadata does not fit its status.
+    pub(crate) fn decode(effect: &Self) -> Result<&Self, StorageError> {
+        FieldAt::decode(&effect.at())?;
+        if effect.epoch < 0
+            || effect.effect_id.is_empty()
+            || effect.created_time < 0
+            || effect.payload.is_empty()
+            || Sha256Hex::decode(&effect.hash).is_none()
+            || effect.append_cursor.as_deref().is_some_and(str::is_empty)
+            || merge::bytes::hex(&Sha256::digest(&effect.payload)) != effect.hash
+            || matches!(effect.status, MergeEffectStatus::Applied) != effect.append_cursor.is_some()
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect identity or causal payload hash is invalid".to_owned(),
+            ));
+        }
+        let local_metadata = effect
+            .actor_id
+            .as_deref()
+            .is_some_and(|actor_id| crate::field::actor_id_bytes(actor_id).is_some())
+            && effect.intent.is_some();
+        let missing_metadata = effect.actor_id.is_none() && effect.intent.is_none();
+        let valid_metadata = match effect.status {
+            MergeEffectStatus::Pending
+            | MergeEffectStatus::Accepted
+            | MergeEffectStatus::Rejected => local_metadata,
+            MergeEffectStatus::Applied => local_metadata || missing_metadata,
+        };
+        if !valid_metadata {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect metadata does not match its status".to_owned(),
+            ));
+        }
+        Ok(effect)
+    }
 }

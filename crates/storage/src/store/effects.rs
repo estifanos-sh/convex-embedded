@@ -1,6 +1,6 @@
 use super::{
     blob_at, int_at, json_decode, json_map_str, optional_text_at, sql, text_at, text_value,
-    validate_merge_effect, FieldAt, StorageError, Txn, Value,
+    FieldAt, StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
@@ -48,7 +48,7 @@ impl Txn<'_> {
         &self,
         effect: &crate::types::MergeEffectRecord,
     ) -> Result<(), StorageError> {
-        validate_merge_effect(effect)?;
+        crate::types::MergeEffectRecord::decode(effect)?;
         let manifest = self.merge_manifest_read(&effect.at())?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge effect has no field manifest".to_owned())
         })?;
@@ -171,7 +171,7 @@ impl Txn<'_> {
                     payload: blob_at(row, 7)?,
                     created_time: int_at(row, 8)?,
                 };
-                validate_merge_effect(&effect)?;
+                crate::types::MergeEffectRecord::decode(&effect)?;
                 Ok(effect)
             },
         )
@@ -238,7 +238,7 @@ impl Txn<'_> {
             append_cursor: Some(incoming.cursor.clone()),
             created_time: now_ms,
         };
-        validate_merge_effect(&record)?;
+        crate::types::MergeEffectRecord::decode(&record)?;
         let existing =
             self.merge_effect_read(&FieldAt::new(table, row_id, field), &incoming.effect_id)?;
         let applied = existing

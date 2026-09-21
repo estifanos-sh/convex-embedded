@@ -271,9 +271,6 @@
   "crates/storage/src/store/upload.rs": {
     "clone": 1
   },
-  "crates/storage/src/store/validate.rs": {
-    "clone": 1
-  },
   "crates/storage/src/store/views/file.rs": {
     "clone": 5
   },
