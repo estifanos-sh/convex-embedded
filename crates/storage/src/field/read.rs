@@ -422,21 +422,21 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<Option<ContainerActivity>, StorageError> {
         self.with_engine(|engine| match address {
             MergeReadContainer::Root { kind } => {
-                if engine.container_kind("") != Some(*kind) {
+                if engine.container("").kind() != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
-                Ok(engine.container_activity(""))
+                Ok(engine.container("").activity())
             }
             MergeReadContainer::Dynamic { id, kind } => {
                 let identity = self.checked_identity(id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
-                let Some(name) = engine.production_container_name(&container) else {
+                let Some(name) = engine.names().container(&container) else {
                     return Ok(None);
                 };
-                if engine.container_kind(name) != Some(*kind) {
+                if engine.container(name).kind() != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
-                Ok(engine.container_activity(name))
+                Ok(engine.container(name).activity())
             }
         })
     }
@@ -448,7 +448,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Register)?;
             engine
-                .materialized_register(container)
+                .materialized()
+                .register(container)
                 .ok_or_else(|| read_error("register is not active"))?
                 .map(|entry| {
                     let value = self.value(engine, entry.value)?;
@@ -471,7 +472,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Count)?;
             let value = engine
-                .materialized_count(container)
+                .materialized()
+                .count(container)
                 .ok_or_else(|| read_error("count is not active"))?;
             checked_count(value)
         })
@@ -485,7 +487,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Set)?;
             Ok(engine
-                .materialized_set(container)
+                .materialized()
+                .set(container)
                 .ok_or_else(|| read_error("set is not active"))?
                 .contains(value))
         })
@@ -499,7 +502,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Set)?;
             let values = engine
-                .materialized_set(container)
+                .materialized()
+                .set(container)
                 .ok_or_else(|| read_error("set is not active"))?
                 .into_iter()
                 .map(|value| self.value(engine, value))
@@ -516,7 +520,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Map)?;
             engine
-                .materialized_map(container)
+                .materialized()
+                .map(container)
                 .ok_or_else(|| read_error("map is not active"))?
                 .into_iter()
                 .find(|entry| entry.key == key)
@@ -533,7 +538,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Map)?;
             let entries = engine
-                .materialized_map(container)
+                .materialized()
+                .map(container)
                 .ok_or_else(|| read_error("map is not active"))?
                 .into_iter()
                 .map(|entry| self.map_entry(engine, entry))
@@ -554,7 +560,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
             engine
-                .materialized_sequence(container)
+                .materialized()
+                .sequence(container)
                 .ok_or_else(|| read_error("sequence is not active"))?
                 .into_iter()
                 .find(|entry| entry.production_element_id.as_ref() == Some(&wanted))
@@ -582,7 +589,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 position,
             )?;
             let entries = engine
-                .materialized_sequence(container)
+                .materialized()
+                .sequence(container)
                 .ok_or_else(|| read_error("sequence is not active"))?
                 .into_iter()
                 .skip(start)
@@ -606,7 +614,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
             engine
-                .materialized_tree(container)
+                .materialized()
+                .tree(container)
                 .map_err(engine_error)?
                 .ok_or_else(|| read_error("tree is not active"))?
                 .into_iter()
@@ -640,7 +649,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 .as_ref()
                 .map(|parent| {
                     engine
-                        .production_node_name(parent)
+                        .names()
+                        .node(parent)
                         .map(str::to_owned)
                         .ok_or_else(|| read_error("unknown tree parent"))
                 })
@@ -655,7 +665,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 position,
             )?;
             let entries = engine
-                .materialized_tree(container)
+                .materialized()
+                .tree(container)
                 .map_err(engine_error)?
                 .ok_or_else(|| read_error("tree is not active"))?
                 .into_iter()
@@ -680,7 +691,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
             engine
-                .materialized_plain_text(container)
+                .materialized()
+                .plain_text(container)
                 .ok_or_else(|| read_error("text is not active"))?
                 .into_iter()
                 .find(|scalar| scalar.production_scalar_id.as_ref() == Some(&id))
@@ -707,7 +719,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 position,
             )?;
             let scalars = engine
-                .materialized_text(container)
+                .materialized()
+                .text(container)
                 .ok_or_else(|| read_error("text is not active"))?
                 .into_iter()
                 .skip(start)
@@ -861,7 +874,8 @@ impl<'a> MergeMaterializedReader<'a> {
         match position_kind {
             PositionKind::Sequence => {
                 let entries = engine
-                    .materialized_sequence(container)
+                    .materialized()
+                    .sequence(container)
                     .ok_or_else(|| read_error("sequence is not active"))?;
                 capture_anchor(&entries, index, affinity, |entry| {
                     let id = required(entry.production_position_id, &entry.position_id)?;
@@ -870,7 +884,8 @@ impl<'a> MergeMaterializedReader<'a> {
             }
             PositionKind::Text => {
                 let entries = engine
-                    .materialized_plain_text(container)
+                    .materialized()
+                    .plain_text(container)
                     .ok_or_else(|| read_error("text is not active"))?;
                 capture_anchor(&entries, index, affinity, |entry| {
                     let id = required(entry.production_scalar_id, &entry.scalar_id)?;
@@ -882,12 +897,14 @@ impl<'a> MergeMaterializedReader<'a> {
                     .as_ref()
                     .map(|parent| {
                         engine
-                            .production_node_name(parent)
+                            .names()
+                            .node(parent)
                             .ok_or_else(|| read_error("unknown tree parent"))
                     })
                     .transpose()?;
                 let entries = engine
-                    .materialized_tree(container)
+                    .materialized()
+                    .tree(container)
                     .map_err(engine_error)?
                     .ok_or_else(|| read_error("tree is not active"))?
                     .into_iter()
@@ -945,7 +962,8 @@ impl<'a> MergeMaterializedReader<'a> {
         )
         .map_err(read_error)?;
         engine
-            .materialized_position_token_index(container, parent.0, &value)
+            .materialized()
+            .position_token_index(container, parent.0, &value)
             .map_err(engine_error)?
             .ok_or_else(|| read_error("ordered container is not active"))
     }
@@ -960,7 +978,8 @@ impl<'a> MergeMaterializedReader<'a> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
             let marks = engine
-                .materialized_text(container)
+                .materialized()
+                .text(container)
                 .ok_or_else(|| read_error("text is not active"))?
                 .into_iter()
                 .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
@@ -984,7 +1003,7 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<(&'engine str, String), StorageError> {
         match address {
             MergeReadContainer::Root { kind } => {
-                if engine.container_kind("") != Some(*kind) {
+                if engine.container("").kind() != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
                 Ok(("", "root".to_owned()))
@@ -993,9 +1012,10 @@ impl<'a> MergeMaterializedReader<'a> {
                 let identity = self.checked_identity(id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
                 let name = engine
-                    .production_container_name(&container)
+                    .names()
+                    .container(&container)
                     .ok_or_else(|| read_error("unknown container"))?;
-                if engine.container_kind(name) != Some(*kind) {
+                if engine.container(name).kind() != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
                 Ok((name, id.key.clone()))
@@ -1010,7 +1030,7 @@ impl<'a> MergeMaterializedReader<'a> {
         expected: ContainerKind,
     ) -> Result<(&'engine str, String), StorageError> {
         let (container, selector) = self.resolve(engine, address)?;
-        if engine.container_kind(container) != Some(expected) {
+        if engine.container(container).kind() != Some(expected) {
             return Err(read_error("container kind mismatch"));
         }
         Ok((container, selector))
@@ -1078,7 +1098,8 @@ impl<'a> MergeMaterializedReader<'a> {
             CanonicalValue::Bytes { base64 } => MergeReadValue::Bytes { base64 },
             CanonicalValue::Container { container_id, kind } => {
                 let id = engine
-                    .production_container_id(&container_id)
+                    .container(&container_id)
+                    .identity()
                     .map_err(engine_error)?;
                 MergeReadValue::Container {
                     id: self.container_token(&id)?,
@@ -1146,9 +1167,10 @@ impl<'a> MergeMaterializedReader<'a> {
                 let identity = self.checked_identity(&id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
                 let container_id = engine
-                    .production_container_name(&container)
+                    .names()
+                    .container(&container)
                     .ok_or_else(|| read_error("unknown container"))?;
-                if engine.container_kind(container_id) != Some(kind) {
+                if engine.container(container_id).kind() != Some(kind) {
                     return Err(read_error("container kind mismatch"));
                 }
                 CanonicalValue::Container {
@@ -2239,7 +2261,8 @@ mod tests {
                     &reader
                         .with_engine(|engine| {
                             engine
-                                .production_container_id(&operation_name(actor, 1, 0))
+                                .container(&operation_name(actor, 1, 0))
+                                .identity()
                                 .map_err(engine_error)
                         })
                         .expect("dormant container identity"),

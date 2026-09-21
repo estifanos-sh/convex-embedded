@@ -371,10 +371,12 @@ fn rich_text_materialization_preserves_every_protocol_mark_window() {
 
 fn assert_plain_text_matches_rich(engine: &Engine, container: &str, name: &str) {
     let rich = engine
-        .materialized_text(container)
+        .materialized()
+        .text(container)
         .expect("active text container");
     let plain = engine
-        .materialized_plain_text(container)
+        .materialized()
+        .plain_text(container)
         .expect("active text container");
     assert!(plain.iter().all(|scalar| scalar.marks.is_empty()));
     assert_eq!(
@@ -403,7 +405,8 @@ fn assert_plain_text_matches_rich(engine: &Engine, container: &str, name: &str) 
 
 fn materialized_text_value(engine: &Engine, container: &str) -> Value {
     let scalars = engine
-        .materialized_text(container)
+        .materialized()
+        .text(container)
         .expect("active text container");
     let text: String = scalars.iter().map(|scalar| scalar.value).collect();
     let scalar_ids: Vec<_> = scalars
@@ -520,12 +523,16 @@ fn assert_activity(engine: &Engine, activity: &Activity) {
         None => None,
         Some(other) => panic!("unknown activity {other}"),
     };
-    assert_eq!(engine.container_activity(&activity.container_id), expected);
+    assert_eq!(
+        engine.container(&activity.container_id).activity(),
+        expected
+    );
 }
 
 fn assert_text_pagination(engine: &Engine, pagination: &TextPagination) {
     let scalars = engine
-        .materialized_text(&pagination.container_id)
+        .materialized()
+        .text(&pagination.container_id)
         .expect("active paginated text");
     let expected_text: String = pagination
         .expected_pages
@@ -564,7 +571,8 @@ fn assert_text_pagination(engine: &Engine, pagination: &TextPagination) {
 fn assert_position_locate(engine: &Engine, locate: &PositionLocate) {
     let (kind, affinity, anchor) = position_parts(&locate.kind, &locate.position);
     let index = engine
-        .materialized_position_index(
+        .materialized()
+        .position_index(
             &locate.container_id,
             locate.parent_node_id.as_deref(),
             kind,
@@ -579,7 +587,8 @@ fn assert_position_locate(engine: &Engine, locate: &PositionLocate) {
 fn assert_positioned_list(engine: &Engine, read: &PositionedList) {
     let (kind, affinity, anchor) = position_parts(&read.kind, &read.position);
     let index = engine
-        .materialized_position_index(
+        .materialized()
+        .position_index(
             &read.container_id,
             read.parent_node_id.as_deref(),
             kind,
@@ -590,21 +599,24 @@ fn assert_positioned_list(engine: &Engine, read: &PositionedList) {
         .expect("container is active");
     let actual: Vec<String> = match kind {
         PositionKind::Sequence => engine
-            .materialized_sequence(&read.container_id)
+            .materialized()
+            .sequence(&read.container_id)
             .expect("sequence is active")
             .into_iter()
             .skip(index)
             .map(|entry| entry.element_id)
             .collect(),
         PositionKind::Text => engine
-            .materialized_text(&read.container_id)
+            .materialized()
+            .text(&read.container_id)
             .expect("text is active")
             .into_iter()
             .skip(index)
             .map(|entry| entry.scalar_id)
             .collect(),
         PositionKind::Tree => engine
-            .materialized_tree(&read.container_id)
+            .materialized()
+            .tree(&read.container_id)
             .expect("tree materializes")
             .expect("tree is active")
             .into_iter()
@@ -671,7 +683,8 @@ fn assert_read(engine: &Engine, read: &Read) {
 fn assert_register_read(engine: &Engine, read: &Read) {
     assert_eq!(read.method, "get");
     let entry = engine
-        .materialized_register(&read.container_id)
+        .materialized()
+        .register(&read.container_id)
         .expect("active register")
         .expect("assigned register");
     assert_eq!(entry.operation_id, read.expected["operationId"]);
@@ -681,14 +694,16 @@ fn assert_register_read(engine: &Engine, read: &Read) {
 fn assert_count_read(engine: &Engine, read: &Read) {
     assert_eq!(read.method, "get");
     let value = engine
-        .materialized_count(&read.container_id)
+        .materialized()
+        .count(&read.container_id)
         .expect("active count");
     assert_eq!(value, read.expected["value"]);
 }
 
 fn assert_set_read(engine: &Engine, read: &Read) {
     let values = engine
-        .materialized_set(&read.container_id)
+        .materialized()
+        .set(&read.container_id)
         .expect("active set");
     match read.method.as_str() {
         "has" => {
@@ -705,7 +720,8 @@ fn assert_set_read(engine: &Engine, read: &Read) {
 
 fn assert_map_read(engine: &Engine, read: &Read) {
     let entries = engine
-        .materialized_map(&read.container_id)
+        .materialized()
+        .map(&read.container_id)
         .expect("active map");
     match read.method.as_str() {
         "get" => {
@@ -728,7 +744,8 @@ fn assert_map_read(engine: &Engine, read: &Read) {
 
 fn assert_sequence_read(engine: &Engine, read: &Read) {
     let entries = engine
-        .materialized_sequence(&read.container_id)
+        .materialized()
+        .sequence(&read.container_id)
         .expect("active sequence");
     match read.method.as_str() {
         "get" => {
@@ -762,7 +779,8 @@ fn assert_sequence_read(engine: &Engine, read: &Read) {
 
 fn assert_tree_read(engine: &Engine, read: &Read) {
     let entries = engine
-        .materialized_tree(&read.container_id)
+        .materialized()
+        .tree(&read.container_id)
         .expect("tree state is representable")
         .expect("active tree");
     match read.method.as_str() {
@@ -795,7 +813,8 @@ fn assert_tree_read(engine: &Engine, read: &Read) {
 
 fn assert_text_read(engine: &Engine, read: &Read) {
     let scalars = engine
-        .materialized_text(&read.container_id)
+        .materialized()
+        .text(&read.container_id)
         .expect("active text");
     match read.method.as_str() {
         "get" => {
@@ -891,7 +910,8 @@ fn every_registered_tree_cycle_keeps_a_real_selected_placement() {
             });
             for tree_id in &tree_ids {
                 let Some(entries) = engine
-                    .materialized_tree(tree_id)
+                    .materialized()
+                    .tree(tree_id)
                     .expect("admitted tree has selected placements")
                 else {
                     continue;

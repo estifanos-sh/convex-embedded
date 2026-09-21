@@ -182,7 +182,8 @@ impl Engine {
     }
 
     fn slot_kind(&self, container_id: &str, operation: &Operation) -> ContainerKind {
-        self.declared_kind(container_id)
+        self.container(container_id)
+            .kind()
             .or_else(|| super::implied_kind(operation))
             .unwrap_or(ContainerKind::Register)
     }

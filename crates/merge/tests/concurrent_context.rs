@@ -106,7 +106,8 @@ fn materialize(order: &[&Group]) -> String {
         engine.deliver(group).unwrap();
     }
     engine
-        .materialized_plain_text("text")
+        .materialized()
+        .plain_text("text")
         .unwrap_or_default()
         .iter()
         .map(|scalar| scalar.value)

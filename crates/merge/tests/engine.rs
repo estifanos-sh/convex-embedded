@@ -198,22 +198,22 @@ fn owner_publication_reactivates_nested_containers_after_visibility_changes() {
     }
     for id in ["first", "second", "third"] {
         assert_eq!(
-            engine.container_activity(id),
+            engine.container(id).activity(),
             Some(ContainerActivity::Active)
         );
     }
     engine.deliver(&hide).expect("hide delivers");
-    assert_eq!(engine.container_activity("first"), None);
+    assert_eq!(engine.container("first").activity(), None);
     for id in ["second", "third"] {
         assert_eq!(
-            engine.container_activity(id),
+            engine.container(id).activity(),
             Some(ContainerActivity::Dormant)
         );
     }
     engine.deliver(&reveal).expect("reveal delivers");
     for id in ["first", "second", "third"] {
         assert_eq!(
-            engine.container_activity(id),
+            engine.container(id).activity(),
             Some(ContainerActivity::Active)
         );
     }

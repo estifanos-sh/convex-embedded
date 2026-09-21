@@ -392,11 +392,13 @@ fn restore_checkpoint(restore: &crate::types::MergeRestore) -> Result<&[u8], Sto
 fn restore_carried(bytes: &[u8], epoch: i64) -> Result<Vec<u8>, StorageError> {
     let wire_epoch = u64::try_from(epoch)
         .map_err(|_| StorageError::Unsatisfiable("merge restore epoch is invalid".to_owned()))?;
-    merge::rekey::rekey(bytes, wire_epoch).map_err(|error| {
-        StorageError::Unsatisfiable(format!(
-            "merge restore checkpoint cannot be carried into its epoch: {error:?}"
-        ))
-    })
+    merge::checkpoint::Checkpoint::decode(bytes)
+        .and_then(|checkpoint| checkpoint.rekey(wire_epoch))
+        .map_err(|error| {
+            StorageError::Unsatisfiable(format!(
+                "merge restore checkpoint cannot be carried into its epoch: {error}"
+            ))
+        })
 }
 
 // The epoch a restore lands on: the lineage's when one advanced, else the next after the

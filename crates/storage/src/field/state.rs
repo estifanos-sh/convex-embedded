@@ -387,13 +387,7 @@ impl MergeField {
 
     /// Every group this field holds, as one self-describing byte string.
     pub fn checkpoint_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        for frame in &self.frames {
-            let length = u32::try_from(frame.len()).unwrap_or(0);
-            out.extend_from_slice(&length.to_be_bytes());
-            out.extend_from_slice(frame);
-        }
-        out
+        merge::checkpoint::Checkpoint::new(self.frames.iter().map(Vec::as_slice).collect()).encode()
     }
 
     /// Admit a checkpoint: frames the deployment folded and verified.
@@ -402,29 +396,13 @@ impl MergeField {
     }
 
     fn admit_container(&mut self, bytes: &[u8], trusted: bool) -> Result<(), StorageError> {
-        let mut at = 0usize;
         let mut frames = Vec::new();
         let mut by_id = BTreeMap::new();
         let mut epoch = self.established_epoch().map(str::to_owned);
-        while at < bytes.len() {
-            if at + 4 > bytes.len() {
-                return Err(StorageError::Unsatisfiable(
-                    "CRDT checkpoint is truncated".to_owned(),
-                ));
-            }
-            let length =
-                u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
-                    as usize;
-            at += 4;
-            let end = at.checked_add(length).ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT checkpoint length overflows".to_owned())
-            })?;
-            if end > bytes.len() {
-                return Err(StorageError::Unsatisfiable(
-                    "CRDT checkpoint frame runs past its end".to_owned(),
-                ));
-            }
-            let frame = &bytes[at..end];
+        let checkpoint = merge::checkpoint::Checkpoint::decode(bytes)
+            .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
+        for frame in checkpoint.frames() {
+            let frame = *frame;
             let group = decode_group(frame).map_err(|error| {
                 StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
             })?;
@@ -446,7 +424,6 @@ impl MergeField {
                 }
             }
             frames.push(frame);
-            at = end;
         }
         for frame in frames {
             self.admit_frame(frame, trusted)?;
@@ -536,7 +513,7 @@ impl MergeField {
         update: &[u8],
     ) -> Result<merge::engine::ChangeBaseline, StorageError> {
         let groups = super::change::update_groups(update)?;
-        self.with_materialized_engine(kind, |engine| Ok(engine.change_baseline(&groups)))
+        self.with_materialized_engine(kind, |engine| Ok(engine.changes().baseline(&groups)))
     }
 
     pub(crate) fn with_materialized_engine<T>(

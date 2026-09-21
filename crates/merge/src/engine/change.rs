@@ -52,15 +52,17 @@ impl ChangeBaseline {
     }
 }
 
-enum Before<'a> {
+/// What a change is derived against: the engine as it stood, or what a baseline kept of it.
+#[derive(Clone, Copy)]
+pub enum ChangeBefore<'a> {
     Engine(&'a Engine),
     Kept(&'a ChangeBaseline),
 }
 
-impl Before<'_> {
+impl ChangeBefore<'_> {
     fn activity(&self, id: &str, after: Option<ContainerActivity>) -> Option<ContainerActivity> {
         match self {
-            Self::Engine(engine) => engine.container_activity(id),
+            Self::Engine(engine) => engine.container(id).activity(),
             Self::Kept(kept) => {
                 kept.activity
                     .get(id)
@@ -79,7 +81,7 @@ impl Before<'_> {
 
     fn register(&self, id: &str) -> Cow<'_, Option<MaterializedRegisterEntry>> {
         match self {
-            Self::Engine(engine) => Cow::Owned(engine.materialized_register(id).flatten()),
+            Self::Engine(engine) => Cow::Owned(engine.materialized().register(id).flatten()),
             Self::Kept(_) => match self.kept(id) {
                 Some(KeptValue::Register(value)) => Cow::Borrowed(value),
                 _ => Cow::Owned(None),
@@ -89,7 +91,7 @@ impl Before<'_> {
 
     fn count(&self, id: &str) -> Cow<'_, Option<String>> {
         match self {
-            Self::Engine(engine) => Cow::Owned(engine.materialized_count(id)),
+            Self::Engine(engine) => Cow::Owned(engine.materialized().count(id)),
             Self::Kept(_) => match self.kept(id) {
                 Some(KeptValue::Count(value)) => Cow::Borrowed(value),
                 _ => Cow::Owned(None),
@@ -99,7 +101,7 @@ impl Before<'_> {
 
     fn set(&self, id: &str) -> Cow<'_, [CanonicalValue]> {
         match self {
-            Self::Engine(engine) => Cow::Owned(engine.materialized_set(id).unwrap_or_default()),
+            Self::Engine(engine) => Cow::Owned(engine.materialized().set(id).unwrap_or_default()),
             Self::Kept(_) => match self.kept(id) {
                 Some(KeptValue::Set(value)) => Cow::Borrowed(value.as_slice()),
                 _ => Cow::Borrowed(&[]),
@@ -109,7 +111,7 @@ impl Before<'_> {
 
     fn map(&self, id: &str) -> Cow<'_, [MaterializedMapEntry]> {
         match self {
-            Self::Engine(engine) => Cow::Owned(engine.materialized_map(id).unwrap_or_default()),
+            Self::Engine(engine) => Cow::Owned(engine.materialized().map(id).unwrap_or_default()),
             Self::Kept(_) => match self.kept(id) {
                 Some(KeptValue::Map(value)) => Cow::Borrowed(value.as_slice()),
                 _ => Cow::Borrowed(&[]),
@@ -120,7 +122,7 @@ impl Before<'_> {
     fn sequence(&self, id: &str) -> Cow<'_, [MaterializedSequenceEntry]> {
         match self {
             Self::Engine(engine) => {
-                Cow::Owned(engine.materialized_sequence(id).unwrap_or_default())
+                Cow::Owned(engine.materialized().sequence(id).unwrap_or_default())
             }
             Self::Kept(_) => match self.kept(id) {
                 Some(KeptValue::Sequence(value)) => Cow::Borrowed(value.as_slice()),
@@ -131,7 +133,7 @@ impl Before<'_> {
 
     fn text(&self, id: &str) -> Cow<'_, [MaterializedTextScalar]> {
         match self {
-            Self::Engine(engine) => Cow::Owned(engine.materialized_text(id).unwrap_or_default()),
+            Self::Engine(engine) => Cow::Owned(engine.materialized().text(id).unwrap_or_default()),
             Self::Kept(_) => match self.kept(id) {
                 Some(KeptValue::Text(value)) => Cow::Borrowed(value.as_slice()),
                 _ => Cow::Borrowed(&[]),
@@ -142,7 +144,8 @@ impl Before<'_> {
     fn tree(&self, id: &str) -> Result<Cow<'_, [MaterializedTreeEntry]>, String> {
         match self {
             Self::Engine(engine) => engine
-                .materialized_tree(id)
+                .materialized()
+                .tree(id)
                 .map(|entries| Cow::Owned(entries.unwrap_or_default()))
                 .map_err(|e| e.to_string()),
             Self::Kept(_) => match self.kept(id) {
@@ -155,7 +158,7 @@ impl Before<'_> {
 }
 
 pub(super) struct ChangeCommit<'a> {
-    before: Before<'a>,
+    before: ChangeBefore<'a>,
     after: &'a Engine,
     origin: ChangeOrigin,
     version: u64,
@@ -176,28 +179,18 @@ fn structural(group: &Group) -> bool {
     })
 }
 
-impl Engine {
-    #[doc(hidden)]
-    pub fn derive_change_commit(
-        &self,
-        after: &Self,
-        origin: ChangeOrigin,
-        version: u64,
-    ) -> Result<Vec<ChangeItem>, String> {
-        ChangeCommit {
-            before: Before::Engine(self),
-            after,
-            origin,
-            version,
-            touched: None,
-        }
-        .derive()
-    }
+/// `engine.changes().since(before, ...)`: the journal items one engine's state adds to another.
+#[derive(Clone, Copy)]
+pub struct Changes<'a> {
+    pub(super) engine: &'a Engine,
+}
 
+impl Changes<'_> {
     /// Keep what deriving the change of delivering `groups` will read of this engine. Taken
-    /// before the delivery; `derive_change_since` reads it after.
+    /// before the delivery; [`Self::since`] reads it after.
     #[must_use]
-    pub fn change_baseline(&self, groups: &[Group]) -> ChangeBaseline {
+    pub fn baseline(&self, groups: &[Group]) -> ChangeBaseline {
+        let engine = self.engine;
         let whole = groups.iter().any(structural);
         let mut touched = BTreeSet::new();
         for group in groups {
@@ -210,13 +203,13 @@ impl Engine {
         };
         let mut valued: Vec<String> = touched.iter().cloned().collect();
         if whole {
-            for id in self.root_kinds.keys().chain(self.creates.keys()) {
+            for id in engine.root_kinds.keys().chain(engine.creates.keys()) {
                 kept.activity
-                    .insert(id.clone(), self.container_activity(id));
+                    .insert(id.clone(), engine.container(id).activity());
             }
             let mut owned: HashMap<&str, Vec<&str>> = HashMap::new();
-            for (id, record) in &self.creates {
-                if let Some(owner) = self.op_container.get(&record.owner) {
+            for (id, record) in &engine.creates {
+                if let Some(owner) = engine.op_container.get(&record.owner) {
                     owned.entry(owner).or_default().push(id);
                 }
             }
@@ -233,32 +226,28 @@ impl Engine {
         } else {
             for id in &touched {
                 kept.activity
-                    .insert(id.clone(), self.container_activity(id));
+                    .insert(id.clone(), engine.container(id).activity());
             }
         }
+        let materialized = engine.materialized();
         for id in valued {
-            let Some(kind) = self.declared_kind(&id) else {
+            let Some(kind) = engine.container(&id).kind() else {
                 continue;
             };
             let value = match kind {
                 ContainerKind::Register => {
-                    KeptValue::Register(self.materialized_register(&id).flatten())
+                    KeptValue::Register(materialized.register(&id).flatten())
                 }
-                ContainerKind::Count => KeptValue::Count(self.materialized_count(&id)),
-                ContainerKind::Set => {
-                    KeptValue::Set(self.materialized_set(&id).unwrap_or_default())
-                }
-                ContainerKind::Map => {
-                    KeptValue::Map(self.materialized_map(&id).unwrap_or_default())
-                }
+                ContainerKind::Count => KeptValue::Count(materialized.count(&id)),
+                ContainerKind::Set => KeptValue::Set(materialized.set(&id).unwrap_or_default()),
+                ContainerKind::Map => KeptValue::Map(materialized.map(&id).unwrap_or_default()),
                 ContainerKind::Sequence => {
-                    KeptValue::Sequence(self.materialized_sequence(&id).unwrap_or_default())
+                    KeptValue::Sequence(materialized.sequence(&id).unwrap_or_default())
                 }
-                ContainerKind::Text => {
-                    KeptValue::Text(self.materialized_text(&id).unwrap_or_default())
-                }
+                ContainerKind::Text => KeptValue::Text(materialized.text(&id).unwrap_or_default()),
                 ContainerKind::Tree => KeptValue::Tree(
-                    self.materialized_tree(&id)
+                    materialized
+                        .tree(&id)
                         .map(Option::unwrap_or_default)
                         .map_err(|e| e.to_string()),
                 ),
@@ -268,21 +257,21 @@ impl Engine {
         kept
     }
 
-    /// Derive the change the deliveries since `before` was kept made to this engine, comparing
-    /// values only in the containers those deliveries touched. A group names the containers its
-    /// operations write and the ones its values publish; a container it never mentions reads
-    /// the same before and after, so its value is not compared.
-    #[doc(hidden)]
-    pub fn derive_change_since(
+    /// Derive the change the deliveries since `before` made to this engine. Against a kept
+    /// baseline, values are compared only in the containers `touched` names: a group names the
+    /// containers its operations write and the ones its values publish, and a container it
+    /// never mentions reads the same before and after. Against an earlier engine, every value
+    /// is compared.
+    pub fn since(
         &self,
-        before: &ChangeBaseline,
+        before: ChangeBefore<'_>,
         origin: ChangeOrigin,
         version: u64,
         touched: Option<&BTreeSet<String>>,
     ) -> Result<Vec<ChangeItem>, String> {
         ChangeCommit {
-            before: Before::Kept(before),
-            after: self,
+            before,
+            after: self.engine,
             origin,
             version,
             touched,
@@ -341,15 +330,15 @@ impl ChangeCommit<'_> {
         }
         let mut items = Vec::new();
         let mut container_ids: BTreeSet<String> = match &self.before {
-            Before::Engine(before) => before
+            ChangeBefore::Engine(before) => before
                 .root_kinds
                 .keys()
                 .chain(before.creates.keys())
                 .cloned()
                 .collect(),
-            Before::Kept(kept) => kept.ids().map(str::to_owned).collect(),
+            ChangeBefore::Kept(kept) => kept.ids().map(str::to_owned).collect(),
         };
-        if !matches!(&self.before, Before::Kept(kept) if !kept.whole) {
+        if !matches!(&self.before, ChangeBefore::Kept(kept) if !kept.whole) {
             container_ids.extend(
                 self.after
                     .root_kinds
@@ -367,7 +356,7 @@ impl ChangeCommit<'_> {
         if items.len() > CHANGE_ITEM_LIMIT {
             return Ok(vec![self.reset()?]);
         }
-        if crate::change::measure_change_version(&items, &self.after.production_actors())?
+        if crate::change::measure_change_version(&items, &production_actors(self.after))?
             > CHANGE_BYTE_LIMIT
         {
             return Ok(vec![self.reset()?]);
@@ -378,12 +367,12 @@ impl ChangeCommit<'_> {
     /// The engine that addresses `id`: the one after, or the one before for a container that is
     /// gone — which only a whole engine can tell.
     fn addressing(&self, id: &str) -> Option<&Engine> {
-        if self.after.declared_kind(id).is_some() {
+        if self.after.container(id).kind().is_some() {
             return Some(self.after);
         }
         match self.before {
-            Before::Engine(before) => Some(before),
-            Before::Kept(_) => None,
+            ChangeBefore::Engine(before) => Some(before),
+            ChangeBefore::Kept(_) => None,
         }
     }
 
@@ -402,8 +391,8 @@ impl ChangeCommit<'_> {
             .roots
             .first()
             .or_else(|| match self.before {
-                Before::Engine(before) => before.roots.first(),
-                Before::Kept(_) => None,
+                ChangeBefore::Engine(before) => before.roots.first(),
+                ChangeBefore::Kept(_) => None,
             })
             .ok_or_else(|| "a change reset requires a root container".to_owned())?;
         Ok(ChangeItem::Reset(ResetChange {
@@ -420,12 +409,12 @@ impl ChangeCommit<'_> {
     }
 
     fn derive_container(&self, id: &str, items: &mut Vec<ChangeItem>) -> Result<(), String> {
-        let after_activity = self.after.container_activity(id);
+        let after_activity = self.after.container(id).activity();
         let before_activity = self.before.activity(id, after_activity);
         let Some(engine) = self.addressing(id) else {
             return Ok(());
         };
-        let Some(kind) = engine.declared_kind(id) else {
+        let Some(kind) = engine.container(id).kind() else {
             return Ok(());
         };
         let container = address(engine, id, kind);
@@ -484,7 +473,7 @@ impl ChangeCommit<'_> {
         items: &mut Vec<ChangeItem>,
     ) {
         let before = self.before.register(id);
-        let after = self.after.materialized_register(id).flatten();
+        let after = self.after.materialized().register(id).flatten();
         if *before != after {
             items.push(ChangeItem::Register(RegisterChange {
                 tag: RegisterTag::Register,
@@ -506,7 +495,7 @@ impl ChangeCommit<'_> {
         items: &mut Vec<ChangeItem>,
     ) {
         let before = self.before.count(id);
-        let after = self.after.materialized_count(id);
+        let after = self.after.materialized().count(id);
         if *before != after {
             if let Some(value) = after {
                 items.push(ChangeItem::Count(CountChange {
@@ -531,7 +520,7 @@ impl ChangeCommit<'_> {
     ) {
         let before = self.before.set(id);
         let before = keyed_values(&before);
-        let after = self.after.materialized_set(id).unwrap_or_default();
+        let after = self.after.materialized().set(id).unwrap_or_default();
         let after = keyed_values(&after);
         for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(key) == after.get(key) {
@@ -563,7 +552,7 @@ impl ChangeCommit<'_> {
     ) {
         let before = self.before.map(id);
         let before = keyed_map(&before);
-        let after = self.after.materialized_map(id).unwrap_or_default();
+        let after = self.after.materialized().map(id).unwrap_or_default();
         let after = keyed_map(&after);
         for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(key) == after.get(key) {
@@ -590,7 +579,7 @@ impl ChangeCommit<'_> {
         items: &mut Vec<ChangeItem>,
     ) {
         let before = self.before.sequence(id);
-        let after = self.after.materialized_sequence(id).unwrap_or_default();
+        let after = self.after.materialized().sequence(id).unwrap_or_default();
         if before == after {
             return;
         }
@@ -626,7 +615,7 @@ impl ChangeCommit<'_> {
         items: &mut Vec<ChangeItem>,
     ) {
         let before = self.before.text(id);
-        let after = self.after.materialized_text(id).unwrap_or_default();
+        let after = self.after.materialized().text(id).unwrap_or_default();
         let before_plain = plain_scalars(&before);
         let after_plain = plain_scalars(&after);
         if before_plain != after_plain {
@@ -673,7 +662,8 @@ impl ChangeCommit<'_> {
         let before = keyed_tree(&before);
         let after = self
             .after
-            .materialized_tree(id)
+            .materialized()
+            .tree(id)
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
         let after = keyed_tree(&after);
@@ -715,7 +705,8 @@ fn owners(engine: &Engine, id: &str) -> Result<Vec<ChangeAddress>, String> {
             .get(&create.owner)
             .ok_or_else(|| "container owner operation has no container".to_owned())?;
         let kind = engine
-            .declared_kind(parent)
+            .container(parent)
+            .kind()
             .ok_or_else(|| "container owner has unknown kind".to_owned())?;
         result.push(address(engine, parent, kind));
         if result
@@ -886,13 +877,12 @@ fn set_last(items: &mut [ChangeItem]) {
     }
 }
 
-impl Engine {
-    fn production_actors(&self) -> ChangeActors {
-        self.actors
-            .iter()
-            .map(|actor| (actor.to_string(), actor.to_string()))
-            .collect()
-    }
+fn production_actors(engine: &Engine) -> ChangeActors {
+    engine
+        .actors
+        .iter()
+        .map(|actor| (actor.to_string(), actor.to_string()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -948,8 +938,9 @@ mod tests {
     }
 
     fn derive(before: &Engine, after: &Engine, origin: ChangeOrigin) -> Vec<ChangeItem> {
-        before
-            .derive_change_commit(after, origin, 7)
+        after
+            .changes()
+            .since(ChangeBefore::Engine(before), origin, 7, None)
             .expect("derived change")
     }
 

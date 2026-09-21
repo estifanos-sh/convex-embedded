@@ -21,15 +21,22 @@ use serde_json::Value;
 use crate::protocol::{
     CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, Operation,
 };
-use crate::token::{PositionAffinity, PositionAnchor, PositionKind, PositionTokenValue};
-use crate::{ContainerId, ElementId, NodeId, OperationId, PositionId, ScalarId};
+use crate::{ContainerId, GroupId, OperationId};
 
 mod bind;
 mod change;
-pub use change::{touched_containers, ChangeBaseline};
+pub use change::{touched_containers, ChangeBaseline, ChangeBefore, Changes};
+mod container;
 mod context;
 pub use context::empty_context_root;
 mod fold;
+mod group;
+mod materialized;
+pub use materialized::{
+    Materialized, MaterializedMapEntry, MaterializedPositionAnchor, MaterializedRegisterEntry,
+    MaterializedSequenceEntry, MaterializedTextMark, MaterializedTextScalar, MaterializedTreeEntry,
+};
+mod names;
 mod sequence;
 mod state;
 mod text;
@@ -46,65 +53,6 @@ use tree::TreeState;
 pub enum ContainerActivity {
     Active,
     Dormant,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedRegisterEntry {
-    pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
-    pub value: CanonicalValue,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedMapEntry {
-    pub key: String,
-    pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
-    pub value: CanonicalValue,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedSequenceEntry {
-    pub element_id: String,
-    pub production_element_id: Option<ElementId>,
-    pub position_id: String,
-    pub production_position_id: Option<PositionId>,
-    pub value: CanonicalValue,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedTreeEntry {
-    pub node_id: String,
-    pub production_node_id: Option<NodeId>,
-    pub parent_node_id: Option<String>,
-    pub production_parent_node_id: Option<NodeId>,
-    pub position_id: String,
-    pub production_position_id: Option<PositionId>,
-    pub value: CanonicalValue,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedTextMark {
-    pub key: String,
-    pub operation_id: String,
-    pub production_operation_id: Option<OperationId>,
-    pub value: CanonicalValue,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedTextScalar {
-    pub scalar_id: String,
-    pub production_scalar_id: Option<ScalarId>,
-    pub value: char,
-    pub marks: Vec<MaterializedTextMark>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MaterializedPositionAnchor<'a> {
-    Start,
-    End,
-    Position(&'a str),
-    Scalar(&'a str),
 }
 
 /// Why the engine refused a scenario rather than answering it.
@@ -503,53 +451,34 @@ impl Engine {
         self.context.leaves()
     }
 
+    /// One applied group by its wire identity.
     #[must_use]
-    pub fn contains_ordinary_group(&self, target: &crate::GroupId) -> bool {
-        self.reachable.values().any(|group| {
-            group
-                .operation_id(0)
-                .is_some_and(|operation| operation.group() == *target)
-                && group
-                    .operations
-                    .iter()
-                    .all(|operation| !matches!(operation, Operation::GroupVisibilityAssign { .. }))
-        })
+    pub fn group<'a>(&'a self, id: &'a GroupId) -> group::Group<'a> {
+        group::Group { engine: self, id }
     }
 
+    /// One root or created container by its name.
     #[must_use]
-    pub fn ordinary_group_visibility(&self, target: &crate::GroupId) -> Option<bool> {
-        let actor = crate::bytes::hex(target.actor().as_bytes());
-        let counter = target.counter();
-        self.contains_ordinary_group(target).then(|| {
-            self.controls
-                .get(&format!("{actor}:{counter}"))
-                .is_none_or(|(_, shown)| *shown)
-        })
+    pub fn container<'a>(&'a self, id: &'a str) -> container::Container<'a> {
+        container::Container { engine: self, id }
     }
 
+    /// The rendered value of every active container.
     #[must_use]
-    pub fn ordinary_group_descendants_including(
-        &self,
-        target: &crate::GroupId,
-    ) -> Vec<crate::GroupId> {
-        let Some(target_record) = self.reachable.values().find(|group| {
-            group
-                .operation_id(0)
-                .is_some_and(|operation| operation.group() == *target)
-        }) else {
-            return Vec::new();
-        };
-        self.reachable
-            .values()
-            .filter(|group| {
-                group
-                    .operations
-                    .iter()
-                    .all(|operation| !matches!(operation, Operation::GroupVisibilityAssign { .. }))
-                    && (group.id == target_record.id || group.knows(target_record))
-            })
-            .filter_map(|group| group.operation_id(0).map(|operation| operation.group()))
-            .collect()
+    pub const fn materialized(&self) -> Materialized<'_> {
+        Materialized { engine: self }
+    }
+
+    /// The text name of a production identity in the applied history.
+    #[must_use]
+    pub const fn names(&self) -> names::Names<'_> {
+        names::Names { engine: self }
+    }
+
+    /// The change journal derivation from a kept baseline or an earlier engine.
+    #[must_use]
+    pub const fn changes(&self) -> Changes<'_> {
+        Changes { engine: self }
     }
 
     /// Fold one delivered group into the materialized state.
@@ -610,271 +539,10 @@ impl Engine {
         Value::Object(output)
     }
 
-    #[must_use]
-    pub fn container_activity(&self, container_id: &str) -> Option<ContainerActivity> {
-        if self.active.contains(container_id) {
-            return Some(ContainerActivity::Active);
-        }
-        self.declared_kind(container_id)
-            .map(|_| ContainerActivity::Dormant)
-    }
-
-    pub fn production_container_id(&self, container_id: &str) -> Result<ContainerId, EngineError> {
-        self.creates
-            .get(container_id)
-            .and_then(|record| record.identity)
-            .ok_or_else(|| EngineError::MissingProductionIdentity(container_id.to_owned()))
-    }
-
-    #[must_use]
-    pub fn production_container_name(&self, container_id: &ContainerId) -> Option<&str> {
-        self.creates.iter().find_map(|(name, record)| {
-            (record.identity.as_ref() == Some(container_id)).then_some(name.as_str())
-        })
-    }
-
-    #[must_use]
-    pub fn production_node_name(&self, node_id: &NodeId) -> Option<&str> {
-        self.order.iter().find_map(|group| {
-            group
-                .operations
-                .iter()
-                .enumerate()
-                .find_map(|(ordinal, operation)| {
-                    let Operation::TreeInsert { node_id: name, .. } = operation else {
-                        return None;
-                    };
-                    group
-                        .operation_id(ordinal)
-                        .map(NodeId::from_operation)
-                        .filter(|candidate| candidate == node_id)
-                        .map(|_| name.as_str())
-                })
-        })
-    }
-
-    #[must_use]
-    pub fn container_kind(&self, container_id: &str) -> Option<ContainerKind> {
-        self.declared_kind(container_id)
-    }
-
-    #[must_use]
-    pub fn materialized_register(
-        &self,
-        container_id: &str,
-    ) -> Option<Option<MaterializedRegisterEntry>> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Register)?;
-        let KindState::Register(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entry())
-    }
-
-    #[must_use]
-    pub fn materialized_count(&self, container_id: &str) -> Option<String> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Count)?;
-        let KindState::Count(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.value())
-    }
-
-    #[must_use]
-    pub fn materialized_set(&self, container_id: &str) -> Option<Vec<CanonicalValue>> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Set)?;
-        let KindState::Set(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.values())
-    }
-
-    #[must_use]
-    pub fn materialized_map(&self, container_id: &str) -> Option<Vec<MaterializedMapEntry>> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Map)?;
-        let KindState::Map(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entries())
-    }
-
-    #[must_use]
-    pub fn materialized_sequence(
-        &self,
-        container_id: &str,
-    ) -> Option<Vec<MaterializedSequenceEntry>> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Sequence)?;
-        let KindState::Sequence(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.entries())
-    }
-
-    pub fn materialized_tree(
-        &self,
-        container_id: &str,
-    ) -> Result<Option<Vec<MaterializedTreeEntry>>, EngineError> {
-        let Some(slot) = self.materialized_slot(container_id, ContainerKind::Tree) else {
-            return Ok(None);
-        };
-        let KindState::Tree(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        state.entries().map(Some)
-    }
-
-    #[must_use]
-    pub fn materialized_text(&self, container_id: &str) -> Option<Vec<MaterializedTextScalar>> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Text)?;
-        let KindState::Text(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.scalars())
-    }
-
-    #[must_use]
-    pub fn materialized_plain_text(
-        &self,
-        container_id: &str,
-    ) -> Option<Vec<MaterializedTextScalar>> {
-        let slot = self.materialized_slot(container_id, ContainerKind::Text)?;
-        let KindState::Text(state) = &slot.out else {
-            unreachable!("the slot kind was checked")
-        };
-        Some(state.plain_scalars())
-    }
-
-    pub fn materialized_position_index(
-        &self,
-        container_id: &str,
-        parent_node_id: Option<&str>,
-        kind: PositionKind,
-        affinity: PositionAffinity,
-        anchor: MaterializedPositionAnchor<'_>,
-    ) -> Result<Option<usize>, EngineError> {
-        let slot_kind = match kind {
-            PositionKind::Sequence => ContainerKind::Sequence,
-            PositionKind::Text => ContainerKind::Text,
-            PositionKind::Tree => ContainerKind::Tree,
-        };
-        let Some(slot) = self.materialized_slot(container_id, slot_kind) else {
-            return Ok(None);
-        };
-        let index = match (&slot.out, kind, anchor) {
-            (_, _, MaterializedPositionAnchor::Start) => Some(0),
-            (
-                KindState::Sequence(state),
-                PositionKind::Sequence,
-                MaterializedPositionAnchor::End,
-            ) => Some(state.entries().len()),
-            (KindState::Text(state), PositionKind::Text, MaterializedPositionAnchor::End) => {
-                Some(state.scalars().len())
-            }
-            (KindState::Tree(state), PositionKind::Tree, MaterializedPositionAnchor::End) => Some(
-                state
-                    .entries()?
-                    .iter()
-                    .filter(|entry| entry.parent_node_id.as_deref() == parent_node_id)
-                    .count(),
-            ),
-            (
-                KindState::Sequence(state),
-                PositionKind::Sequence,
-                MaterializedPositionAnchor::Position(anchor),
-            ) => state.position_index(anchor, affinity),
-            (
-                KindState::Text(state),
-                PositionKind::Text,
-                MaterializedPositionAnchor::Scalar(anchor),
-            ) => state.position_index(anchor, affinity),
-            (
-                KindState::Tree(state),
-                PositionKind::Tree,
-                MaterializedPositionAnchor::Position(anchor),
-            ) => state.position_index(parent_node_id, anchor, affinity),
-            (
-                _,
-                _,
-                MaterializedPositionAnchor::Position(_) | MaterializedPositionAnchor::Scalar(_),
-            ) => None,
-            _ => unreachable!("the slot kind was checked"),
-        };
-        index.ok_or(EngineError::UnknownPositionAnchor).map(Some)
-    }
-
-    pub fn materialized_position_token_index(
-        &self,
-        container_id: &str,
-        parent_node_id: Option<&str>,
-        token: &PositionTokenValue,
-    ) -> Result<Option<usize>, EngineError> {
-        let anchor = match &token.anchor {
-            PositionAnchor::Start => MaterializedPositionAnchor::Start,
-            PositionAnchor::End => MaterializedPositionAnchor::End,
-            PositionAnchor::Position(bytes) => {
-                let anchor = self
-                    .operation_name_by_production_bytes(bytes)
-                    .ok_or(EngineError::UnknownPositionAnchor)?;
-                MaterializedPositionAnchor::Position(anchor)
-            }
-            PositionAnchor::Scalar(bytes) => {
-                let anchor = self
-                    .scalar_name_by_production_bytes(bytes)
-                    .ok_or(EngineError::UnknownPositionAnchor)?;
-                return self.materialized_position_index(
-                    container_id,
-                    parent_node_id,
-                    token.kind,
-                    token.affinity,
-                    MaterializedPositionAnchor::Scalar(&anchor),
-                );
-            }
-        };
-        self.materialized_position_index(
-            container_id,
-            parent_node_id,
-            token.kind,
-            token.affinity,
-            anchor,
-        )
-    }
-
-    fn operation_name_by_production_bytes(&self, bytes: &[u8; 25]) -> Option<&str> {
-        self.order.iter().find_map(|group| {
-            group
-                .operations
-                .iter()
-                .enumerate()
-                .find_map(|(ordinal, operation)| {
-                    group
-                        .operation_id(ordinal)
-                        .filter(|id| id.as_bytes() == bytes)
-                        .map(|_| operation.id())
-                })
-        })
-    }
-
-    fn scalar_name_by_production_bytes(&self, bytes: &[u8; 27]) -> Option<String> {
-        let operation = self.operation_name_by_production_bytes(bytes[..25].try_into().ok()?)?;
-        let offset = u16::from_be_bytes(bytes[25..].try_into().ok()?);
-        Some(format!("{operation}/{offset}"))
-    }
-
-    fn materialized_slot(&self, container_id: &str, kind: ContainerKind) -> Option<&Slot> {
-        (self.active.contains(container_id) && self.declared_kind(container_id) == Some(kind))
-            .then(|| &self.slots[container_id])
-    }
-
     fn ensure_slot(&mut self, container_id: &str, kind: ContainerKind) {
         if self.slots.contains_key(container_id) {
             return;
         }
         self.slots.insert(container_id.to_owned(), Slot::new(kind));
-    }
-
-    fn declared_kind(&self, container_id: &str) -> Option<ContainerKind> {
-        self.root_kinds
-            .get(container_id)
-            .copied()
-            .or_else(|| self.creates.get(container_id).map(|record| record.kind))
     }
 }

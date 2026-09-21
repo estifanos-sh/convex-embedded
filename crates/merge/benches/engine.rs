@@ -468,7 +468,7 @@ fn bench_engine(c: &mut Criterion) {
                         for group in concurrent.iter().rev() {
                             engine.deliver(group).expect("benchmark group is accepted");
                         }
-                        black_box(engine.materialized_plain_text("text"))
+                        black_box(engine.materialized().plain_text("text"))
                     },
                     BatchSize::SmallInput,
                 );
@@ -515,22 +515,22 @@ fn bench_engine(c: &mut Criterion) {
         materialization.bench_with_input(
             BenchmarkId::new("plain", count),
             &plain_engine,
-            |b, engine| b.iter(|| black_box(engine.materialized_plain_text("text"))),
+            |b, engine| b.iter(|| black_box(engine.materialized().plain_text("text"))),
         );
         materialization.bench_with_input(
             BenchmarkId::new("single_mark", count),
             &single_mark_engine,
-            |b, engine| b.iter(|| black_box(engine.materialized_text("text"))),
+            |b, engine| b.iter(|| black_box(engine.materialized().text("text"))),
         );
         materialization.bench_with_input(
             BenchmarkId::new("overlapping_marks", count),
             &overlapping_engine,
-            |b, engine| b.iter(|| black_box(engine.materialized_text("text"))),
+            |b, engine| b.iter(|| black_box(engine.materialized().text("text"))),
         );
         materialization.bench_with_input(
             BenchmarkId::new("plain_overlapping_marks", count),
             &overlapping_engine,
-            |b, engine| b.iter(|| black_box(engine.materialized_plain_text("text"))),
+            |b, engine| b.iter(|| black_box(engine.materialized().plain_text("text"))),
         );
         materialization.finish();
 
@@ -597,12 +597,12 @@ fn bench_engine(c: &mut Criterion) {
         sequence.bench_with_input(
             BenchmarkId::new("same_anchor_inserts", count),
             &sequence_inserts,
-            |b, engine| b.iter(|| black_box(engine.materialized_sequence("sequence"))),
+            |b, engine| b.iter(|| black_box(engine.materialized().sequence("sequence"))),
         );
         sequence.bench_with_input(
             BenchmarkId::new("same_anchor_moves", count),
             &sequence_moves,
-            |b, engine| b.iter(|| black_box(engine.materialized_sequence("sequence"))),
+            |b, engine| b.iter(|| black_box(engine.materialized().sequence("sequence"))),
         );
         sequence.finish();
 
@@ -620,14 +620,28 @@ fn bench_engine(c: &mut Criterion) {
             BenchmarkId::new("same_parent_inserts", count),
             &tree_inserts,
             |b, engine| {
-                b.iter(|| black_box(engine.materialized_tree("tree").expect("tree materializes")));
+                b.iter(|| {
+                    black_box(
+                        engine
+                            .materialized()
+                            .tree("tree")
+                            .expect("tree materializes"),
+                    )
+                });
             },
         );
         tree.bench_with_input(
             BenchmarkId::new("same_parent_moves", count),
             &tree_moves,
             |b, engine| {
-                b.iter(|| black_box(engine.materialized_tree("tree").expect("tree materializes")));
+                b.iter(|| {
+                    black_box(
+                        engine
+                            .materialized()
+                            .tree("tree")
+                            .expect("tree materializes"),
+                    )
+                });
             },
         );
         tree.finish();

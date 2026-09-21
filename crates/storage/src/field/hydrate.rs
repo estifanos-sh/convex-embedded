@@ -502,30 +502,10 @@ pub(crate) fn update_frames(update: &[u8]) -> Result<Vec<&[u8]>, StorageError> {
     if merge::decode_group_id(update).is_ok() {
         return Ok(vec![update]);
     }
-    let mut frames = Vec::new();
-    let mut at = 0usize;
-    while at < update.len() {
-        if at + 4 > update.len() {
-            return Err(StorageError::Unsatisfiable(
-                "merge update is truncated".to_owned(),
-            ));
-        }
-        let length =
-            u32::from_be_bytes([update[at], update[at + 1], update[at + 2], update[at + 3]])
-                as usize;
-        at += 4;
-        let end = at.checked_add(length).ok_or_else(|| {
-            StorageError::Unsatisfiable("merge update length overflows".to_owned())
-        })?;
-        if end > update.len() {
-            return Err(StorageError::Unsatisfiable(
-                "merge update frame runs past its end".to_owned(),
-            ));
-        }
-        frames.push(&update[at..end]);
-        at = end;
-    }
-    Ok(frames)
+    Ok(merge::checkpoint::Checkpoint::decode(update)
+        .map_err(|error| StorageError::Unsatisfiable(format!("merge update {error}")))?
+        .frames()
+        .to_vec())
 }
 
 pub(crate) fn merge_doc_value(

@@ -885,7 +885,7 @@ impl Visibility<'_> {
             let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
             let (doc, _) = txn.merge_repository_hydrate(&manifest)?;
             doc.with_materialized_engine(field.kind, |engine| {
-                if engine.contains_ordinary_group(&target) {
+                if engine.group(&target).ordinary() {
                     Ok(())
                 } else {
                     Err(StorageError::Unsatisfiable(

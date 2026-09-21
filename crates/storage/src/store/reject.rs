@@ -38,7 +38,8 @@ impl Txn<'_> {
             merge::decode_group_id(&root.payload).map_err(StorageError::Unsatisfiable)?;
         let descendants = field_state.with_materialized_engine(manifest.kind, |engine| {
             Ok(engine
-                .ordinary_group_descendants_including(&root_group)
+                .group(&root_group)
+                .descendants()
                 .into_iter()
                 .collect::<BTreeSet<_>>())
         })?;

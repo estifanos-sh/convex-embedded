@@ -153,7 +153,7 @@
   "crates/storage/src/field/hydrate.rs": {
     "clone": 5,
     "waiver": 1,
-    "cast": 2
+    "cast": 1
   },
   "crates/storage/src/field/project.rs": {
     "clone": 1,
@@ -168,7 +168,6 @@
   },
   "crates/storage/src/field/state.rs": {
     "clone": 18,
-    "cast": 1,
     "unwrap": 1
   },
   "crates/storage/src/opfs.rs": {

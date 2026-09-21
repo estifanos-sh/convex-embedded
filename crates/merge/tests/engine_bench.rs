@@ -188,7 +188,8 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
     let last = paragraphs.last().expect("a paragraph").clone();
     let first_scalar = |engine: &Engine, container: &str| {
         engine
-            .materialized_plain_text(container)
+            .materialized()
+            .plain_text(container)
             .expect("text")
             .first()
             .expect("a scalar")
@@ -266,7 +267,8 @@ fn replaying_a_history_costs_its_groups() {
     let mut groups = Vec::new();
     let paragraphs = document(&mut engine, &mut a, 1, 1, &mut groups);
     let mut anchor = engine
-        .materialized_plain_text(&paragraphs[0])
+        .materialized()
+        .plain_text(&paragraphs[0])
         .expect("text")[0]
         .scalar_id
         .clone();

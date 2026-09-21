@@ -43,6 +43,94 @@ impl fmt::Display for CheckpointError {
 
 impl std::error::Error for CheckpointError {}
 
+/// Every group a field holds, as the length-delimited frames a fold publishes and a hydration
+/// reads back.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Checkpoint<'a> {
+    frames: Vec<&'a [u8]>,
+}
+
+impl<'a> Checkpoint<'a> {
+    #[must_use]
+    pub const fn new(frames: Vec<&'a [u8]>) -> Self {
+        Self { frames }
+    }
+
+    /// The frames one self-describing byte string delimits; the frames themselves are not read.
+    pub fn decode(bytes: &'a [u8]) -> Result<Self, CheckpointError> {
+        let mut frames = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let end = at
+                .checked_add(4)
+                .ok_or(CheckpointError("checkpoint frame length is truncated"))?;
+            let header = bytes
+                .get(at..end)
+                .ok_or(CheckpointError("checkpoint frame length is truncated"))?;
+            let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+            let frame_end = usize::try_from(length)
+                .ok()
+                .and_then(|length| end.checked_add(length))
+                .ok_or(CheckpointError("checkpoint frame length overflows"))?;
+            frames.push(
+                bytes
+                    .get(end..frame_end)
+                    .ok_or(CheckpointError("checkpoint frame runs past its end"))?,
+            );
+            at = frame_end;
+        }
+        Ok(Self { frames })
+    }
+
+    #[must_use]
+    pub fn frames(&self) -> &[&'a [u8]] {
+        &self.frames
+    }
+
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.frames.iter().map(|frame| frame.len() + 4).sum());
+        for frame in &self.frames {
+            framed(&mut out, frame);
+        }
+        out
+    }
+
+    /// The same checkpoint carried into `epoch`, encoded.
+    ///
+    /// A restore starts a new field generation on the history a revision kept. Every identity
+    /// in that history — actors, counters, operation ordinals — is epoch-independent, so the
+    /// frames travel as they are; only the epoch each prelude names and the context root it
+    /// digests over that epoch change. Rewriting them is what lets a group authored at the new
+    /// epoch stand on the restored groups: its leaves name the same actors at the same heights,
+    /// and the deployment and every replica derive the same root for them.
+    pub fn rekey(&self, epoch: u64) -> Result<Vec<u8>, CheckpointError> {
+        const EPOCH_AT: usize = 28;
+        const ROOT_END: usize = 68;
+        let scope = CausalScope {
+            lineage_key: [0u8; 32],
+            epoch,
+        };
+        let mut out = Vec::with_capacity(self.frames.iter().map(|frame| frame.len() + 4).sum());
+        for frame in &self.frames {
+            let group = crate::wire::decode_group(frame)
+                .map_err(|_| CheckpointError("checkpoint frame is not a canonical group"))?;
+            let root = context_digest(&scope, &actor_clock_root(&group.context)?);
+            let mut carried = frame.to_vec();
+            carried[EPOCH_AT..ROOT_END]
+                .copy_from_slice(&[&epoch.to_be_bytes()[..], &root].concat());
+            framed(&mut out, &carried);
+        }
+        Ok(out)
+    }
+}
+
+/// A frame's length prefix is the u32 a decode reads back; a frame can only be that long.
+fn framed(out: &mut Vec<u8>, frame: &[u8]) {
+    out.extend_from_slice(&u32::try_from(frame.len()).unwrap_or(u32::MAX).to_be_bytes());
+    out.extend_from_slice(frame);
+}
+
 fn vu32(value: usize) -> Vec<u8> {
     crate::bytes::varint(value as u64)
 }
