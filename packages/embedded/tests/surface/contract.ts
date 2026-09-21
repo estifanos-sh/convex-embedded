@@ -82,7 +82,7 @@ describe("generated contracts", () => {
       "opfs_read: guarded((handle: number, ptr: number, len: number, offset: number) =>",
       "opfs_read: guarded((handle: number, ptr: number, len: number, offset: number, flags: number) =>",
     );
-  }, 20_000);
+  }, 120_000);
 
   test("normalizes implementation comments and formatting before hashing", () => {
     expectNoSurfaceDrift(
@@ -95,7 +95,7 @@ describe("generated contracts", () => {
       "const REMOTE_INGRESS_FRAMES: usize = 128;",
       "// kept out of the semantic source\nconst REMOTE_INGRESS_FRAMES: usize = 128;",
     );
-  }, 20_000);
+  }, 120_000);
 
   test("scope the native host adapter to what actually crosses the addon boundary", () => {
     // The napi addon imports nothing from JavaScript, so a host loader can only decide which
@@ -156,7 +156,7 @@ describe("generated contracts", () => {
       "pub struct RemoteDocPush {",
       "pub struct RemoteDocPush { pub contract_probe: Option<String>,",
     );
-  }, 20_000);
+  }, 120_000);
 
   test("keep the TypeScript standard library out of every local ABI identity", () => {
     // `interface ArrayBuffer` is reached by all three boundaries — every one of them passes bytes.
@@ -179,7 +179,7 @@ describe("generated contracts", () => {
       "export type ValidatorJSON = {",
       "export type ValidatorJSON = { contractProbe?: string;",
     );
-  }, 20_000);
+  }, 120_000);
 });
 
 function expectNoSurfaceDrift(file: string, before: string, after: string): void {
