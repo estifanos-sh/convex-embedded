@@ -93,24 +93,6 @@ struct MergeWriterReservation {
     epoch: i64,
 }
 
-#[cfg(any(test, feature = "testkit"))]
-pub struct MergeGroupRequest {
-    pub effect_id: String,
-    pub actor_id: String,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: crate::types::MergeFieldKind,
-    pub created_time: i64,
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl MergeGroupRequest {
-    fn at(&self) -> FieldAt<'_> {
-        FieldAt::new(&self.table, &self.row_id, &self.field)
-    }
-}
-
 struct MergeAuthorField {
     table: String,
     row_id: String,
@@ -124,13 +106,6 @@ impl MergeAuthorField {
     }
 }
 
-#[cfg(any(test, feature = "testkit"))]
-struct MergeGroupPublication {
-    effect_id: String,
-    actor_id: String,
-    created_time: i64,
-}
-
 pub(crate) struct MergeGroupDraft {
     authority: Option<MergeDraftAuthority>,
     pub(crate) author: merge::Author,
@@ -138,17 +113,9 @@ pub(crate) struct MergeGroupDraft {
 
 struct MergeDraftAuthority {
     field: MergeAuthorField,
-    #[cfg(any(test, feature = "testkit"))]
-    publication: Option<MergeGroupPublication>,
     epoch: i64,
     store_instance: u64,
     generation: i64,
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub struct MergePublishedGroup {
-    pub group_id: merge::GroupId,
-    pub operation_ids: Vec<merge::OperationId>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -157,10 +124,22 @@ std::thread_local! {
     static MERGE_ACTOR_DRAWS: std::cell::RefCell<Option<std::collections::VecDeque<[u8; 16]>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Arms the driver to fail the next intent's publishing transaction, after its writer
+/// reservation has committed: the protocol's `groupPublish.afterGroupWrite` crash boundary.
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) fn fail_next_merge_publish() {
     FAIL_NEXT_MERGE_PUBLISH.set(true);
 }
+
+#[cfg(any(test, feature = "testkit"))]
+fn merge_publish_fault_inject() {
+    if FAIL_NEXT_MERGE_PUBLISH.replace(false) {
+        crate::driver::fail_next_commit();
+    }
+}
+
+#[cfg(not(any(test, feature = "testkit")))]
+fn merge_publish_fault_inject() {}
 
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {

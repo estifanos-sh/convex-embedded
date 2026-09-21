@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "testkit"))]
-use super::FAIL_NEXT_MERGE_PUBLISH;
 use super::{
     json_decode, merge_hydrated_field_key, merge_hydration_effects, millis, text_value, wall_ms,
     FieldAt, MergeField, MergeOp, StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY,
@@ -379,16 +377,6 @@ impl Txn<'_> {
         }
         Ok(wrote.then_some(doc))
     }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn merge_publish_fault_inject() {
-        if FAIL_NEXT_MERGE_PUBLISH.replace(false) {
-            crate::driver::fail_next_commit();
-        }
-    }
-
-    #[cfg(not(any(test, feature = "testkit")))]
-    pub(super) fn merge_publish_fault_inject() {}
 
     pub(super) fn ensure_merge_manifest(
         &self,

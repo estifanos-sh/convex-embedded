@@ -4,39 +4,8 @@ use super::{
     FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
     MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
 };
-#[cfg(any(test, feature = "testkit"))]
-use super::{MergeGroupPublication, MergeGroupRequest};
 
 impl EmbeddedStore {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn validate_merge_group_request(
-        &self,
-        request: &MergeGroupRequest,
-    ) -> Result<(), StorageError> {
-        FieldAt::decode(&request.at())?;
-        if request.effect_id.is_empty()
-            || crate::field::actor_id_bytes(&request.actor_id).is_none()
-            || request.actor_id == crate::field::SEED_ACTOR_ID
-            || request.created_time < 0
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge group request metadata is invalid".to_owned(),
-            ));
-        }
-        let definition = self.def(&request.table)?;
-        if definition
-            .merge_fields
-            .iter()
-            .find(|field| field.field == request.field)
-            .is_none_or(|field| field.kind != request.kind)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge group request does not match the field schema".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-
     pub(super) fn merge_author_field(
         &self,
         request: crate::field::MergeFieldAuthorRequest,
@@ -309,30 +278,6 @@ impl Txn<'_> {
         Ok(out)
     }
 
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn merge_group_begin(
-        &self,
-        request: MergeGroupRequest,
-    ) -> Result<MergeGroupDraft, StorageError> {
-        let field = MergeAuthorField {
-            table: request.table,
-            row_id: request.row_id,
-            field: request.field,
-            kind: request.kind,
-        };
-        let publication = MergeGroupPublication {
-            effect_id: request.effect_id,
-            actor_id: request.actor_id,
-            created_time: request.created_time,
-        };
-        let mut draft = self.merge_field_author_open(field)?;
-        let authority = draft.authority.as_mut().ok_or_else(|| {
-            StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
-        })?;
-        authority.publication = Some(publication);
-        Ok(draft)
-    }
-
     /// The authority a draft was opened with, still valid: this store generation, and a manifest
     /// whose kind and epoch are the ones the draft saw.
     pub(super) fn merge_draft_authority(
@@ -415,8 +360,6 @@ impl Txn<'_> {
         Ok(MergeGroupDraft {
             authority: Some(MergeDraftAuthority {
                 field,
-                #[cfg(any(test, feature = "testkit"))]
-                publication: None,
                 epoch: reservation.epoch,
                 store_instance: self.store().instance,
                 generation: self.driver.generation(),

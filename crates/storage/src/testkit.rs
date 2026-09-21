@@ -498,34 +498,6 @@ pub fn fail_next_merge_publish() {
     crate::store::fail_next_merge_publish();
 }
 
-pub use crate::store::{MergeGroupRequest, MergePublishedGroup};
-
-pub struct MergeGroupDraft(crate::store::MergeGroupDraft);
-
-impl MergeGroupDraft {
-    pub const fn group_id(&self) -> &merge::GroupId {
-        self.0.author.group_id()
-    }
-
-    pub fn author(&mut self) -> &mut merge::Author {
-        &mut self.0.author
-    }
-}
-
-pub fn merge_group_begin(
-    store: &EmbeddedStore,
-    request: MergeGroupRequest,
-) -> Result<MergeGroupDraft, StorageError> {
-    store.merge().group().begin(request).map(MergeGroupDraft)
-}
-
-pub fn merge_group_publish(
-    store: &EmbeddedStore,
-    draft: MergeGroupDraft,
-) -> Result<MergePublishedGroup, StorageError> {
-    store.merge().group().publish(draft.0)
-}
-
 pub fn merge_encoded_group(
     group_id: crate::MergeToken,
     update: Vec<u8>,

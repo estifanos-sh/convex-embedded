@@ -2,8 +2,8 @@ use super::{scoped, subviews};
 use super::{FieldAt, Scope};
 use crate::store::{
     direct_merge_effect_id, hex, merge_hydrated_field_key, merge_intent_needs_writer,
-    parse_json_row, read_json_path, MergeDraftAuthority, MergeGroupDraft, MergeOp, MergeOperation,
-    Sha256, StorageError, Txn,
+    merge_publish_fault_inject, parse_json_row, read_json_path, MergeGroupDraft, MergeOp,
+    MergeOperation, Sha256, StorageError,
 };
 use sha2::Digest;
 
@@ -13,10 +13,6 @@ use crate::store::lineage::InsertProvenance;
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeField;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::MergeGroupRequest;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::MergePublishedGroup;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeWriterState;
 #[cfg(any(test, feature = "testkit"))]
@@ -40,7 +36,6 @@ scoped! {
     #[cfg(any(test, feature = "testkit"))] Writer,
     #[cfg(any(test, feature = "testkit"))] Cache,
     #[cfg(any(test, feature = "testkit"))] MergeProbe,
-    #[cfg(any(test, feature = "testkit"))] Group,
 }
 
 subviews!(Merge {
@@ -63,8 +58,6 @@ subviews!(Merge {
     cache: Cache,
     #[cfg(any(test, feature = "testkit"))]
     probe: MergeProbe,
-    #[cfg(any(test, feature = "testkit"))]
-    group: Group,
 });
 
 impl<'a> Merge<'a> {
@@ -280,7 +273,7 @@ impl Intent<'_> {
             let reservation = merge_intent_needs_writer(&request.intent)
                 .then(|| txn.merge_writer_reserve(&request))
                 .transpose()?;
-            Txn::merge_publish_fault_inject();
+            merge_publish_fault_inject();
             let (effect, manifest, doc, bytes) =
                 txn.atomic(|| txn.merge_repository_intent_apply(&request, reservation.as_ref()))?;
             txn.store().hydrated_field_cache.lock().insert(
@@ -306,7 +299,7 @@ impl Intent<'_> {
             let reservation = merge_intent_needs_writer(&request.intent)
                 .then(|| txn.merge_writer_reserve(request))
                 .transpose()?;
-            Txn::merge_publish_fault_inject();
+            merge_publish_fault_inject();
             let (effect, manifest, doc, bytes) =
                 txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
             txn.store().hydrated_field_cache.lock().insert(
@@ -805,122 +798,6 @@ impl MergeProbe<'_> {
                 txn.merge_fork_replica()?;
                 txn.merge_materialized_cursor_key()?;
                 Ok(())
-            })
-        })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl Group<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn begin(
-        &self,
-        request: MergeGroupRequest,
-    ) -> Result<MergeGroupDraft, StorageError> {
-        self.scope.run(|txn| {
-            txn.store().validate_merge_group_request(&request)?;
-            txn.merge_group_begin(request)
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn publish(
-        &self,
-        draft: MergeGroupDraft,
-    ) -> Result<MergePublishedGroup, StorageError> {
-        self.scope.run(|txn| {
-            let MergeGroupDraft { authority, author } = draft;
-            let MergeDraftAuthority {
-                field,
-                publication,
-                epoch,
-                store_instance,
-                generation,
-            } = authority.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
-            })?;
-            let publication = publication.ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "encoded merge author drafts cannot publish outside a mutation".to_owned(),
-                )
-            })?;
-            let authored = author.finish().map_err(StorageError::from)?;
-            let frame = authored.frame().to_vec();
-            let group_id = authored.group_id;
-            #[cfg(any(test, feature = "testkit"))]
-            let operation_ids = authored.operation_ids;
-            Txn::merge_publish_fault_inject();
-            let (manifest, doc, bytes) = txn.atomic(|| {
-                if store_instance != txn.store().instance || generation != txn.driver.generation() {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge group draft belongs to another store generation".to_owned(),
-                    ));
-                }
-                let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge group publication has no manifest".to_owned(),
-                    )
-                })?;
-                if manifest.kind != field.kind || manifest.epoch != epoch {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge group publication no longer matches its field epoch".to_owned(),
-                    ));
-                }
-                let cache_key = merge_hydrated_field_key(&manifest);
-                let (mut doc, prior_bytes) = txn
-                    .store()
-                    .hydrated_field_cache
-                    .lock()
-                    .get_mut_with_bytes(&cache_key)
-                    .map_or_else(
-                        || txn.merge_repository_hydrate(&manifest),
-                        |(cached, bytes)| Ok((cached.fork(), bytes)),
-                    )?;
-                let before = doc.fork();
-                doc.admit(&frame)?;
-                let effect = crate::types::MergeEffectRecord {
-                    effect_id: publication.effect_id.clone(),
-                    actor_id: Some(publication.actor_id.clone()),
-                    table: field.table.clone(),
-                    row_id: field.row_id.clone(),
-                    field: field.field.clone(),
-                    kind: field.kind,
-                    epoch,
-                    payload: frame.clone(),
-                    hash: hex(&Sha256::digest(&frame)),
-                    intent: Some(serde_json::json!({ "op": "group" })),
-                    status: crate::types::MergeEffectStatus::Pending,
-                    append_cursor: None,
-                    created_time: publication.created_time,
-                };
-                txn.merge_effect_append(&effect)?;
-                let mut next_manifest = manifest;
-                next_manifest.advance()?;
-                next_manifest.frontier = doc.frontier();
-                txn.merge_manifest_write(&next_manifest)?;
-                let change = crate::field::MergeChangeVersion::derive(
-                    &before,
-                    &doc,
-                    field.kind,
-                    next_manifest.epoch,
-                    next_manifest.version,
-                    crate::field::update_change_origin(
-                        &frame,
-                        merge::change::OriginSource::Authoring,
-                    )?,
-                )?;
-                txn.merge_change_version_write(&field.at(), field.kind, &change)?;
-                Ok((next_manifest, doc, prior_bytes.saturating_add(frame.len())))
-            })?;
-            txn.store().hydrated_field_cache.lock().insert(
-                merge_hydrated_field_key(&manifest),
-                doc,
-                bytes,
-            );
-            Ok(MergePublishedGroup {
-                group_id,
-                #[cfg(any(test, feature = "testkit"))]
-                operation_ids,
             })
         })
     }
