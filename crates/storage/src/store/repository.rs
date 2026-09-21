@@ -1031,9 +1031,9 @@ impl EmbeddedStore {
             sql::merge_state::read_merge_pending_payloads(),
             vec![
                 text_value(self.identity_key.read()),
-                text_value(manifest.table.clone()),
-                text_value(manifest.row_id.clone()),
-                text_value(manifest.field.clone()),
+                text_value(&manifest.table),
+                text_value(&manifest.row_id),
+                text_value(&manifest.field),
                 Value::from_i64(manifest.epoch),
             ],
             |row| {

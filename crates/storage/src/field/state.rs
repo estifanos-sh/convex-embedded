@@ -8,6 +8,7 @@
 //! their own lengths, so a checkpoint is exactly the groups it folds rather than a second encoding
 //! that could disagree with them.
 
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -51,7 +52,7 @@ pub struct MergeField {
     /// checkpoint nobody can verify.
     frames: Vec<Vec<u8>>,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
-    engine: std::cell::RefCell<Option<(MergeFieldKind, Engine)>>,
+    engine: RefCell<Option<(MergeFieldKind, Engine)>>,
     /// What an author sees of this field: every container and the order of everything ever
     /// placed in it, kept beside the groups and extended as they arrive. Built on first use, so a
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
@@ -73,7 +74,7 @@ impl Default for MergeField {
             delivery: Vec::new(),
             delivered: std::collections::HashMap::new(),
             frames: Vec::new(),
-            engine: std::cell::RefCell::new(None),
+            engine: RefCell::new(None),
             history: std::cell::RefCell::new(None),
             counters: Some(BTreeMap::new()),
             unverified: std::cell::RefCell::new(std::collections::HashSet::new()),
@@ -458,10 +459,7 @@ impl MergeField {
     /// Only ever called with groups held: a field holding nothing reads as its kind's empty value
     /// without an engine at all.
     pub(crate) fn observation(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
-        self.materialized(kind)?;
-        let slot = self.engine.borrow();
-        let (_, engine) = slot.as_ref().expect("engine installed above");
-        Ok(engine.observe())
+        Ok(self.materialized(kind)?.observe())
     }
 
     pub(crate) fn author_observation(
@@ -483,17 +481,25 @@ impl MergeField {
     /// Separate from [`Self::observation`] because a caller that only needs the merge state — the
     /// causal context an author commits to — would otherwise pay to materialize the whole value,
     /// which for text grows with the document and turns an edit into a linear read.
-    fn materialized(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
-        let mut slot = self.engine.borrow_mut();
-        if matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
-            return Ok(());
+    fn materialized(&self, kind: MergeFieldKind) -> Result<Ref<'_, Engine>, StorageError> {
+        if !matches!(self.engine.borrow().as_ref(), Some((cached, _)) if *cached == kind) {
+            self.install(kind)?;
         }
+        Ref::filter_map(self.engine.borrow(), |slot| {
+            slot.as_ref()
+                .filter(|(cached, _)| *cached == kind)
+                .map(|(_, engine)| engine)
+        })
+        .map_err(|_| StorageError::Unsatisfiable("merge field engine is not installed".to_owned()))
+    }
+
+    fn install(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
         let epoch = self
             .groups
             .first()
-            .map_or_else(|| "0".to_owned(), |group| group.epoch.clone());
+            .map_or("0", |group| group.epoch.as_str());
         let mut engine =
-            Engine::new(&epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
+            Engine::new(epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
         for group in &self.groups {
             if self.unverified.borrow().contains(&group.id) {
                 engine.deliver(group)
@@ -502,16 +508,17 @@ impl MergeField {
             }
             .map_err(|error| engine_error(&error))?;
         }
-        let mut unverified = self.unverified.borrow_mut();
-        unverified.retain(|id| !engine.applied(id));
-        *slot = Some((kind, engine));
+        self.unverified
+            .borrow_mut()
+            .retain(|id| !engine.applied(id));
+        *self.engine.borrow_mut() = Some((kind, engine));
         Ok(())
     }
 
     /// Install the engine for `kind` on this field so every fork taken from it carries the
     /// engine along instead of replaying the groups; the cache calls this once per hydration.
     pub(crate) fn materialize(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
-        self.materialized(kind)
+        self.materialized(kind).map(drop)
     }
 
     /// A copy of this field's engine alone, for comparing against after a change whose update is
@@ -537,10 +544,8 @@ impl MergeField {
         kind: MergeFieldKind,
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.materialized(kind)?;
-        let slot = self.engine.borrow();
-        let (_, engine) = slot.as_ref().expect("engine installed above");
-        read(engine)
+        let engine = self.materialized(kind)?;
+        read(&engine)
     }
 
     pub(crate) fn validate_group(
@@ -593,7 +598,7 @@ impl MergeField {
             }
         }
         self.admit(bytes)?;
-        self.materialized(kind)
+        self.materialize(kind)
     }
 
     /// Everything this field holds, as one comparable value.
@@ -869,27 +874,22 @@ fn historical_tree(
 ) -> Vec<JsonValue> {
     let mut entries = orders
         .get(&(container.to_owned(), parent.map(str::to_owned)))
-        .cloned()
-        .unwrap_or_default()
         .into_iter()
-        .filter(|node| nodes.contains(node))
+        .flatten()
+        .filter(|node| nodes.contains(*node))
         .filter_map(|node| {
             if !seen.insert(node.clone()) {
                 return None;
             }
-            Some(json!({
-                "id": node.clone(),
-                "children": historical_tree(container, Some(&node), nodes, orders, seen),
-            }))
+            let children = historical_tree(container, Some(node), nodes, orders, seen);
+            Some(json!({ "id": node, "children": children }))
         })
         .collect::<Vec<_>>();
     if parent.is_none() {
         for node in nodes {
             if seen.insert(node.clone()) {
-                entries.push(json!({
-                    "id": node.clone(),
-                    "children": historical_tree(container, Some(node), nodes, orders, seen),
-                }));
+                let children = historical_tree(container, Some(node), nodes, orders, seen);
+                entries.push(json!({ "id": node, "children": children }));
             }
         }
     }

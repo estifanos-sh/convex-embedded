@@ -623,7 +623,7 @@ impl<'a> MergeMaterializedReader<'a> {
         position: Option<&MergeToken>,
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<MergeReadTreeEntry>, StorageError> {
-        let parent_selector = parent.map_or_else(|| "root".to_owned(), |value| value.key.clone());
+        let parent_selector = parent.map_or("root", |value| value.key.as_str());
         let (parent, parent_raw) = parent
             .map(|value| {
                 let identity = self.checked_identity(value, IdentityKind::Node)?;
@@ -719,23 +719,30 @@ impl<'a> MergeMaterializedReader<'a> {
             let length = scalars.len();
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
             let mut runs: Vec<MergeReadTextRun> = Vec::new();
-            let mut run_marks: Option<Vec<merge::engine::MaterializedTextMark>> = None;
+            let mut run = MergeReadTextRun {
+                text: String::new(),
+                scalar_ids: Vec::new(),
+                marks: Vec::new(),
+            };
+            let mut run_marks: Option<&[merge::engine::MaterializedTextMark]> = None;
             let mut bytes = 0;
             let mut next = offset;
-            for scalar in scalars.into_iter().skip(offset).take(pagination.num_items) {
-                if run_marks.as_ref() != Some(&scalar.marks) {
-                    if let Some(closed) = runs.last() {
-                        bytes += closed.binding_bytes()?.len();
-                    }
-                    runs.push(MergeReadTextRun {
+            for scalar in scalars.iter().skip(offset).take(pagination.num_items) {
+                if run_marks != Some(scalar.marks.as_slice()) {
+                    let opened = MergeReadTextRun {
                         text: String::new(),
                         scalar_ids: Vec::new(),
                         marks: self.text_marks(engine, &scalar.marks)?,
-                    });
-                    run_marks = Some(scalar.marks.clone());
+                    };
+                    if run_marks.replace(&scalar.marks).is_some() {
+                        let closed = std::mem::replace(&mut run, opened);
+                        bytes += closed.binding_bytes()?.len();
+                        runs.push(closed);
+                    } else {
+                        run = opened;
+                    }
                 }
-                let run = runs.last_mut().expect("a run was opened for this scalar");
-                let scalar = self.text_scalar(&scalar)?;
+                let scalar = self.text_scalar(scalar)?;
                 run.text.push_str(&scalar.value);
                 run.scalar_ids.push(scalar.id);
                 let run_bytes = run.binding_bytes()?.len();
@@ -746,8 +753,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 }
                 next += 1;
             }
-            if runs.last().is_some_and(|last| last.scalar_ids.is_empty()) {
-                runs.pop();
+            if !run.scalar_ids.is_empty() {
+                runs.push(run);
             }
             let is_done = next == length;
             if !is_done && runs.is_empty() {

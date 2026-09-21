@@ -192,8 +192,9 @@ impl EmbeddedStore {
         state: &MergeWriterState,
     ) -> Result<(), StorageError> {
         let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
-        self.merge_writer_state_stage_unlocked(key.clone(), state.clone());
-        self.write_bootstrap_unlocked(&key, &encode_merge_writer_record(state))
+        self.write_bootstrap_unlocked(&key, &encode_merge_writer_record(state))?;
+        self.merge_writer_state_stage_unlocked(key, state.clone());
+        Ok(())
     }
 
     /// Replace a field's reserved writer state, remembering what it replaced for a rollback.
@@ -265,6 +266,7 @@ impl EmbeddedStore {
             StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())
         })?;
         state.next_counter = counter.checked_add(1);
+        let actor_id = hex(&state.actor);
         self.merge_writer_state_stage_unlocked(
             merge_writer_key(
                 &self.identity_key.read(),
@@ -273,10 +275,10 @@ impl EmbeddedStore {
                 field,
                 manifest.epoch,
             ),
-            state.clone(),
+            state,
         );
         Ok(MergeWriterReservation {
-            actor_id: hex(&state.actor),
+            actor_id,
             counter,
             epoch: manifest.epoch,
         })
