@@ -1,4 +1,5 @@
 use super::Scope;
+use crate::sql;
 use crate::store::{
     millis, text_value, CountSpec, Ident, Page, Projection, ReadSpec, StorageError,
 };
@@ -120,16 +121,14 @@ impl Count<'_> {
     pub fn read(&self, spec: &CountSpec) -> Result<Option<i64>, StorageError> {
         self.scope.run(|txn| {
             let table = txn.store().def(&spec.table)?;
-            let plan = txn
-                .store()
-                .plan(txn.sql.documents().read_count_key(spec), || {
-                    txn.sql.documents().compile_count(spec, &table)
-                })?;
+            let plan = txn.store().plan(sql::documents::read_count_key(spec), || {
+                sql::documents::compile_count(spec, &table)
+            })?;
             if !plan.exact {
                 return Ok(None);
             }
             let mut params = vec![text_value(txn.identity_key)];
-            params.extend(txn.sql.documents().read_count_params(spec, &table)?);
+            params.extend(sql::documents::read_count_params(spec, &table)?);
             let n = txn.driver.run_row(&plan.sql, params, |row| row.int(0))?;
             Ok(Some(n.unwrap_or(0)))
         })

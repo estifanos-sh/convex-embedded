@@ -1,4 +1,5 @@
 use super::Scope;
+use crate::sql;
 use crate::store::{text_value, RevKey, RevState, RowKey, StorageError};
 
 #[derive(Clone, Copy)]
@@ -21,7 +22,7 @@ impl Rev<'_> {
             let mut out = Vec::new();
             txn.materialize_dirty_heads()?;
             txn.driver.run_rows(
-                txn.sql.revisions().read_document_revs(),
+                sql::revisions::READ_DOCUMENT_REVS,
                 vec![
                     text_value(txn.identity_key),
                     text_value(&row.table),

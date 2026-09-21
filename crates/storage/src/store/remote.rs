@@ -3,7 +3,7 @@ use super::{
     json_decode, json_map_str, json_str, merge_effect_reference_encode, merge_hydrated_field_key,
     origin_key, remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
     remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
-    result_paths_encode, revision_checkpoint_blob_keys, text_value, ArchivedRev,
+    result_paths_encode, revision_checkpoint_blob_keys, sql, text_value, ArchivedRev,
     AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue, CommitOptions, CommitResult,
     CommitSource, DeleteIn, Digest, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
     Ident, LocalEditBase, MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
@@ -683,7 +683,7 @@ impl Txn<'_> {
                 got: error.to_string(),
             })?;
         self.driver.execute(
-            self.sql.replication().write_remote_cursor(),
+            sql::replication::WRITE_REMOTE_CURSOR,
             vec![
                 text_value(self.identity_key),
                 text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
@@ -722,7 +722,7 @@ impl Txn<'_> {
             }
             let blob_key = format!("revision-checkpoint/{mutation_id}/{ordinal}/{field}/{hash}");
             self.driver.execute(
-                self.sql.ledger().write_blob(),
+                sql::ledger::WRITE_BLOB,
                 vec![
                     text_value(self.identity_key),
                     text_value(&blob_key),
@@ -793,7 +793,7 @@ impl Txn<'_> {
         let bytes = self
             .driver
             .run_row(
-                self.sql.ledger().read_blob(),
+                sql::ledger::READ_BLOB,
                 vec![text_value(self.identity_key), text_value(blob_key)],
                 |row| Ok(row.blob(0)?.to_vec()),
             )?
@@ -841,7 +841,7 @@ impl Txn<'_> {
         let commit_seq = self
             .driver
             .run_row(
-                self.sql.replication().read_remote_commit_seq(),
+                sql::replication::READ_REMOTE_COMMIT_SEQ,
                 vec![text_value(self.identity_key), text_value(watermark)],
                 |row| row.int(0),
             )?
@@ -896,7 +896,7 @@ impl Txn<'_> {
                 });
             if confirmed_own_delete {
                 self.driver.execute(
-                    self.sql.merge_state().delete_local_fields_row(),
+                    sql::merge_state::DELETE_LOCAL_FIELDS_ROW,
                     vec![
                         text_value(self.identity_key),
                         text_value(&projection.table),
@@ -954,7 +954,7 @@ impl Txn<'_> {
         let revision_blob_keys = self
             .driver
             .run_row(
-                self.sql.replication().read_remote_cursor(),
+                sql::replication::READ_REMOTE_CURSOR,
                 vec![text_value(self.identity_key), text_value(&push_watermark)],
                 |row| row.optional_text(0),
             )?
@@ -965,12 +965,12 @@ impl Txn<'_> {
             self.merge_effect_settle(write)?;
         }
         self.driver.execute(
-            self.sql.replication().delete_remote_cursor(),
+            sql::replication::DELETE_REMOTE_CURSOR,
             vec![text_value(self.identity_key), text_value(push_watermark)],
         )?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
             self.driver.execute(
-                self.sql.ledger().delete_blob(),
+                sql::ledger::DELETE_BLOB,
                 vec![text_value(self.identity_key), text_value(blob_key)],
             )?;
         }
@@ -1120,7 +1120,7 @@ impl Txn<'_> {
         let payload = self
             .driver
             .run_row(
-                self.sql.replication().read_remote_cursor(),
+                sql::replication::READ_REMOTE_CURSOR,
                 vec![
                     text_value(self.identity_key),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
@@ -1165,7 +1165,7 @@ impl Txn<'_> {
             match effect.status {
                 crate::types::MergeEffectStatus::Pending => {
                     self.driver.execute(
-                        self.sql.merge_state().reject_effect(),
+                        sql::merge_state::REJECT_EFFECT,
                         vec![
                             text_value(self.identity_key),
                             text_value(table),
@@ -1348,7 +1348,7 @@ impl Txn<'_> {
         let has_state = self
             .driver
             .run_row(
-                self.sql.replication().remote_seed_has_state(),
+                sql::replication::REMOTE_SEED_HAS_STATE,
                 vec![
                     text_value(&identity_key),
                     text_value(&identity_key),
@@ -1446,10 +1446,8 @@ impl Txn<'_> {
                         );
                     }
                 }
-                self.driver.execute(
-                    &self.sql.documents().write_docs(&table.def, chunk.len()),
-                    params,
-                )?;
+                self.driver
+                    .execute(&sql::documents::write_docs(&table.def, chunk.len()), params)?;
             }
         }
         Ok(())
@@ -1473,10 +1471,8 @@ impl Txn<'_> {
                     Value::from_i64(record.mapping.updated_time),
                 ]);
             }
-            self.driver.execute(
-                &self.sql.replication().write_id_mappings(chunk.len()),
-                params,
-            )?;
+            self.driver
+                .execute(&sql::replication::write_id_mappings(chunk.len()), params)?;
         }
         Ok(())
     }
@@ -1505,10 +1501,8 @@ impl Txn<'_> {
                     Value::from_f64(head.logical_clock),
                 ]);
             }
-            self.driver.execute(
-                &self.sql.projections().write_projections(chunk.len()),
-                params,
-            )?;
+            self.driver
+                .execute(&sql::projections::write_projections(chunk.len()), params)?;
         }
         Ok(())
     }
@@ -1574,7 +1568,7 @@ impl Txn<'_> {
         } = disclosure;
         let mut previous = FxHashSet::default();
         self.driver.run_rows(
-            self.sql.projections().read_membership(),
+            sql::projections::READ_MEMBERSHIP,
             vec![text_value(self.identity_key), text_value(subscription)],
             |row| {
                 previous.insert(RemoteMember {
@@ -1615,7 +1609,7 @@ impl Txn<'_> {
         self.remote_subscription_state_cache_invalidate(subscription);
 
         self.driver.execute(
-            self.sql.projections().delete_subscription_membership(),
+            sql::projections::DELETE_SUBSCRIPTION_MEMBERSHIP,
             vec![text_value(self.identity_key), text_value(subscription)],
         )?;
         for member in &previous {
@@ -1638,10 +1632,8 @@ impl Txn<'_> {
                     text_value(&member.server_document_id),
                 ]);
             }
-            self.driver.execute(
-                &self.sql.projections().write_memberships(chunk.len()),
-                params,
-            )?;
+            self.driver
+                .execute(&sql::projections::write_memberships(chunk.len()), params)?;
         }
         self.origin_remote_memberships_write(subscription, &current)?;
 
@@ -1678,7 +1670,7 @@ impl Txn<'_> {
         Ok(self
             .driver
             .run_row(
-                self.sql.projections().membership_has_row(),
+                sql::projections::MEMBERSHIP_HAS_ROW,
                 vec![
                     text_value(self.identity_key),
                     text_value(&member.table),
@@ -1709,7 +1701,7 @@ impl Txn<'_> {
         }
         let mut members = Vec::new();
         self.driver.run_rows(
-            self.sql.projections().read_membership(),
+            sql::projections::READ_MEMBERSHIP,
             vec![text_value(self.identity_key), text_value(subscription)],
             |row| {
                 members.push(RemoteMember {
@@ -1789,7 +1781,7 @@ impl Txn<'_> {
         let total = self
             .driver
             .run_row(
-                self.sql.projections().count_table_projections(),
+                sql::projections::COUNT_TABLE_PROJECTIONS,
                 vec![text_value(self.identity_key), text_value(table)],
                 |row| row.int(0),
             )
@@ -1817,7 +1809,7 @@ impl Txn<'_> {
             .collect::<FxHashSet<_>>();
         let mut found = 0;
         self.driver.run_rows(
-            self.sql.projections().read_table_projections(),
+            sql::projections::READ_TABLE_PROJECTIONS,
             vec![text_value(self.identity_key), text_value(table)],
             |row| {
                 let server_document_id = row.text(1)?;
@@ -1877,7 +1869,7 @@ impl Txn<'_> {
                 .collect::<FxHashSet<_>>();
             let mut found = 0;
             self.driver.run_rows(
-                &self.sql.projections().read_result_projections(chunk.len()),
+                &sql::projections::read_result_projections(chunk.len()),
                 params,
                 |row| {
                     let table = row.text(0)?;
@@ -1923,7 +1915,7 @@ impl Txn<'_> {
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
         self.driver.run_row(
-            self.sql.projections().read_projection_by_server(),
+            sql::projections::READ_PROJECTION_BY_SERVER,
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -2105,7 +2097,7 @@ impl Txn<'_> {
 
         for blob in &pull.blobs {
             self.driver.execute(
-                self.sql.ledger().write_blob(),
+                sql::ledger::WRITE_BLOB,
                 vec![
                     text_value(self.identity_key),
                     text_value(&blob.key),
@@ -2120,7 +2112,7 @@ impl Txn<'_> {
         };
 
         self.driver.execute(
-            self.sql.replication().write_remote_cursor(),
+            sql::replication::WRITE_REMOTE_CURSOR,
             vec![
                 text_value(self.identity_key),
                 text_value(remote_cursor_key_encode(&pull.subscription)),
@@ -2367,9 +2359,7 @@ impl Txn<'_> {
         let previous = self.remote_doc_read(&state.table, &state.local_document_id)?;
         let mut subscriptions = Vec::new();
         self.driver.run_rows(
-            self.sql
-                .projections()
-                .read_membership_subscriptions_for_row(),
+            sql::projections::READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW,
             vec![
                 text_value(self.identity_key),
                 text_value(&state.table),
@@ -2381,7 +2371,7 @@ impl Txn<'_> {
             },
         )?;
         self.driver.execute(
-            self.sql.projections().write_projection(),
+            sql::projections::WRITE_PROJECTION,
             vec![
                 text_value(self.identity_key),
                 text_value(&state.table),
@@ -2433,7 +2423,7 @@ impl Txn<'_> {
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         self.driver.run_row(
-            self.sql.projections().read_projection(),
+            sql::projections::READ_PROJECTION,
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -2463,7 +2453,7 @@ impl Txn<'_> {
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         self.driver.run_row(
-            self.sql.projections().read_projection_head_by_server(),
+            sql::projections::READ_PROJECTION_HEAD_BY_SERVER,
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -2495,7 +2485,7 @@ impl Txn<'_> {
         Ok(self
             .driver
             .run_row(
-                self.sql.replication().read_id_mapping_by_convex_id(),
+                sql::replication::READ_ID_MAPPING_BY_CONVEX_ID,
                 vec![
                     text_value(self.identity_key),
                     text_value(table),
@@ -2562,7 +2552,7 @@ impl Txn<'_> {
             self.merge_lineage_rekey(table, stale_document_id, &local_id)?;
             self.rekey_local_fields(table, stale_document_id, &local_id)?;
             self.driver.execute(
-                self.sql.replication().delete_id_mapping(),
+                sql::replication::DELETE_ID_MAPPING,
                 vec![
                     text_value(self.identity_key),
                     text_value(table),
@@ -2601,7 +2591,7 @@ impl Txn<'_> {
             return Ok(());
         }
         self.driver.execute(
-            self.sql.merge_state().rekey_local_fields(),
+            sql::merge_state::REKEY_LOCAL_FIELDS,
             vec![
                 text_value(to_id),
                 text_value(self.identity_key),
@@ -2610,7 +2600,7 @@ impl Txn<'_> {
             ],
         )?;
         self.driver.execute(
-            self.sql.merge_state().delete_local_fields_row(),
+            sql::merge_state::DELETE_LOCAL_FIELDS_ROW,
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -2626,9 +2616,7 @@ impl Txn<'_> {
     ) -> Result<Option<String>, StorageError> {
         let mut local_id = None;
         self.driver.run_rows(
-            self.sql
-                .replication()
-                .read_deleted_id_mappings_by_convex_id(),
+            sql::replication::READ_DELETED_ID_MAPPINGS_BY_CONVEX_ID,
             vec![
                 text_value(self.identity_key),
                 text_value(table),

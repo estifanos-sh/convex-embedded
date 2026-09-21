@@ -1,4 +1,5 @@
 use super::Scope;
+use crate::sql;
 use crate::store::{StorageError, Txn};
 
 #[cfg(any(test, feature = "testkit"))]
@@ -28,7 +29,7 @@ impl Replica<'_> {
             let identity_key = txn.identity_key.read();
             txn.atomic(|| {
                 txn.driver.execute(
-                    txn.sql.replication().write_replica(),
+                    sql::replication::WRITE_REPLICA,
                     vec![text_value(identity_key), Value::Blob(bytes.to_vec())],
                 )
             })?;
@@ -43,7 +44,7 @@ impl Replica<'_> {
             let identity_key = txn.identity_key.read();
             txn.atomic(|| {
                 txn.driver.execute(
-                    txn.sql.replication().clear_replicas(),
+                    sql::replication::CLEAR_REPLICAS,
                     vec![text_value(identity_key)],
                 )
             })?;

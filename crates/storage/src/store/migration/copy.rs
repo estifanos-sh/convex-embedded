@@ -1,5 +1,6 @@
 #![allow(clippy::wildcard_imports)]
 
+use crate::sql;
 use crate::store::*;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -357,7 +358,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeCheckpoint>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            self.sql.merge_state().read_checkpoints_after(),
+            sql::merge_state::READ_CHECKPOINTS_AFTER,
             vec![
                 text_value(self.identity_key),
                 text_value(&cursor.table),
@@ -397,7 +398,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeFieldManifest>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            self.sql.merge_state().read_manifests_after(),
+            sql::merge_state::READ_MANIFESTS_AFTER,
             vec![
                 text_value(self.identity_key),
                 text_value(&cursor.table),
@@ -447,7 +448,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            self.sql.merge_state().read_effects_after_global(),
+            sql::merge_state::READ_EFFECTS_AFTER_GLOBAL,
             vec![
                 text_value(self.identity_key),
                 text_value(&cursor.table),
@@ -503,7 +504,7 @@ impl Txn<'_> {
     ) -> Result<Vec<CandidateReplica>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            self.sql.replication().read_replicas_after(),
+            sql::replication::READ_REPLICAS_AFTER,
             vec![text_value(identity_key), Value::from_i64(256)],
             |row| {
                 let replica_id = replica_id_from_bytes(row.blob(1)?)?;

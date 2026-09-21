@@ -16,7 +16,6 @@ use crate::guarded::Guarded;
 use crate::row::Row;
 use crate::sql;
 use crate::sql::documents::{Projection, ReadPlan};
-use crate::sql::Sql;
 use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
@@ -134,7 +133,7 @@ struct MergeGroupPublication {
 
 pub(crate) struct MergeGroupDraft {
     authority: Option<MergeDraftAuthority>,
-    author: merge::Author,
+    pub(crate) author: merge::Author,
 }
 
 struct MergeDraftAuthority {
@@ -154,14 +153,10 @@ pub(crate) struct MergePublishedGroup {
 }
 
 impl MergeGroupDraft {
-    pub(crate) fn capsule(&self) -> Result<Vec<u8>, StorageError> {
-        self.author.capsule().map_err(StorageError::from)
-    }
-
     pub(crate) fn from_capsule(bytes: &[u8]) -> Result<Self, StorageError> {
         Ok(Self {
             authority: None,
-            author: merge::Author::decode(bytes).map_err(StorageError::from)?,
+            author: merge::Author::decode(bytes)?,
         })
     }
 
@@ -171,271 +166,7 @@ impl MergeGroupDraft {
                 "durable merge draft cannot encode outside its store".to_owned(),
             ));
         }
-        self.author.finish().map_err(StorageError::from)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) const fn group_id(&self) -> &merge::GroupId {
-        self.author.group_id()
-    }
-
-    pub(crate) fn container_create(
-        &mut self,
-        kind: merge::protocol::ContainerKind,
-    ) -> Result<merge::ContainerId, StorageError> {
-        self.author
-            .container_create(kind)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn container_value(
-        &self,
-        container: &merge::ContainerId,
-    ) -> Result<merge::protocol::CanonicalValue, StorageError> {
-        self.author
-            .container_value(container)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn map_assign(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        key: impl Into<String>,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .map_assign(container, key, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn register_assign(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .register_assign(container, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn count_add(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        delta: impl Into<String>,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .count_add(container, delta)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn set_add(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .set_add(container, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn set_retract(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .set_retract(container, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn map_retract(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        key: impl Into<String>,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .map_retract(container, key)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn tree_insert(
-        &mut self,
-        container: &merge::ContainerId,
-        parent: Option<&merge::NodeId>,
-        after: Option<&merge::NodeId>,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::NodeId, StorageError> {
-        self.author
-            .tree_insert(Some(container), parent, after, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn text_insert(
-        &mut self,
-        container: &merge::ContainerId,
-        after: Option<&merge::ScalarId>,
-        text: impl Into<String>,
-    ) -> Result<merge::TextInsertion, StorageError> {
-        self.author
-            .text_insert(Some(container), after, text)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn position_capture(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        parent: Option<&merge::NodeId>,
-        index: u64,
-        affinity: merge::token::PositionAffinity,
-    ) -> Result<merge::GroupPosition, StorageError> {
-        self.author
-            .position_capture(container, parent, index, affinity)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn position_end(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        parent: Option<&merge::NodeId>,
-        kind: merge::token::PositionKind,
-    ) -> Result<merge::GroupPosition, StorageError> {
-        self.author
-            .position_end(container, parent, kind)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn position_relative_id(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        parent: Option<&merge::NodeId>,
-        kind: merge::token::PositionKind,
-        position: &merge::PositionId,
-        affinity: merge::token::PositionAffinity,
-    ) -> Result<merge::GroupPosition, StorageError> {
-        self.author
-            .position_relative_id(container, parent, kind, position, affinity)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn position_relative_scalar(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        scalar: &merge::ScalarId,
-        affinity: merge::token::PositionAffinity,
-    ) -> Result<merge::GroupPosition, StorageError> {
-        self.author
-            .position_relative_scalar(container, scalar, affinity)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn text_insert_at(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        position: &merge::GroupPosition,
-        text: impl Into<String>,
-    ) -> Result<merge::TextInsertion, StorageError> {
-        self.author
-            .text_insert_at(container, position, text)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn sequence_insert_at(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        position: &merge::GroupPosition,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::ElementId, StorageError> {
-        self.author
-            .sequence_insert_at(container, position, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn sequence_move_at(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        element: &merge::ElementId,
-        position: &merge::GroupPosition,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .sequence_move_at(container, element, position)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn sequence_retract(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        element: &merge::ElementId,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .sequence_retract(container, element)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn tree_insert_at(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        position: &merge::GroupPosition,
-        value: merge::protocol::CanonicalValue,
-    ) -> Result<merge::NodeId, StorageError> {
-        self.author
-            .tree_insert_at(container, position, value)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn text_mark_assign(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        scalars: &[merge::ScalarId],
-        key: impl Into<String>,
-        value: merge::protocol::CanonicalValue,
-        affinity: merge::protocol::TextMarkAffinity,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .text_mark_assign(container, scalars, key, value, affinity)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn tree_move_at(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        node: &merge::NodeId,
-        position: &merge::GroupPosition,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .tree_move_at(container, node, position)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn tree_retract(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        node: &merge::NodeId,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .tree_retract(container, node)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn text_mark_retract(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        scalars: &[merge::ScalarId],
-        key: impl Into<String>,
-        affinity: merge::protocol::TextMarkAffinity,
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .text_mark_retract(container, scalars, key, affinity)
-            .map_err(StorageError::from)
-    }
-
-    pub(crate) fn text_retract(
-        &mut self,
-        container: Option<&merge::ContainerId>,
-        scalars: &[merge::ScalarId],
-    ) -> Result<merge::OperationId, StorageError> {
-        self.author
-            .text_retract(container, scalars)
-            .map_err(StorageError::from)
+        Ok(self.author.finish()?)
     }
 }
 
@@ -580,7 +311,6 @@ struct RemoteSeedRecord {
 pub struct EmbeddedStore {
     instance: u64,
     driver: Driver,
-    sql: Sql,
     identity_key: core::MutableKey,
     selector_key: String,
     commit_seq_key: core::MutableKey,

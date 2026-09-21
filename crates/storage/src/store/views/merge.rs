@@ -1,4 +1,5 @@
 use super::{FieldAt, Scope};
+use crate::sql;
 use crate::store::{
     direct_merge_effect_id, hex, json_decode, merge_hydrated_field_key, merge_intent_needs_writer,
     parse_json_row, read_json_path, text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp,
@@ -256,7 +257,7 @@ impl Effect<'_> {
             }
             let mut effects = Vec::with_capacity(limit.saturating_add(1));
             txn.driver.run_rows(
-                txn.sql.merge_state().read_effects(),
+                sql::merge_state::READ_EFFECTS,
                 vec![
                     text_value(txn.identity_key),
                     text_value(at.table),

@@ -5,7 +5,7 @@ use super::{
     bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
     create_replica_id, lock_key, max_commit_seq_params, path_lock, sql, text_value, Arc, Clock,
     CommitResult, Driver, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan,
-    Sql, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value,
+    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value,
     COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
     SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
@@ -104,7 +104,6 @@ impl EmbeddedStore {
         Ok(Self {
             instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             driver,
-            sql: Sql,
             identity_key: MutableKey::new(identity_key.to_owned()),
             selector_key: identity_key.to_owned(),
             commit_seq_key: MutableKey::new(commit_seq_key(&path_key, identity_key)),
@@ -301,31 +300,31 @@ impl EmbeddedStore {
             for name in names {
                 debug_assert!(Ident::decode(&name).is_ok());
                 txn.driver.execute(
-                    &txn.sql.documents().clear_docs(&name),
+                    &sql::documents::clear_docs(&name),
                     vec![text_value(txn.identity_key)],
                 )?;
             }
             for sql in [
                 sql::bootstrap::CLEAR_ORIGIN,
-                txn.sql.ledger().clear_commits(),
-                txn.sql.ledger().clear_mutations(),
-                txn.sql.ledger().clear_blobs(),
-                txn.sql.revisions().clear_revs(),
-                txn.sql.revisions().clear_dirty_heads(),
-                txn.sql.merge_state().clear_manifest(),
-                txn.sql.merge_state().clear_change_versions(),
-                txn.sql.merge_state().clear_effects(),
-                txn.sql.merge_state().clear_checkpoint(),
-                txn.sql.merge_state().clear_local_fields(),
-                txn.sql.projections().clear_projections(),
-                txn.sql.projections().clear_memberships(),
-                txn.sql.projections().clear_results(),
-                txn.sql.replication().clear_replicas(),
-                txn.sql.assets().clear_files(),
-                txn.sql.replication().clear_id_mappings(),
-                txn.sql.assets().clear_uploads(),
-                txn.sql.replication().clear_remote(),
-                txn.sql.schedules().clear_schedules(),
+                sql::ledger::CLEAR_COMMITS,
+                sql::ledger::CLEAR_MUTATIONS,
+                sql::ledger::CLEAR_BLOBS,
+                sql::revisions::CLEAR_REVS,
+                sql::revisions::CLEAR_DIRTY_HEADS,
+                sql::merge_state::CLEAR_MANIFEST,
+                sql::merge_state::CLEAR_CHANGE_VERSIONS,
+                sql::merge_state::CLEAR_EFFECTS,
+                sql::merge_state::CLEAR_CHECKPOINT,
+                sql::merge_state::CLEAR_LOCAL_FIELDS,
+                sql::projections::CLEAR_PROJECTIONS,
+                sql::projections::CLEAR_MEMBERSHIPS,
+                sql::projections::CLEAR_RESULTS,
+                sql::replication::CLEAR_REPLICAS,
+                sql::assets::CLEAR_FILES,
+                sql::replication::CLEAR_ID_MAPPINGS,
+                sql::assets::CLEAR_UPLOADS,
+                sql::replication::CLEAR_REMOTE,
+                sql::schedules::CLEAR_SCHEDULES,
             ] {
                 txn.driver
                     .execute(sql, vec![text_value(txn.identity_key)])?;
@@ -686,16 +685,13 @@ impl Txn<'_> {
 
     pub(super) fn create_doc_table(&self, table: &TableDef) -> Result<(), StorageError> {
         self.driver
-            .execute(&self.sql.documents().create_doc_table(table), Vec::new())?;
+            .execute(&sql::documents::create_doc_table(table), Vec::new())?;
         self.write_doc_indexes(table)
     }
 
     pub(super) fn write_doc_indexes(&self, table: &TableDef) -> Result<(), StorageError> {
         self.driver.execute(
-            &self
-                .sql
-                .documents()
-                .create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
+            &sql::documents::create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
             Vec::new(),
         )?;
         for index in &table.indexes {
@@ -703,11 +699,7 @@ impl Txn<'_> {
                 continue;
             }
             self.driver.execute(
-                &self.sql.documents().create_doc_index(
-                    &table.name,
-                    &index.name,
-                    &index.physical(),
-                )?,
+                &sql::documents::create_doc_index(&table.name, &index.name, &index.physical())?,
                 Vec::new(),
             )?;
         }
@@ -771,7 +763,7 @@ impl Txn<'_> {
     fn read_doc_columns(&self, table: &str) -> Result<FxHashSet<String>, StorageError> {
         let mut columns = FxHashSet::default();
         self.driver.run_rows(
-            &self.sql.documents().read_doc_columns(table)?,
+            &sql::documents::read_doc_columns(table)?,
             Vec::new(),
             |row| {
                 columns.insert(row.text(1)?);
@@ -792,7 +784,7 @@ impl Txn<'_> {
         .to_ascii_lowercase();
         let mut names = Vec::new();
         self.driver.run_rows(
-            &self.sql.documents().read_doc_indexes(&table.name)?,
+            &sql::documents::read_doc_indexes(&table.name)?,
             Vec::new(),
             |row| {
                 let name = row.text(1)?.to_ascii_lowercase();
@@ -806,10 +798,7 @@ impl Txn<'_> {
         for name in names {
             let mut columns = Vec::new();
             self.driver.run_rows(
-                &self
-                    .sql
-                    .documents()
-                    .read_doc_index_columns(&table.name, &name)?,
+                &sql::documents::read_doc_index_columns(&table.name, &name)?,
                 Vec::new(),
                 |row| {
                     columns.push(row.text(2)?);
@@ -831,7 +820,7 @@ impl Txn<'_> {
         key: &str,
     ) -> Result<Option<String>, StorageError> {
         self.driver.run_row(
-            self.sql.ledger().read_meta(),
+            sql::ledger::READ_META,
             vec![text_value(identity_key), text_value(key)],
             |row| row.text(0),
         )
@@ -848,7 +837,7 @@ impl Txn<'_> {
         value: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            self.sql.ledger().write_meta(),
+            sql::ledger::WRITE_META,
             vec![text_value(identity_key), text_value(key), text_value(value)],
         )
     }
@@ -962,7 +951,7 @@ impl Txn<'_> {
         Ok(self
             .driver
             .run_row(
-                self.sql.ledger().max_commit_seq(),
+                sql::ledger::MAX_COMMIT_SEQ,
                 max_commit_seq_params(&self.identity_key.read()),
                 |row| row.int(0),
             )?
@@ -1008,7 +997,7 @@ impl Txn<'_> {
         let mut max = 0.0_f64;
         for name in names {
             debug_assert!(Ident::decode(&name).is_ok());
-            let sql = self.sql.documents().doc_watermark(&name);
+            let sql = sql::documents::doc_watermark(&name);
             let params = vec![text_value(self.identity_key)];
             let m = self
                 .driver

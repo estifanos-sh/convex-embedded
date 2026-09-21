@@ -830,6 +830,7 @@ fn install_row_mapping(store: &EmbeddedStore) {
 
 fn assign_root(draft: &mut storage::testkit::MergeGroupDraft, key: &str) -> OperationId {
     draft
+        .author()
         .map_assign(None, key, CanonicalValue::Boolean { value: true })
         .expect("assign root")
 }
@@ -932,19 +933,23 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     assert_ne!(group_id, abandoned_id);
 
     let tree = draft
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create tree");
-    let outline = draft.container_value(&tree).expect("tree value");
+    let outline = draft.author().container_value(&tree).expect("tree value");
     let map_assign = draft
+        .author()
         .map_assign(None, "outline", outline)
         .expect("publish tree");
     let text = draft
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create text");
-    let title = draft.container_value(&text).expect("text value");
+    let title = draft.author().container_value(&text).expect("text value");
     let node = draft
+        .author()
         .tree_insert(
-            &tree,
+            Some(&tree),
             None,
             None,
             CanonicalValue::Object {
@@ -956,11 +961,13 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
         )
         .expect("insert tree node");
     let insertion = draft
-        .text_insert(&text, None, "Hello")
+        .author()
+        .text_insert(Some(&text), None, "Hello")
         .expect("insert title");
     let mark = draft
+        .author()
         .text_mark_assign(
-            &text,
+            Some(&text),
             &insertion.scalars,
             "bold",
             CanonicalValue::Boolean { value: true },
@@ -1688,6 +1695,7 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin count draft");
     assert!(wrong_root
+        .author()
         .map_assign(None, "wrong", CanonicalValue::Boolean { value: true })
         .is_err());
 
@@ -1699,11 +1707,19 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin duplicate draft");
     let tree = duplicate
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create duplicate tree");
-    let first = duplicate.container_value(&tree).expect("first tree ref");
-    let second = duplicate.container_value(&tree).expect("second tree ref");
+    let first = duplicate
+        .author()
+        .container_value(&tree)
+        .expect("first tree ref");
+    let second = duplicate
+        .author()
+        .container_value(&tree)
+        .expect("second tree ref");
     duplicate
+        .author()
         .map_assign(
             None,
             "duplicate",
@@ -1720,33 +1736,41 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin member source");
     let source_tree = source
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create source tree");
     let source_tree_value = source
+        .author()
         .container_value(&source_tree)
         .expect("source tree value");
     source
+        .author()
         .map_assign(None, "source-tree", source_tree_value)
         .expect("publish source tree ref");
     let foreign_node = source
+        .author()
         .tree_insert(
-            &source_tree,
+            Some(&source_tree),
             None,
             None,
             CanonicalValue::Boolean { value: true },
         )
         .expect("insert foreign node");
     let source_text = source
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create source text");
     let source_text_value = source
+        .author()
         .container_value(&source_text)
         .expect("source text value");
     source
+        .author()
         .map_assign(None, "source-text", source_text_value)
         .expect("publish source text ref");
     let foreign_scalars = source
-        .text_insert(&source_text, None, "x")
+        .author()
+        .text_insert(Some(&source_text), None, "x")
         .expect("insert foreign scalar")
         .scalars;
 
@@ -1756,22 +1780,26 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin member target");
     let target_tree = target
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create target tree");
     assert!(target
+        .author()
         .tree_insert(
-            &target_tree,
+            Some(&target_tree),
             Some(&foreign_node),
             None,
             CanonicalValue::Boolean { value: true },
         )
         .is_err());
     let target_text = target
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create target text");
     assert!(target
+        .author()
         .text_mark_assign(
-            &target_text,
+            Some(&target_text),
             &foreign_scalars,
             "bold",
             CanonicalValue::Boolean { value: true },
@@ -1788,40 +1816,48 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin cross-container draft");
     let first_tree = cross_container
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create first tree");
     let second_tree = cross_container
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create second tree");
     let first_node = cross_container
+        .author()
         .tree_insert(
-            &first_tree,
+            Some(&first_tree),
             None,
             None,
             CanonicalValue::Boolean { value: true },
         )
         .expect("insert first-tree node");
     assert!(cross_container
+        .author()
         .tree_insert(
-            &second_tree,
+            Some(&second_tree),
             Some(&first_node),
             None,
             CanonicalValue::Boolean { value: true },
         )
         .is_err());
     let first_text = cross_container
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create first text");
     let second_text = cross_container
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create second text");
     let first_text_scalars = cross_container
-        .text_insert(&first_text, None, "x")
+        .author()
+        .text_insert(Some(&first_text), None, "x")
         .expect("insert first text")
         .scalars;
     assert!(cross_container
+        .author()
         .text_mark_assign(
-            &second_text,
+            Some(&second_text),
             &first_text_scalars,
             "bold",
             CanonicalValue::Boolean { value: true },
@@ -1838,6 +1874,7 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin unrooted draft");
     unrooted
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create unrooted tree");
     assign_root(&mut unrooted, "primitive");
@@ -1849,10 +1886,15 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     )
     .expect("begin self-owned draft");
     let map = self_owned
+        .author()
         .container_create(ContainerKind::Map)
         .expect("create self-owned map");
-    let map_value = self_owned.container_value(&map).expect("self map value");
+    let map_value = self_owned
+        .author()
+        .container_value(&map)
+        .expect("self map value");
     self_owned
+        .author()
         .map_assign(Some(&map), "self", map_value)
         .expect("stage self ownership");
     assert!(storage::testkit::merge_group_publish(&store, self_owned).is_err());
@@ -1861,17 +1903,27 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
         storage::testkit::merge_group_begin(&store, group_request("cycle", MergeFieldKind::Doc, 7))
             .expect("begin cyclic draft");
     let first = cycle
+        .author()
         .container_create(ContainerKind::Map)
         .expect("create first map");
     let second = cycle
+        .author()
         .container_create(ContainerKind::Map)
         .expect("create second map");
-    let second_value = cycle.container_value(&second).expect("second map value");
+    let second_value = cycle
+        .author()
+        .container_value(&second)
+        .expect("second map value");
     cycle
+        .author()
         .map_assign(Some(&first), "second", second_value)
         .expect("stage first ownership edge");
-    let first_value = cycle.container_value(&first).expect("first map value");
+    let first_value = cycle
+        .author()
+        .container_value(&first)
+        .expect("first map value");
     cycle
+        .author()
         .map_assign(Some(&second), "first", first_value)
         .expect("stage second ownership edge");
     assert!(storage::testkit::merge_group_publish(&store, cycle).is_err());
@@ -1887,24 +1939,41 @@ fn frozen_view_admits_prior_container_node_and_scalar_membership() {
     )
     .expect("begin prior source");
     let tree = source
+        .author()
         .container_create(ContainerKind::Tree)
         .expect("create prior tree");
-    let tree_value = source.container_value(&tree).expect("prior tree value");
+    let tree_value = source
+        .author()
+        .container_value(&tree)
+        .expect("prior tree value");
     source
+        .author()
         .map_assign(None, "tree", tree_value.clone())
         .expect("publish prior tree ref");
     let node = source
-        .tree_insert(&tree, None, None, CanonicalValue::Boolean { value: true })
+        .author()
+        .tree_insert(
+            Some(&tree),
+            None,
+            None,
+            CanonicalValue::Boolean { value: true },
+        )
         .expect("insert prior node");
     let text = source
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create prior text");
-    let text_value = source.container_value(&text).expect("prior text value");
+    let text_value = source
+        .author()
+        .container_value(&text)
+        .expect("prior text value");
     source
+        .author()
         .map_assign(None, "text", text_value)
         .expect("publish prior text ref");
     let scalars = source
-        .text_insert(&text, None, "x")
+        .author()
+        .text_insert(Some(&text), None, "x")
         .expect("insert prior scalar")
         .scalars;
     storage::testkit::merge_group_publish(&store, source).expect("publish prior source");
@@ -1913,25 +1982,30 @@ fn frozen_view_admits_prior_container_node_and_scalar_membership() {
         group_request("prior-next", MergeFieldKind::Doc, 2),
     )
     .expect("begin prior consumer");
-    assert!(next.map_assign(None, "republish", tree_value).is_err());
-    next.tree_insert(
-        &tree,
-        Some(&node),
-        None,
-        CanonicalValue::Boolean { value: false },
-    )
-    .expect("insert under prior node");
-    next.text_mark_assign(
-        &text,
-        &scalars,
-        "bold",
-        CanonicalValue::Boolean { value: true },
-        TextMarkAffinity {
-            start: MarkBoundaryAffinity::Fixed,
-            end: MarkBoundaryAffinity::Fixed,
-        },
-    )
-    .expect("mark prior scalar");
+    assert!(next
+        .author()
+        .map_assign(None, "republish", tree_value)
+        .is_err());
+    next.author()
+        .tree_insert(
+            Some(&tree),
+            Some(&node),
+            None,
+            CanonicalValue::Boolean { value: false },
+        )
+        .expect("insert under prior node");
+    next.author()
+        .text_mark_assign(
+            Some(&text),
+            &scalars,
+            "bold",
+            CanonicalValue::Boolean { value: true },
+            TextMarkAffinity {
+                start: MarkBoundaryAffinity::Fixed,
+                end: MarkBoundaryAffinity::Fixed,
+            },
+        )
+        .expect("mark prior scalar");
     storage::testkit::merge_group_publish(&store, next).expect("publish prior consumer");
 }
 
@@ -1945,14 +2019,17 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
     )
     .expect("begin mark range draft");
     let text = draft
+        .author()
         .container_create(ContainerKind::Text)
         .expect("create text");
-    let text_value = draft.container_value(&text).expect("text value");
+    let text_value = draft.author().container_value(&text).expect("text value");
     draft
+        .author()
         .map_assign(None, "text", text_value)
         .expect("publish text ref");
     let scalars = draft
-        .text_insert(&text, None, "abc")
+        .author()
+        .text_insert(Some(&text), None, "abc")
         .expect("insert text")
         .scalars;
     let affinity = TextMarkAffinity {
@@ -1960,8 +2037,9 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
         end: MarkBoundaryAffinity::Fixed,
     };
     assert!(draft
+        .author()
         .text_mark_assign(
-            &text,
+            Some(&text),
             &[],
             "empty",
             CanonicalValue::Boolean { value: true },
@@ -1969,8 +2047,9 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
         )
         .is_err());
     assert!(draft
+        .author()
         .text_mark_assign(
-            &text,
+            Some(&text),
             &[scalars[0], scalars[0]],
             "duplicate",
             CanonicalValue::Boolean { value: true },
@@ -1978,8 +2057,9 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
         )
         .is_err());
     assert!(draft
+        .author()
         .text_mark_assign(
-            &text,
+            Some(&text),
             &[scalars[0], scalars[2]],
             "gap",
             CanonicalValue::Boolean { value: true },
@@ -1987,8 +2067,9 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
         )
         .is_err());
     draft
+        .author()
         .text_mark_assign(
-            &text,
+            Some(&text),
             &scalars[..2],
             "bold",
             CanonicalValue::Boolean { value: true },

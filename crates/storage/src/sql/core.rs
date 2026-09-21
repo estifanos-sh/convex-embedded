@@ -5,51 +5,10 @@ use sea_query::{
 };
 
 pub(super) const IDENTITY_KEY: &str = "identity_key";
-pub(super) const TABLE_NAME: &str = "table_name";
-pub(super) const CREATED_TIME: &str = "created_time_ms";
-pub(super) const UPDATED_TIME: &str = "updated_time_ms";
-pub(super) const COMMIT_SEQ: &str = "commit_seq";
-pub(super) const SOURCE: &str = "source";
-pub(super) const NAME: &str = "name";
-pub(super) const ARGS: &str = "args";
-pub(super) const STATUS: &str = "status";
-pub(super) const KEY: &str = "key";
-pub(super) const BYTES: &str = "bytes";
-pub(super) const FRONTIER: &str = "frontier";
-pub(super) const DOCUMENT_ID: &str = "document_id";
-pub(super) const STATE: &str = "state";
-pub(super) const SHA256: &str = "sha256";
-pub(super) const LEASE_UNTIL: &str = "lease_until_ms";
-pub(super) const KIND: &str = "kind";
-pub(super) const WATERMARK: &str = "watermark";
-pub(super) const SERVER_DOCUMENT_ID: &str = "server_document_id";
-pub(super) const REV_ROOT_ID: &str = "rev_root_id";
-pub(super) const REV_NODE_ID: &str = "rev_node_id";
-pub(super) const SERVER_BASE: &str = "server_base";
-pub(super) const LOGICAL_CLOCK: &str = "logical_clock";
-pub(super) const UPDATED_COMMIT_SEQ: &str = "updated_commit_seq";
 
 pub(super) fn text_col(name: &str) -> SqlColumnDef {
     let mut col = SqlColumnDef::new(alias(name));
     col.custom("TEXT").not_null();
-    col
-}
-
-pub(super) fn nullable_text_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("TEXT");
-    col
-}
-
-pub(super) fn integer_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("INTEGER").not_null();
-    col
-}
-
-pub(super) fn nullable_integer_col(name: &str) -> SqlColumnDef {
-    let mut col = SqlColumnDef::new(alias(name));
-    col.custom("INTEGER");
     col
 }
 
@@ -69,23 +28,6 @@ pub(super) fn json_col(name: &str) -> SqlColumnDef {
     let mut col = SqlColumnDef::new(alias(name));
     col.custom("json").not_null();
     col
-}
-
-pub(super) fn write<I, S>(table: S, columns: I, value_count: usize, replace: bool) -> String
-where
-    I: IntoIterator,
-    I::Item: AsRef<str>,
-    S: AsRef<str>,
-{
-    let mut query = Query::insert();
-    if replace {
-        query.replace();
-    }
-    query
-        .into_table(alias(table.as_ref()))
-        .columns(columns.into_iter().map(|c| alias(c.as_ref())))
-        .values_panic(std::iter::repeat_with(placeholder).take(value_count));
-    query.build(SqliteQueryBuilder).0
 }
 
 pub(super) fn select_where<S, E, C>(table: S, select: E, conditions: C) -> String
@@ -153,10 +95,6 @@ pub(super) fn pin_index(sql: &str, from_table: &str, index: &str) -> String {
     )
 }
 
-pub(super) fn pin_pk_autoindex(sql: &str, table: &str) -> String {
-    pin_index(sql, table, &format!("sqlite_autoindex_{table}_1"))
-}
-
 pub(super) fn validate_bare_ident(name: &str) -> Result<(), StorageError> {
     if is_bare_ident(name) && !is_sql_keyword(name) {
         Ok(())
@@ -213,16 +151,6 @@ fn is_sql_keyword(name: &str) -> bool {
 
 pub(super) fn eq(column: &str) -> Expr {
     Expr::col(alias(column)).eq(placeholder())
-}
-
-/// `column IN (?, …)` with one placeholder per value. Callers chunk their value list so the
-/// statement never exceeds the engine's variable limit.
-pub(super) fn any_in(column: &str, values: usize) -> Expr {
-    Expr::col(alias(column)).is_in(std::iter::repeat_with(placeholder).take(values))
-}
-
-pub(super) fn ne(column: &str) -> Expr {
-    Expr::col(alias(column)).ne(placeholder())
 }
 
 pub(super) fn gt(column: &str) -> Expr {

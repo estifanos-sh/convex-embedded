@@ -1,6 +1,6 @@
 use super::{
-    create_replica_id, hex, replica_id_from_bytes, text_value, FieldAt, MergeWriterReservation,
-    MergeWriterState, StorageError, Txn, Value,
+    create_replica_id, hex, replica_id_from_bytes, sql, text_value, FieldAt,
+    MergeWriterReservation, MergeWriterState, StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
@@ -135,7 +135,7 @@ impl Txn<'_> {
         identity_key: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
-            self.sql.replication().read_replica(),
+            sql::replication::READ_REPLICA,
             vec![text_value(identity_key)],
             |row| Ok(row.blob(0)?.to_vec()),
         )
@@ -151,7 +151,7 @@ impl Txn<'_> {
         replica_id: [u8; 16],
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            self.sql.replication().write_replica(),
+            sql::replication::WRITE_REPLICA,
             vec![text_value(identity_key), Value::Blob(replica_id.to_vec())],
         )
     }

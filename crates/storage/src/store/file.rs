@@ -1,9 +1,10 @@
 use super::{text_value, FileMetadata, StorageError, Txn, Value};
+use crate::sql;
 
 impl Txn<'_> {
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
         self.driver.execute(
-            self.sql.assets().write_file(),
+            sql::assets::WRITE_FILE,
             vec![
                 text_value(self.identity_key),
                 text_value(&metadata.storage_id),

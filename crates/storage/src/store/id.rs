@@ -1,4 +1,5 @@
 use super::{text_value, EmbeddedStore, IdMapping, StorageError, Txn, Value};
+use crate::sql;
 
 impl EmbeddedStore {
     pub(super) fn validate_id_mapping_table(&self, table: &str) -> Result<(), StorageError> {
@@ -12,7 +13,7 @@ impl EmbeddedStore {
 impl Txn<'_> {
     pub(super) fn id_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         self.driver.execute(
-            self.sql.replication().write_id_mapping(),
+            sql::replication::WRITE_ID_MAPPING,
             vec![
                 text_value(self.identity_key),
                 text_value(&mapping.table),
@@ -31,7 +32,7 @@ impl Txn<'_> {
         local_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
         self.driver.run_row(
-            self.sql.replication().read_id_mapping(),
+            sql::replication::READ_ID_MAPPING,
             vec![
                 text_value(self.identity_key),
                 text_value(table),

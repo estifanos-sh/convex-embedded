@@ -1,6 +1,6 @@
+use super::documents;
 use super::merge_state::{MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST};
 use super::replication::REPLICAS;
-use super::Sql;
 use crate::types::{ColumnDef, TableDef, TablePlacement};
 use std::borrow::Cow;
 
@@ -209,16 +209,15 @@ pub(crate) fn generation_contract_manifest() -> Vec<String> {
         document: None,
         indexes: Vec::new(),
     };
-    manifest.push(generation_sql(&Sql.documents().create_doc_table(&probe), 1).into_owned());
+    manifest.push(generation_sql(&documents::create_doc_table(&probe), 1).into_owned());
     manifest.push(
         generation_sql(
-            &Sql.documents()
-                .create_doc_index(
-                    &probe.name,
-                    "contract_index",
-                    &["first".to_owned(), "second".to_owned()],
-                )
-                .expect("the canonical layout probe uses valid identifiers"),
+            &documents::create_doc_index(
+                &probe.name,
+                "contract_index",
+                &["first".to_owned(), "second".to_owned()],
+            )
+            .expect("the canonical layout probe uses valid identifiers"),
             1,
         )
         .into_owned(),
@@ -228,34 +227,34 @@ pub(crate) fn generation_contract_manifest() -> Vec<String> {
 
 pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
     vec![
-        Sql.ledger().create_commits(),
-        Sql.ledger().create_meta(),
-        Sql.ledger().create_mutations(),
-        Sql.ledger().create_commits_mutation_index(),
-        Sql.ledger().create_blobs(),
-        Sql.revisions().create_revs(),
-        Sql.revisions().create_dirty_heads(),
-        Sql.revisions().create_dirty_heads_seq_index(),
-        Sql.merge_state().create_manifest(),
-        Sql.merge_state().create_change_versions(),
-        Sql.merge_state().create_effects(),
-        Sql.merge_state().create_effects_cursor_index(),
-        Sql.merge_state().create_checkpoint(),
-        Sql.merge_state().create_local_fields(),
-        Sql.projections().create_projections(),
-        Sql.projections().create_projections_server_index(),
-        Sql.projections().create_memberships(),
-        Sql.projections().create_memberships_row_index(),
-        Sql.projections().create_results(),
-        Sql.replication().create_replicas(),
-        Sql.assets().create_files(),
-        Sql.replication().create_id_mappings(),
-        Sql.replication().create_id_mappings_convex_index(),
-        Sql.replication().create_id_mappings_deleted_index(),
-        Sql.assets().create_uploads(),
-        Sql.replication().create_remote(),
-        Sql.schedules().create_schedules(),
-        Sql.schedules().create_schedules_state_index(),
+        super::ledger::CREATE_COMMITS,
+        super::ledger::CREATE_META,
+        super::ledger::CREATE_MUTATIONS,
+        super::ledger::CREATE_COMMITS_MUTATION_INDEX,
+        super::ledger::CREATE_BLOBS,
+        super::revisions::CREATE_REVS,
+        super::revisions::CREATE_DIRTY_HEADS,
+        super::revisions::CREATE_DIRTY_HEADS_SEQ_INDEX,
+        super::merge_state::CREATE_MANIFEST,
+        super::merge_state::CREATE_CHANGE_VERSIONS,
+        super::merge_state::CREATE_EFFECTS,
+        super::merge_state::CREATE_EFFECTS_CURSOR_INDEX,
+        super::merge_state::CREATE_CHECKPOINT,
+        super::merge_state::CREATE_LOCAL_FIELDS,
+        super::projections::CREATE_PROJECTIONS,
+        super::projections::CREATE_PROJECTIONS_SERVER_INDEX,
+        super::projections::CREATE_MEMBERSHIPS,
+        super::projections::CREATE_MEMBERSHIPS_ROW_INDEX,
+        super::projections::CREATE_RESULTS,
+        super::replication::CREATE_REPLICAS,
+        super::assets::CREATE_FILES,
+        super::replication::CREATE_ID_MAPPINGS,
+        super::replication::CREATE_ID_MAPPINGS_CONVEX_INDEX,
+        super::replication::CREATE_ID_MAPPINGS_DELETED_INDEX,
+        super::assets::CREATE_UPLOADS,
+        super::replication::CREATE_REMOTE,
+        super::schedules::CREATE_SCHEDULES,
+        super::schedules::CREATE_SCHEDULES_STATE_INDEX,
     ]
 }
 

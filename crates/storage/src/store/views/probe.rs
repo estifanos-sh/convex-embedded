@@ -1,7 +1,8 @@
 use super::Scope;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::{sql, StoreContract, Txn};
+use crate::sql;
 use crate::store::{text_value, DirtyHead, DirtyHeadDebug, StorageError};
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::{StoreContract, Txn};
 
 #[derive(Clone, Copy)]
 pub struct Probe<'a> {
@@ -51,7 +52,7 @@ impl Probe<'_> {
         self.scope.run(|txn| {
             let mut heads = Vec::new();
             txn.driver.run_rows(
-                txn.sql.revisions().read_dirty_heads(),
+                sql::revisions::READ_DIRTY_HEADS,
                 vec![text_value(txn.identity_key)],
                 |row| {
                     let head = DirtyHead::decode(row)?;

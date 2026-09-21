@@ -1,3 +1,4 @@
+use crate::sql;
 use std::collections::BTreeSet;
 
 use turso_core::Value;
@@ -53,7 +54,7 @@ impl Txn<'_> {
                 continue;
             }
             self.driver.execute(
-                self.sql.merge_state().reject_effect(),
+                sql::merge_state::REJECT_EFFECT,
                 vec![
                     text_value(self.identity_key),
                     text_value(at.table),

@@ -493,7 +493,7 @@ impl MergeEncodedGroup {
 
 impl MergeFieldDraft {
     pub(crate) fn new(scope: CausalScope, inner: MergeGroupDraft) -> Result<Self, StorageError> {
-        let capsule = encode_field_author_capsule(scope, &inner.capsule()?)?;
+        let capsule = encode_field_author_capsule(scope, &inner.author.capsule()?)?;
         Ok(Self {
             scope,
             inner,
@@ -546,7 +546,7 @@ impl MergeFieldDraft {
         &mut self,
         kind: ContainerKind,
     ) -> Result<MergeCreatedContainer, StorageError> {
-        let container = self.inner.container_create(kind)?;
+        let container = self.inner.author.container_create(kind)?;
         Ok(MergeCreatedContainer {
             id: self.container_token(&container)?,
             operation_id: self.container_operation_token(&container)?,
@@ -563,7 +563,10 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let value = self.value(value)?;
-        let operation = self.inner.map_assign(container.as_ref(), key, value)?;
+        let operation = self
+            .inner
+            .author
+            .map_assign(container.as_ref(), key, value)?;
         self.operation_token(&operation)
     }
 
@@ -576,7 +579,10 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let value = self.value(value)?;
-        let operation = self.inner.register_assign(container.as_ref(), value)?;
+        let operation = self
+            .inner
+            .author
+            .register_assign(container.as_ref(), value)?;
         self.operation_token(&operation)
     }
 
@@ -588,7 +594,7 @@ impl MergeFieldDraft {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
-        let operation = self.inner.count_add(container.as_ref(), delta)?;
+        let operation = self.inner.author.count_add(container.as_ref(), delta)?;
         self.operation_token(&operation)
     }
 
@@ -601,7 +607,7 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let value = self.value(value)?;
-        let operation = self.inner.set_add(container.as_ref(), value)?;
+        let operation = self.inner.author.set_add(container.as_ref(), value)?;
         self.operation_token(&operation)
     }
 
@@ -614,7 +620,7 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let value = self.value(value)?;
-        let operation = self.inner.set_retract(container.as_ref(), value)?;
+        let operation = self.inner.author.set_retract(container.as_ref(), value)?;
         self.operation_token(&operation)
     }
 
@@ -626,7 +632,7 @@ impl MergeFieldDraft {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
-        let operation = self.inner.map_retract(container.as_ref(), key)?;
+        let operation = self.inner.author.map_retract(container.as_ref(), key)?;
         self.operation_token(&operation)
     }
 
@@ -641,9 +647,12 @@ impl MergeFieldDraft {
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
         let after = after.map(|token| self.node_id(token)).transpose()?;
         let value = self.value(value)?;
-        let node = self
-            .inner
-            .tree_insert(&container, parent.as_ref(), after.as_ref(), value)?;
+        let node = self.inner.author.tree_insert(
+            Some(&container),
+            parent.as_ref(),
+            after.as_ref(),
+            value,
+        )?;
         Ok(MergeTreeInsertion {
             id: self.node_token(&node)?,
             operation_id: self.node_operation_token(&node)?,
@@ -659,7 +668,10 @@ impl MergeFieldDraft {
     ) -> Result<MergeTextInsertion, StorageError> {
         let container = self.container_id(container)?;
         let after = after.map(|selector| self.scalar(selector)).transpose()?;
-        let insertion = self.inner.text_insert(&container, after.as_ref(), text)?;
+        let insertion = self
+            .inner
+            .author
+            .text_insert(Some(&container), after.as_ref(), text)?;
         let operation_id = self.operation_token(&insertion.operation_id)?;
         let scalars = insertion
             .scalars
@@ -686,9 +698,12 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
-        let position =
-            self.inner
-                .position_capture(container.as_ref(), parent.as_ref(), index, affinity)?;
+        let position = self.inner.author.position_capture(
+            container.as_ref(),
+            parent.as_ref(),
+            index,
+            affinity,
+        )?;
         let bytes = position
             .encode_token(self.scope.lineage_key, self.scope.epoch)
             .map_err(author_error)?;
@@ -711,6 +726,7 @@ impl MergeFieldDraft {
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
         let position = self
             .inner
+            .author
             .position_end(container.as_ref(), parent.as_ref(), kind)?;
         let bytes = position
             .encode_token(self.scope.lineage_key, self.scope.epoch)
@@ -735,7 +751,7 @@ impl MergeFieldDraft {
             .transpose()?;
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
         let position_id = self.position_id(reference)?;
-        let position = self.inner.position_relative_id(
+        let position = self.inner.author.position_relative_id(
             container.as_ref(),
             parent.as_ref(),
             kind,
@@ -764,6 +780,7 @@ impl MergeFieldDraft {
         let scalar = self.scalar(selector)?;
         let position =
             self.inner
+                .author
                 .position_relative_scalar(container.as_ref(), &scalar, affinity)?;
         let bytes = position
             .encode_token(self.scope.lineage_key, self.scope.epoch)
@@ -789,6 +806,7 @@ impl MergeFieldDraft {
         let value = self.value(value)?;
         let node = self
             .inner
+            .author
             .tree_insert_at(container.as_ref(), &position, value)?;
         Ok(MergeTreeInsertion {
             id: self.node_token(&node)?,
@@ -812,6 +830,7 @@ impl MergeFieldDraft {
         let value = self.value(value)?;
         let element = self
             .inner
+            .author
             .sequence_insert_at(container.as_ref(), &position, value)?;
         Ok(MergeSequenceInsertion {
             id: self.element_token(&element)?,
@@ -833,9 +852,10 @@ impl MergeFieldDraft {
         let element = self.element_id(element)?;
         let position =
             self.group_position(position, &position_container, PositionKind::Sequence)?;
-        let operation = self
-            .inner
-            .sequence_move_at(container.as_ref(), &element, &position)?;
+        let operation =
+            self.inner
+                .author
+                .sequence_move_at(container.as_ref(), &element, &position)?;
         self.position_write(&operation)
     }
 
@@ -848,7 +868,10 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let element = self.element_id(element)?;
-        let operation = self.inner.sequence_retract(container.as_ref(), &element)?;
+        let operation = self
+            .inner
+            .author
+            .sequence_retract(container.as_ref(), &element)?;
         self.operation_token(&operation)
     }
 
@@ -865,6 +888,7 @@ impl MergeFieldDraft {
         let position = self.group_position(position, &position_container, PositionKind::Text)?;
         let insertion = self
             .inner
+            .author
             .text_insert_at(container.as_ref(), &position, text)?;
         let operation_id = self.operation_token(&insertion.operation_id)?;
         let scalars = insertion
@@ -897,9 +921,13 @@ impl MergeFieldDraft {
             .map(|selector| self.scalar(selector))
             .collect::<Result<Vec<_>, _>>()?;
         let value = self.value(value)?;
-        let operation =
-            self.inner
-                .text_mark_assign(container.as_ref(), &scalars, key, value, affinity)?;
+        let operation = self.inner.author.text_mark_assign(
+            container.as_ref(),
+            &scalars,
+            key,
+            value,
+            affinity,
+        )?;
         self.operation_token(&operation)
     }
 
@@ -917,6 +945,7 @@ impl MergeFieldDraft {
         let position = self.group_position(position, &position_container, PositionKind::Tree)?;
         let operation = self
             .inner
+            .author
             .tree_move_at(container.as_ref(), &node, &position)?;
         self.position_write(&operation)
     }
@@ -930,7 +959,7 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let node = self.node_id(node)?;
-        let operation = self.inner.tree_retract(container.as_ref(), &node)?;
+        let operation = self.inner.author.tree_retract(container.as_ref(), &node)?;
         self.operation_token(&operation)
     }
 
@@ -950,6 +979,7 @@ impl MergeFieldDraft {
             .collect::<Result<Vec<_>, _>>()?;
         let operation =
             self.inner
+                .author
                 .text_mark_retract(container.as_ref(), &scalars, key, affinity)?;
         self.operation_token(&operation)
     }
@@ -966,7 +996,10 @@ impl MergeFieldDraft {
             .iter()
             .map(|selector| self.scalar(selector))
             .collect::<Result<Vec<_>, _>>()?;
-        let operation = self.inner.text_retract(container.as_ref(), &scalars)?;
+        let operation = self
+            .inner
+            .author
+            .text_retract(container.as_ref(), &scalars)?;
         self.operation_token(&operation)
     }
 
@@ -1549,7 +1582,7 @@ impl MergeFieldDraft {
             MergeAuthorValue::Bytes(base64) => CanonicalValue::Bytes { base64 },
             MergeAuthorValue::Container { id, kind } => {
                 let container = self.container_id(&id)?;
-                let value = self.inner.container_value(&container)?;
+                let value = self.inner.author.container_value(&container)?;
                 let CanonicalValue::Container {
                     kind: actual_kind, ..
                 } = value

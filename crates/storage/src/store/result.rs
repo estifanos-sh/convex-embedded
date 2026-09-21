@@ -1,4 +1,5 @@
 use super::{text_value, OriginKind, Txn, Value};
+use crate::sql;
 
 use rustc_hash::FxHashSet;
 
@@ -108,7 +109,7 @@ pub(super) fn result_paths_encode(
 impl Txn<'_> {
     pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         self.driver.run_row(
-            self.sql.projections().read_result(),
+            sql::projections::READ_RESULT,
             vec![text_value(key)],
             |row| {
                 Ok(ResultEntry {
@@ -128,7 +129,7 @@ impl Txn<'_> {
 
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let stored = self.driver.run_row(
-            self.sql.projections().read_result_write_gate(),
+            sql::projections::READ_RESULT_WRITE_GATE,
             vec![text_value(&entry.key)],
             |row| Ok((row.text(0)?, row.blob(1)?.to_vec())),
         )?;
@@ -146,7 +147,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         self.driver.execute(
-            self.sql.projections().write_result(),
+            sql::projections::WRITE_RESULT,
             vec![
                 text_value(&entry.key),
                 text_value(&entry.function),
@@ -165,10 +166,8 @@ impl Txn<'_> {
     }
 
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
-        self.driver.execute(
-            self.sql.projections().delete_result(),
-            vec![text_value(key)],
-        )?;
+        self.driver
+            .execute(sql::projections::DELETE_RESULT, vec![text_value(key)])?;
         self.origin_delete(OriginKind::RemoteResult, key.as_bytes())
     }
 
@@ -178,7 +177,7 @@ impl Txn<'_> {
     ) -> Result<FxHashSet<RemoteMember>, StorageError> {
         let mut edges = FxHashSet::default();
         self.driver.run_rows(
-            self.sql.projections().read_result_paths(),
+            sql::projections::READ_RESULT_PATHS,
             vec![text_value(self.identity_key)],
             |row| {
                 let key = row.text(0)?;

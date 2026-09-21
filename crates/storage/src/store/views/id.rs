@@ -1,4 +1,5 @@
 use super::Scope;
+use crate::sql;
 use crate::store::{origin_key, text_value, IdMapping, Ident, OriginKind, StorageError};
 
 #[derive(Clone, Copy)]
@@ -37,7 +38,7 @@ impl<'a> Id<'a> {
             let mut out = Vec::new();
             txn.store().validate_id_mapping_table(table)?;
             txn.driver.run_rows(
-                txn.sql.replication().read_id_mappings(),
+                sql::replication::READ_ID_MAPPINGS,
                 vec![text_value(txn.identity_key), text_value(table)],
                 |row| {
                     out.push(crate::types::IdMapping::decode(row)?);
@@ -54,7 +55,7 @@ impl<'a> Id<'a> {
             txn.store().validate_id_mapping_table(table)?;
             txn.atomic(|| {
                 txn.driver.execute(
-                    txn.sql.replication().delete_id_mapping(),
+                    sql::replication::DELETE_ID_MAPPING,
                     vec![
                         text_value(txn.identity_key),
                         text_value(table),

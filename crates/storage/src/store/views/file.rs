@@ -1,4 +1,5 @@
 use super::Scope;
+use crate::sql;
 use crate::store::{
     millis, text_value, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
     PendingUpload, StorageError, UploadLease, Value,
@@ -18,7 +19,7 @@ impl<'a> File<'a> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.scope.run(|txn| {
             txn.driver.run_row(
-                txn.sql.assets().read_file(),
+                sql::assets::READ_FILE,
                 vec![text_value(txn.identity_key), text_value(storage_id)],
                 crate::types::FileMetadata::decode,
             )
@@ -29,7 +30,7 @@ impl<'a> File<'a> {
         self.scope.run(|txn| {
             let now = millis(wall_ms()?);
             let existing = txn.driver.run_row(
-                txn.sql.replication().read_id_mapping(),
+                sql::replication::READ_ID_MAPPING,
                 vec![
                     text_value(txn.identity_key),
                     text_value("_storage"),
@@ -52,15 +53,15 @@ impl<'a> File<'a> {
             };
             txn.atomic(|| {
                 txn.driver.execute(
-                    txn.sql.ledger().delete_blob(),
+                    sql::ledger::DELETE_BLOB,
                     vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.driver.execute(
-                    txn.sql.assets().delete_file(),
+                    sql::assets::DELETE_FILE,
                     vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.driver.execute(
-                    txn.sql.assets().delete_upload(),
+                    sql::assets::DELETE_UPLOAD,
                     vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.id_write(&deleted)?;
@@ -93,7 +94,7 @@ impl<'a> File<'a> {
 
             txn.atomic(|| {
                 txn.driver.execute(
-                    txn.sql.ledger().write_blob(),
+                    sql::ledger::WRITE_BLOB,
                     vec![
                         text_value(txn.identity_key),
                         text_value(&input.metadata.storage_id),
