@@ -63,7 +63,7 @@
     "clone": 2
   },
   "crates/mobile/src/lib.rs": {
-    "clone": 4,
+    "clone": 2,
     "cast": 1
   },
   "crates/mobile/src/remote.rs": {
