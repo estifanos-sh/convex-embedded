@@ -18,13 +18,7 @@ pub struct JsIdMapping {
 
 #[napi]
 pub struct Id {
-    lane: Lane,
-}
-
-impl Id {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

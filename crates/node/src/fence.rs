@@ -7,13 +7,7 @@ use crate::lane::{Lane, Reply};
 
 #[napi]
 pub struct Fence {
-    lane: Lane,
-}
-
-impl Fence {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

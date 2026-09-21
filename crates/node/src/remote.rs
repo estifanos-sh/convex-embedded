@@ -174,13 +174,7 @@ mod store;
 
 #[napi]
 pub struct Remote {
-    lane: Lane,
-}
-
-impl Remote {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

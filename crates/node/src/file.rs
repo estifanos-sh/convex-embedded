@@ -26,13 +26,7 @@ pub struct JsFileStore {
 
 #[napi]
 pub struct File {
-    lane: Lane,
-}
-
-impl File {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

@@ -24,13 +24,7 @@ pub struct JsPage {
 
 #[napi]
 pub struct Doc {
-    lane: Lane,
-}
-
-impl Doc {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 /// The one-document fast path: encoded column keys, no change list, and only the commit

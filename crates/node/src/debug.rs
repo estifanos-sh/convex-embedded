@@ -38,13 +38,7 @@ pub struct JsRemoteDocDebug {
 
 #[napi]
 pub struct Debug {
-    lane: Lane,
-}
-
-impl Debug {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

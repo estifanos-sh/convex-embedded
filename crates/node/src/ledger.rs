@@ -14,13 +14,7 @@ pub struct JsDeleteResult {
 
 #[napi]
 pub struct Ledger {
-    lane: Lane,
-}
-
-impl Ledger {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

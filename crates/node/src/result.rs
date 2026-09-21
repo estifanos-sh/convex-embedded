@@ -24,13 +24,7 @@ pub struct JsResultEntry {
 
 #[napi]
 pub struct Results {
-    lane: Lane,
-}
-
-impl Results {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

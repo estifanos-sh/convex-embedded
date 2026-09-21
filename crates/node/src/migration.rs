@@ -10,13 +10,7 @@ use crate::schema::JsSchema;
 
 #[napi]
 pub struct Migration {
-    lane: Lane,
-}
-
-impl Migration {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi(object)]

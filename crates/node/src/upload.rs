@@ -30,13 +30,7 @@ pub struct JsUploadLeaseWrite {
 
 #[napi]
 pub struct Upload {
-    lane: Lane,
-}
-
-impl Upload {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

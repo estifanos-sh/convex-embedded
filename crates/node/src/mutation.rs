@@ -24,13 +24,7 @@ pub struct JsMutationRecord {
 
 #[napi]
 pub struct Mutation {
-    lane: Lane,
-}
-
-impl Mutation {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

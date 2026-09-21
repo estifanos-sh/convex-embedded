@@ -8,13 +8,7 @@ use crate::lane::{Lane, Reply};
 
 #[napi]
 pub struct Origin {
-    lane: Lane,
-}
-
-impl Origin {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

@@ -21,13 +21,7 @@ pub struct JsScheduledJob {
 
 #[napi]
 pub struct Schedule {
-    lane: Lane,
-}
-
-impl Schedule {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

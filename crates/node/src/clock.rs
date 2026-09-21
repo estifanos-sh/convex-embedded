@@ -6,13 +6,7 @@ use crate::lane::{storage_error, Lane};
 
 #[napi]
 pub struct Clock {
-    lane: Lane,
-}
-
-impl Clock {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 #[napi]

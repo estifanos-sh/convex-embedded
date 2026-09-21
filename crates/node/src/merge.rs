@@ -161,13 +161,7 @@ pub struct JsMergeAuthorExecution {
 
 #[napi]
 pub struct Merge {
-    lane: Lane,
-}
-
-impl Merge {
-    pub(crate) const fn new(lane: Lane) -> Self {
-        Self { lane }
-    }
+    pub(crate) lane: Lane,
 }
 
 impl JsMergeFieldRef {

@@ -113,109 +113,145 @@ impl Store {
     #[napi]
     #[must_use]
     pub fn clock(&self) -> Clock {
-        Clock::new(Lane::clone(&self.lane))
+        Clock {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn identity(&self) -> Identity {
-        Identity::new(Lane::clone(&self.lane))
+        Identity {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn migration(&self) -> Migration {
-        Migration::new(Lane::clone(&self.lane))
+        Migration {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn origin(&self) -> Origin {
-        Origin::new(Lane::clone(&self.lane))
+        Origin {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn mutation(&self) -> Mutation {
-        Mutation::new(Lane::clone(&self.lane))
+        Mutation {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn doc(&self) -> Doc {
-        Doc::new(Lane::clone(&self.lane))
+        Doc {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn merge(&self) -> Merge {
-        Merge::new(Lane::clone(&self.lane))
+        Merge {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn ledger(&self) -> Ledger {
-        Ledger::new(Lane::clone(&self.lane))
+        Ledger {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn wal(&self) -> Wal {
-        Wal::new(Lane::clone(&self.lane))
+        Wal {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn blob(&self) -> Blob {
-        Blob::new(Lane::clone(&self.lane))
+        Blob {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn result(&self) -> Results {
-        Results::new(Lane::clone(&self.lane))
+        Results {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn id(&self) -> Id {
-        Id::new(Lane::clone(&self.lane))
+        Id {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn file(&self) -> File {
-        File::new(Lane::clone(&self.lane))
+        File {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn upload(&self) -> Upload {
-        Upload::new(Lane::clone(&self.lane))
+        Upload {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn schedule(&self) -> Schedule {
-        Schedule::new(Lane::clone(&self.lane))
+        Schedule {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn remote(&self) -> Remote {
-        Remote::new(Lane::clone(&self.lane))
+        Remote {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn fence(&self) -> Fence {
-        Fence::new(Lane::clone(&self.lane))
+        Fence {
+            lane: Lane::clone(&self.lane),
+        }
     }
 
     #[napi]
     #[must_use]
     pub fn debug(&self) -> Debug {
-        Debug::new(Lane::clone(&self.lane))
+        Debug {
+            lane: Lane::clone(&self.lane),
+        }
     }
 }
 
