@@ -1,8 +1,6 @@
 import { Value } from "./value";
 import { record } from "../lib/record";
-import type { JSONValue } from "convex/values";
 
-import { canonicalJson } from "../lib/hash";
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
 import { owner } from "./doc";
 import { PageCursor } from "./query";
@@ -114,13 +112,4 @@ export function jsonPointerSlot(
   const fields = record(parent);
   if (fields === undefined) return undefined;
   return { value: fields[last], write: (value) => (fields[last] = value) };
-}
-
-export function compareSubscription(
-  left: { fn: string; args: JSONValue },
-  right: { fn: string; args: JSONValue },
-): number {
-  const leftKey = canonicalJson(left);
-  const rightKey = canonicalJson(right);
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
 }

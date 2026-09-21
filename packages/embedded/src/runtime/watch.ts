@@ -12,7 +12,7 @@ import type { Queries, RunOptions } from "./execute";
 import type { FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
 import { functionName } from "./service";
-import { compareSubscription, hostedPullArgs } from "./subscription";
+import { hostedPullArgs } from "./subscription";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
 export interface WatchUpdateInfo {
@@ -367,7 +367,11 @@ export class Watch {
       for (const subscription of resolved) {
         if (subscription !== undefined) unique.set(canonicalJson(subscription), subscription);
       }
-      const scope: RemoteScope = { subscriptions: [...unique.values()].sort(compareSubscription) };
+      const scope: RemoteScope = {
+        subscriptions: [...unique]
+          .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+          .map(([, subscription]) => subscription),
+      };
       const key = canonicalJson(scope);
       if (key === this.remoteScopeKey) return;
       const previousKey = this.remoteScopeKey;

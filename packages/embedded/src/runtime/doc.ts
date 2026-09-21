@@ -48,16 +48,8 @@ export function known<T extends string>(table: T, id: string): GenericId<T> | nu
 }
 
 function randomHex64(): string {
-  const words = new Uint32Array(2);
-  globalThis.crypto.getRandomValues(words);
-  const [high = 0, low = 0] = words;
-  if (high !== 0 || low !== 0) {
-    return `${high.toString(16).padStart(8, "0")}${low.toString(16).padStart(8, "0")}`;
-  }
-  return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER)
-    .toString(16)
-    .padStart(16, "0")
-    .slice(0, 16);
+  const words = globalThis.crypto.getRandomValues(new Uint32Array(2));
+  return [...words].map((word) => word.toString(16).padStart(8, "0")).join("");
 }
 
 /** The document a staged write reads back as. */

@@ -59,6 +59,11 @@ type StoreView = "replicated" | "device";
 type ReaderStore = RuntimeStorageReader & Partial<{ file: FileSurface }>;
 type WriterStore = ReaderStore & Pick<RuntimeStorage, "clock">;
 type MergeKind = "count" | "doc" | "set" | "text";
+type Intent = MergeOp extends infer Op
+  ? Op extends MergeOp
+    ? Omit<Op, "table" | "id" | "field" | "seed">
+    : never
+  : never;
 type Patch<D> = { [P in keyof D]?: undefined extends D[P] ? D[P] | undefined : D[P] };
 
 function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
@@ -616,8 +621,10 @@ export class Writer<DM extends GenericDataModel>
     current: StoredDoc,
     field: string,
     next: unknown,
-    op: MergeOp,
-  ): void {
+    intent: Intent,
+    seed: unknown,
+  ): MergeOp {
+    const op: MergeOp = { table: def.name, id: current._id, field, seed, ...intent };
     this.stage(
       def,
       current._id,
@@ -626,6 +633,7 @@ export class Writer<DM extends GenericDataModel>
       { mergeOnly: true },
     );
     this.writes.mergeOps.push(op);
+    return op;
   }
 
   private async fieldMerge(
@@ -655,7 +663,7 @@ export class Writer<DM extends GenericDataModel>
       ...this.writes.mergeOps,
       op,
     ]);
-    this.contribute(def, current, field, projection, op);
+    this.contribute(def, current, field, projection, op, op.seed);
   }
 
   private async countAdd(table: string, id: string, field: string, delta: number): Promise<void> {
@@ -663,14 +671,14 @@ export class Writer<DM extends GenericDataModel>
     const current = await this.read(table, id, { field }, false);
     const decision = validateCountAdd(table, id, field, current, delta);
     if (!decision.consume || !current) return;
-    this.contribute(def, current, field, decision.next, {
-      table: def.name,
-      id,
+    this.contribute(
+      def,
+      current,
       field,
-      seed: mergeSeed(current, field, "count"),
-      kind: "count.add",
-      delta,
-    });
+      decision.next,
+      { kind: "count.add", delta },
+      mergeSeed(current, field, "count"),
+    );
   }
 
   private async updateSet(
@@ -691,14 +699,14 @@ export class Writer<DM extends GenericDataModel>
         : members.some((member) => Value.equal(member, value))
           ? members
           : [...members, Value.clone(value)];
-    this.contribute(def, current, field, next, {
-      table: def.name,
-      id,
+    this.contribute(
+      def,
+      current,
       field,
-      seed: mergeSeed(current, field, "set"),
-      kind,
-      value: Value.clone(value),
-    });
+      next,
+      { kind, value: Value.clone(value) },
+      mergeSeed(current, field, "set"),
+    );
   }
 
   private async textSplice(
@@ -714,14 +722,14 @@ export class Writer<DM extends GenericDataModel>
     await assertTextBase(table, field, source, change.base);
     const end = change.index + change.delete;
     const next = source.slice(0, change.index) + change.insert + source.slice(end);
-    this.contribute(def, current, field, next, {
-      table: def.name,
-      id,
+    this.contribute(
+      def,
+      current,
       field,
-      seed: source,
-      kind: "text.splice",
-      ...textSpliceIntent(source, change),
-    });
+      next,
+      { kind: "text.splice", ...textSpliceIntent(source, change) },
+      source,
+    );
   }
 
   /** A device function's patch of a replicated row reaches only its device-only fields. */
@@ -734,6 +742,7 @@ export class Writer<DM extends GenericDataModel>
     const table = def.name;
     const id = current._id;
     const local = new Map((def.localFields ?? []).map((field) => [field.field, field]));
+    const next = { ...current };
     for (const [field, value] of Object.entries(partial)) {
       const declared = local.get(field);
       if (declared === undefined) {
@@ -743,9 +752,6 @@ export class Writer<DM extends GenericDataModel>
       if (value !== undefined && declared.validator !== undefined) {
         validateJson(value, declared.validator, `${def.name}.${field}`);
       }
-    }
-    const next = { ...current };
-    for (const [field, value] of Object.entries(partial)) {
       const key = `${table}${SEP}${id}${SEP}${field}`;
       if (writes.localFieldWrites.get(key)?.pendingCommitTs === true) {
         writes.pendingCommitTsCount -= 1;

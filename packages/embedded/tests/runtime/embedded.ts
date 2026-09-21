@@ -108,6 +108,26 @@ const messages = {
       return { found: found?.label ?? "missing", stamp };
     },
   }),
+  paginateAcrossPending: mutation({
+    args: {},
+    returns: v.array(v.string()),
+    handler: async (ctx) => {
+      await ctx.db.insert("stamps", { label: "pending-a", stamp: ctx.db.vars.commitTs });
+      await ctx.db.insert("stamps", { label: "pending-b", stamp: ctx.db.vars.commitTs });
+      const labels: string[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 8; page += 1) {
+        const result = await ctx.db
+          .query("stamps")
+          .withIndex("by_stamp")
+          .paginate({ cursor, numItems: 1 });
+        labels.push(...result.page.map((row) => row.label));
+        if (result.isDone) break;
+        cursor = result.continueCursor;
+      }
+      return labels;
+    },
+  }),
   echo: query({
     args: { value: v.any() },
     returns: v.any(),
@@ -2116,6 +2136,59 @@ describe("runtime", () => {
     const r = await runner("rt_ryow.db");
     const ok = (await r.mutation("messages:readYourWrites", { channel: "c" })) as boolean;
     expect(ok).toBe(true);
+  });
+
+  test("a patch of a row whose optional merge field is absent keeps the field absent", async () => {
+    const optionalSchema = defineSchema({
+      docs: defineTable({ title: v.string(), votes: v.optional(e.count()) }),
+    });
+    type OptionalDataModel = DataModelFromSchemaDefinition<typeof optionalSchema>;
+    const { mutation: optionalMutation, query: optionalQuery } =
+      defineFunctions<OptionalDataModel>().replicated;
+    const docs = {
+      seed: optionalMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { title: "first" }),
+      }),
+      rename: optionalMutation({
+        args: { id: v.id("docs"), title: v.string() },
+        handler: (ctx, args) => ctx.db.patch(args.id, { title: args.title }),
+      }),
+      add: optionalMutation({
+        args: { id: v.id("docs"), delta: v.number() },
+        handler: (ctx, args) => ctx.db.count.add("docs", args.id, "votes", args.delta),
+      }),
+      get: optionalQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const { r } = await nativeFixture(
+      "rt_merge_optional.db",
+      { docs },
+      embedded(optionalSchema).store,
+    );
+    const id = text(await r.mutation("docs:seed", {}));
+    await r.mutation("docs:rename", { id, title: "second" });
+    expect(await r.query("docs:get", { id })).toEqual({
+      _id: id,
+      _creationTime: expect.any(Number),
+      title: "second",
+    });
+    await r.mutation("docs:add", { id, delta: 3 });
+    expect(await r.query("docs:get", { id })).toMatchObject({ title: "second", votes: 3 });
+    await r.mutation("docs:rename", { id, title: "third" });
+    expect(await r.query("docs:get", { id })).toMatchObject({ title: "third", votes: 3 });
+  });
+
+  test("a page cursor continues past staged rows whose index key is the pending commit timestamp", async () => {
+    const r = await runner("rt_paginate_pending.db");
+    await r.mutation("messages:stageAndFindCommitTs", { label: "settled" });
+    await expect(r.mutation("messages:paginateAcrossPending", {})).resolves.toEqual([
+      "settled",
+      "pending-a",
+      "pending-b",
+    ]);
   });
 
   test("modern ctx.db overloads and normalizeId match Convex call shape", async () => {

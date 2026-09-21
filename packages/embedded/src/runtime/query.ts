@@ -68,25 +68,14 @@ export type BaseVersion =
       id: string;
       version: number;
       contentHash: string;
-      merge: Array<{
-        field: string;
-        epoch: number;
-        cursor?: string;
-      }>;
+      merge: Array<{ field: string; epoch: number; cursor?: string }>;
     }
-  | {
-      table: string;
-      index: string;
-      order: "asc" | "desc";
-      equality: ReadEquality[];
-      limit?: number;
-      lower?: ReadBound;
-      upper?: ReadBound;
+  | (ReadRange & {
       members: string[];
       memberHashes: string[];
       membersHash: string;
       version: number;
-    };
+    });
 
 export interface ReadTracker {
   doc?(table: string, id: string): void;
@@ -129,27 +118,13 @@ interface RangeExpression {
 class Range {
   private consumed = false;
 
+  readonly eq = (field: string, value: ColValue): Range => this.next("eq", field, value);
+  readonly gt = (field: string, value: ColValue): Range => this.next("gt", field, value);
+  readonly gte = (field: string, value: ColValue): Range => this.next("gte", field, value);
+  readonly lt = (field: string, value: ColValue): Range => this.next("lt", field, value);
+  readonly lte = (field: string, value: ColValue): Range => this.next("lte", field, value);
+
   constructor(private readonly expressions: readonly RangeExpression[] = []) {}
-
-  eq(field: string, value: ColValue): Range {
-    return this.next("eq", field, value);
-  }
-
-  gt(field: string, value: ColValue): Range {
-    return this.next("gt", field, value);
-  }
-
-  gte(field: string, value: ColValue): Range {
-    return this.next("gte", field, value);
-  }
-
-  lt(field: string, value: ColValue): Range {
-    return this.next("lt", field, value);
-  }
-
-  lte(field: string, value: ColValue): Range {
-    return this.next("lte", field, value);
-  }
 
   /** The store's bounds for `index`: equalities on its leading fields, then at most one range. */
   bounds(index: IndexDef): Bound[] | undefined {
@@ -878,49 +853,17 @@ type Arithmetic = "add" | "sub" | "mul" | "div" | "mod";
 
 /** The receiver of a `filter` callback, answering Convex's filter-builder calls with expressions. */
 class Filter {
-  eq(l: unknown, r: unknown): Expression<boolean> {
-    return this.compare("eq", l, r);
-  }
-
-  neq(l: unknown, r: unknown): Expression<boolean> {
-    return this.compare("neq", l, r);
-  }
-
-  lt(l: unknown, r: unknown): Expression<boolean> {
-    return this.compare("lt", l, r);
-  }
-
-  lte(l: unknown, r: unknown): Expression<boolean> {
-    return this.compare("lte", l, r);
-  }
-
-  gt(l: unknown, r: unknown): Expression<boolean> {
-    return this.compare("gt", l, r);
-  }
-
-  gte(l: unknown, r: unknown): Expression<boolean> {
-    return this.compare("gte", l, r);
-  }
-
-  add(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("add", l, r);
-  }
-
-  sub(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("sub", l, r);
-  }
-
-  mul(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("mul", l, r);
-  }
-
-  div(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("div", l, r);
-  }
-
-  mod(l: unknown, r: unknown): Expression<unknown> {
-    return this.arithmetic("mod", l, r);
-  }
+  readonly eq = (l: unknown, r: unknown): Expression<boolean> => this.compare("eq", l, r);
+  readonly neq = (l: unknown, r: unknown): Expression<boolean> => this.compare("neq", l, r);
+  readonly lt = (l: unknown, r: unknown): Expression<boolean> => this.compare("lt", l, r);
+  readonly lte = (l: unknown, r: unknown): Expression<boolean> => this.compare("lte", l, r);
+  readonly gt = (l: unknown, r: unknown): Expression<boolean> => this.compare("gt", l, r);
+  readonly gte = (l: unknown, r: unknown): Expression<boolean> => this.compare("gte", l, r);
+  readonly add = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("add", l, r);
+  readonly sub = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("sub", l, r);
+  readonly mul = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("mul", l, r);
+  readonly div = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("div", l, r);
+  readonly mod = (l: unknown, r: unknown): Expression<unknown> => this.arithmetic("mod", l, r);
 
   neg(x: unknown): Expression<unknown> {
     return new Expression((doc) => {
@@ -948,7 +891,7 @@ class Filter {
 
   private compare(op: Comparison, l: unknown, r: unknown): Expression<boolean> {
     return new Expression((doc) =>
-      compared(op, Value.compare(Expression.read(l, doc), Expression.read(r, doc))),
+      COMPARED[op](Value.compare(Expression.read(l, doc), Expression.read(r, doc))),
     );
   }
 
@@ -957,22 +900,14 @@ class Filter {
   }
 }
 
-function compared(op: Comparison, c: number): boolean {
-  switch (op) {
-    case "eq":
-      return c === 0;
-    case "neq":
-      return c !== 0;
-    case "lt":
-      return c < 0;
-    case "lte":
-      return c <= 0;
-    case "gt":
-      return c > 0;
-    case "gte":
-      return c >= 0;
-  }
-}
+const COMPARED: Record<Comparison, (c: number) => boolean> = {
+  eq: (c) => c === 0,
+  neq: (c) => c !== 0,
+  lt: (c) => c < 0,
+  lte: (c) => c <= 0,
+  gt: (c) => c > 0,
+  gte: (c) => c >= 0,
+};
 
 function numeric(op: Arithmetic, l: unknown, r: unknown): unknown {
   if (typeof l === "bigint" && typeof r === "bigint") return arithmetic(op, l, r);

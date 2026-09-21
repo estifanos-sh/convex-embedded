@@ -460,16 +460,18 @@ export class Mutations {
           : options.mutationId !== undefined && options.mutationIsFresh && push !== undefined
             ? {
                 changes: "omit",
+                source: "local",
+                commitTs,
                 mutation: "push",
                 mutationId: options.mutationId,
                 push,
-                source: "local",
-                commitTs,
               }
             : recordedResult === undefined
-              ? { changes: "omit", mutation: "none", source: "local", commitTs }
+              ? { changes: "omit", source: "local", commitTs, mutation: "none" }
               : {
                   changes: "omit",
+                  source: "local",
+                  commitTs,
                   mutation: "terminal",
                   mutationArgs: recordedResult.args,
                   mutationIsFresh: options.mutationIsFresh === true,
@@ -478,8 +480,6 @@ export class Mutations {
                   mutationResult: recordedResult.result,
                   ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
                   ...(push === undefined ? {} : { push }),
-                  source: "local",
-                  commitTs,
                 };
       if (localSchedules) batched().batch.schedules = pendingScheduleRows;
       const commit =
