@@ -1575,6 +1575,17 @@ describe("server surface", () => {
           Object.assign(rows.get(id) ?? {}, partial);
         },
         normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+        query: (table: string) => ({
+          withIndex: () => ({
+            order: () => ({
+              take: async (limit: number) =>
+                [...rows.values()]
+                  .filter((row) => String(row._id).startsWith(`${table}:`))
+                  .slice(0, limit)
+                  .map((row) => ({ ...row })),
+            }),
+          }),
+        }),
       },
       meta: {
         getFunctionMetadata: async () => ({
@@ -1681,6 +1692,33 @@ describe("server surface", () => {
       (member) => at(member, "value", "kind", "fieldType", "value") === "range",
     );
     expect(replayRange.value.index.optional).toBe(false);
+  });
+
+  test("verifies an unlimited range witness instead of refusing it as unsupported", async () => {
+    const row = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
+    const members = async (title: string) =>
+      await hashValue([{ id: row._id, hash: await hashDocument({ ...row, title }, ["body"]) }]);
+    const verification = async (membersHash: string) => {
+      const { commits } = await replayHarness(
+        [],
+        async () => null,
+        null,
+        [row],
+        [
+          {
+            kind: "range",
+            table: "documents",
+            index: "by_owner",
+            equality: [{ field: "owner", value: "o" }],
+            order: "asc",
+            membersHash,
+          },
+        ],
+      );
+      return at(commits, 0, "request", "verification");
+    };
+    expect(await verification(await members("T"))).toEqual({ kind: "ready", witnesses: [] });
+    expect(await verification(await members("changed"))).toMatchObject({ kind: "conflict" });
   });
 
   test("accepts range witnesses up to the per-mutation cap", async () => {

@@ -187,8 +187,11 @@ export async function inspectWitnesses(
       continue;
     }
     try {
-      const limit = witness.limit ?? MAX_TRACKED_ROWS + 1;
-      if (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_TRACKED_ROWS) {
+      const { limit = MAX_TRACKED_ROWS + 1 } = witness;
+      if (
+        witness.limit !== undefined &&
+        (!Number.isSafeInteger(limit) || limit < 0 || limit > MAX_TRACKED_ROWS)
+      ) {
         unsupported = true;
         continue;
       }
