@@ -66,11 +66,11 @@ function literals(closure: ts.SourceFile[], name: string): string[] {
 }
 
 /**
- * Every method the published declarations reach through the two TypeScript storage roots.
- * `StoreBinding` is the port every artifact adapts to and `StorageBackend` adds what only the
- * local process holds, so between them they are the TypeScript half of the FFI seam.
+ * Every method the published declarations reach through the named roots, as dotted paths. A
+ * method whose answer is a published receiver (`merge.field(at)`) contributes that receiver's
+ * paths, the way a port's `Paths` derivation does.
  */
-function storageMethods(): string[] {
+function portMethods(roots: string[]): string[] {
   const found = new Set<string>();
   const walk = (
     declared: readonly ts.TypeElement[],
@@ -78,26 +78,30 @@ function storageMethods(): string[] {
     chain: readonly string[],
   ): void => {
     for (const member of declared) {
-      if (ts.isMethodSignature(member)) {
-        found.add([...path, text(member.name)].join("."));
-        continue;
-      }
-      if (!ts.isPropertySignature(member) || member.type === undefined) continue;
+      if (member.name === undefined) continue;
       const name = text(member.name);
-      if (ts.isTypeLiteralNode(member.type)) {
-        walk(member.type.members, [...path, name], chain);
+      const type = ts.isMethodSignature(member)
+        ? member.type
+        : ts.isPropertySignature(member)
+          ? member.type
+          : undefined;
+      if (type === undefined) continue;
+      if (ts.isTypeLiteralNode(type)) {
+        walk(type.members, [...path, name], chain);
         continue;
       }
-      if (!ts.isTypeReferenceNode(member.type)) continue;
-      const reference = text(member.type.typeName);
-      if (chain.includes(reference)) continue;
-      const nested = memberList(nodeClosure, reference);
-      if (nested !== undefined) walk(nested, [...path, name], [...chain, reference]);
+      const reference = ts.isTypeReferenceNode(type) ? text(type.typeName) : undefined;
+      const nested =
+        reference === undefined || chain.includes(reference)
+          ? undefined
+          : memberList(nodeClosure, reference);
+      if (nested !== undefined) walk(nested, [...path, name], [...chain, reference ?? ""]);
+      else if (ts.isMethodSignature(member)) found.add([...path, name].join("."));
     }
   };
-  for (const root of ["StoreBinding", "StorageBackend"]) {
+  for (const root of roots) {
     const declared = memberList(nodeClosure, root);
-    if (declared === undefined) throw new Error(`no storage root named ${root} is published`);
+    if (declared === undefined) throw new Error(`no port root named ${root} is published`);
     walk(declared, [], [root]);
   }
   return [...found].sort();
@@ -108,7 +112,13 @@ function snake(name: string): string {
   return name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
 
-const STORAGE_METHODS = storageMethods();
+/**
+ * `StoreBinding` is the port every artifact adapts to and `StorageBackend` adds what only the
+ * local process holds, so between them they are the TypeScript half of the FFI seam.
+ */
+const STORAGE_METHODS = portMethods(["StoreBinding", "StorageBackend"]);
+/** The runner is the port a page drives; a browser page reaches it through the worker. */
+const RUNNER_METHODS = portMethods(["Runner"]);
 const BINDING_METHODS = Object.getOwnPropertyNames(
   (nativeModule() as unknown as { Store: { prototype: object } }).Store.prototype,
 )
@@ -118,20 +128,8 @@ const BINDING_SOURCE = readFileSync(join(packageRoot, "../../crates/node/src/lib
 const NATIVE_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/storage/native.ts"), "utf8");
 const EXPO_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/expo/store.ts"), "utf8");
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
-const MERGE_FIELD_METHODS = (memberList(nodeClosure, "MergeField") ?? [])
-  .filter(ts.isMethodSignature)
-  .map((method) => `merge.field.${text(method.name)}`)
-  .sort();
-
-const BROWSER_NATIVE_FIELD_COMMANDS = [
-  "MergeFieldAuthorExecute",
-  "MergeFieldChangeCursor",
-  "MergeFieldChangeList",
-  "MergeFieldHasPending",
-  "MergeFieldManifestRead",
-  "MergeFieldMaterializedRead",
-  "MergeFieldVisibilityEncode",
-] as const;
+const RUNNER_PORT_SOURCE = readFileSync(join(packageRoot, "src/runtime/runner.ts"), "utf8");
+const MERGE_FIELD_METHODS = RUNNER_METHODS.filter((path) => path.startsWith("merge.field."));
 
 const DOCUMENTED_TABS = [
   "activity",
@@ -347,16 +345,56 @@ describe("the storage FFI seam", () => {
     const local = LOCAL_STORAGE_METHODS.filter((path) => carried.has(path));
     expect(local).toEqual([]);
   });
+});
 
-  test("the browser worker carries every merge field operation", () => {
+describe("the browser worker seam", () => {
+  /**
+   * The runner paths only the page answers: its lifecycle, its subscriptions, and the field
+   * handle it composes over the merge port. Everything else crosses the worker under its own path.
+   */
+  const LOCAL_RUNNER_METHODS = [
+    "close",
+    "field.open",
+    "field.settled",
+    "invalidate",
+    "rerun",
+    "watch",
+    "changes.subscribe",
+    "connection.subscribe",
+    "remote.wake.subscribe",
+    "trace.close",
+    "trace.open",
+    "trace.publish",
+    "trace.span",
+    "trace.subscribe",
+    "trace.commits.subscribe",
+  ];
+
+  test("the runner port carries every merge field operation", () => {
     expect(MERGE_FIELD_METHODS).toEqual([
       "merge.field.author",
       "merge.field.has",
       "merge.field.read",
       "merge.field.visibility",
     ]);
-    for (const command of BROWSER_NATIVE_FIELD_COMMANDS) {
-      expect(BROWSER_PROXY_SOURCE).toContain(`WorkerCommand.${command}`);
-    }
+    expect(RUNNER_METHODS).toEqual(expect.arrayContaining(MERGE_FIELD_METHODS));
+  });
+
+  test("every runner path crosses the worker under its own spelling", () => {
+    const crossing = RUNNER_METHODS.filter((path) => !LOCAL_RUNNER_METHODS.includes(path));
+    const carried = new Set(
+      [...BROWSER_PROXY_SOURCE.matchAll(/invoke\(\s*"([a-z][A-Za-z0-9.]*)"/g)].map(
+        ([, path]) => path,
+      ),
+    );
+    const named = new Set(
+      [...RUNNER_PORT_SOURCE.matchAll(/^ {2}"?([a-z][A-Za-z0-9.]*)"?: "\1",$/gm)].map(
+        ([, path]) => path,
+      ),
+    );
+    expect(crossing.filter((path) => !carried.has(path))).toEqual([]);
+    expect(crossing.filter((path) => !named.has(path))).toEqual([]);
+    expect([...named].filter((path) => !crossing.includes(path))).toEqual([]);
+    expect(LOCAL_RUNNER_METHODS.filter((path) => carried.has(path))).toEqual([]);
   });
 });

@@ -1,10 +1,7 @@
-import type { UserIdentity } from "convex/server";
 import type {
   Runner,
-  RunnerDevtools,
-  RunnerDevtoolsRows,
-  RunnerDevtoolsSnapshot,
-  RunnerRoute,
+  RunnerCall,
+  RunnerPath,
   RunMutationOptions,
   RunOptions,
 } from "../runtime/runner";
@@ -12,40 +9,27 @@ import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
-import { getTimerTime } from "../lib/time";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import type {
   FieldRef,
-  MergeAuthorExecution,
-  MergeChangePage,
-  MergeChangePageRequest,
   MergeField,
   MergeFieldKind,
   MergeFieldPort,
-  MergeManifest,
   MergeToken,
-  MergeVisibilityGroup,
-  RemoteIdentity,
 } from "../storage/types";
 import { openNativeFieldBackend } from "../runtime/field";
-import { changes } from "./listener";
 import { Trace } from "../runtime/trace";
 import {
-  copyMergeVisibilityGroup,
   deserializeError,
   serializeError,
-  type DevtoolsRequest,
   type EmbeddedWorker,
   type EmbeddedWorkerSource,
   type RuntimeIdentity,
+  type SerializedError,
   type WatchPatch,
-  WorkerCommand,
-  type WorkerCommandCode,
-  WorkerEvent,
   type WorkerRequest,
-  type WorkerResponse,
 } from "./protocol";
 import { workerResponse } from "./coordinator/protocol";
 import { record } from "../lib/record";
@@ -68,13 +52,12 @@ export interface WorkerRunnerInit {
 interface PendingRequest {
   accepted: boolean;
   onAccepted: ((this: void, mutationId: string) => void) | undefined;
-  requestStartedAt: number;
   reject(error: unknown): void;
+  request: WorkerRequest;
   resolve(value: unknown): void;
   timer: ReturnType<typeof setTimeout> | undefined;
   timeoutMs: number | undefined;
   timeoutPolicy: "fatal" | "reject" | undefined;
-  op: WorkerCommandCode;
 }
 
 interface WatchCallbacks {
@@ -85,38 +68,19 @@ interface WatchCallbacks {
   stopped: boolean;
 }
 
+type Frame = WorkerRequest extends infer R
+  ? R extends WorkerRequest
+    ? Omit<R, "id" | "runnerId">
+    : never
+  : never;
+
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_INIT_TIMEOUT_MS = 15_000;
 const DEFAULT_ACCEPTED_RESULT_TIMEOUT_MS = 300_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 1_000;
 
-type Response<Op extends WorkerResponse["op"]> = Extract<WorkerResponse, { op: Op }>;
-
-type WorkerEventHandlers = {
-  [Op in WorkerResponse["op"]]: (runner: WorkerRunner, message: Response<Op>) => void;
-};
-
-const workerEventHandlers: WorkerEventHandlers = {
-  [WorkerEvent.Result]: (runner, message) => runner.handleResult(message),
-  [WorkerEvent.MutationAccepted]: (runner, message) => runner.handleMutationAccepted(message),
-  [WorkerEvent.WatchUpdated]: (runner, message) => runner.handleWatchUpdated(message),
-  [WorkerEvent.WatchPatched]: (runner, message) => runner.handleWatchPatched(message),
-  [WorkerEvent.WatchFailed]: (runner, message) => runner.handleWatchFailed(message),
-  [WorkerEvent.Debug]: (runner, message) => runner.handleDebug(message),
-  [WorkerEvent.Span]: (runner, message) => runner.handleSpan(message),
-  [WorkerEvent.Connection]: (runner, message) => runner.handleConnection(message),
-  [WorkerEvent.Settled]: (runner, message) => runner.handleSettled(message),
-  [WorkerEvent.AuthTokenRequest]: (runner, message) => runner.handleAuthTokenRequest(message),
-  [WorkerEvent.Terminal]: (runner, message) => runner.handleTerminal(message),
-};
-
-function handleWorkerEvent<Op extends WorkerResponse["op"]>(
-  runner: WorkerRunner,
-  message: Response<Op>,
-): void {
-  const handle: WorkerEventHandlers[Op] = workerEventHandlers[message.op];
-  handle(runner, message);
-}
+const mutation = (request: WorkerRequest): boolean =>
+  request.op === "call" && request.path === "mutation";
 
 export class IndeterminateMutationError extends Error {
   constructor(message = "Mutation was accepted but its final result is indeterminate.") {
@@ -125,6 +89,7 @@ export class IndeterminateMutationError extends Error {
   }
 }
 
+/** The port over a worker: every method crosses as `invoke(path, args)` under its own path. */
 export class WorkerRunner implements Runner {
   readonly local = { configured: false };
   private readonly runnerId = randomId("runner");
@@ -165,13 +130,11 @@ export class WorkerRunner implements Runner {
     this.worker.start?.();
     this.ready = init
       ? Promise.resolve(init.storageOwner ?? false).then(async (storageOwner) => {
-          const localConfigured = await this.request<boolean | undefined>(
+          const localConfigured = await this.request(
             {
-              runnerId: this.runnerId,
               debug: init.debug ?? debugHook() !== undefined,
-              id: this.allocateId(),
               identity: init.identity,
-              setup: init.setup,
+              op: "init",
               remote: init.remote
                 ? {
                     authFetchToken: init.remoteAuth !== undefined,
@@ -184,9 +147,9 @@ export class WorkerRunner implements Runner {
                     url: init.remote.url,
                   }
                 : undefined,
+              setup: init.setup,
               storagePath: init.storagePath,
               storageOwner,
-              op: WorkerCommand.Init,
             },
             { timeoutMs: this.initTimeoutMs },
           );
@@ -200,84 +163,64 @@ export class WorkerRunner implements Runner {
     return this.ready;
   }
 
-  readonly identity = {
-    read: async () => {
-      await this.ready;
-      return await this.request<{ identity: UserIdentity | null; identityKey: string } | undefined>(
-        {
-          runnerId: this.runnerId,
-          id: this.allocateId(),
-          op: WorkerCommand.IdentityRead,
-        },
-        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-      );
-    },
-    write: async (identityKey: string) => {
-      await this.ready;
-      await this.request(
-        {
-          runnerId: this.runnerId,
-          id: this.allocateId(),
-          identityKey,
-          op: WorkerCommand.IdentityWrite,
-        },
-        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-      );
-    },
+  /**
+   * One port call, answered by the leader's runner. The worker's result is what the path
+   * declares: the frame around it was decoded, the value inside is the port's own. A mutation
+   * that timed out is not rejected but fatal: the worker may have run it.
+   */
+  async invoke<P extends RunnerPath>(
+    path: P,
+    args: RunnerCall<P>["args"],
+    onAccepted?: (this: void, mutationId: string) => void,
+  ): Promise<RunnerCall<P>["result"]> {
+    await this.ready;
+    const result = await this.request(
+      { args, op: "call", path },
+      {
+        onAccepted,
+        timeoutMs: this.requestTimeoutMs,
+        timeoutPolicy: path === "mutation" ? undefined : "reject",
+      },
+    );
+    return result as RunnerCall<P>["result"];
+  }
+
+  readonly identity: Runner["identity"] = {
+    read: () => this.invoke("identity.read", []),
+    write: (identityKey) => this.invoke("identity.write", [identityKey]),
   };
 
   readonly remote = {
-    identity: {
-      read: async () => {
-        await this.ready;
-        return await this.request<RemoteIdentity | undefined>(
-          {
-            runnerId: this.runnerId,
-            id: this.allocateId(),
-            op: WorkerCommand.RemoteIdentityRead,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-    },
+    identity: { read: () => this.invoke("remote.identity.read", []) },
     network: {
-      write: async (online: boolean) => {
+      write: async (online: boolean): Promise<void> => {
         await this.ready;
         await this.request(
-          {
-            runnerId: this.runnerId,
-            id: this.allocateId(),
-            online,
-            op: WorkerCommand.RemoteNetworkWrite,
-          },
+          { online, op: "network" },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
     },
-    scope: { write: async () => undefined },
+    scope: { write: () => this.invoke("remote.scope.write", []) },
   };
 
-  readonly doc = {
-    read: async (table: string, rowId: string, field: string) => {
-      await this.ready;
-      return await this.request<ArrayBuffer | undefined>(
-        {
-          runnerId: this.runnerId,
-          field,
-          id: this.allocateId(),
-          op: WorkerCommand.DocRead,
-          rowId,
-          table,
-        },
-        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-      );
+  readonly doc: NonNullable<Runner["doc"]> = {
+    read: (table, id, field) => this.invoke("doc.read", [table, id, field]),
+  };
+
+  readonly merge: MergeFieldPort = {
+    manifest: { read: (at) => this.invoke("merge.manifest.read", [at]) },
+    change: {
+      list: (at, page) => this.invoke("merge.change.list", [at, page]),
+      cursor: (at) => this.invoke("merge.change.cursor", [at]),
     },
+    field: (at) => new WorkerMergeField(this, at),
   };
 
   readonly field: NonNullable<Runner["field"]> = {
     open: (address, apply) =>
       openNativeFieldBackend(
-        this.browserFieldSurface(),
+        this.merge,
         address,
         apply,
         (listener) => this.changes.subscribe(listener),
@@ -287,189 +230,93 @@ export class WorkerRunner implements Runner {
             if (frame.replication?.status === "error") listener(frame.replication.error.message);
           }),
       ),
-    settled: (rejected: boolean) => this.settleFields(rejected),
+    settled: (rejected: boolean) => this.settlements.write(rejected),
   };
-
-  /** One worker request under the runner's identity, answered by the leader's store. */
-  private async ask<T>(body: FieldRequestBody): Promise<T> {
-    await this.ready;
-    return await this.request<T>(
-      { ...body, id: this.allocateId(), runnerId: this.runnerId },
-      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-    );
-  }
-
-  private browserFieldSurface(): MergeFieldPort {
-    return new ProxyMergeFieldPort((body) => this.ask(body));
-  }
 
   readonly storage = {
     owner: {
-      write: async () => {
+      write: async (): Promise<void> => {
         await this.ready;
         await this.request(
-          {
-            runnerId: this.runnerId,
-            id: this.allocateId(),
-            op: WorkerCommand.StorageOwnerWrite,
-          },
+          { op: "owner" },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
     },
   };
 
-  async route(
+  route(
     ref: FunctionReference,
     args: Record<string, unknown>,
     kind: "query" | "mutation" | "action",
-  ): Promise<RunnerRoute> {
-    await this.ready;
-    return this.request<RunnerRoute>(
-      {
-        args,
-        runnerId: this.runnerId,
-        id: this.allocateId(),
-        kind,
-        name: functionName(ref),
-        op: WorkerCommand.Route,
-      },
-      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-    );
+  ) {
+    return this.invoke("route", [functionName(ref), args, kind]);
   }
 
-  async query(
-    ref: FunctionReference,
-    args: Record<string, unknown> = {},
-    options: RunOptions = {},
-  ): Promise<unknown> {
-    return this.runFunction(WorkerCommand.Query, ref, args, options);
+  query(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
+    return this.invoke("query", [functionName(ref), args, { auth: options.auth }]);
   }
 
-  async mutation(
+  mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    await this.ready;
-    const id = this.allocateId();
-    const generatedMutationId = options.mutationId === undefined;
-    return this.request(
-      {
+    const name = functionName(ref);
+    const generated = options.mutationId === undefined;
+    return this.invoke(
+      "mutation",
+      [
+        name,
         args,
-        auth: options.auth,
-        runnerId: this.runnerId,
-        id,
-        mutationIsFresh: generatedMutationId,
-        mutationId: options.mutationId ?? `${this.runnerId}:${id}`,
-        name: functionName(ref),
-        op: WorkerCommand.Mutation,
-        rngSeed: randomId("rng"),
-      },
-      { onAccepted: options.onAccepted, timeoutMs: this.requestTimeoutMs },
+        {
+          auth: options.auth,
+          mutationIsFresh: generated,
+          mutationId: options.mutationId ?? `${this.runnerId}:${this.nextId}`,
+          pushCall: { fn: name, rngSeed: randomId("rng") },
+        },
+      ],
+      options.onAccepted,
     );
   }
 
-  async action(
-    ref: FunctionReference,
-    args: Record<string, unknown> = {},
-    options: RunOptions = {},
-  ): Promise<unknown> {
-    return this.runFunction(WorkerCommand.Action, ref, args, options);
+  action(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
+    return this.invoke("action", [
+      functionName(ref),
+      args,
+      { allowInternal: options.allowInternal, auth: options.auth },
+    ]);
   }
 
-  private async runFunction(
-    op: typeof WorkerCommand.Query | typeof WorkerCommand.Action,
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    options: RunOptions,
-  ): Promise<unknown> {
-    await this.ready;
-    return this.request(
-      {
-        args,
-        auth: options.auth,
-        runnerId: this.runnerId,
-        id: this.allocateId(),
-        name: functionName(ref),
-        op,
-      },
-      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-    );
+  upload(url: string, blob: Blob) {
+    return this.invoke("upload", [url, blob]);
   }
 
-  async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    await this.ready;
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    return this.request<{ storageId: string }>(
-      {
-        bytes,
-        runnerId: this.runnerId,
-        contentType: blob.type || undefined,
-        id: this.allocateId(),
-        op: WorkerCommand.Upload,
-        url,
-      },
-      {
-        timeoutMs: this.requestTimeoutMs,
-        timeoutPolicy: "reject",
-        transfer: [bytes.buffer],
-      },
-    );
-  }
-
-  readonly devtools: RunnerDevtools = {
-    snapshot: () => this.inspect<RunnerDevtoolsSnapshot>({ kind: "snapshot" }),
-    counts: (tables) => this.inspect<Record<string, number>>({ kind: "tableCounts", tables }),
-    rows: (table, cursor, limit) =>
-      this.inspect<RunnerDevtoolsRows>({ kind: "listRows", table, cursor, limit }),
-    patch: (table, id, fields) => this.inspect<void>({ kind: "patchDocument", table, id, fields }),
-    remove: (table, id) => this.inspect<void>({ kind: "deleteDocument", table, id }),
-    clear: () => this.inspect<void>({ kind: "clearData" }),
+  readonly devtools: Runner["devtools"] = {
+    snapshot: () => this.invoke("devtools.snapshot", []),
+    counts: (tables) => this.invoke("devtools.counts", [tables]),
+    rows: (table, cursor, limit) => this.invoke("devtools.rows", [table, cursor, limit]),
+    patch: (table, id, fields) => this.invoke("devtools.patch", [table, id, fields]),
+    remove: (table, id) => this.invoke("devtools.remove", [table, id]),
+    clear: () => this.invoke("devtools.clear", []),
   };
-
-  private async inspect<T>(request: DevtoolsRequest): Promise<T> {
-    await this.ready;
-    return this.request<T>(
-      {
-        runnerId: this.runnerId,
-        id: this.allocateId(),
-        op: WorkerCommand.Devtools,
-        request,
-      },
-      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-    );
-  }
 
   /** Spans the worker forwards, published here while anyone listens. */
   readonly trace = new Trace("page", { observe: (observed) => this.observe(observed) });
 
-  readonly changes = changes(this.trace);
+  readonly changes = this.trace.commits;
 
   readonly connection = new Signal<ConnectionFrame>({});
 
-  private observe(observed: boolean): void {
+  private observe(spans: boolean): void {
     void this.ready
       .then(() =>
         this.request(
-          {
-            runnerId: this.runnerId,
-            id: this.allocateId(),
-            observe: observed,
-            op: WorkerCommand.TraceObserve,
-          },
+          { op: "observe", spans },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         ),
       )
       .catch(() => undefined);
-  }
-
-  private settleFields(rejected: boolean): void {
-    this.settlements.write(rejected);
-  }
-
-  private publish(frame: ConnectionFrame): void {
-    this.connection.write(frame);
   }
 
   invalidate(): void {}
@@ -493,33 +340,20 @@ export class WorkerRunner implements Runner {
       stopped: false,
     };
     this.watches.set(watchId, watch);
+    const close = () =>
+      this.request(
+        { op: "watch.close", watchId },
+        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+      );
     void this.ready
       .then(async () => {
         if (watch.stopped || this.closed) return;
         watch.started = true;
         await this.request(
-          {
-            args,
-            auth: options.auth,
-            runnerId: this.runnerId,
-            id: this.allocateId(),
-            name: functionName(ref),
-            op: WorkerCommand.WatchStart,
-            watchId,
-          },
+          { args, auth: options.auth, name: functionName(ref), op: "watch.open", watchId },
           {},
         );
-        if (watch.stopped && !this.closed) {
-          await this.request(
-            {
-              runnerId: this.runnerId,
-              id: this.allocateId(),
-              op: WorkerCommand.WatchStop,
-              watchId,
-            },
-            { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-          ).catch(() => undefined);
-        }
+        if (watch.stopped && !this.closed) await close().catch(() => undefined);
       })
       .catch((error) => {
         this.watches.delete(watchId);
@@ -531,19 +365,7 @@ export class WorkerRunner implements Runner {
       current.stopped = true;
       this.watches.delete(watchId);
       if (this.closed || !current.started) return;
-      void this.ready
-        .then(() =>
-          this.request(
-            {
-              runnerId: this.runnerId,
-              id: this.allocateId(),
-              op: WorkerCommand.WatchStop,
-              watchId,
-            },
-            { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-          ),
-        )
-        .catch(() => undefined);
+      void this.ready.then(close).catch(() => undefined);
     };
   }
 
@@ -551,14 +373,7 @@ export class WorkerRunner implements Runner {
     if (this.closed) return;
     let graceful = false;
     try {
-      await this.request(
-        {
-          runnerId: this.runnerId,
-          id: this.allocateId(),
-          op: WorkerCommand.Close,
-        },
-        { allowClosed: true, timeoutMs: this.closeTimeoutMs },
-      );
+      await this.request({ op: "close" }, { allowClosed: true, timeoutMs: this.closeTimeoutMs });
       graceful = true;
     } catch {
     } finally {
@@ -572,39 +387,35 @@ export class WorkerRunner implements Runner {
     this.dispose(new Error("ConvexEmbeddedClient worker was terminated during page teardown."));
   }
 
-  private request<T = unknown>(
-    message: WorkerRequest,
+  private request(
+    frame: Frame,
     options: {
       allowClosed?: boolean;
       onAccepted?(this: void, mutationId: string): void;
       timeoutMs?: number;
       timeoutPolicy?: "fatal" | "reject";
-      transfer?: object[];
     } = {},
-  ): Promise<T> {
+  ): Promise<unknown> {
     if (!options.allowClosed) this.ensureOpen();
     return new Promise((resolve, reject) => {
-      // The worker's result is whatever the request's caller asked for.
-      const resolveUnknown = (value: unknown) => resolve(value as T);
-      const requestStartedAt = getTimerTime();
+      const request: WorkerRequest = { ...frame, id: this.nextId++, runnerId: this.runnerId };
       const pending: PendingRequest = {
         accepted: false,
         onAccepted: options.onAccepted,
-        requestStartedAt,
         reject,
-        resolve: resolveUnknown,
+        request,
+        resolve,
         timer: undefined,
         timeoutMs: options.timeoutMs,
         timeoutPolicy: options.timeoutPolicy,
-        op: message.op,
       };
-      this.pending.set(message.id, pending);
-      pending.timer = this.requestTimeout(message.id);
+      this.pending.set(request.id, pending);
+      pending.timer = this.requestTimeout(request.id);
       try {
-        this.worker.postMessage(message, options.transfer);
+        this.worker.postMessage(request);
       } catch (error) {
         if (pending.timer !== undefined) clearTimeout(pending.timer);
-        this.pending.delete(message.id);
+        this.pending.delete(request.id);
         reject(error);
       }
     });
@@ -616,12 +427,14 @@ export class WorkerRunner implements Runner {
     return setTimeout(() => {
       const current = this.pending.get(id);
       if (!current) return;
-      if (current.op === WorkerCommand.Mutation && current.accepted) {
+      if (mutation(current.request) && current.accepted) {
         this.rejectAcceptedMutation(id);
         return;
       }
+      const { request } = current;
+      const name = request.op === "call" ? request.path : request.op;
       const timeout = new Error(
-        `ConvexEmbeddedClient worker request "${commandName(current.op)}" timed out after ${current.timeoutMs}ms${current.op === WorkerCommand.Init ? " without progress" : ""}.`,
+        `ConvexEmbeddedClient worker request "${name}" timed out after ${current.timeoutMs}ms${request.op === "init" ? " without progress" : ""}.`,
       );
       if (current.timeoutPolicy === "reject") {
         this.pending.delete(id);
@@ -634,14 +447,10 @@ export class WorkerRunner implements Runner {
 
   private writeInitProgress(): void {
     for (const [id, pending] of this.pending) {
-      if (pending.op !== WorkerCommand.Init || pending.timeoutMs === undefined) continue;
+      if (pending.request.op !== "init" || pending.timeoutMs === undefined) continue;
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.timer = this.requestTimeout(id);
     }
-  }
-
-  private allocateId(): number {
-    return this.nextId++;
   }
 
   private ensureOpen(): void {
@@ -667,9 +476,7 @@ export class WorkerRunner implements Runner {
     for (const pending of this.pending.values()) {
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.reject(
-        pending.op === WorkerCommand.Mutation && pending.accepted
-          ? new IndeterminateMutationError()
-          : error,
+        mutation(pending.request) && pending.accepted ? new IndeterminateMutationError() : error,
       );
     }
     this.pending.clear();
@@ -681,52 +488,77 @@ export class WorkerRunner implements Runner {
 
   private readonly onMessage = (event: { data: unknown }): void => {
     const message = workerResponse(event.data);
-    if (message !== undefined) {
-      handleWorkerEvent(this, message);
+    if (message === undefined) {
+      const hook = debugHook();
+      if (hook) {
+        hook({ detail: event.data, phase: "worker:protocol:unknown-message", source: "worker" });
+        console.warn("ConvexEmbeddedClient ignored unknown worker message.", message);
+      }
       return;
     }
-
-    const hook = debugHook();
-    if (hook) {
-      hook({ detail: event.data, phase: "worker:protocol:unknown-message", source: "worker" });
-      console.warn("ConvexEmbeddedClient ignored unknown worker message.", message);
+    switch (message.op) {
+      case "result":
+        return this.settle(message.id, message.error, message.result);
+      case "accepted":
+        return this.accept(message.id, message.mutationId);
+      case "watch.value":
+        return this.deliver(message.watchId, message.value);
+      case "watch.patch":
+        return this.patch(message.watchId, message.patch);
+      case "watch.error": {
+        const watch = this.watches.get(message.watchId);
+        if (!watch?.stopped) watch?.onError(deserializeError(message.error));
+        return;
+      }
+      case "debug":
+        return debugHook()?.({ detail: message.detail, phase: message.phase, source: "worker" });
+      case "span":
+        return this.trace.publish(message.span);
+      case "connection":
+        // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
+        if (message.frame.local?.status === "starting") this.writeInitProgress();
+        return this.connection.write(message.frame);
+      case "settled":
+        return this.settlements.write(message.rejected);
+      case "auth":
+        return this.answerAuth(message.authRequestId, message.forceRefreshToken);
+      case "terminal":
+        return this.dispose(deserializeError(message.error));
     }
   };
 
-  handleResult(message: Response<typeof WorkerEvent.Result>): void {
-    const pending = this.pending.get(message.id);
+  private settle(id: number, error: SerializedError | undefined, result: unknown): void {
+    const pending = this.pending.get(id);
     if (!pending) return;
-    this.pending.delete(message.id);
+    this.pending.delete(id);
     if (pending.timer !== undefined) clearTimeout(pending.timer);
-    if (message.error) pending.reject(deserializeError(message.error));
-    else pending.resolve(message.result);
+    if (error) pending.reject(deserializeError(error));
+    else pending.resolve(result);
   }
 
-  handleMutationAccepted(message: Response<typeof WorkerEvent.MutationAccepted>): void {
-    const id = message.id;
+  private accept(id: number, mutationId: string): void {
     const pending = this.pending.get(id);
-    if (!pending || pending.op !== WorkerCommand.Mutation) return;
-    if (pending.accepted) return;
+    if (!pending || !mutation(pending.request) || pending.accepted) return;
     if (pending.timer !== undefined) clearTimeout(pending.timer);
     pending.accepted = true;
-    pending.onAccepted?.(message.mutationId);
+    pending.onAccepted?.(mutationId);
     pending.timer = setTimeout(() => {
       this.rejectAcceptedMutation(id);
     }, this.acceptedResultTimeoutMs);
   }
 
-  handleWatchUpdated(message: Response<typeof WorkerEvent.WatchUpdated>): void {
-    const watch = this.watches.get(message.watchId);
+  private deliver(watchId: number, value: unknown): void {
+    const watch = this.watches.get(watchId);
     if (!watch || watch.stopped) return;
-    watch.lastValue = message.value;
-    watch.callback(message.value);
+    watch.lastValue = value;
+    watch.callback(value);
   }
 
-  handleWatchPatched(message: Response<typeof WorkerEvent.WatchPatched>): void {
-    const watch = this.watches.get(message.watchId);
+  private patch(watchId: number, patch: WatchPatch): void {
+    const watch = this.watches.get(watchId);
     if (!watch || watch.stopped) return;
     try {
-      const value = applyWatchPatch(watch.lastValue, message.patch);
+      const value = applyWatchPatch(watch.lastValue, patch);
       watch.lastValue = value;
       watch.callback(value);
     } catch (error) {
@@ -734,69 +566,30 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  handleWatchFailed(message: Response<typeof WorkerEvent.WatchFailed>): void {
-    const watch = this.watches.get(message.watchId);
-    if (!watch?.stopped) watch?.onError(deserializeError(message.error));
-  }
-
-  handleDebug(message: Response<typeof WorkerEvent.Debug>): void {
-    debugHook()?.({ detail: message.detail, phase: message.phase, source: "worker" });
-  }
-
-  handleSpan(message: Response<typeof WorkerEvent.Span>): void {
-    this.trace.publish(message.span);
-  }
-
-  // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
-  handleConnection(message: Response<typeof WorkerEvent.Connection>): void {
-    if (message.frame.local?.status === "starting") this.writeInitProgress();
-    this.publish(message.frame);
-  }
-
-  handleSettled(message: Response<typeof WorkerEvent.Settled>): void {
-    this.settleFields(message.rejected);
-  }
-
-  handleAuthTokenRequest(message: Response<typeof WorkerEvent.AuthTokenRequest>): void {
-    const id = this.allocateId();
-    const forceRefreshToken = message.forceRefreshToken === true;
+  private answerAuth(authRequestId: number, forceRefreshToken: boolean): void {
+    const answer = (frame: Frame) =>
+      this.worker.postMessage({
+        ...frame,
+        id: this.nextId++,
+        runnerId: this.runnerId,
+      } satisfies WorkerRequest);
     void Promise.resolve()
       .then(async () => (await this.remoteAuth?.({ forceRefreshToken })) ?? null)
       .then(
-        (token) => {
-          this.worker.postMessage({
-            authRequestId: message.authRequestId,
-            runnerId: this.runnerId,
-            id,
-            op: WorkerCommand.AuthTokenResult,
-            token,
-          });
-        },
-        (error) => {
-          this.worker.postMessage({
-            authRequestId: message.authRequestId,
-            runnerId: this.runnerId,
-            error: serializeError(error),
-            id,
-            op: WorkerCommand.AuthTokenResult,
-          });
-        },
+        (token) => answer({ authRequestId, op: "auth", token }),
+        (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
-  }
-
-  handleTerminal(message: Response<typeof WorkerEvent.Terminal>): void {
-    this.dispose(deserializeError(message.error));
   }
 
   private readonly onWorkerError = (event: unknown): void => {
     const error = workerEventError(event);
-    if (!this.closed) this.publish(failed(error));
+    if (!this.closed) this.connection.write(failed(error));
     this.dispose(error);
   };
 
   private rejectAcceptedMutation(id: number): void {
     const pending = this.pending.get(id);
-    if (!pending || pending.op !== WorkerCommand.Mutation || !pending.accepted) return;
+    if (!pending || !mutation(pending.request) || !pending.accepted) return;
     this.pending.delete(id);
     if (pending.timer !== undefined) clearTimeout(pending.timer);
     pending.reject(
@@ -807,39 +600,29 @@ export class WorkerRunner implements Runner {
   }
 }
 
-/** A closed `store.commit` span as the table change a field handle refreshes on, or `undefined`. */
+/** One field's engine over the worker; the field travels first in every argument list. */
+class WorkerMergeField implements MergeField {
+  constructor(
+    private readonly runner: WorkerRunner,
+    private readonly at: FieldRef,
+  ) {}
 
-function commandName(op: WorkerCommandCode): string {
-  return workerCommandNames.get(op) ?? `unknown:${op}`;
+  has(): Promise<boolean> {
+    return this.runner.invoke("merge.field.has", [this.at]);
+  }
+
+  read(request: string): Promise<string | undefined> {
+    return this.runner.invoke("merge.field.read", [this.at, request]);
+  }
+
+  author(kind: MergeFieldKind, plan: string) {
+    return this.runner.invoke("merge.field.author", [this.at, kind, plan]);
+  }
+
+  visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
+    return this.runner.invoke("merge.field.visibility", [this.at, kind, targetGroupId, visible]);
+  }
 }
-
-const workerCommandNames = new Map<WorkerCommandCode, string>([
-  [WorkerCommand.Init, "init"],
-  [WorkerCommand.Query, "query"],
-  [WorkerCommand.Action, "action"],
-  [WorkerCommand.DocRead, "docRead"],
-  [WorkerCommand.MergeFieldAuthorExecute, "mergeFieldAuthorExecute"],
-  [WorkerCommand.MergeFieldHasPending, "mergeFieldHasPending"],
-  [WorkerCommand.MergeFieldChangeList, "mergeFieldChangeList"],
-  [WorkerCommand.MergeFieldChangeCursor, "mergeFieldChangeCursor"],
-  [WorkerCommand.MergeFieldManifestRead, "mergeFieldManifestRead"],
-  [WorkerCommand.MergeFieldMaterializedRead, "mergeFieldMaterializedRead"],
-  [WorkerCommand.MergeFieldVisibilityEncode, "mergeFieldVisibilityEncode"],
-  [WorkerCommand.Mutation, "mutation"],
-  [WorkerCommand.Upload, "upload"],
-  [WorkerCommand.Devtools, "devtools"],
-  [WorkerCommand.WatchStart, "watchStart"],
-  [WorkerCommand.WatchStop, "watchStop"],
-  [WorkerCommand.Close, "close"],
-  [WorkerCommand.AuthTokenResult, "authTokenResult"],
-  [WorkerCommand.Route, "route"],
-  [WorkerCommand.IdentityRead, "identityRead"],
-  [WorkerCommand.IdentityWrite, "identityWrite"],
-  [WorkerCommand.RemoteIdentityRead, "remoteIdentityRead"],
-  [WorkerCommand.RemoteNetworkWrite, "remoteNetworkWrite"],
-  [WorkerCommand.StorageOwnerWrite, "storageOwnerWrite"],
-  [WorkerCommand.TraceObserve, "traceObserve"],
-]);
 
 function workerEventError(event: unknown): Error {
   const value = record(event) ?? {};
@@ -892,95 +675,4 @@ function debugHook():
         hook(event);
       }
     : undefined;
-}
-
-type FieldRequest = Extract<
-  WorkerRequest,
-  {
-    op:
-      | typeof WorkerCommand.MergeFieldHasPending
-      | typeof WorkerCommand.MergeFieldManifestRead
-      | typeof WorkerCommand.MergeFieldMaterializedRead
-      | typeof WorkerCommand.MergeFieldChangeCursor
-      | typeof WorkerCommand.MergeFieldChangeList
-      | typeof WorkerCommand.MergeFieldAuthorExecute
-      | typeof WorkerCommand.MergeFieldVisibilityEncode;
-  }
->;
-
-type FieldRequestBody = FieldRequest extends infer R
-  ? R extends WorkerRequest
-    ? Omit<R, "id" | "runnerId">
-    : never
-  : never;
-
-type Ask = <T>(body: FieldRequestBody) => Promise<T>;
-
-/** The merge field port a follower tab holds: every operation is one request to the leader. */
-class ProxyMergeFieldPort implements MergeFieldPort {
-  constructor(private readonly ask: Ask) {}
-
-  readonly manifest: MergeFieldPort["manifest"] = {
-    read: (at) =>
-      this.ask<MergeManifest | undefined>({ ...at, op: WorkerCommand.MergeFieldManifestRead }),
-  };
-
-  readonly change: MergeFieldPort["change"] = {
-    list: (at, page: MergeChangePageRequest) =>
-      this.ask<MergeChangePage>({ ...at, ...page, op: WorkerCommand.MergeFieldChangeList }),
-    cursor: (at) => this.ask<string>({ ...at, op: WorkerCommand.MergeFieldChangeCursor }),
-  };
-
-  field(at: FieldRef): MergeField {
-    return new ProxyMergeField(this.ask, at);
-  }
-}
-
-class ProxyMergeField implements MergeField {
-  constructor(
-    private readonly ask: Ask,
-    private readonly at: FieldRef,
-  ) {}
-
-  has(): Promise<boolean> {
-    return this.ask<boolean>({ ...this.at, op: WorkerCommand.MergeFieldHasPending });
-  }
-
-  read(request: string): Promise<string | undefined> {
-    return this.ask<string | undefined>({
-      ...this.at,
-      op: WorkerCommand.MergeFieldMaterializedRead,
-      requestJson: request,
-    });
-  }
-
-  async author(kind: MergeFieldKind, plan: string): Promise<MergeAuthorExecution> {
-    const executed = await this.ask<MergeAuthorExecution>({
-      ...this.at,
-      kind,
-      op: WorkerCommand.MergeFieldAuthorExecute,
-      plan: structuredClone(plan),
-    });
-    return {
-      groupId: { bytes: Uint8Array.from(executed.groupId.bytes), key: executed.groupId.key },
-      result: structuredClone(executed.result),
-      update: Uint8Array.from(executed.update),
-    };
-  }
-
-  async visibility(
-    kind: MergeFieldKind,
-    targetGroupId: MergeToken,
-    visible: boolean,
-  ): Promise<MergeVisibilityGroup> {
-    return copyMergeVisibilityGroup(
-      await this.ask<MergeVisibilityGroup>({
-        ...this.at,
-        kind,
-        op: WorkerCommand.MergeFieldVisibilityEncode,
-        targetGroupId: { bytes: Uint8Array.from(targetGroupId.bytes), key: targetGroupId.key },
-        visible,
-      }),
-    );
-  }
 }

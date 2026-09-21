@@ -4,8 +4,7 @@ import { deferred, type Deferred } from "../../lib/promise";
 import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "../identity";
 import {
   serializeError,
-  WorkerCommand,
-  WorkerEvent,
+  type InitRequest,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
@@ -34,18 +33,11 @@ import {
   workerLockName,
   type BroadcastChannelLike,
   type ControlMessage,
-  type InitRequest,
   type PeerMessage,
 } from "./protocol";
 import { failed } from "../../runtime/connection";
 import type { WorkerState } from "../runtime";
 import { DEFAULT_COORDINATOR_TIMEOUTS, localRunnerKey, type CoordinatorTimeouts } from "./state";
-
-export interface CoordinatorRuntime {
-  start(): Promise<void>;
-  handle(request: WorkerRequest): void;
-  close(): Promise<void>;
-}
 
 type Timer = ReturnType<CoordinatorEnv["setTimer"]>;
 type CoordinatorEnvOverrides = Partial<Omit<CoordinatorEnv, "timeouts">> & {
@@ -129,73 +121,62 @@ interface CoordinatorState {
   resources: RuntimeResources;
 }
 
-type RuntimeRequest = Exclude<
-  WorkerRequest,
-  Extract<
-    WorkerRequest,
-    {
-      op:
-        | typeof WorkerCommand.Close
-        | typeof WorkerCommand.Init
-        | typeof WorkerCommand.StorageOwnerWrite;
-    }
-  >
->;
+type RuntimeRequest = Exclude<WorkerRequest, { op: "close" | "init" | "owner" }>;
 
-export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
-  const state = workerCoordinatorState();
-  workerGlobal().onmessage = (event) => {
-    const request = workerRequest(event.data);
-    if (request === undefined) return;
-    if (request.op === WorkerCommand.Init) {
-      if (state.runtime) {
-        postDefault({
-          error: serializeError(new Error("Convex embedded worker is already initialized.")),
-          id: request.id,
-          op: WorkerEvent.Result,
-        });
-        return;
-      }
-      try {
-        state.runtime = createCoordinatorRuntime(request);
-        void state.runtime.start();
-      } catch (error) {
-        postDefault({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
-      }
-      return;
-    }
-    if (!state.runtime) {
-      postDefault({
-        error: serializeError(
-          new Error(
-            `Convex embedded worker has not been initialized for op ${String(request.op)}.`,
-          ),
-        ),
-        id: request.id,
-        op: WorkerEvent.Result,
-      });
-      return;
-    }
-    state.runtime.handle(request);
-  };
-}
-
-export function createCoordinatorRuntime(
-  init: InitRequest,
-  envOverrides: CoordinatorEnvOverrides = {},
-): CoordinatorRuntime {
-  return new FunctionalCoordinatorRuntime(init, mergeEnv(envOverrides));
-}
-
-class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
+/**
+ * One worker's coordination: it seeks the leader of its storage scope, follows it or is promoted
+ * to it, and carries every page request to whichever runtime owns the store.
+ */
+export class CoordinatorRuntime {
   private closeRequestId?: number;
+  private readonly env: CoordinatorEnv;
   private readonly state: CoordinatorState;
   private storagePromotion?: Promise<void>;
 
+  /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
+  static open(global: WorkerGlobalLike = workerGlobal()): void {
+    let runtime: CoordinatorRuntime | undefined;
+    const post = (response: WorkerResponse) => global.postMessage?.(response);
+    global.onmessage = (event) => {
+      const request = workerRequest(event.data);
+      if (request === undefined) return;
+      if (request.op === "init") {
+        if (runtime) {
+          post({
+            error: serializeError(new Error("Convex embedded worker is already initialized.")),
+            id: request.id,
+            op: "result",
+          });
+          return;
+        }
+        try {
+          runtime = new CoordinatorRuntime(request);
+          void runtime.start();
+        } catch (error) {
+          post({ error: serializeError(error), id: request.id, op: "result" });
+        }
+        return;
+      }
+      if (!runtime) {
+        post({
+          error: serializeError(
+            new Error(`Convex embedded worker has not been initialized for ${request.op}.`),
+          ),
+          id: request.id,
+          op: "result",
+        });
+        return;
+      }
+      runtime.handle(request);
+    };
+  }
+
   constructor(
     private readonly init: InitRequest,
-    private readonly env: CoordinatorEnv,
+    envOverrides: CoordinatorEnvOverrides = {},
   ) {
+    const env = mergeEnv(envOverrides);
+    this.env = env;
     if (!init.identity) {
       throw new Error("ConvexEmbeddedClient did not send runtime identity.");
     }
@@ -275,15 +256,15 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 
   handle(request: WorkerRequest): void {
     switch (request.op) {
-      case WorkerCommand.Close:
+      case "close":
         return this.handleClose(request);
-      case WorkerCommand.StorageOwnerWrite:
+      case "owner":
         return this.handleStorageOwnerWrite(request);
-      case WorkerCommand.Init:
+      case "init":
         return this.postLocal({
           error: serializeError(new Error("Convex embedded worker is already initialized.")),
           id: request.id,
-          op: WorkerEvent.Result,
+          op: "result",
         });
       default:
         return this.handleRuntimeRequest(request);
@@ -303,7 +284,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       this.postLocal({
         error: serializeError(new Error("ConvexEmbeddedClient has already been closed.")),
         id: request.id,
-        op: WorkerEvent.Result,
+        op: "result",
       });
       return;
     }
@@ -316,26 +297,24 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       this.state.outbox.record(request);
       this.sendOrConnect(request);
     } catch (error) {
-      this.postLocal({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
+      this.postLocal({ error: serializeError(error), id: request.id, op: "result" });
     }
   }
 
-  handleClose(request: Extract<WorkerRequest, { op: typeof WorkerCommand.Close }>): void {
+  handleClose(request: Extract<WorkerRequest, { op: "close" }>): void {
     if (this.closing) {
-      this.postLocal({ id: request.id, op: WorkerEvent.Result });
+      this.postLocal({ id: request.id, op: "result" });
       return;
     }
     this.closeRequestId = request.id;
     void this.shutdown();
   }
 
-  handleStorageOwnerWrite(
-    request: Extract<WorkerRequest, { op: typeof WorkerCommand.StorageOwnerWrite }>,
-  ): void {
+  handleStorageOwnerWrite(request: Extract<WorkerRequest, { op: "owner" }>): void {
     void this.acceptStorageOwnership().then(
-      () => this.postLocal({ id: request.id, op: WorkerEvent.Result }),
+      () => this.postLocal({ id: request.id, op: "result" }),
       (error) => {
-        this.postLocal({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
+        this.postLocal({ error: serializeError(error), id: request.id, op: "result" });
         this.fail(error);
       },
     );
@@ -471,7 +450,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     const error = new Error(message.error.message);
     error.name = message.error.name ?? "Error";
     if (message.code === RejectCode.DeploymentMismatch) {
-      this.postLocal({ frame: failed(error), op: WorkerEvent.Connection });
+      this.postLocal({ frame: failed(error), op: "connection" });
       this.postDebug("worker:coordination:deployment-mismatch", {
         leaderEpoch: message.leaderEpoch,
       });
@@ -854,7 +833,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     this.postDebug("worker:coordination:store-instance-dead", {
       error: terminal.message,
     });
-    this.postLocal({ error: serializeError(terminal), op: WorkerEvent.Terminal });
+    this.postLocal({ error: serializeError(terminal), op: "terminal" });
     void this.shutdown();
   }
 
@@ -924,7 +903,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 
   private postRuntimeResponse(response: WorkerResponse): void {
     this.state.outbox.complete(response);
-    if (response.op === WorkerEvent.Result) {
+    if (response.op === "result") {
       this.postDebug("worker:coordination:request-settled", { requestId: response.id });
     }
     this.postLocal(response);
@@ -932,7 +911,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 
   private postDebug(phase: string, detail?: unknown): void {
     if (!this.init.debug) return;
-    this.postLocal({ detail, op: WorkerEvent.Debug, phase });
+    this.postLocal({ detail, op: "debug", phase });
   }
 
   private postInitSuccess(localConfigured: boolean | undefined): void {
@@ -940,7 +919,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     if (lifecycle.lifecycle !== "starting") return;
     lifecycle.initReady.resolve();
     this.state.lifecycle = { lifecycle: "active" };
-    this.postLocal({ id: this.init.id, op: WorkerEvent.Result, result: localConfigured });
+    this.postLocal({ id: this.init.id, op: "result", result: localConfigured });
   }
 
   private postInitError(error: unknown): void {
@@ -949,7 +928,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     this.postLocal({
       error: serializeError(error),
       id: this.init.id,
-      op: WorkerEvent.Result,
+      op: "result",
     });
     lifecycle.initReady.reject(error);
   }
@@ -989,7 +968,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     this.state.resources.workerLease.resolve();
     this.state.lifecycle = { lifecycle: "closed" };
     if (this.closeRequestId !== undefined) {
-      this.postLocal({ id: this.closeRequestId, op: WorkerEvent.Result });
+      this.postLocal({ id: this.closeRequestId, op: "result" });
     }
     this.env.closeSelf();
   }
@@ -1127,20 +1106,4 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
     setTimer: overrides.setTimer ?? ((callback, ms) => setTimeout(callback, ms)),
     timeouts: { ...DEFAULT_COORDINATOR_TIMEOUTS, ...overrides.timeouts },
   };
-}
-
-function postDefault(message: WorkerResponse): void {
-  workerGlobal().postMessage?.(message);
-}
-
-const coordinators = new WeakMap<WorkerGlobalLike, { runtime?: CoordinatorRuntime }>();
-
-function workerCoordinatorState(): { runtime?: CoordinatorRuntime } {
-  const global = workerGlobal();
-  let state = coordinators.get(global);
-  if (state === undefined) {
-    state = {};
-    coordinators.set(global, state);
-  }
-  return state;
 }

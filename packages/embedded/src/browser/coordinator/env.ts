@@ -1,6 +1,6 @@
 import type { WorkerState } from "../runtime";
-import type { WorkerResponse } from "../protocol";
-import type { BroadcastChannelLike, InitRequest, LockManagerLike, Timer } from "./protocol";
+import type { InitRequest, WorkerResponse } from "../protocol";
+import type { BroadcastChannelLike, LockManagerLike, Timer } from "./protocol";
 import type { CoordinatorTimeouts } from "./state";
 
 export interface CoordinatorEnv {

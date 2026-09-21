@@ -3,13 +3,13 @@ import { describe, expect, test, vi } from "vitest";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { WorkerRunner } from "../../src/browser/proxy";
-import { WorkerCommand, WorkerEvent, type EmbeddedWorker } from "../../src/browser/protocol";
+import type { EmbeddedWorker } from "../../src/browser/protocol";
 import { commitSpan, reported } from "../testkit/runtime";
 import type { Signal } from "../../src/lib/signal";
 
 interface FakeWorker extends EmbeddedWorker {
   emit(type: "error" | "message" | "messageerror", event: unknown): void;
-  requests: Array<{ id?: number; op?: number }>;
+  requests: Array<{ id?: number; op?: string }>;
   terminated: boolean;
 }
 
@@ -27,7 +27,7 @@ function fakeWorker(): FakeWorker {
       listeners.get(type)?.delete(callback);
     },
     postMessage(message) {
-      this.requests.push(message as { id?: number; op?: number });
+      this.requests.push(message as { id?: number; op?: string });
     },
     start() {},
     terminate() {
@@ -72,8 +72,8 @@ describe("worker runner death surfacing", () => {
     settlements.subscribe(() => order.push("field-after-error"));
 
     const errors = await reported(() => {
-      worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: false } });
-      worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: true } });
+      worker.emit("message", { data: { op: "settled", rejected: false } });
+      worker.emit("message", { data: { op: "settled", rejected: true } });
     });
 
     expect(order).toEqual([
@@ -89,22 +89,22 @@ describe("worker runner death surfacing", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker, { storagePath: "test.db" });
     await Promise.resolve();
-    worker.emit("message", { data: { id: worker.requests[0]?.id, op: WorkerEvent.Result } });
+    worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
     await runner.initialized();
     const spans: Span[] = [];
     const span = commitSpan("remote", ["documents"]);
 
-    worker.emit("message", { data: { op: WorkerEvent.Span, span } });
+    worker.emit("message", { data: { op: "span", span } });
     const stop = runner.trace.subscribe((received) => spans.push(received));
     await Promise.resolve();
-    worker.emit("message", { data: { op: WorkerEvent.Span, span } });
+    worker.emit("message", { data: { op: "span", span } });
     stop();
     await Promise.resolve();
 
     expect(spans).toEqual([span]);
-    expect(worker.requests.filter((request) => request.op === WorkerCommand.TraceObserve)).toEqual([
-      expect.objectContaining({ observe: true, op: WorkerCommand.TraceObserve }),
-      expect.objectContaining({ observe: false, op: WorkerCommand.TraceObserve }),
+    expect(worker.requests.filter((request) => request.op === "observe")).toEqual([
+      expect.objectContaining({ op: "observe", spans: true }),
+      expect.objectContaining({ op: "observe", spans: false }),
     ]);
     runner.terminate();
   });
@@ -121,13 +121,13 @@ describe("worker runner death surfacing", () => {
           fence: { generation: 1, incarnation: "leader", leader: "3", sequence: 2 },
           replication: { status: "online", sync: "idle" },
         },
-        op: WorkerEvent.Connection,
+        op: "connection",
       },
     });
     worker.emit("message", {
       data: {
         frame: { replication: { status: "online", sync: "soon" } },
-        op: WorkerEvent.Connection,
+        op: "connection",
       },
     });
 
@@ -169,7 +169,7 @@ describe("worker runner death surfacing", () => {
     worker.emit("message", {
       data: {
         error: { message: "store instance is terminal", name: "StoreTerminalError" },
-        op: WorkerEvent.Terminal,
+        op: "terminal",
       },
     });
 
@@ -218,13 +218,13 @@ describe("worker runner death surfacing", () => {
 
       await vi.advanceTimersByTimeAsync(14_900);
       worker.emit("message", {
-        data: { frame: { local: { status: "starting" } }, op: WorkerEvent.Connection },
+        data: { frame: { local: { status: "starting" } }, op: "connection" },
       });
       await vi.advanceTimersByTimeAsync(14_900);
       expect(worker.terminated).toBe(false);
 
       worker.emit("message", {
-        data: { frame: { replication: { status: "starting" } }, op: WorkerEvent.Connection },
+        data: { frame: { replication: { status: "starting" } }, op: "connection" },
       });
       await vi.advanceTimersByTimeAsync(100);
 
@@ -249,17 +249,19 @@ describe("worker runner death surfacing", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(worker.requests).toHaveLength(1);
       worker.emit("message", {
-        data: { id: worker.requests[0]?.id, op: WorkerEvent.Result },
+        data: { id: worker.requests[0]?.id, op: "result" },
       });
       await runner.initialized();
 
       const read = runner.identity.read();
-      const rejected = expect(read).rejects.toThrow('request "identityRead" timed out after 50ms.');
+      const rejected = expect(read).rejects.toThrow(
+        'request "identity.read" timed out after 50ms.',
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(worker.requests).toHaveLength(2);
       await vi.advanceTimersByTimeAsync(49);
       worker.emit("message", {
-        data: { frame: { local: { status: "starting" } }, op: WorkerEvent.Connection },
+        data: { frame: { local: { status: "starting" } }, op: "connection" },
       });
       await vi.advanceTimersByTimeAsync(1);
 

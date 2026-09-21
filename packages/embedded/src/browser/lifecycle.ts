@@ -14,7 +14,6 @@ import type {
 } from "../runtime/runner";
 import type { RemoteIdentity } from "../storage/types";
 import { Trace } from "../runtime/trace";
-import { changes } from "./listener";
 import type { WorkerRunner } from "./proxy";
 
 export interface BrowserRunnerHandle {
@@ -33,6 +32,21 @@ interface RetainedWatch {
   stopped: boolean;
 }
 
+type BrowserEvent = "freeze" | "offline" | "online" | "pagehide" | "pageshow" | "resume";
+
+export interface BrowserGlobal {
+  addEventListener?: (type: BrowserEvent, callback: () => void) => void;
+  navigator?: { onLine?: boolean };
+  removeEventListener?: (type: BrowserEvent, callback: () => void) => void;
+}
+
+const OFFLINE_HINT_PROBE_MS = 5_000;
+const OFFLINE_HINT_RELEASE_MS = 60_000;
+
+/**
+ * The page's runner across worker generations: it suspends on page freeze and handoff, resumes
+ * with its watches reattached, and forwards the device's network hint to the worker's remote.
+ */
 export class BrowserLifecycleRunner implements Runner {
   private active: BrowserRunnerHandle | undefined;
   private closed = false;
@@ -44,11 +58,67 @@ export class BrowserLifecycleRunner implements Runner {
   private temporaryStorage = false;
   private suspended = false;
   private readonly watches = new Set<RetainedWatch>();
+  private readonly global: BrowserGlobal;
+  private readonly listeners = new Map<BrowserEvent, () => void>();
+  /**
+   * An offline hint is damped: browsers report `offline` while a connection still works, so the
+   * hint holds until the device reports online, a probe sees it online, or a release timer ends.
+   */
+  private damped:
+    | { probe: ReturnType<typeof setInterval>; release: ReturnType<typeof setTimeout> }
+    | undefined;
 
-  constructor(private readonly open: () => BrowserRunnerHandle) {
+  constructor(
+    private readonly open: () => BrowserRunnerHandle,
+    options: { hosted?: boolean; global?: BrowserGlobal } = {},
+  ) {
     const active = this.open();
     this.active = active;
     this.bindEvents(active);
+    const global = options.global ?? globalThis;
+    this.global = global;
+    const suspend = () => this.suspend();
+    const resume = () => void this.resume();
+    this.listeners.set("freeze", suspend);
+    this.listeners.set("pagehide", suspend);
+    this.listeners.set("pageshow", resume);
+    this.listeners.set("resume", resume);
+    if (options.hosted) {
+      const release = () => {
+        if (!this.damped) return;
+        this.undamp();
+        this.hint(true);
+      };
+      this.listeners.set("online", () => {
+        this.undamp();
+        this.hint(true);
+      });
+      this.listeners.set("offline", () => {
+        if (this.damped) return;
+        this.damped = {
+          probe: setInterval(() => {
+            if (global.navigator?.onLine !== false) release();
+          }, OFFLINE_HINT_PROBE_MS),
+          release: setTimeout(release, OFFLINE_HINT_RELEASE_MS),
+        };
+        this.hint(false);
+      });
+      if (global.navigator?.onLine === false) {
+        queueMicrotask(() => this.listeners.get("offline")?.());
+      }
+    }
+    for (const [type, listener] of this.listeners) global.addEventListener?.(type, listener);
+  }
+
+  private hint(online: boolean): void {
+    void this.remote.network.write(online).catch(() => undefined);
+  }
+
+  private undamp(): void {
+    if (!this.damped) return;
+    clearInterval(this.damped.probe);
+    clearTimeout(this.damped.release);
+    this.damped = undefined;
   }
 
   get local(): Runner["local"] {
@@ -149,7 +219,7 @@ export class BrowserLifecycleRunner implements Runner {
     },
   });
 
-  readonly changes = changes(this.trace);
+  readonly changes = this.trace.commits;
 
   readonly connection = new Signal<ConnectionFrame>({});
 
@@ -234,6 +304,9 @@ export class BrowserLifecycleRunner implements Runner {
     this.closed = true;
     this.suspended = false;
     this.generation += 1;
+    for (const [type, listener] of this.listeners)
+      this.global.removeEventListener?.(type, listener);
+    this.undamp();
     this.unbindEvents();
     for (const watch of this.watches) {
       watch.stopped = true;
@@ -314,34 +387,4 @@ export class BrowserLifecycleRunner implements Runner {
   private ensureOpen(): void {
     if (this.closed) throw new EmbeddedClosedError();
   }
-}
-
-type PageLifecycleEvent = "freeze" | "pagehide" | "pageshow" | "resume";
-
-interface PageLifecycleGlobal {
-  addEventListener?: (type: PageLifecycleEvent, callback: () => void) => void;
-  removeEventListener?: (type: PageLifecycleEvent, callback: () => void) => void;
-}
-
-export function installPageLifecycle(
-  suspend: () => void,
-  resume: () => void,
-  global: PageLifecycleGlobal = globalThis,
-): () => void {
-  if (
-    typeof global.addEventListener !== "function" ||
-    typeof global.removeEventListener !== "function"
-  ) {
-    return () => undefined;
-  }
-  global.addEventListener("freeze", suspend);
-  global.addEventListener("pagehide", suspend);
-  global.addEventListener("pageshow", resume);
-  global.addEventListener("resume", resume);
-  return () => {
-    global.removeEventListener?.("freeze", suspend);
-    global.removeEventListener?.("pagehide", suspend);
-    global.removeEventListener?.("pageshow", resume);
-    global.removeEventListener?.("resume", resume);
-  };
 }

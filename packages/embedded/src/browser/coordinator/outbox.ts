@@ -1,14 +1,9 @@
 import { deferred, type Deferred } from "../../lib/promise";
-import {
-  serializeError,
-  WorkerCommand,
-  WorkerEvent,
-  type WorkerRequest,
-  type WorkerResponse,
-} from "../protocol";
+import { REPLAY_SAFE } from "../../runtime/runner";
+import { serializeError, type WorkerRequest, type WorkerResponse } from "../protocol";
 import type { Timer } from "./protocol";
 
-export type WatchStartRequest = Extract<WorkerRequest, { op: typeof WorkerCommand.WatchStart }>;
+type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 
 interface StoredEntry {
   accepted: boolean;
@@ -25,16 +20,16 @@ export interface RequestOutboxOptions {
 }
 
 export class RequestOutbox {
-  private readonly desired = new Map<number, WatchStartRequest>();
+  private readonly desired = new Map<number, WatchOpen>();
   private readonly entries = new Map<number, StoredEntry>();
 
   constructor(private readonly options: RequestOutboxOptions) {}
 
   record(request: WorkerRequest): void {
-    if (request.op === WorkerCommand.WatchStart) {
+    if (request.op === "watch.open") {
       this.desired.set(request.watchId, request);
     }
-    if (request.op === WorkerCommand.WatchStop) {
+    if (request.op === "watch.close") {
       this.desired.delete(request.watchId);
       this.cancelPendingWatchStart(request.watchId);
     }
@@ -53,14 +48,14 @@ export class RequestOutbox {
   }
 
   complete(response: WorkerResponse): void {
-    if (response.op === WorkerEvent.MutationAccepted) {
+    if (response.op === "accepted") {
       const entry = this.entries.get(response.id);
       if (!entry) return;
       entry.accepted = true;
       this.confirm(response.id);
       return;
     }
-    if (response.op !== WorkerEvent.Result) return;
+    if (response.op !== "result") return;
     const entry = this.entries.get(response.id);
     if (!entry) return;
     this.clearAckTimer(entry);
@@ -88,16 +83,12 @@ export class RequestOutbox {
     const requests: WorkerRequest[] = [...this.desired.values()];
     for (const [requestId, entry] of this.entries) {
       const request = entry.request;
-      if (request.op === WorkerCommand.WatchStart && this.desired.has(request.watchId)) continue;
+      if (request.op === "watch.open" && this.desired.has(request.watchId)) continue;
       if (entry.sent && !replaySafe(request)) {
         const error = indeterminateOperationError(request);
         this.clearAckTimer(entry);
         this.entries.delete(requestId);
-        this.options.post({
-          error: serializeError(error),
-          id: request.id,
-          op: WorkerEvent.Result,
-        });
+        this.options.post({ error: serializeError(error), id: request.id, op: "result" });
         entry.settled.reject(error);
         continue;
       }
@@ -109,22 +100,19 @@ export class RequestOutbox {
   rejectAll(error: unknown): void {
     this.clearAllAckTimers();
     for (const entry of this.entries.values()) {
+      const { request } = entry;
       const settleError =
-        entry.accepted && entry.request.op === WorkerCommand.Mutation
+        entry.accepted && request.op === "call" && request.path === "mutation"
           ? indeterminateMutationError()
           : error;
-      this.options.post({
-        error: serializeError(settleError),
-        id: entry.request.id,
-        op: WorkerEvent.Result,
-      });
+      this.options.post({ error: serializeError(settleError), id: request.id, op: "result" });
       entry.settled.reject(settleError);
     }
     this.entries.clear();
     for (const request of this.desired.values()) {
       this.options.post({
         error: serializeError(error),
-        op: WorkerEvent.WatchFailed,
+        op: "watch.error",
         watchId: request.watchId,
       });
     }
@@ -147,12 +135,10 @@ export class RequestOutbox {
 
   private cancelPendingWatchStart(watchId: number): void {
     for (const [requestId, entry] of this.entries) {
-      if (entry.request.op !== WorkerCommand.WatchStart || entry.request.watchId !== watchId) {
-        continue;
-      }
+      if (entry.request.op !== "watch.open" || entry.request.watchId !== watchId) continue;
       this.clearAckTimer(entry);
       this.entries.delete(requestId);
-      this.options.post({ id: entry.request.id, op: WorkerEvent.Result });
+      this.options.post({ id: entry.request.id, op: "result" });
       entry.settled.resolve();
     }
   }
@@ -174,7 +160,9 @@ function indeterminateMutationError(): Error {
 
 function indeterminateOperationError(request: WorkerRequest): Error {
   const operation =
-    request.op === WorkerCommand.Route ? `hosted ${request.kind}` : "browser operation";
+    request.op === "call" && request.path === "route"
+      ? `hosted ${String(request.args[2])}`
+      : "browser operation";
   const error = new Error(
     `The ${operation} may have completed before browser runtime ownership changed; Embedded will not execute it again.`,
   );
@@ -182,29 +170,10 @@ function indeterminateOperationError(request: WorkerRequest): Error {
   return error;
 }
 
-// A request the new owner may run again after the old one may already have run it. Mutations
-// carry their own id and replay through the ledger; the excluded ops have side effects the
-// ledger does not fence.
-const REPLAY_SAFE: ReadonlySet<WorkerRequest["op"]> = new Set([
-  WorkerCommand.Query,
-  WorkerCommand.DocRead,
-  WorkerCommand.MergeFieldHasPending,
-  WorkerCommand.MergeFieldManifestRead,
-  WorkerCommand.MergeFieldMaterializedRead,
-  WorkerCommand.MergeFieldChangeList,
-  WorkerCommand.MergeFieldChangeCursor,
-  WorkerCommand.Action,
-  WorkerCommand.Mutation,
-  WorkerCommand.WatchStart,
-  WorkerCommand.WatchStop,
-  WorkerCommand.Close,
-  WorkerCommand.IdentityRead,
-  WorkerCommand.IdentityWrite,
-  WorkerCommand.RemoteIdentityRead,
-  WorkerCommand.RemoteNetworkWrite,
-]);
-
+// `route` answers only for a query without side effects; a subscription or hint frame is
+// idempotent, while an auth answer belongs to the leader that asked.
 function replaySafe(request: WorkerRequest): boolean {
-  if (request.op === WorkerCommand.Route) return request.kind === "query";
-  return REPLAY_SAFE.has(request.op);
+  if (request.op !== "call") return request.op !== "auth";
+  if (request.path === "route") return request.args[2] === "query";
+  return REPLAY_SAFE.has(request.path);
 }

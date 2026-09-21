@@ -1,8 +1,6 @@
-import type { WorkerCommand, WorkerRequest } from "./protocol";
+import type { RemoteInit } from "./protocol";
 
-export function remoteConfigKey(
-  remote: NonNullable<Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>["remote"]>,
-): string {
+export function remoteConfigKey(remote: RemoteInit): string {
   return JSON.stringify({
     authFetchToken: remote.authFetchToken,
     moduleGraphHash: remote.moduleGraphHash,

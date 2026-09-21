@@ -4,8 +4,8 @@ import { ConvexError } from "convex/values";
 import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
+import type { RunnerPath } from "../runtime/runner";
 import type { Span } from "../runtime/trace";
-import type { MergeVisibilityGroup } from "../storage/types";
 
 export type EmbeddedWorker = {
   addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
@@ -20,12 +20,6 @@ export type EmbeddedWorker = {
 
 export type EmbeddedWorkerSource = EmbeddedWorker | (() => EmbeddedWorker);
 
-export const copyMergeVisibilityGroup = (group: MergeVisibilityGroup): MergeVisibilityGroup => ({
-  groupId: { bytes: Uint8Array.from(group.groupId.bytes), key: group.groupId.key },
-  operationId: { bytes: Uint8Array.from(group.operationId.bytes), key: group.operationId.key },
-  update: Uint8Array.from(group.update),
-});
-
 export interface RuntimeIdentity {
   moduleGraphHash: string;
   packageVersion: string;
@@ -37,317 +31,73 @@ export interface RuntimeIdentity {
   storageBindingId: string;
 }
 
-/** One devtools call as the page sends it to the worker. */
-export type DevtoolsRequest =
-  | { kind: "snapshot" }
-  | { kind: "tableCounts"; tables: string[] }
-  | { cursor?: string | null; kind: "listRows"; limit?: number; table: string }
-  | { fields: Record<string, unknown>; id: string; kind: "patchDocument"; table: string }
-  | { id: string; kind: "deleteDocument"; table: string }
-  | { kind: "clearData" };
+export interface RemoteInit {
+  authFetchToken: boolean;
+  convexClientHeader?: string;
+  moduleGraphHash: string;
+  operationTimeoutMs?: number;
+  contractId: string;
+  receiveTimeoutMs?: number;
+  schemaHash: string;
+  url: string;
+}
 
-export const WorkerCommand = {
-  Init: 1,
-  Query: 2,
-  Mutation: 3,
-  WatchStart: 4,
-  WatchStop: 5,
-  Close: 6,
-  Upload: 9,
-  Devtools: 10,
-  AuthTokenResult: 11,
-  Route: 12,
-  IdentityRead: 13,
-  IdentityWrite: 14,
-  RemoteIdentityRead: 15,
-  RemoteNetworkWrite: 16,
-  StorageOwnerWrite: 17,
-  Action: 18,
-  DocRead: 19,
-  MergeFieldAuthorExecute: 20,
-  MergeFieldManifestRead: 23,
-  MergeFieldMaterializedRead: 24,
-  MergeFieldVisibilityEncode: 25,
-  MergeFieldHasPending: 31,
-  TraceObserve: 32,
-  MergeFieldChangeList: 33,
-  MergeFieldChangeCursor: 34,
-} as const;
+export interface InitRequest {
+  debug?: boolean;
+  id: number;
+  identity?: RuntimeIdentity;
+  op: "init";
+  remote?: RemoteInit;
+  runnerId: string;
+  setup?: { graphHash: string; reference: string };
+  storagePath: string;
+  storageOwner?: boolean;
+}
 
-export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
-
-export const WorkerEvent = {
-  Result: 1,
-  MutationAccepted: 2,
-  WatchUpdated: 3,
-  WatchFailed: 4,
-  Debug: 5,
-  Span: 6,
-  AuthTokenRequest: 7,
-  WatchPatched: 8,
-  Terminal: 9,
-  Connection: 10,
-  Settled: 11,
-} as const;
-
+/**
+ * What the page sends the worker. A port method crosses as one `call` under its own path; the
+ * rest is what a call cannot say: the worker's opening and closing, a watch subscription, whether
+ * the page observes spans, the device's network hint, and the answer to an auth token request.
+ */
 export type WorkerRequest =
+  | InitRequest
+  | { args: unknown[]; id: number; op: "call"; path: RunnerPath; runnerId: string }
   | {
-      runnerId: string;
-      field: string;
+      args: Record<string, unknown>;
+      auth?: UserIdentity | null;
       id: number;
-      op: typeof WorkerCommand.MergeFieldHasPending;
-      rowId: string;
-      table: string;
-    }
-  | {
+      name: string;
+      op: "watch.open";
       runnerId: string;
-      cursor?: string;
-      field: string;
-      id: number;
-      limit: number;
-      op: typeof WorkerCommand.MergeFieldChangeList;
-      rowId: string;
-      table: string;
+      watchId: number;
     }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.MergeFieldChangeCursor;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      observe: boolean;
-      op: typeof WorkerCommand.TraceObserve;
-    }
-  | {
-      runnerId: string;
-      debug?: boolean;
-      id: number;
-      identity?: RuntimeIdentity;
-      op: typeof WorkerCommand.Init;
-      setup?: { graphHash: string; reference: string };
-      remote?: {
-        authFetchToken: boolean;
-        convexClientHeader?: string;
-        moduleGraphHash: string;
-        operationTimeoutMs?: number;
-        contractId: string;
-        receiveTimeoutMs?: number;
-        schemaHash: string;
-        url: string;
-      };
-      storagePath: string;
-      storageOwner?: boolean;
-    }
+  | { id: number; op: "watch.close"; runnerId: string; watchId: number }
+  | { id: number; op: "observe"; runnerId: string; spans: boolean }
+  | { id: number; online: boolean; op: "network"; runnerId: string }
   | {
       authRequestId: number;
-      runnerId: string;
       error?: SerializedError;
       id: number;
-      op: typeof WorkerCommand.AuthTokenResult;
+      op: "auth";
+      runnerId: string;
       token?: string | null;
     }
-  | {
-      args: Record<string, unknown>;
-      auth?: UserIdentity | null;
-      runnerId: string;
-      id: number;
-      name: string;
-      op: typeof WorkerCommand.Query;
-    }
-  | {
-      args: Record<string, unknown>;
-      auth?: UserIdentity | null;
-      runnerId: string;
-      id: number;
-      name: string;
-      op: typeof WorkerCommand.Action;
-    }
-  | {
-      args: Record<string, unknown>;
-      auth?: UserIdentity | null;
-      runnerId: string;
-      id: number;
-      mutationId: string;
-      mutationIsFresh?: boolean;
-      name: string;
-      op: typeof WorkerCommand.Mutation;
-      rngSeed: string;
-    }
-  | {
-      args: Record<string, unknown>;
-      runnerId: string;
-      id: number;
-      kind: "query" | "mutation" | "action";
-      name: string;
-      op: typeof WorkerCommand.Route;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      op: typeof WorkerCommand.IdentityRead;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      identityKey: string;
-      op: typeof WorkerCommand.IdentityWrite;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      op: typeof WorkerCommand.RemoteIdentityRead;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      online: boolean;
-      op: typeof WorkerCommand.RemoteNetworkWrite;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      op: typeof WorkerCommand.StorageOwnerWrite;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.DocRead;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      kind: "count" | "doc" | "set" | "text";
-      op: typeof WorkerCommand.MergeFieldAuthorExecute;
-      plan: string;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.MergeFieldManifestRead;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.MergeFieldMaterializedRead;
-      requestJson: string;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      kind: "count" | "doc" | "set" | "text";
-      op: typeof WorkerCommand.MergeFieldVisibilityEncode;
-      rowId: string;
-      table: string;
-      targetGroupId: { bytes: Uint8Array; key: string };
-      visible: boolean;
-    }
-  | {
-      bytes: Uint8Array<ArrayBuffer>;
-      runnerId: string;
-      contentType?: string;
-      id: number;
-      op: typeof WorkerCommand.Upload;
-      url: string;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      op: typeof WorkerCommand.Devtools;
-      request: DevtoolsRequest;
-    }
-  | {
-      args: Record<string, unknown>;
-      auth?: UserIdentity | null;
-      runnerId: string;
-      id: number;
-      name: string;
-      op: typeof WorkerCommand.WatchStart;
-      watchId: number;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      op: typeof WorkerCommand.WatchStop;
-      watchId: number;
-    }
-  | {
-      runnerId: string;
-      id: number;
-      op: typeof WorkerCommand.Close;
-    };
+  | { id: number; op: "owner"; runnerId: string }
+  | { id: number; op: "close"; runnerId: string };
 
 export type WorkerResponse =
-  | {
-      error?: SerializedError;
-      id: number;
-      op: typeof WorkerEvent.Result;
-      result?: unknown;
-    }
-  | {
-      id: number;
-      mutationId: string;
-      op: typeof WorkerEvent.MutationAccepted;
-    }
-  | {
-      op: typeof WorkerEvent.WatchUpdated;
-      value: unknown;
-      watchId: number;
-    }
-  | {
-      op: typeof WorkerEvent.WatchPatched;
-      patch: WatchPatch;
-      watchId: number;
-    }
-  | {
-      error: SerializedError;
-      op: typeof WorkerEvent.WatchFailed;
-      watchId: number;
-    }
-  | {
-      detail?: unknown;
-      op: typeof WorkerEvent.Debug;
-      phase: string;
-    }
-  | {
-      op: typeof WorkerEvent.Span;
-      span: Span;
-    }
-  | {
-      frame: ConnectionFrame;
-      op: typeof WorkerEvent.Connection;
-    }
-  | {
-      op: typeof WorkerEvent.Settled;
-      /** Whether any settlement in the tick was refused; the page's field handles refresh on it. */
-      rejected: boolean;
-    }
-  | {
-      authRequestId: number;
-      forceRefreshToken: boolean;
-      op: typeof WorkerEvent.AuthTokenRequest;
-    }
-  | {
-      error: SerializedError;
-      op: typeof WorkerEvent.Terminal;
-    };
+  | { error?: SerializedError; id: number; op: "result"; result?: unknown }
+  | { id: number; mutationId: string; op: "accepted" }
+  | { op: "watch.value"; value: unknown; watchId: number }
+  | { op: "watch.patch"; patch: WatchPatch; watchId: number }
+  | { error: SerializedError; op: "watch.error"; watchId: number }
+  | { detail?: unknown; op: "debug"; phase: string }
+  | { op: "span"; span: Span }
+  | { frame: ConnectionFrame; op: "connection" }
+  /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
+  | { op: "settled"; rejected: boolean }
+  | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
+  | { error: SerializedError; op: "terminal" };
 
 export interface SerializedError {
   embeddedCode?: EmbeddedErrorCode;

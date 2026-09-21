@@ -1,3 +1,5 @@
+import type { UserIdentity } from "convex/server";
+
 import { EMBEDDED_CONNECTION_ERROR_CODES, embeddedErrorCode } from "../../lib/error";
 import { number, optional, record, shaped, text } from "../../lib/record";
 import type {
@@ -6,19 +8,17 @@ import type {
   EmbeddedReplicationConnectionState,
 } from "../../runtime/client";
 import type { ConnectionFence, ConnectionFrame } from "../../runtime/connection";
+import { runnerPath } from "../../runtime/runner";
 import type { AttributeValue, Attributes, Span, SpanEvent } from "../../runtime/trace";
-import {
-  WorkerCommand,
-  WorkerEvent,
-  type RuntimeIdentity,
-  type SerializedError,
-  type WatchPatch,
-  type WorkerRequest,
-  type WorkerResponse,
+import type {
+  RemoteInit,
+  RuntimeIdentity,
+  SerializedError,
+  WatchPatch,
+  WorkerRequest,
+  WorkerResponse,
 } from "../protocol";
 import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "./contract";
-
-export type InitRequest = Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>;
 
 export type Timer = ReturnType<typeof globalThis.setTimeout>;
 
@@ -101,7 +101,7 @@ export type PeerMessage =
       leaderFence: string;
       op: typeof PeerOp.Attach;
       coordinationId: typeof BrowserCoordinationContractId;
-      remote?: InitRequest["remote"];
+      remote?: RemoteInit;
       scope: string;
       storagePath: string;
       workerId: string;
@@ -322,23 +322,115 @@ export function foreignOp(value: unknown): number | undefined {
     : undefined;
 }
 
-/**
- * The value as a request the page sends the worker, or `undefined`. The frame comes from another
- * tab of this exact build (the coordination id pinned it), so the request's payload is taken as
- * the sender typed it; each handler decodes its own arguments.
- */
+type Request<Op extends WorkerRequest["op"]> = Extract<WorkerRequest, { op: Op }>;
+
+// A request is decoded field by field the same way; a call's arguments are the port's own and
+// cross as the caller spelled them, since the leader applies them to the path's typed method.
+const requestDecoders: {
+  [Op in WorkerRequest["op"]]: (
+    frame: Frame,
+    id: number,
+    runnerId: string,
+  ) => Request<Op> | undefined;
+} = {
+  init: (frame, id, runnerId) =>
+    shaped({
+      debug: optional(frame.debug, flag),
+      id,
+      identity: optional(frame.identity, runtimeIdentity),
+      op: "init",
+      remote: optional(frame.remote, remoteInit),
+      runnerId,
+      setup: optional(frame.setup, setup),
+      storagePath: text(frame.storagePath),
+      storageOwner: optional(frame.storageOwner, flag),
+    }),
+  call: (frame, id, runnerId) =>
+    shaped({
+      args: Array.isArray(frame.args) ? [...frame.args] : undefined,
+      id,
+      op: "call",
+      path: runnerPath(frame.path),
+      runnerId,
+    }),
+  "watch.open": (frame, id, runnerId) =>
+    shaped({
+      args: record(frame.args),
+      auth: frame.auth === null ? null : optional(frame.auth, userIdentity),
+      id,
+      name: text(frame.name),
+      op: "watch.open",
+      runnerId,
+      watchId: number(frame.watchId),
+    }),
+  "watch.close": (frame, id, runnerId) =>
+    shaped({ id, op: "watch.close", runnerId, watchId: number(frame.watchId) }),
+  observe: (frame, id, runnerId) =>
+    shaped({ id, op: "observe", runnerId, spans: flag(frame.spans) }),
+  network: (frame, id, runnerId) =>
+    shaped({ id, online: flag(frame.online), op: "network", runnerId }),
+  auth: (frame, id, runnerId) =>
+    shaped({
+      authRequestId: number(frame.authRequestId),
+      error: optional(frame.error, serializedError),
+      id,
+      op: "auth",
+      runnerId,
+      token: frame.token === null ? null : optional(frame.token, text),
+    }),
+  owner: (_frame, id, runnerId) => ({ id, op: "owner", runnerId }),
+  close: (_frame, id, runnerId) => ({ id, op: "close", runnerId }),
+};
+
+const requestOps: { [Op in WorkerRequest["op"]]: Op } = {
+  auth: "auth",
+  call: "call",
+  close: "close",
+  init: "init",
+  network: "network",
+  observe: "observe",
+  owner: "owner",
+  "watch.close": "watch.close",
+  "watch.open": "watch.open",
+};
+
+/** The value as a request the page sends the worker, or `undefined`. */
 export function workerRequest(value: unknown): WorkerRequest | undefined {
-  const request = record(value);
-  return request &&
-    typeof request.id === "number" &&
-    typeof request.op === "number" &&
-    typeof request.runnerId === "string" &&
-    workerCommands.has(request.op)
-    ? (request as WorkerRequest)
-    : undefined;
+  const frame = record(value);
+  const id = number(frame?.id);
+  const runnerId = text(frame?.runnerId);
+  const op = Object.values(requestOps).find((known) => known === frame?.op);
+  if (frame === undefined || id === undefined || runnerId === undefined || op === undefined) {
+    return undefined;
+  }
+  return decodeRequest(op, frame, id, runnerId);
 }
 
-function remoteInit(value: unknown): NonNullable<InitRequest["remote"]> | undefined {
+function decodeRequest<Op extends WorkerRequest["op"]>(
+  op: Op,
+  frame: Frame,
+  id: number,
+  runnerId: string,
+): Request<Op> | undefined {
+  return requestDecoders[op](frame, id, runnerId);
+}
+
+function setup(value: unknown): { graphHash: string; reference: string } | undefined {
+  const fields = record(value) ?? {};
+  return shaped({ graphHash: text(fields.graphHash), reference: text(fields.reference) });
+}
+
+function userIdentity(value: unknown): UserIdentity | undefined {
+  const claims = record(value);
+  const tokenIdentifier = text(claims?.tokenIdentifier);
+  const subject = text(claims?.subject);
+  const issuer = text(claims?.issuer);
+  return tokenIdentifier === undefined || subject === undefined || issuer === undefined
+    ? undefined
+    : { ...claims, issuer, subject, tokenIdentifier };
+}
+
+function remoteInit(value: unknown): RemoteInit | undefined {
   const init = record(value);
   if (init === undefined || "clientId" in init) return undefined;
   return shaped({
@@ -360,67 +452,75 @@ type Response<Op extends WorkerResponse["op"]> = Extract<WorkerResponse, { op: O
 const responseDecoders: {
   [Op in WorkerResponse["op"]]: (frame: Frame) => Response<Op> | undefined;
 } = {
-  [WorkerEvent.Result]: (frame) => {
+  result: (frame) => {
     const id = number(frame.id);
     const error = optional(frame.error, serializedError);
     if (id === undefined || error === undefined) return undefined;
     return {
       ...(error === null ? {} : { error }),
       id,
-      op: WorkerEvent.Result,
+      op: "result",
       ...("result" in frame ? { result: frame.result } : {}),
     };
   },
-  [WorkerEvent.MutationAccepted]: (frame) =>
-    shaped({
-      id: number(frame.id),
-      mutationId: text(frame.mutationId),
-      op: WorkerEvent.MutationAccepted,
-    }),
-  [WorkerEvent.WatchUpdated]: (frame) => {
+  accepted: (frame) =>
+    shaped({ id: number(frame.id), mutationId: text(frame.mutationId), op: "accepted" }),
+  "watch.value": (frame) => {
     const watchId = number(frame.watchId);
-    return watchId === undefined
-      ? undefined
-      : { op: WorkerEvent.WatchUpdated, value: frame.value, watchId };
+    return watchId === undefined ? undefined : { op: "watch.value", value: frame.value, watchId };
   },
-  [WorkerEvent.WatchPatched]: (frame) =>
-    shaped({
-      op: WorkerEvent.WatchPatched,
-      patch: watchPatch(frame.patch),
-      watchId: number(frame.watchId),
-    }),
-  [WorkerEvent.WatchFailed]: (frame) =>
+  "watch.patch": (frame) =>
+    shaped({ op: "watch.patch", patch: watchPatch(frame.patch), watchId: number(frame.watchId) }),
+  "watch.error": (frame) =>
     shaped({
       error: serializedError(frame.error),
-      op: WorkerEvent.WatchFailed,
+      op: "watch.error",
       watchId: number(frame.watchId),
     }),
-  [WorkerEvent.Debug]: (frame) => {
+  debug: (frame) => {
     const phase = text(frame.phase);
     return phase === undefined
       ? undefined
-      : { ...("detail" in frame ? { detail: frame.detail } : {}), op: WorkerEvent.Debug, phase };
+      : { ...("detail" in frame ? { detail: frame.detail } : {}), op: "debug", phase };
   },
-  [WorkerEvent.Span]: (frame) => shaped({ op: WorkerEvent.Span, span: span(frame.span) }),
-  [WorkerEvent.Connection]: (frame) =>
-    shaped({ frame: connectionFrame(frame.frame), op: WorkerEvent.Connection }),
-  [WorkerEvent.Settled]: (frame) =>
-    shaped({ op: WorkerEvent.Settled, rejected: flag(frame.rejected) }),
-  [WorkerEvent.AuthTokenRequest]: (frame) =>
+  span: (frame) => shaped({ op: "span", span: span(frame.span) }),
+  connection: (frame) => shaped({ frame: connectionFrame(frame.frame), op: "connection" }),
+  settled: (frame) => shaped({ op: "settled", rejected: flag(frame.rejected) }),
+  auth: (frame) =>
     shaped({
       authRequestId: number(frame.authRequestId),
       forceRefreshToken: flag(frame.forceRefreshToken),
-      op: WorkerEvent.AuthTokenRequest,
+      op: "auth",
     }),
-  [WorkerEvent.Terminal]: (frame) =>
-    shaped({ error: serializedError(frame.error), op: WorkerEvent.Terminal }),
+  terminal: (frame) => shaped({ error: serializedError(frame.error), op: "terminal" }),
+};
+
+const responseOps: { [Op in WorkerResponse["op"]]: Op } = {
+  accepted: "accepted",
+  auth: "auth",
+  connection: "connection",
+  debug: "debug",
+  result: "result",
+  settled: "settled",
+  span: "span",
+  terminal: "terminal",
+  "watch.error": "watch.error",
+  "watch.patch": "watch.patch",
+  "watch.value": "watch.value",
 };
 
 /** The value as a response from a worker of this build, or `undefined`. */
 export function workerResponse(value: unknown): WorkerResponse | undefined {
   const frame = record(value);
-  const op = frame && Object.values(WorkerEvent).find((code) => code === frame.op);
-  return frame && op !== undefined ? responseDecoders[op](frame) : undefined;
+  const op = Object.values(responseOps).find((known) => known === frame?.op);
+  return frame === undefined || op === undefined ? undefined : decodeResponse(op, frame);
+}
+
+function decodeResponse<Op extends WorkerResponse["op"]>(
+  op: Op,
+  frame: Frame,
+): Response<Op> | undefined {
+  return responseDecoders[op](frame);
 }
 
 function watchPatch(value: unknown): WatchPatch | undefined {
@@ -575,5 +675,3 @@ function serializedError(value: unknown): SerializedError | undefined {
 function safe(value: string): string {
   return value.replace(/[^0-9A-Z_a-z.-]/g, "_");
 }
-
-const workerCommands = new Set<number>(Object.values(WorkerCommand));

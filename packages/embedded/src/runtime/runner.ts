@@ -134,6 +134,8 @@ export interface Runner {
     open: OpenMergeFieldBackend;
     settled(rejected: boolean): void;
   };
+  /** The store's merge port as this runtime traces it; `field.open` composes it with the store's changes. */
+  readonly merge?: MergeFieldPort;
   invalidate(changedTables: string[], source: CommitSource): void;
   rerun(keys: string[]): void;
   readonly trace: Trace;
@@ -159,6 +161,111 @@ export interface Runner {
   ): StopOnUpdate;
 }
 
+type Leaf = Promise<unknown>;
+
+// The storage port derives `StorePath` the same way; the mobile bridge identity hashes that
+// file's declarations, so the derivation is spelled here rather than shared with it.
+type Paths<T, P extends string = ""> = {
+  [K in keyof T & string]: T[K] extends (...args: never[]) => infer R
+    ? R extends Leaf
+      ? `${P}${K}`
+      : Paths<R, `${P}${K}.`>
+    : Paths<T[K], `${P}${K}.`>;
+}[keyof T & string];
+
+/**
+ * What crosses a transport as `invoke(path, args)`: every promise-answering receiver of the port.
+ * What stays behind is local mechanics — subscriptions, lifecycle, and the values a proxy holds
+ * itself — which a transport carries as its own few frames.
+ */
+export type RunnerPath = Paths<
+  Required<
+    Omit<
+      Runner,
+      | "local"
+      | "trace"
+      | "changes"
+      | "connection"
+      | "field"
+      | "close"
+      | "invalidate"
+      | "rerun"
+      | "watch"
+    >
+  >
+>;
+
+type Call<
+  T,
+  P extends string,
+  Address extends unknown[] = [],
+> = P extends `${infer Head}.${infer Rest}`
+  ? Head extends keyof T
+    ? NonNullable<T[Head]> extends (at: infer At) => infer R
+      ? Call<R, Rest, [...Address, At]>
+      : Call<NonNullable<T[Head]>, Rest, Address>
+    : never
+  : P extends keyof T
+    ? NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>
+      ? { args: [...Address, ...A]; result: R }
+      : never
+    : never;
+
+/** The arguments a path carries and the value it answers, as the port declares them. */
+export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
+
+/** The port's method table: every path in its one spelling, as a transport decodes it. */
+const PATHS: { [P in RunnerPath]: P } = {
+  action: "action",
+  "devtools.clear": "devtools.clear",
+  "devtools.counts": "devtools.counts",
+  "devtools.patch": "devtools.patch",
+  "devtools.remove": "devtools.remove",
+  "devtools.rows": "devtools.rows",
+  "devtools.snapshot": "devtools.snapshot",
+  "doc.read": "doc.read",
+  "identity.read": "identity.read",
+  "identity.write": "identity.write",
+  "merge.change.cursor": "merge.change.cursor",
+  "merge.change.list": "merge.change.list",
+  "merge.field.author": "merge.field.author",
+  "merge.field.has": "merge.field.has",
+  "merge.field.read": "merge.field.read",
+  "merge.field.visibility": "merge.field.visibility",
+  "merge.manifest.read": "merge.manifest.read",
+  mutation: "mutation",
+  query: "query",
+  "remote.identity.read": "remote.identity.read",
+  "remote.scope.write": "remote.scope.write",
+  route: "route",
+  upload: "upload",
+};
+
+/** The value as a path of the port, or `undefined`. */
+export function runnerPath(value: unknown): RunnerPath | undefined {
+  return Object.values(PATHS).find((path) => path === value);
+}
+
+/**
+ * The paths a new owner may run again after the old one may already have run them. A mutation
+ * carries its own id and replays through the ledger; `route` replays only for a query, which its
+ * caller decides; the rest have side effects the ledger does not fence.
+ */
+export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
+  "action",
+  "doc.read",
+  "identity.read",
+  "identity.write",
+  "merge.change.cursor",
+  "merge.change.list",
+  "merge.field.has",
+  "merge.field.read",
+  "merge.manifest.read",
+  "mutation",
+  "query",
+  "remote.identity.read",
+]);
+
 const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 
 /** The runtime over one store: functions run here, watches rerun here, jobs pump here. */
@@ -168,6 +275,7 @@ export class LocalRunner implements Runner {
   readonly changes: Source<Commit>;
   readonly devtools: Devtools;
   readonly field: Runner["field"];
+  readonly merge: MergeFieldPort | undefined;
   private readonly core: Core;
   private readonly queries: Queries;
   private readonly watches: Watch;
@@ -219,6 +327,7 @@ export class LocalRunner implements Runner {
             core.trace,
           )
         : undefined;
+    this.merge = port;
     this.field = port && {
       open: (address, apply) =>
         openNativeFieldBackend(

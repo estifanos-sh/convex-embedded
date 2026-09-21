@@ -1,7 +1,8 @@
 import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
-import { Signal } from "../lib/signal";
+import { Signal, type Source } from "../lib/signal";
 import { callSafely } from "./call";
+import { Change, type Commit } from "./change";
 
 /** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
 export type AttributeValue =
@@ -158,6 +159,26 @@ export class Trace {
     if (upstream) callSafely(() => upstream(span));
     this.spans.write(span);
   }
+
+  /** The store commit a closed `store.commit` span describes, or `undefined`. */
+  static commit(span: Span): Commit | undefined {
+    if (span.name !== "store.commit" || span.end === undefined) return undefined;
+    const { source, tables } = span.attributes;
+    if (source !== "local" && source !== "remote") return undefined;
+    const keys = Array.isArray(tables)
+      ? tables.flatMap((table) => (typeof table === "string" ? [table] : []))
+      : [];
+    return { change: Change.wholesale(keys), source };
+  }
+
+  /** What another runtime committed, read from the `store.commit` spans it published here. */
+  readonly commits: Source<Commit> = {
+    subscribe: (listener) =>
+      this.subscribe((span) => {
+        const commit = Trace.commit(span);
+        if (commit) listener(commit);
+      }),
+  };
 
   subscribe(listener: SpanListener): () => void {
     const before = this.spans.observed;

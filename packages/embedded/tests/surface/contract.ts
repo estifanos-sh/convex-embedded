@@ -140,8 +140,8 @@ describe("generated contracts", () => {
 
     expectNoHashedInput(
       "packages/embedded/src/browser/coordinator/runtime.ts",
-      "export interface CoordinatorRuntime",
-      "export interface CoordinatorRuntimeProbe",
+      "export class CoordinatorRuntime",
+      "export class CoordinatorRuntimeProbe",
     );
     expectSurfaceDrift(
       "mobile",

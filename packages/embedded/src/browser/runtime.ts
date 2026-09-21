@@ -1,7 +1,6 @@
 import type { ConvexModules, EmbeddedReplicationConnectionState } from "../runtime/client";
 import { connectionError, failed, type ConnectionFrame } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
-import { localCommit } from "./listener";
 import { Trace, type Attributes, type Span } from "../runtime/trace";
 import { openCandidate } from "../storage/candidate";
 import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
@@ -31,8 +30,8 @@ import { OpfsDirectory, registerTursoFiles } from "./opfs";
 import {
   deserializeError,
   type EmbeddedWorker,
-  WorkerCommand,
-  WorkerEvent,
+  type InitRequest,
+  type RemoteInit,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
@@ -83,7 +82,6 @@ export interface WorkerState {
   recovery?: StoreRecovery;
 }
 
-type RemoteInit = NonNullable<Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>["remote"]>;
 type Post = (message: WorkerResponse) => void;
 
 interface RemoteAuthPending {
@@ -153,7 +151,7 @@ export function workerTrace(page: () => WorkerPage | undefined): Trace {
 }
 
 export async function initFromMessage(
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>,
+  request: InitRequest,
   postResponse: (message: WorkerResponse) => void = post,
 ): Promise<WorkerState> {
   postDebug(request.debug, "worker:bundle:import:start", undefined, postResponse);
@@ -185,10 +183,10 @@ export async function initFromMessage(
     manifest: embedded.embeddedManifest,
     moduleGraphHash: request.identity?.moduleGraphHash,
     page: {
-      frame: (frame) => postResponse({ frame, op: WorkerEvent.Connection }),
+      frame: (frame) => postResponse({ frame, op: "connection" }),
       observed: () => true,
-      settled: (rejected) => postResponse({ op: WorkerEvent.Settled, rejected }),
-      span: (span) => postResponse({ op: WorkerEvent.Span, span }),
+      settled: (rejected) => postResponse({ op: "settled", rejected }),
+      span: (span) => postResponse({ op: "span", span }),
     },
     setupSchema: runtimeStoreSchema,
     setup: request.setup,
@@ -386,7 +384,7 @@ export class WorkerRemote {
             }
             const authRequestId = ++this.authRequestId;
             pendingAuth.set(authRequestId, { reject, resolve });
-            post({ authRequestId, forceRefreshToken, op: WorkerEvent.AuthTokenRequest });
+            post({ authRequestId, forceRefreshToken, op: "auth" });
           })
       : undefined;
 
@@ -587,9 +585,7 @@ export class WorkerRemote {
 
   readonly auth = {
     pending: (authRequestId: number): boolean => this.authPending?.has(authRequestId) === true,
-    result: (
-      request: Extract<WorkerRequest, { op: typeof WorkerCommand.AuthTokenResult }>,
-    ): void => {
+    result: (request: Extract<WorkerRequest, { op: "auth" }>): void => {
       const pending = this.authPending?.get(request.authRequestId);
       if (!pending) return;
       this.authPending?.delete(request.authRequestId);
@@ -809,7 +805,7 @@ export class WorkerRemote {
     this.wake = wake;
     this.tick = (tick) => control.tick(tick);
     const localStop = host.trace.subscribe((span) => {
-      if (!localCommit(span)) return;
+      if (Trace.commit(span)?.source !== "local") return;
       this.pending = undefined;
       this.arm();
       this.emit(this.status(), { generation: eventGeneration });
@@ -1298,7 +1294,7 @@ function postDebug(
   postResponse: (message: WorkerResponse) => void = post,
 ): void {
   if (!enabled) return;
-  postResponse({ detail, phase, op: WorkerEvent.Debug });
+  postResponse({ detail, phase, op: "debug" });
 }
 
 function describeError(error: unknown): unknown {

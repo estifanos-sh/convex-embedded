@@ -16,7 +16,7 @@ import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
 import { LeaderRuntime, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
-import { WorkerCommand, WorkerEvent, type WorkerResponse } from "../../src/browser/protocol";
+import type { WorkerResponse } from "../../src/browser/protocol";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
@@ -893,7 +893,7 @@ describe("stale-generation start continuation", () => {
     };
     const options = { ...remoteOptions, authFetchToken: true };
     const post = (message: WorkerResponse) => {
-      if (message.op === WorkerEvent.AuthTokenRequest) requests.push(message.authRequestId);
+      if (message.op === "auth") requests.push(message.authRequestId);
     };
 
     const first = state.remote.ensure(options, false, post);
@@ -910,7 +910,7 @@ describe("stale-generation start continuation", () => {
     state.remote.auth.result({
       authRequestId: requests[0]!,
       id: 1,
-      op: WorkerCommand.AuthTokenResult,
+      op: "auth",
       runnerId: "runner",
       token: "stale",
     });
@@ -918,7 +918,7 @@ describe("stale-generation start continuation", () => {
     state.remote.auth.result({
       authRequestId: requests[1]!,
       id: 2,
-      op: WorkerCommand.AuthTokenResult,
+      op: "auth",
       runnerId: "runner",
       token: "fresh",
     });
@@ -963,7 +963,7 @@ describe("dead-instance fast-fail", () => {
       id: "client",
       observed: false,
       post: (response) => {
-        if (response.op === WorkerEvent.Connection && response.frame.local !== undefined) {
+        if (response.op === "connection" && response.frame.local !== undefined) {
           order.push(`local:${response.frame.local.status}`);
         }
       },
@@ -985,14 +985,11 @@ describe("dead-instance fast-fail", () => {
   });
 
   test.each([
-    { kind: "query", command: { id: 1, name: "docs:list", op: WorkerCommand.Query } },
-    {
-      kind: "mutation",
-      command: { id: 2, mutationId: "m1", name: "docs:add", op: WorkerCommand.Mutation },
-    },
-  ])(
+    { kind: "query", id: 1, args: ["docs:list", {}, {}] },
+    { kind: "mutation", id: 2, args: ["docs:add", {}, { mutationId: "m1" }] },
+  ] as const)(
     "rejects a fresh $kind promptly with the sticky root error, never running it",
-    async ({ kind, command }) => {
+    async ({ kind, id, args }) => {
       const { leader, ran, runtime } = deadLeader();
       await drainMicrotasks();
       expect(runtime.abandoned).toBe(true);
@@ -1008,14 +1005,16 @@ describe("dead-instance fast-fail", () => {
         workerId: "worker",
       };
       await leader.handle(client, {
-        args: {},
+        args: [...args],
+        id,
+        op: "call",
+        path: kind,
         runnerId: "runner",
-        ...command,
-      } as never);
+      });
 
       const result = responses.find(
-        (response) => response.op === WorkerEvent.Result && response.id === command.id,
-      ) as Extract<WorkerResponse, { op: typeof WorkerEvent.Result }> | undefined;
+        (response) => response.op === "result" && response.id === id,
+      ) as Extract<WorkerResponse, { op: "result" }> | undefined;
       expect(result?.error?.message).toBe("embedded store instance wedged on wal-write lane");
       expect(ran).not.toContain(kind);
       await leader.close();

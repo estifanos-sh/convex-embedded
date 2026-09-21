@@ -10,14 +10,13 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract"
 import {
   ConvexEmbeddedClient,
   createBrowserStorageOwnership,
-  installBrowserNetworkLifecycle,
   setBrowserLocalModules,
 } from "../../src/browser/client";
-import { BrowserLifecycleRunner, installPageLifecycle } from "../../src/browser/lifecycle";
+import { BrowserLifecycleRunner, type BrowserGlobal } from "../../src/browser/lifecycle";
 import type { WorkerRunner } from "../../src/browser/proxy";
 import type { FieldBackend } from "../../src/merge/binding";
 import type { MergeFieldAddress } from "../../src/runtime/field";
-import { WorkerEvent, type RuntimeIdentity } from "../../src/browser/protocol";
+import type { RuntimeIdentity } from "../../src/browser/protocol";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import { setEmbeddedIdentity } from "../../src/browser/identity";
@@ -136,31 +135,33 @@ describe("browser page lifecycle", () => {
     expect(settled).not.toHaveBeenCalled();
   });
 
-  test("binds freeze and page handoff events", () => {
-    const listeners = new Map<string, () => void>();
+  test("binds freeze and page handoff events", async () => {
+    const { global, listeners } = browserGlobal();
+    let opens = 0;
     let suspends = 0;
-    let resumes = 0;
-    const cleanup = installPageLifecycle(
+    const runtime = new BrowserLifecycleRunner(
       () => {
-        suspends++;
+        opens += 1;
+        return {
+          close: () => undefined,
+          closeNow: () => {
+            suspends += 1;
+          },
+          runner: worker(lifecycleWorker()),
+        };
       },
-      () => {
-        resumes++;
-      },
-      {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        removeEventListener: (type) => listeners.delete(type),
-      },
+      { global },
     );
 
     listeners.get("freeze")?.();
-    listeners.get("pagehide")?.();
     listeners.get("pageshow")?.();
+    listeners.get("pagehide")?.();
     listeners.get("resume")?.();
+    await Promise.resolve();
 
     expect(suspends).toBe(2);
-    expect(resumes).toBe(2);
-    cleanup();
+    expect(opens).toBe(3);
+    await runtime.close();
     expect(listeners.size).toBe(0);
   });
 
@@ -698,7 +699,7 @@ describe("browser runtime startup", () => {
       await Promise.resolve();
       workers[0]?.emit({
         error: { message: "init failed", name: "Error" },
-        op: WorkerEvent.Terminal,
+        op: "terminal",
       });
       await expect(firstOpen).rejects.toThrow("init failed");
 
@@ -708,7 +709,7 @@ describe("browser runtime startup", () => {
       expect(workers).toHaveLength(2);
       workers[1]?.emit({
         error: { message: "done", name: "Error" },
-        op: WorkerEvent.Terminal,
+        op: "terminal",
       });
       await expect(secondOpen).rejects.toThrow("done");
       await second.close();
@@ -722,14 +723,34 @@ describe("browser runtime startup", () => {
 });
 
 describe("browser network lifecycle", () => {
-  test("reports delayed offline and online transitions in arrival order", async () => {
-    const listeners = new Map<string, () => void>();
+  /** A hosted lifecycle runner over a fake page, recording the hints it writes to its worker. */
+  function hosted(navigator: { onLine?: boolean }) {
+    const { global, listeners } = browserGlobal(navigator);
     const writes: boolean[] = [];
-    const cleanup = installBrowserNetworkLifecycle((online) => writes.push(online), {
-      addEventListener: (type, callback) => listeners.set(type, callback),
-      navigator: { onLine: false },
-      removeEventListener: (type) => listeners.delete(type),
-    });
+    const runtime = new BrowserLifecycleRunner(
+      () => ({
+        close: () => undefined,
+        closeNow: () => undefined,
+        runner: worker({
+          ...lifecycleWorker(),
+          remote: {
+            identity: { read: async () => undefined },
+            network: {
+              write: async (online: boolean) => {
+                writes.push(online);
+              },
+            },
+            scope: { write: async () => undefined },
+          },
+        }),
+      }),
+      { global, hosted: true },
+    );
+    return { listeners, runtime, writes };
+  }
+
+  test("reports delayed offline and online transitions in arrival order", async () => {
+    const { listeners, runtime, writes } = hosted({ onLine: false });
 
     await Promise.resolve();
     expect(writes).toEqual([false]);
@@ -737,20 +758,14 @@ describe("browser network lifecycle", () => {
     listeners.get("offline")?.();
     expect(writes).toEqual([false, true, false]);
 
-    cleanup();
+    await runtime.close();
     expect(listeners.size).toBe(0);
   });
 
   test("releases a stuck offline hint that never sees an online event", async () => {
     vi.useFakeTimers();
     try {
-      const listeners = new Map<string, () => void>();
-      const writes: boolean[] = [];
-      const cleanup = installBrowserNetworkLifecycle((online) => writes.push(online), {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        navigator: { onLine: false },
-        removeEventListener: (type) => listeners.delete(type),
-      });
+      const { listeners, runtime, writes } = hosted({ onLine: false });
 
       await vi.advanceTimersByTimeAsync(0);
       expect(writes).toEqual([false]);
@@ -758,7 +773,7 @@ describe("browser network lifecycle", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(writes).toEqual([false, true]);
 
-      cleanup();
+      await runtime.close();
       expect(listeners.size).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -768,14 +783,8 @@ describe("browser network lifecycle", () => {
   test("recovers from a damped offline hint as soon as the hint itself flips", async () => {
     vi.useFakeTimers();
     try {
-      const listeners = new Map<string, () => void>();
-      const writes: boolean[] = [];
       const navigator = { onLine: false };
-      const cleanup = installBrowserNetworkLifecycle((online) => writes.push(online), {
-        addEventListener: (type, callback) => listeners.set(type, callback),
-        navigator,
-        removeEventListener: (type) => listeners.delete(type),
-      });
+      const { runtime, writes } = hosted(navigator);
 
       await vi.advanceTimersByTimeAsync(0);
       expect(writes).toEqual([false]);
@@ -787,12 +796,28 @@ describe("browser network lifecycle", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(writes).toEqual([false, true]);
 
-      cleanup();
+      await runtime.close();
     } finally {
       vi.useRealTimers();
     }
   });
 });
+
+/** A page global that records its listeners, so a test can raise its events. */
+function browserGlobal(navigator?: { onLine?: boolean }): {
+  global: BrowserGlobal;
+  listeners: Map<string, () => void>;
+} {
+  const listeners = new Map<string, () => void>();
+  return {
+    global: {
+      addEventListener: (type, callback) => listeners.set(type, callback),
+      navigator,
+      removeEventListener: (type) => listeners.delete(type),
+    },
+    listeners,
+  };
+}
 
 describe("connection invariants", () => {
   test("releases runner ownership when adoption rejects", async () => {

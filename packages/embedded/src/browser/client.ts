@@ -3,11 +3,7 @@ import { validateLocalSetup } from "../local/internal";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
 import { requestStoragePersistence, resetBrowserTursoFiles } from "./opfs";
-import {
-  BrowserLifecycleRunner,
-  type BrowserRunnerHandle,
-  installPageLifecycle,
-} from "./lifecycle";
+import { BrowserLifecycleRunner, type BrowserRunnerHandle } from "./lifecycle";
 import { WorkerRunner, type WorkerRunnerInit } from "./proxy";
 import type { EmbeddedWorkerSource, RuntimeIdentity } from "./protocol";
 import type { LocalModuleMap } from "../runtime/runner";
@@ -106,27 +102,11 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
                 setupReference: browserSetup.reference,
               }),
         };
-        const runtime = new BrowserLifecycleRunner(() =>
-          defaultBrowserRuntime(options, authState, identity, storagePath, browserSetup),
+        const runtime = new BrowserLifecycleRunner(
+          () => defaultBrowserRuntime(options, authState, identity, storagePath, browserSetup),
+          { hosted: options.url !== undefined },
         );
-        const cleanupLifecycle = installPageLifecycle(
-          () => runtime.suspend(),
-          () => void runtime.resume(),
-        );
-        const cleanupNetwork =
-          options.url === undefined
-            ? () => undefined
-            : installBrowserNetworkLifecycle((online) => {
-                void runtime.remote.network.write(online).catch(() => undefined);
-              });
-        return {
-          close: async () => {
-            cleanupLifecycle();
-            cleanupNetwork();
-            await runtime.close();
-          },
-          runner: runtime,
-        };
+        return { close: () => runtime.close(), runner: runtime };
       },
       resetLocalStore: async () => {
         await resetBrowserTursoFiles(browserStoragePath());
@@ -306,62 +286,4 @@ function dedicatedWorker(): Exclude<typeof Worker, undefined> {
     );
   }
   return Worker;
-}
-
-interface BrowserNetworkGlobal {
-  addEventListener?: (type: "online" | "offline", callback: () => void) => void;
-  navigator?: { onLine?: boolean };
-  removeEventListener?: (type: "online" | "offline", callback: () => void) => void;
-}
-
-const OFFLINE_HINT_PROBE_MS = 5_000;
-const OFFLINE_HINT_RELEASE_MS = 60_000;
-
-/** @internal */
-export function installBrowserNetworkLifecycle(
-  write: (online: boolean) => void,
-  global: BrowserNetworkGlobal = globalThis,
-): () => void {
-  if (
-    typeof global.addEventListener !== "function" ||
-    typeof global.removeEventListener !== "function"
-  ) {
-    return () => undefined;
-  }
-  let damped = false;
-  let probe: ReturnType<typeof setInterval> | undefined;
-  let release: ReturnType<typeof setTimeout> | undefined;
-  const disarm = () => {
-    if (probe !== undefined) clearInterval(probe);
-    if (release !== undefined) clearTimeout(release);
-    probe = undefined;
-    release = undefined;
-    damped = false;
-  };
-  const undamp = () => {
-    if (!damped) return;
-    disarm();
-    write(true);
-  };
-  const onOnline = () => {
-    disarm();
-    write(true);
-  };
-  const onOffline = () => {
-    if (damped) return;
-    damped = true;
-    probe = setInterval(() => {
-      if (global.navigator?.onLine !== false) undamp();
-    }, OFFLINE_HINT_PROBE_MS);
-    release = setTimeout(undamp, OFFLINE_HINT_RELEASE_MS);
-    write(false);
-  };
-  global.addEventListener("online", onOnline);
-  global.addEventListener("offline", onOffline);
-  if (global.navigator?.onLine === false) queueMicrotask(onOffline);
-  return () => {
-    disarm();
-    global.removeEventListener?.("online", onOnline);
-    global.removeEventListener?.("offline", onOffline);
-  };
 }

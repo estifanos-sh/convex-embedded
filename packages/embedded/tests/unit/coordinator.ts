@@ -11,13 +11,8 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract"
 import { getTimerTime } from "../../src/lib/time";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import {
-  WorkerCommand,
-  WorkerEvent,
-  type RuntimeIdentity,
-  type WorkerResponse,
-} from "../../src/browser/protocol";
-import { createCoordinatorRuntime } from "../../src/browser/coordinator/runtime";
+import type { RuntimeIdentity, WorkerResponse } from "../../src/browser/protocol";
+import { CoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
 import { attachFollower, LeaderRuntime } from "../../src/browser/coordinator/leader";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
@@ -68,12 +63,12 @@ function ownerCoordinatorRuntime(
   openRuntime: CoordinatorEnv["openRuntime"],
   closeSelf: () => void = () => undefined,
 ) {
-  return createCoordinatorRuntime(
+  return new CoordinatorRuntime(
     {
       runnerId: "owner",
       id: 1,
       identity: identity(),
-      op: WorkerCommand.Init,
+      op: "init",
       storagePath: "documents.db",
       storageOwner: true,
     },
@@ -114,10 +109,8 @@ describe("browser deployment coordination", () => {
 
     expect(controlMessage(control)).toBeUndefined();
     expect(peerMessage(peer)).toBeUndefined();
-    expect(
-      workerRequest({ clientId: "old-runner", id: 1, op: WorkerCommand.Close }),
-    ).toBeUndefined();
-    expect(workerRequest({ runnerId: "runner", id: 1, op: WorkerCommand.Close })).toBeDefined();
+    expect(workerRequest({ clientId: "old-runner", id: 1, op: "close" })).toBeUndefined();
+    expect(workerRequest({ runnerId: "runner", id: 1, op: "close" })).toBeDefined();
     expect(
       peerMessage({
         coordinationId: BrowserCoordinationContractId,
@@ -161,12 +154,12 @@ describe("browser deployment coordination", () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     let opens = 0;
-    const runtime = createCoordinatorRuntime(
+    const runtime = new CoordinatorRuntime(
       {
         runnerId: "follower",
         id: 1,
         identity: identity(),
-        op: WorkerCommand.Init,
+        op: "init",
         storagePath: "documents.db",
         storageOwner: false,
       },
@@ -189,12 +182,12 @@ describe("browser deployment coordination", () => {
     const started = runtime.start();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(opens).toBe(0);
-    runtime.handle({ runnerId: "follower", id: 2, op: WorkerCommand.StorageOwnerWrite });
+    runtime.handle({ runnerId: "follower", id: 2, op: "owner" });
     await started;
 
-    expect(result(responses, 1)).toEqual({ id: 1, op: WorkerEvent.Result, result: false });
+    expect(result(responses, 1)).toEqual({ id: 1, op: "result", result: false });
     await waitUntil(() => result(responses, 2) !== undefined);
-    expect(result(responses, 2)).toEqual({ id: 2, op: WorkerEvent.Result });
+    expect(result(responses, 2)).toEqual({ id: 2, op: "result" });
     expect(opens).toBe(1);
     await runtime.close();
   });
@@ -206,11 +199,9 @@ describe("browser deployment coordination", () => {
     const opened: unknown[] = [];
     const worker = withRemote({
       opfs: { closeAll: () => undefined },
-      runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-      stops: new Map(),
-      store: {
-        close: async () => undefined,
-        leader: { fence: { write: async () => String(++nextLeaderFence) } },
+      runner: {
+        local: { configured: false },
+        changes: { subscribe: () => () => undefined },
         merge: {
           field: (at: FieldRef) => {
             opened.push(at);
@@ -218,23 +209,27 @@ describe("browser deployment coordination", () => {
           },
         },
       },
+      stops: new Map(),
+      store: {
+        close: async () => undefined,
+        leader: { fence: { write: async () => String(++nextLeaderFence) } },
+      },
     });
     const runtime = ownerCoordinatorRuntime(responses, async () => worker);
 
     await runtime.start();
     runtime.handle({
-      runnerId: "owner",
-      field: "body",
+      args: [{ field: "body", rowId: "documents:1", table: "documents" }],
       id: 2,
-      op: WorkerCommand.MergeFieldHasPending,
-      rowId: "documents:1",
-      table: "documents",
+      op: "call",
+      path: "merge.field.has",
+      runnerId: "owner",
     });
 
     await waitUntil(() => result(responses, 2) !== undefined);
     expect(mergeFieldHasPending).toHaveBeenCalledOnce();
     expect(opened).toEqual([{ field: "body", rowId: "documents:1", table: "documents" }]);
-    expect(result(responses, 2)).toEqual({ id: 2, op: WorkerEvent.Result, result: false });
+    expect(result(responses, 2)).toEqual({ id: 2, op: "result", result: false });
     await runtime.close();
   });
 
@@ -373,7 +368,7 @@ describe("browser deployment coordination", () => {
     );
 
     await runtime.start();
-    runtime.handle({ runnerId: "owner", id: 2, op: WorkerCommand.Close });
+    runtime.handle({ runnerId: "owner", id: 2, op: "close" });
     await Promise.resolve();
     expect(result(responses, 2)).toBeUndefined();
     expect(workerClosed).toBe(false);
@@ -411,9 +406,11 @@ describe("browser deployment coordination", () => {
     const runner = testClient(responses);
 
     await leader.handle(runner, {
-      runnerId: "runner",
+      args: [],
       id: 1,
-      op: WorkerCommand.RemoteIdentityRead,
+      op: "call",
+      path: "remote.identity.read",
+      runnerId: "runner",
     });
 
     expect(resets).toBe(1);
@@ -462,13 +459,13 @@ describe("browser deployment coordination", () => {
       args: { prefix: "run" },
       id: 1,
       name: "documents:read",
-      op: WorkerCommand.WatchStart,
+      op: "watch.open",
       runnerId: "runner",
       watchId: 1,
     });
     await leader.handle(runner, {
       id: 2,
-      op: WorkerCommand.WatchStop,
+      op: "watch.close",
       runnerId: "runner",
       watchId: 1,
     });
@@ -484,12 +481,12 @@ describe("browser deployment coordination", () => {
     const initAccepted = new Promise<void>((resolve) => {
       acceptInit = resolve;
     });
-    const runtime = createCoordinatorRuntime(
+    const runtime = new CoordinatorRuntime(
       {
         runnerId: "runner",
         id: 1,
         identity: identity(),
-        op: WorkerCommand.Init,
+        op: "init",
         remote: {
           authFetchToken: false,
           moduleGraphHash: "modules",
@@ -509,7 +506,7 @@ describe("browser deployment coordination", () => {
         openRuntime: async () => pendingRemoteRuntime(),
         postLocal: (response) => {
           responses.push(response);
-          if (response.op === WorkerEvent.Result && response.id === 1) acceptInit?.();
+          if (response.op === "result" && response.id === 1) acceptInit?.();
         },
         randomId: (prefix) => `${prefix}-fixed`,
       },
@@ -518,7 +515,7 @@ describe("browser deployment coordination", () => {
     const started = runtime.start();
     await initAccepted;
 
-    expect(responses).toContainEqual({ id: 1, op: WorkerEvent.Result, result: false });
+    expect(responses).toContainEqual({ id: 1, op: "result", result: false });
     await started;
     await runtime.close();
   });
@@ -668,7 +665,7 @@ describe("browser deployment coordination", () => {
         fence: { generation: 3, incarnation: "leader-incarnation", leader: "1", sequence: 4 },
         replication: { status: "online", sync: "queued" },
       },
-      op: WorkerEvent.Connection,
+      op: "connection",
     });
   });
 
@@ -700,11 +697,11 @@ describe("browser deployment coordination", () => {
     leader.addLocalRunner(runner("local", localResponses, false));
     void leader.handle(listener, {
       id: 1,
-      observe: true,
-      op: WorkerCommand.TraceObserve,
+      op: "observe",
       runnerId: "listener",
+      spans: true,
     });
-    expect(listenerResponses).toEqual([{ id: 1, op: WorkerEvent.Result }]);
+    expect(listenerResponses).toEqual([{ id: 1, op: "result" }]);
     expect(runtime.page?.observed()).toBe(true);
 
     const live = runtime.trace.open("storage.author", { table: "documents" });
@@ -713,14 +710,14 @@ describe("browser deployment coordination", () => {
     runtime.page?.frame({ local: { persistence: "durable", status: "ready" } });
 
     expect(pluck(listenerResponses, "op")).toEqual([
-      WorkerEvent.Result,
-      WorkerEvent.Span,
-      WorkerEvent.Span,
-      WorkerEvent.Settled,
-      WorkerEvent.Connection,
+      "result",
+      "span",
+      "span",
+      "settled",
+      "connection",
     ]);
-    expect(pluck(quietResponses, "op")).toEqual([WorkerEvent.Settled, WorkerEvent.Connection]);
-    expect(pluck(localResponses, "op")).toEqual([WorkerEvent.Connection]);
+    expect(pluck(quietResponses, "op")).toEqual(["settled", "connection"]);
+    expect(pluck(localResponses, "op")).toEqual(["connection"]);
     expect(at(listenerResponses, 2, "span")).toMatchObject({
       attributes: { table: "documents" },
       end: expect.any(Number),
@@ -728,13 +725,13 @@ describe("browser deployment coordination", () => {
     });
 
     runtime.remote.emit("offline");
-    expect(pluck(localResponses, "op")).toEqual([WorkerEvent.Connection]);
+    expect(pluck(localResponses, "op")).toEqual(["connection"]);
     expect(quietResponses.at(-1)).toEqual({
       frame: {
         fence: { generation: 0, incarnation: "leader-incarnation", leader: "1", sequence: 1 },
         replication: { status: "offline" },
       },
-      op: WorkerEvent.Connection,
+      op: "connection",
     });
   });
 
@@ -781,11 +778,11 @@ describe("browser deployment coordination", () => {
     expect(opened).toEqual(["first"]);
 
     second.handle({
-      args: {},
-      runnerId: "second",
+      args: ["documents:read", {}, {}],
       id: 2,
-      name: "documents:read",
-      op: WorkerCommand.Query,
+      op: "call",
+      path: "query",
+      runnerId: "second",
     });
     await waitUntil(() => firstQueries === 1);
     expect(opened).toEqual(["first"]);
@@ -795,12 +792,12 @@ describe("browser deployment coordination", () => {
     expect(opened).toEqual(["first"]);
     firstClose.resolve();
     await closeFirst;
-    second.handle({ runnerId: "second", id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second", id: 99, op: "owner" });
     await waitUntil(() => opened.length === 2);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(secondResponses).toContainEqual({
       id: 2,
-      op: WorkerEvent.Result,
+      op: "result",
       result: "second-result",
     });
     expect(opened).toEqual(["first", "second"]);
@@ -810,7 +807,7 @@ describe("browser deployment coordination", () => {
     await Promise.resolve();
     expect(result(secondResponses, 2)?.result).toBe("second-result");
     expect(
-      secondResponses.filter((response) => response.op === WorkerEvent.Result && response.id === 2),
+      secondResponses.filter((response) => response.op === "result" && response.id === 2),
     ).toHaveLength(1);
 
     await second.close();
@@ -855,18 +852,18 @@ describe("browser deployment coordination", () => {
     await first.start();
     await second.start();
     second.handle({
-      args: {},
-      runnerId: "second-terminal",
+      args: ["documents:read", {}, {}],
       id: 2,
-      name: "documents:read",
-      op: WorkerCommand.Query,
+      op: "call",
+      path: "query",
+      runnerId: "second-terminal",
     });
     await waitUntil(() => firstQueries === 1);
 
     firstRuntime.recovery?.reportThreadError();
-    await waitUntil(() => firstResponses.some((response) => response.op === WorkerEvent.Terminal));
+    await waitUntil(() => firstResponses.some((response) => response.op === "terminal"));
     await waitUntil(() => firstDisposedAtTerminal);
-    second.handle({ runnerId: "second-terminal", id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second-terminal", id: 99, op: "owner" });
     await waitUntil(() => opened.length === 2);
     await waitUntil(() => result(secondResponses, 2)?.result === "second-result");
 
@@ -874,7 +871,7 @@ describe("browser deployment coordination", () => {
     firstQuery.resolve("late-first-result");
     await Promise.resolve();
     expect(
-      secondResponses.filter((response) => response.op === WorkerEvent.Result && response.id === 2),
+      secondResponses.filter((response) => response.op === "result" && response.id === 2),
     ).toHaveLength(1);
 
     await second.close();
@@ -926,7 +923,7 @@ describe("browser deployment coordination", () => {
     ).fence;
 
     await first.close();
-    second.handle({ runnerId: "second", id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second", id: 99, op: "owner" });
     await waitUntil(() => secondRuntime.term !== undefined);
     await waitUntil(() => handoffOrder.includes("remote"));
     expect(handoffOrder.indexOf("fence")).toBeLessThan(handoffOrder.indexOf("barrier"));
@@ -960,7 +957,7 @@ describe("browser deployment coordination", () => {
       leaderFence: oldFence.leader,
       op: PeerOp.Response,
       coordinationId: BrowserCoordinationContractId,
-      response: { id: 777, op: WorkerEvent.Result, result: "late-first-result" },
+      response: { id: 777, op: "result", result: "late-first-result" },
     } satisfies PeerMessage);
     await Promise.resolve();
     expect(result(secondResponses, 777)).toBeUndefined();
@@ -1015,17 +1012,16 @@ describe("browser deployment coordination", () => {
     await first.start();
     await second.start();
     second.handle({
-      args: {},
-      runnerId: "second-action",
+      args: ["email:send", {}, "action"],
       id: 2,
-      kind: "action",
-      name: "email:send",
-      op: WorkerCommand.Route,
+      op: "call",
+      path: "route",
+      runnerId: "second-action",
     });
     await waitUntil(() => firstActions === 1);
 
     await first.close();
-    second.handle({ runnerId: "second-action", id: 99, op: WorkerCommand.StorageOwnerWrite });
+    second.handle({ runnerId: "second-action", id: 99, op: "owner" });
     await waitUntil(() => opened.length === 2);
     await waitUntil(() => result(secondResponses, 2)?.error !== undefined);
     expect(result(secondResponses, 2)?.error?.name).toBe(
@@ -1048,12 +1044,13 @@ describe("browser deployment coordination", () => {
     }));
     const runtime = withRemote({
       opfs: { closeAll: () => undefined },
-      runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-      stops: new Map(),
-      store: {
-        close: async () => undefined,
+      runner: {
+        local: { configured: false },
+        changes: { subscribe: () => () => undefined },
         merge: { change: { list: mergeChangeList } },
       },
+      stops: new Map(),
+      store: { close: async () => undefined },
     });
     const leader = new LeaderRuntime({
       epoch: "leader",
@@ -1075,14 +1072,14 @@ describe("browser deployment coordination", () => {
     };
 
     await leader.handle(runner, {
-      runnerId: "runner",
-      cursor: "sealed-change",
-      field: "body",
+      args: [
+        { field: "body", rowId: "documents:1", table: "documents" },
+        { cursor: "sealed-change", limit: 2 },
+      ],
       id: 1,
-      limit: 2,
-      op: WorkerCommand.MergeFieldChangeList,
-      rowId: "documents:1",
-      table: "documents",
+      op: "call",
+      path: "merge.change.list",
+      runnerId: "runner",
     });
 
     expect(mergeChangeList).toHaveBeenCalledWith(
@@ -1111,10 +1108,9 @@ describe("browser deployment coordination", () => {
     });
     const runtime = withRemote({
       opfs: { closeAll: () => undefined },
-      runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-      stops: new Map(),
-      store: {
-        close: async () => undefined,
+      runner: {
+        local: { configured: false },
+        changes: { subscribe: () => () => undefined },
         merge: {
           field: (at: FieldRef) => {
             opened.push(at);
@@ -1122,20 +1118,19 @@ describe("browser deployment coordination", () => {
           },
         },
       },
+      stops: new Map(),
+      store: { close: async () => undefined },
     });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
     leader.addLocalRunner(runner);
     const plan = '{"commands":[],"result":{"type":"null"}}';
     await leader.handle(runner, {
-      field: "body",
+      args: [{ field: "body", rowId: "documents:1", table: "documents" }, "doc", plan],
       id: 1,
-      kind: "doc",
-      op: WorkerCommand.MergeFieldAuthorExecute,
-      plan,
-      rowId: "documents:1",
+      op: "call",
+      path: "merge.field.author",
       runnerId: "runner",
-      table: "documents",
     });
     expect(execute).toHaveBeenCalledOnce();
     expect(opened).toEqual([{ table: "documents", rowId: "documents:1", field: "body" }]);
@@ -1159,12 +1154,12 @@ function coordinator(
     remote?: boolean;
   },
 ) {
-  return createCoordinatorRuntime(
+  return new CoordinatorRuntime(
     {
       runnerId: workerId,
       id: 1,
       identity: identity(),
-      op: WorkerCommand.Init,
+      op: "init",
       remote: options.remote
         ? {
             authFetchToken: false,
@@ -1227,10 +1222,10 @@ function testRuntime(
 function result(
   responses: WorkerResponse[],
   id: number,
-): Extract<WorkerResponse, { op: typeof WorkerEvent.Result }> | undefined {
+): Extract<WorkerResponse, { op: "result" }> | undefined {
   return responses.find(
-    (response): response is Extract<WorkerResponse, { op: typeof WorkerEvent.Result }> =>
-      response.op === WorkerEvent.Result && response.id === id,
+    (response): response is Extract<WorkerResponse, { op: "result" }> =>
+      response.op === "result" && response.id === id,
   );
 }
 
@@ -1394,7 +1389,7 @@ type Fenced = ConnectionFrame & { fence: NonNullable<ConnectionFrame["fence"]> }
 
 function fenced(responses: WorkerResponse[]): Fenced[] {
   return responses.flatMap((response) => {
-    if (response.op !== WorkerEvent.Connection) return [];
+    if (response.op !== "connection") return [];
     const { fence } = response.frame;
     return fence === undefined ? [] : [{ ...response.frame, fence }];
   });

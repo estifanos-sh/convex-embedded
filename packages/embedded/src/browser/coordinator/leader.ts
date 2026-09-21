@@ -1,27 +1,23 @@
-import type { FieldRef } from "../../storage/types";
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
-import type { Span } from "../../runtime/trace";
+import { Trace, type Span } from "../../runtime/trace";
 import { StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import {
-  copyMergeVisibilityGroup,
   serializeError,
-  WorkerCommand,
-  WorkerEvent,
+  type RuntimeIdentity,
   type SerializedError,
   type WatchPatch,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
 import { checkObject } from "../../runtime/codec";
-import type { StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
+import type { RunnerPath, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import { remoteConfigKey } from "../remote";
 import { failed } from "../../runtime/connection";
 import type { WorkerState } from "../runtime";
-import { localCommit } from "../listener";
 import type { BroadcastChannelLike, PeerMessage } from "./protocol";
 import {
   AttachRejection,
@@ -66,7 +62,7 @@ export interface LeaderState {
   deadError?: Error;
   eventStop?: () => void;
   followers: Map<string, FollowerHandle>;
-  identity: import("../protocol").RuntimeIdentity;
+  identity: RuntimeIdentity;
   leaderEpoch: string;
   leaderFence: string;
   mutations: Map<string, RunningMutation>;
@@ -143,8 +139,61 @@ export class LeaderRuntime {
     followerDelete(this.state, workerId);
   }
 
-  handle(runner: LeaderRunner, request: WorkerRequest): Promise<void> {
-    return handleLeaderRequest(this.state, runner, request);
+  async handle(runner: LeaderRunner, request: WorkerRequest): Promise<void> {
+    const leader = this.state;
+    try {
+      switch (request.op) {
+        case "call": {
+          const result = await this.call(runner, request);
+          runner.post({ id: request.id, op: "result", result });
+          return;
+        }
+        case "watch.open":
+          return openWatch(leader, runner, request);
+        case "watch.close":
+          stopRunnerWatch(leader, runner, request.watchId);
+          break;
+        case "observe":
+          runner.observed = request.spans;
+          break;
+        case "network":
+          leader.runtime.remote.network.write(request.online);
+          break;
+        case "auth":
+          leader.runtime.remote.auth.result(request);
+          break;
+        case "close":
+          disconnectRunner(leader, runner);
+          break;
+        case "init":
+          throw new Error("Convex embedded worker is already initialized.");
+        case "owner":
+          throw new Error("Storage ownership grants are local to the requesting page runtime.");
+      }
+      runner.post({ id: request.id, op: "result" });
+    } catch (error) {
+      runner.post({ error: serializeError(error), id: request.id, op: "result" });
+    }
+  }
+
+  /**
+   * One port call resolved on the leader's runner by walking the path. A mutation is the one
+   * path the transport says more about: its acceptance is an event, and one id runs once across
+   * every runner that asks for it.
+   */
+  private async call(
+    runner: RunnerState,
+    { args, id, path }: Extract<WorkerRequest, { op: "call" }>,
+  ): Promise<unknown> {
+    const leader = this.state;
+    if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
+    if (path === "mutation") return runMutation(leader, runner, id, args);
+    try {
+      return await walk(leader.runtime.runner, path, args);
+    } catch (error) {
+      if (path === "remote.identity.read") await leader.runtime.remote.reset?.();
+      throw error;
+    }
   }
 
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
@@ -167,8 +216,36 @@ export class LeaderRuntime {
     return recovery;
   }
 
-  handlePeerRequest(message: Extract<PeerMessage, { op: typeof PeerOp.Request }>): Promise<void> {
-    return handlePeerRequest(this.state, message);
+  async handlePeerRequest(
+    message: Extract<PeerMessage, { op: typeof PeerOp.Request }>,
+  ): Promise<void> {
+    const leader = this.state;
+    if (message.leaderEpoch !== leader.leaderEpoch || message.leaderFence !== leader.leaderFence) {
+      return;
+    }
+    const key = localRunnerKey(message.fromWorkerId, message.request.runnerId);
+    const runner = leader.runners.get(key);
+    if (!runner) {
+      const follower = leader.followers.get(message.fromWorkerId);
+      follower?.channel.postMessage({
+        leaderEpoch: leader.leaderEpoch,
+        leaderFence: leader.leaderFence,
+        op: PeerOp.Response,
+        coordinationId: BrowserCoordinationContractId,
+        response: {
+          error: serializeError(
+            new Error("ConvexEmbeddedClient is not connected to this browser runtime leader."),
+          ),
+          id: message.request.id,
+          op: "result",
+        },
+      } satisfies PeerMessage);
+      return;
+    }
+    leader.followers
+      .get(message.fromWorkerId)
+      ?.channel.postMessage(requestAck(leader.leaderEpoch, leader.leaderFence, message.request.id));
+    await this.handle(runner, message.request);
   }
 
   close(): Promise<void> {
@@ -201,51 +278,12 @@ interface WatchSubscriber {
   deliveredValue?: unknown;
   hasDeliveredValue: boolean;
   pendingTimer?: ReturnType<typeof setTimeout>;
-  pendingUpdate?: Extract<
-    WorkerResponse,
-    { op: typeof WorkerEvent.WatchPatched } | { op: typeof WorkerEvent.WatchUpdated }
-  >;
+  pendingUpdate?: Extract<WorkerResponse, { op: "watch.patch" } | { op: "watch.value" }>;
   pendingValue?: unknown;
   post(message: WorkerResponse): void;
   remoteConfigured: boolean;
   watchId: number;
 }
-
-type LeaderRequestHandlers = {
-  [Code in WorkerRequest["op"]]: (
-    leader: LeaderState,
-    runner: RunnerState,
-    request: Extract<WorkerRequest, { op: Code }>,
-  ) => Promise<void> | void;
-};
-
-const leaderRequestHandlers: LeaderRequestHandlers = {
-  [WorkerCommand.Close]: handleClose,
-  [WorkerCommand.AuthTokenResult]: handleAuthTokenResult,
-  [WorkerCommand.Init]: handleUnexpectedInit,
-  [WorkerCommand.Upload]: handleUpload,
-  [WorkerCommand.Devtools]: handleDevtools,
-  [WorkerCommand.DocRead]: handleDocRead,
-  [WorkerCommand.MergeFieldManifestRead]: handleMergeFieldManifestRead,
-  [WorkerCommand.MergeFieldHasPending]: handleMergeFieldHasPending,
-  [WorkerCommand.MergeFieldMaterializedRead]: handleMergeFieldMaterializedRead,
-  [WorkerCommand.MergeFieldChangeList]: handleMergeFieldChangeList,
-  [WorkerCommand.MergeFieldChangeCursor]: handleMergeFieldChangeCursor,
-  [WorkerCommand.MergeFieldAuthorExecute]: handleMergeFieldAuthorExecute,
-  [WorkerCommand.MergeFieldVisibilityEncode]: handleMergeFieldVisibilityEncode,
-  [WorkerCommand.Mutation]: handleMutation,
-  [WorkerCommand.Action]: handleAction,
-  [WorkerCommand.Query]: handleQuery,
-  [WorkerCommand.Route]: handleRoute,
-  [WorkerCommand.IdentityRead]: handleIdentityRead,
-  [WorkerCommand.IdentityWrite]: handleIdentityWrite,
-  [WorkerCommand.RemoteIdentityRead]: handleRemoteIdentityRead,
-  [WorkerCommand.RemoteNetworkWrite]: handleRemoteNetworkWrite,
-  [WorkerCommand.StorageOwnerWrite]: handleUnexpectedStorageOwnerWrite,
-  [WorkerCommand.TraceObserve]: handleTraceObserve,
-  [WorkerCommand.WatchStart]: handleWatchStart,
-  [WorkerCommand.WatchStop]: handleWatchStop,
-};
 
 export function createLeaderState(options: {
   identity: LeaderState["identity"];
@@ -268,7 +306,7 @@ export function createLeaderState(options: {
     watches: new Map(),
   };
   state.eventStop = options.runtime.trace.subscribe((span) => {
-    if (localCommit(span)) {
+    if (Trace.commit(span)?.source === "local") {
       options.runtime.recovery?.onStoreChange(options.runtime.store.wal.checkpointDue());
     }
   });
@@ -280,26 +318,13 @@ export function createLeaderState(options: {
     },
     settled: (rejected) => {
       for (const runner of state.runners.values()) {
-        if (runner.remoteConfigured) runner.post({ op: WorkerEvent.Settled, rejected });
+        if (runner.remoteConfigured) runner.post({ op: "settled", rejected });
       }
     },
     span: (span) => postSpan(state, span),
   };
   options.runtime.term = { incarnation: options.leaderEpoch, leader: options.leaderFence };
   return state;
-}
-
-export async function handleLeaderRequest<Op extends WorkerRequest["op"]>(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: Op }>,
-): Promise<void> {
-  try {
-    const handle: LeaderRequestHandlers[Op] = leaderRequestHandlers[request.op];
-    await handle(leader, runner, request);
-  } catch (error) {
-    runner.post({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
-  }
 }
 
 function abandonedInstanceError(leader: LeaderState): Error {
@@ -415,38 +440,6 @@ export function attachFollower(
   }
 }
 
-export async function handlePeerRequest(
-  leader: LeaderState,
-  message: Extract<PeerMessage, { op: typeof PeerOp.Request }>,
-): Promise<void> {
-  if (message.leaderEpoch !== leader.leaderEpoch || message.leaderFence !== leader.leaderFence) {
-    return;
-  }
-  const key = localRunnerKey(message.fromWorkerId, message.request.runnerId);
-  const runner = leader.runners.get(key);
-  if (!runner) {
-    const follower = leader.followers.get(message.fromWorkerId);
-    follower?.channel.postMessage({
-      leaderEpoch: leader.leaderEpoch,
-      leaderFence: leader.leaderFence,
-      op: PeerOp.Response,
-      coordinationId: BrowserCoordinationContractId,
-      response: {
-        error: serializeError(
-          new Error("ConvexEmbeddedClient is not connected to this browser runtime leader."),
-        ),
-        id: message.request.id,
-        op: WorkerEvent.Result,
-      },
-    } satisfies PeerMessage);
-    return;
-  }
-  leader.followers
-    .get(message.fromWorkerId)
-    ?.channel.postMessage(requestAck(leader.leaderEpoch, leader.leaderFence, message.request.id));
-  await handleLeaderRequest(leader, runner, message.request);
-}
-
 export function followerDelete(leader: LeaderState, workerId: string): void {
   const follower = leader.followers.get(workerId);
   if (!follower) return;
@@ -485,286 +478,53 @@ function watchKey(name: string, args: Record<string, unknown>): string {
   });
 }
 
-function handleUnexpectedInit(
-  _leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>,
-): void {
-  runner.post({
-    error: serializeError(new Error("Convex embedded worker is already initialized.")),
-    id: request.id,
-    op: WorkerEvent.Result,
-  });
-}
-
-function handleTraceObserve(
-  _leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.TraceObserve }>,
-): void {
-  runner.observed = request.observe;
-  runner.post({ id: request.id, op: WorkerEvent.Result });
-}
-
-function assertActive(leader: LeaderState): void {
-  if (leader.runtime.abandoned) throw abandonedInstanceError(leader);
-}
-
-async function handleQuery(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Query }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.runner.query(request.name, request.args, {
-    auth: request.auth,
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleDocRead(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.DocRead }>,
-): Promise<void> {
-  assertActive(leader);
-  const document = leader.runtime.runner.doc;
-  if (document === undefined) {
-    throw new Error("This embedded runtime does not support structural documents.");
+/**
+ * Resolves `path` on the runner. A receiver reached through a method takes its address from the
+ * front of the arguments: `merge.field.has` with `[at]` is `merge.field(at).has()`.
+ */
+function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
+  let receiver: unknown = root;
+  let target: unknown = root;
+  for (const segment of path.split(".")) {
+    if (typeof target === "function") target = Reflect.apply(target, receiver, args.splice(0, 1));
+    receiver = target;
+    target = record(receiver)?.[segment];
   }
-  const result = await document.read(request.table, request.rowId, request.field);
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldManifestRead(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldManifestRead }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.store.merge.manifest.read(fieldRef(request));
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldHasPending(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldHasPending }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.store.merge.field(fieldRef(request)).has();
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldMaterializedRead(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldMaterializedRead }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.store.merge
-    .field(fieldRef(request))
-    .read(request.requestJson);
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldChangeList(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeList }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.store.merge.change.list(fieldRef(request), {
-    limit: request.limit,
-    ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldChangeCursor(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeCursor }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.store.merge.change.cursor(fieldRef(request));
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldVisibilityEncode(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldVisibilityEncode }>,
-): Promise<void> {
-  assertActive(leader);
-  const encoded = await leader.runtime.store.merge
-    .field(fieldRef(request))
-    .visibility(
-      request.kind,
-      { bytes: Uint8Array.from(request.targetGroupId.bytes), key: request.targetGroupId.key },
-      request.visible,
-    );
-  runner.post({
-    id: request.id,
-    result: copyMergeVisibilityGroup(encoded),
-    op: WorkerEvent.Result,
-  });
-}
-
-async function handleMergeFieldAuthorExecute(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldAuthorExecute }>,
-): Promise<void> {
-  assertActive(leader);
-  const { trace } = leader.runtime;
-  const executed = await trace.span(
-    "storage.author",
-    { field: request.field, table: request.table },
-    () => leader.runtime.store.merge.field(fieldRef(request)).author(request.kind, request.plan),
-  );
-  runner.post({
-    id: request.id,
-    result: {
-      groupId: {
-        bytes: Uint8Array.from(executed.groupId.bytes),
-        key: executed.groupId.key,
-      },
-      result: structuredClone(executed.result),
-      update: Uint8Array.from(executed.update),
-    },
-    op: WorkerEvent.Result,
-  });
-}
-
-function fieldRef(request: { table: string; rowId: string; field: string }): FieldRef {
-  return { table: request.table, rowId: request.rowId, field: request.field };
-}
-
-async function handleAction(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Action }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.runner.action(request.name, request.args, {
-    allowInternal: true,
-    auth: request.auth,
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleRoute(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Route }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.runner.route(request.name, request.args, request.kind);
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleIdentityRead(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.IdentityRead }>,
-): Promise<void> {
-  assertActive(leader);
-  const result = await leader.runtime.runner.identity.read();
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleIdentityWrite(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.IdentityWrite }>,
-): Promise<void> {
-  assertActive(leader);
-  await leader.runtime.runner.identity.write(request.identityKey);
-  runner.post({ id: request.id, result: null, op: WorkerEvent.Result });
-}
-
-async function handleRemoteIdentityRead(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.RemoteIdentityRead }>,
-): Promise<void> {
-  try {
-    const result = await leader.runtime.runner.remote?.identity.read();
-    runner.post({ id: request.id, result, op: WorkerEvent.Result });
-  } catch (error) {
-    await leader.runtime.remote.reset?.();
-    throw error;
+  if (typeof target !== "function") {
+    throw new Error(`This embedded runtime does not answer ${path}.`);
   }
+  return Reflect.apply(target, receiver, args);
 }
 
-async function handleUpload(
+async function runMutation(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Upload }>,
-): Promise<void> {
-  assertActive(leader);
-  const blob = new Blob([request.bytes], { type: request.contentType });
-  const result = await leader.runtime.runner.upload(request.url, blob);
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleDevtools(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Devtools }>,
-): Promise<void> {
-  assertActive(leader);
-  const { devtools } = leader.runtime.runner;
-  const call = request.request;
-  const result = await (call.kind === "snapshot"
-    ? devtools.snapshot()
-    : call.kind === "tableCounts"
-      ? devtools.counts(call.tables)
-      : call.kind === "listRows"
-        ? devtools.rows(call.table, call.cursor, call.limit)
-        : call.kind === "patchDocument"
-          ? devtools.patch(call.table, call.id, call.fields)
-          : call.kind === "deleteDocument"
-            ? devtools.remove(call.table, call.id)
-            : devtools.clear());
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMutation(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Mutation }>,
-): Promise<void> {
-  assertActive(leader);
+  id: number,
+  [name, args, options]: unknown[],
+): Promise<unknown> {
+  const mutationId = record(options)?.mutationId;
+  if (typeof mutationId !== "string") {
+    throw new Error("A mutation crosses the worker under its own id.");
+  }
   runner.activeMutations += 1;
-  const mutationId = request.mutationId;
   try {
     let running = leader.mutations.get(mutationId);
     if (running) {
-      runner.post({ id: request.id, mutationId, op: WorkerEvent.MutationAccepted });
+      runner.post({ id, mutationId, op: "accepted" });
     } else {
       let rejectRunning!: (error: unknown) => void;
       const entry: RunningMutation = {
         promise: new Promise<unknown>((resolve, reject) => {
           rejectRunning = reject;
-          void leader.runtime.runner
-            .mutation(request.name, request.args, {
-              auth: request.auth,
-              mutationIsFresh: request.mutationIsFresh,
-              mutationId,
-              pushCall: {
-                fn: request.name,
-                rngSeed: request.rngSeed,
-              },
-              onAccepted: (acceptedMutationId) =>
-                runner.post({
-                  id: request.id,
-                  mutationId: acceptedMutationId,
-                  op: WorkerEvent.MutationAccepted,
-                }),
-            })
-            .then(resolve, reject);
+          const onAccepted = (accepted: string) =>
+            runner.post({ id, mutationId: accepted, op: "accepted" });
+          Promise.resolve(
+            walk(leader.runtime.runner, "mutation", [
+              name,
+              args,
+              { ...record(options), onAccepted },
+            ]),
+          ).then(resolve, reject);
         }),
         reject: (error) => rejectRunning(error),
       };
@@ -776,18 +536,17 @@ async function handleMutation(
       running = entry;
       leader.mutations.set(mutationId, running);
     }
-    const result = await running.promise;
-    runner.post({ id: request.id, result, op: WorkerEvent.Result });
+    return await running.promise;
   } finally {
     runner.activeMutations -= 1;
     flushRunnerWatchUpdates(leader, runner);
   }
 }
 
-function handleWatchStart(
+function openWatch(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.WatchStart }>,
+  request: Extract<WorkerRequest, { op: "watch.open" }>,
 ): void {
   stopRunnerWatch(leader, runner, request.watchId);
   const key = watchKey(request.name, { ...request.args, __auth: request.auth ?? null });
@@ -818,56 +577,12 @@ function handleWatchStart(
   watch.subscribers.set(subscriberKey, subscriber);
   if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) writeRemoteScope(leader);
   runner.watches.set(request.watchId, key);
-  runner.post({ id: request.id, op: WorkerEvent.Result });
+  runner.post({ id: request.id, op: "result" });
   if (watch.hasValue) {
     queueWatchValue(subscriber, watch.value);
   } else if (watch.error) {
-    runner.post({ error: watch.error, op: WorkerEvent.WatchFailed, watchId: request.watchId });
+    runner.post({ error: watch.error, op: "watch.error", watchId: request.watchId });
   }
-}
-
-function handleWatchStop(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.WatchStop }>,
-): void {
-  stopRunnerWatch(leader, runner, request.watchId);
-  runner.post({ id: request.id, op: WorkerEvent.Result });
-}
-
-function handleClose(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.Close }>,
-): void {
-  disconnectRunner(leader, runner);
-  runner.post({ id: request.id, op: WorkerEvent.Result });
-}
-
-async function handleAuthTokenResult(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.AuthTokenResult }>,
-): Promise<void> {
-  leader.runtime.remote.auth.result(request);
-  runner.post({ id: request.id, op: WorkerEvent.Result });
-}
-
-async function handleRemoteNetworkWrite(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.RemoteNetworkWrite }>,
-): Promise<void> {
-  leader.runtime.remote.network.write(request.online);
-  runner.post({ id: request.id, op: WorkerEvent.Result });
-}
-
-function handleUnexpectedStorageOwnerWrite(
-  _leader: LeaderState,
-  _runner: RunnerState,
-  _request: Extract<WorkerRequest, { op: typeof WorkerCommand.StorageOwnerWrite }>,
-): never {
-  throw new Error("Storage ownership grants are local to the requesting page runtime.");
 }
 
 function stopRunnerWatch(leader: LeaderState, runner: RunnerState, watchId: number): void {
@@ -906,7 +621,7 @@ function startSharedWatch(leader: LeaderState, watch: SharedWatch): StopOnUpdate
       for (const subscriber of watch.subscribers.values()) {
         subscriber.post({
           error: serialized,
-          op: WorkerEvent.WatchFailed,
+          op: "watch.error",
           watchId: subscriber.watchId,
         });
       }
@@ -959,12 +674,12 @@ function enqueueWatchUpdate(
   subscriber.pendingUpdate =
     patch === undefined
       ? {
-          op: WorkerEvent.WatchUpdated,
+          op: "watch.value",
           value,
           watchId: subscriber.watchId,
         }
       : {
-          op: WorkerEvent.WatchPatched,
+          op: "watch.patch",
           patch,
           watchId: subscriber.watchId,
         };
@@ -1033,7 +748,7 @@ function flushRunnerWatchUpdates(leader: LeaderState, runner: RunnerState): void
 
 function postSpan(leader: LeaderState, span: Span): void {
   for (const runner of leader.runners.values()) {
-    if (runner.observed) runner.post({ op: WorkerEvent.Span, span });
+    if (runner.observed) runner.post({ op: "span", span });
   }
 }
 
@@ -1041,7 +756,7 @@ function postSpan(leader: LeaderState, span: Span): void {
 function postFrame(leader: LeaderState, frame: ConnectionFrame): void {
   for (const runner of leader.runners.values()) {
     if (runner.remoteConfigured || frame.replication === undefined) {
-      runner.post({ frame, op: WorkerEvent.Connection });
+      runner.post({ frame, op: "connection" });
     }
   }
 }
@@ -1049,7 +764,7 @@ function postFrame(leader: LeaderState, frame: ConnectionFrame): void {
 function postRemoteSnapshot(leader: LeaderState, runner: RunnerState): void {
   const frame = leader.runtime.remote.frame;
   if (!runner.remoteConfigured || frame === undefined) return;
-  runner.post({ frame, op: WorkerEvent.Connection });
+  runner.post({ frame, op: "connection" });
 }
 
 function hasRemoteSubscriber(subscribers: ReadonlyMap<string, WatchSubscriber>): boolean {

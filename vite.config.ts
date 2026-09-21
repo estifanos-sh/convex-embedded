@@ -29,7 +29,7 @@ export default defineConfig({
       },
       {
         files: [
-          "packages/embedded/src/browser/client.ts",
+          "packages/embedded/src/browser/lifecycle.ts",
           "packages/embedded/src/browser/coordinator/leader.ts",
           "packages/embedded/src/browser/coordinator/runtime.ts",
           "packages/embedded/src/browser/opfs.ts",
