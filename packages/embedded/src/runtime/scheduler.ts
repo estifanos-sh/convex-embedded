@@ -20,7 +20,7 @@ export interface SchedulerHost {
   now(): number;
 }
 
-export interface SchedulerOptions {
+interface SchedulerOptions {
   wake?: (delayMs: number) => void;
   pending?: Array<() => Promise<void>>;
   scheduled?: string[];

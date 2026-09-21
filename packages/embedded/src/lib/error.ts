@@ -44,7 +44,7 @@ export const EMBEDDED_ERROR_CODES = {
 export type EmbeddedErrorCode = keyof typeof EMBEDDED_ERROR_CODES;
 
 /** The error code a marker names, or `undefined`. */
-export const embeddedErrorCode = (marker: unknown): EmbeddedErrorCode | undefined =>
+const embeddedErrorCode = (marker: unknown): EmbeddedErrorCode | undefined =>
   Object.keys(EMBEDDED_ERROR_CODES).find((code): code is EmbeddedErrorCode => code === marker);
 
 export const EMBEDDED_RESIDUAL_ERROR_CODES = [

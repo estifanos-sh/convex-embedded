@@ -109,9 +109,7 @@ class Watcher {
     hosted: boolean,
     subscriber: Subscriber,
   ) {
-    const { remoteScope } = options;
-    this.remoteScope =
-      typeof remoteScope === "function" ? remoteScope : () => remoteScope ?? hosted;
+    this.remoteScope = options.remoteScope ?? (() => hosted);
     this.subscribers = new Set([subscriber]);
   }
 

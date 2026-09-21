@@ -17,9 +17,7 @@ export interface RuntimeCalls {
  * optionality is load-bearing and every read of one stays guarded.
  */
 export type ServiceStore = RuntimeStorageWriter &
-  Partial<
-    Pick<StorageBackend, "blob" | "clear" | "debug" | "file" | "ledger" | "schedule" | "upload">
-  >;
+  Partial<Pick<StorageBackend, "blob" | "clear" | "file" | "schedule" | "upload">>;
 
 export function fullStore(store: RuntimeStorageWriter): ServiceStore {
   return store as ServiceStore;

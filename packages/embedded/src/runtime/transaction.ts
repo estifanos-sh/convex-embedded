@@ -17,7 +17,7 @@ import { Writer } from "./database";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
 
-export interface StagedWrite {
+interface StagedWrite {
   mergeOnly: boolean;
   dataOnly: boolean;
   input: DocWrite;
@@ -38,13 +38,13 @@ export interface RevisionRestore {
   value?: Record<string, unknown>;
 }
 
-export interface ScopedMutationBatch {
+interface ScopedMutationBatch {
   batch: WriteBatch;
   change: Change | undefined;
   rootBatch: WriteBatch;
 }
 
-export interface TransactionOptions {
+interface TransactionOptions {
   placement: "replicated" | "local";
   tracker?: ReadTracker;
   disclosure?: DisclosureMap;

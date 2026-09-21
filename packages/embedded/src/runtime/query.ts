@@ -39,14 +39,14 @@ import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
 import { column } from "./doc";
 
-export interface ReadBound {
+interface ReadBound {
   field: string;
   value: JSONValue;
   inclusive: boolean;
   commitTs?: true;
 }
 
-export interface ReadEquality {
+interface ReadEquality {
   field: string;
   value: JSONValue;
   commitTs?: true;

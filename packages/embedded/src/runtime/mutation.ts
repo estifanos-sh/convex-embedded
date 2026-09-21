@@ -38,7 +38,7 @@ interface RevisionReplay {
   }>;
 }
 
-export interface RunMutationPushCall {
+interface RunMutationPushCall {
   fn: string;
   rngSeed: string;
 }
@@ -53,16 +53,16 @@ export interface RunMutationOptions {
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
   pushCall?: RunMutationPushCall;
-  revisionReplay?: RevisionReplay;
 }
 
-export interface MutationRun extends RunMutationOptions {
+interface MutationRun extends RunMutationOptions {
   scope?: RuntimeScope;
   tx?: Transaction;
   argsChecked?: boolean;
+  revisionReplay?: RevisionReplay;
 }
 
-export interface MutationDeps {
+interface MutationDeps {
   query: Queries;
   watch: Pick<Watch, "invalidate" | "observed">;
   kind(this: void, ref: FunctionReference): Promise<ScheduledFunctionKind>;

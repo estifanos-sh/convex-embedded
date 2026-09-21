@@ -11,9 +11,9 @@ import type { Attributes, Live, Trace } from "./trace";
 import type { RemoteSurface, RemoteTick } from "../storage/types";
 
 export const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
-export const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
+const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
 
-export interface ReplicationOptions {
+interface ReplicationOptions {
   paused?: () => boolean;
   fresh?: () => boolean;
   terminal?: (error: unknown) => boolean;

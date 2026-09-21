@@ -48,7 +48,7 @@ function deletePath(value: Record<string, unknown>, path: string[]): void {
   if (child !== undefined) deletePath(child, tail);
 }
 
-export interface ResultKey {
+interface ResultKey {
   functionPath: string;
   argsKey: string;
   identity: string;

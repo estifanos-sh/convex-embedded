@@ -11,10 +11,10 @@ export interface RunOptions {
   allowInternal?: boolean;
   auth?: UserIdentity | null;
   callerPlacement?: FunctionPlacement;
-  remoteScope?: boolean | (() => boolean);
+  remoteScope?: () => boolean;
 }
 
-export interface QueryRun extends RunOptions {
+interface QueryRun extends RunOptions {
   scope?: RuntimeScope;
   tracker?: ReadTracker;
   tx?: Transaction;

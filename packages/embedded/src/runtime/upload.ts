@@ -16,34 +16,17 @@ export type ConvexEmbeddedUploadFetch = (
 ) => Promise<Response>;
 
 /**
- * Options for {@link UploadFetch}.
- *
- * @remarks Provide `fetch` when forwarded requests must use an application-specific transport.
- */
-export interface ConvexEmbeddedUploadFetchOptions {
-  fetch?: typeof globalThis.fetch;
-}
-
-/**
  * The application's transport boundary for uploads: a local upload URL is fulfilled through the
- * client, every other request is forwarded to the configured fetch implementation.
+ * client, every other request is forwarded to the global fetch.
  *
  * @remarks `fetch` is bound to its instance, so hand it to any API that takes a fetch function. It
  * never throws for a recognized upload request; a failure is encoded as an HTTP response.
  */
 export class UploadFetch {
-  private readonly forward: typeof globalThis.fetch;
+  private readonly forward = globalThis.fetch.bind(globalThis);
 
-  /**
-   * @param client The open client that resolves local upload URLs.
-   * @param options An optional fetch implementation for forwarded requests.
-   */
-  constructor(
-    private readonly client: EmbeddedClient,
-    options: ConvexEmbeddedUploadFetchOptions = {},
-  ) {
-    this.forward = options.fetch ?? globalThis.fetch.bind(globalThis);
-  }
+  /** @param client The open client that resolves local upload URLs. */
+  constructor(private readonly client: EmbeddedClient) {}
 
   readonly fetch: ConvexEmbeddedUploadFetch = async (input, init) => {
     if (UploadToken.decode(input) === undefined) return this.forward(input, init);

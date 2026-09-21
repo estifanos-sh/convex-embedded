@@ -55,11 +55,7 @@ const CONNECTION_SURFACE = [
   "EmbeddedError",
 ] as const;
 
-const UPLOAD_SURFACE = [
-  "ConvexEmbeddedUploadFetch",
-  "ConvexEmbeddedUploadFetchOptions",
-  "UploadFetch",
-] as const;
+const UPLOAD_SURFACE = ["ConvexEmbeddedUploadFetch", "UploadFetch"] as const;
 
 const BINDING_SURFACE = [
   "Identity",

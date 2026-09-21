@@ -16,8 +16,8 @@ import { fieldsJson, validatorJson } from "../schema/meta";
 import { validateJson } from "./validate";
 
 export type ModuleMap = Record<string, ModuleEntry>;
-export type ModuleExports = Record<string, unknown>;
-export type ModuleEntry = ModuleExports | (() => Promise<ModuleExports>);
+type ModuleExports = Record<string, unknown>;
+type ModuleEntry = ModuleExports | (() => Promise<ModuleExports>);
 export type LocalModuleMap = Record<string, () => Promise<unknown>>;
 
 export const LOCAL_FUNCTION_PREFIX = "local/";
@@ -251,7 +251,6 @@ export function embeddedComponentReference(path: string): FunctionReference {
   const reference = { [TO_REFERENCE_PATH]: `_reference/childComponent/embedded/${path}` };
   return reference as unknown as FunctionReference;
 }
-
 
 /** One registered function as the runtime runs it: its metadata, and the checks on a call. */
 export class Runnable {

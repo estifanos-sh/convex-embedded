@@ -39,7 +39,7 @@ export interface Span {
   readonly error?: string;
 }
 
-export type SpanListener = (span: Span) => void;
+type SpanListener = (span: Span) => void;
 
 /** An open span's mutable side, handed to the work it measures. */
 export interface Live {
@@ -85,7 +85,7 @@ class OpenSpan implements Live {
   }
 }
 
-export interface TraceOptions {
+interface TraceOptions {
   /** Receives every span ahead of the listeners; a worker forwards its spans to the page here. */
   upstream?: SpanListener;
   /** Whether the upstream currently has anyone behind it. */

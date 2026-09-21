@@ -51,8 +51,6 @@ export type { RunMutationOptions } from "./mutation";
 
 export type { RunOptions } from "./execute";
 
-export type RunnerOptions = CoreOptions;
-
 export type { RowPage } from "./rows";
 
 export type RunnerRoute =
@@ -225,7 +223,7 @@ export class LocalRunner implements Runner {
     modules: ModuleMap,
     private readonly store: RuntimeStorageWriter,
     private readonly storeSchema: StoreSchema,
-    options: RunnerOptions = {},
+    options: CoreOptions = {},
   ) {
     const core = new Core(modules, store, storeSchema, options);
     this.core = core;

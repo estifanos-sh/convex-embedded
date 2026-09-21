@@ -1,4 +1,4 @@
-export interface EntropyStream {
+interface EntropyStream {
   random(): number;
   uuid(): `${string}-${string}-${string}-${string}-${string}`;
   fill<T extends ArrayBufferView>(view: T): T;
