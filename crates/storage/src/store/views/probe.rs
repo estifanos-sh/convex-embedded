@@ -1,7 +1,7 @@
 use super::Scope;
-use crate::store::{text_value, DirtyHead, DirtyHeadDebug, StorageError};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::{sql, StoreContract, Txn};
+use crate::store::{text_value, DirtyHead, DirtyHeadDebug, StorageError};
 
 #[derive(Clone, Copy)]
 pub struct Probe<'a> {
