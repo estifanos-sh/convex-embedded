@@ -94,5 +94,13 @@ export function hostedId(): string {
   return id;
 }
 
+/** A hosted id a test names by label: the label's letters in the backend's alphabet, zero-padded. */
+export function hostedIdNamed(label: string): string {
+  const letters = [...label.toLowerCase()].map((c) => (HOSTED_ALPHABET.includes(c) ? c : "x"));
+  const id = letters.join("").padEnd(HOSTED_LENGTH, "0");
+  if (!isHostedIdShape(id)) throw new Error(`${label} does not name a hosted id`);
+  return id;
+}
+
 /** A fixture's hosted id as the table's branded id; the brand is the only thing minted here. */
 export const branded = <T extends string>(table: T, id: string): GenericId<T> => id as GenericId<T>;

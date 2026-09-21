@@ -48,6 +48,7 @@ import {
   assertNoSystemFieldConflict,
   data,
   extractColEntries,
+  hosted,
   type Ids,
   known,
   materialize,
@@ -261,12 +262,17 @@ export class Reader<DM extends GenericDataModel> implements DatabaseReader<DM> {
   ): Promise<Doc<DM, T> | null> {
     const { store, tracker, view, disclosure } = this;
     const { table, id } = getArgs(tableOrId, maybeId);
-    if (table === "" && store.remote !== undefined && owner(id) === undefined) {
+    const minted = owner(id);
+    // A string this store never minted may still be a hosted id, resolvable only through a
+    // mapping or a later disclosure; anything else is no id at all.
+    if (minted === undefined && (store.remote === undefined || hosted(id) === undefined)) {
+      throw invalidId(id);
+    }
+    if (table === "" && minted === undefined) {
       tracker?.authority?.readPoint(false);
       return null;
     }
     const def = tableDef(this.schema, table, view);
-    const minted = owner(id);
     let localId = id;
     if (minted === undefined) {
       if (store.remote !== undefined) {
@@ -915,7 +921,10 @@ export class Writer<DM extends GenericDataModel> {
       ): Promise<Doc<DM, T> | null> => {
         const { table, id } = getArgs(tableOrId, maybeId);
         const minted = owner(id);
-        if (minted === undefined) return null;
+        if (minted === undefined) {
+          if (store.remote === undefined || hosted(id) === undefined) throw invalidId(id);
+          return null;
+        }
         if (minted !== table) throw new Error(`get: id does not belong to table ${table}`);
         const doc = await this.read(id, "observed", true);
         return doc === null ? null : typed<DM, T>(doc);
@@ -1071,6 +1080,10 @@ function withValueAtPath(
   }
   cursor[last] = Value.clone(next);
   return root;
+}
+
+function invalidId(id: string): Error {
+  return new Error(`Invalid argument \`id\` for \`db.get\`: ${id} is not a valid Convex ID`);
 }
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {

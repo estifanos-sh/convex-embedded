@@ -26,6 +26,14 @@ export class Ids {
   }
 }
 
+// Convex encodes a hosted id as base32 text: a table number, sixteen random bytes, a checksum.
+const HOSTED_ID_SHAPE = /^[0-9a-z]{28,40}$/;
+
+/** The id when it has the shape of a hosted Convex id, or `undefined` for anything else. */
+export function hosted(id: string): string | undefined {
+  return HOSTED_ID_SHAPE.test(id) ? id : undefined;
+}
+
 /** The table a local id was minted for, or `undefined` for anything that is not a local id. */
 export function owner(id: string): string | undefined {
   return LOCAL_ID_SHAPE.test(id) ? id.slice(0, id.indexOf(ID_SEP)) : undefined;

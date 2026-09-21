@@ -29,6 +29,7 @@ import { LocalRunner } from "../../src/runtime/runner";
 import { nativeModule, openNativeStore } from "./native";
 import { temporaryPath } from "./runtime";
 import { embedded } from "./schema";
+import { forged } from "./value";
 
 /**
  * One schema and one module of plain Convex functions, run by `convex-test` as the hosted oracle
@@ -320,6 +321,14 @@ export const functions = {
       return table === undefined ? await ctx.db.get(known) : await ctx.db.get(table, known);
     },
   }),
+  getRaw: query({
+    args: { id: v.string() },
+    handler: (ctx, args) => ctx.db.get(forged(args.id)),
+  }),
+  getRawInMutation: mutation({
+    args: { id: v.string() },
+    handler: (ctx, args) => ctx.db.get(forged(args.id)),
+  }),
   normalize: query({
     args: { table: v.union(v.literal("items"), v.literal("tags")), id: v.string() },
     handler: (ctx, args) => ctx.db.normalizeId(args.table, args.id),
@@ -430,7 +439,12 @@ export const functions = {
   schedule: mutation({
     args: {
       jobs: v.array(
-        v.object({ at: v.optional(v.number()), after: v.optional(v.number()), label: v.string() }),
+        v.object({
+          at: v.optional(v.number()),
+          atFromNow: v.optional(v.number()),
+          after: v.optional(v.number()),
+          label: v.string(),
+        }),
       ),
       cancel: v.optional(v.array(v.number())),
       cancelJobs: v.optional(v.array(v.id("_scheduled_functions"))),
@@ -439,9 +453,10 @@ export const functions = {
     handler: async (ctx, args) => {
       const ids = [];
       for (const job of args.jobs) {
+        const at = job.atFromNow === undefined ? job.at : Date.now() + job.atFromNow;
         ids.push(
-          job.at !== undefined
-            ? await ctx.scheduler.runAt(job.at, ref.mark, { label: job.label })
+          at !== undefined
+            ? await ctx.scheduler.runAt(at, ref.mark, { label: job.label })
             : await ctx.scheduler.runAfter(job.after ?? 0, ref.mark, { label: job.label }),
         );
       }
@@ -518,7 +533,8 @@ async function outcome(run: () => Promise<unknown>): Promise<Outcome> {
   }
 }
 
-const stamped: Record<string, unknown> = Object.fromEntries(
+/** The functions as the embedded runtime loads them, stamped with their placement. */
+export const embeddedModule: Record<string, unknown> = Object.fromEntries(
   Object.entries(functions).map(([name, fn]) => [
     name,
     Object.assign(fn, { __embeddedPlacement: "replicated" }),
@@ -527,10 +543,10 @@ const stamped: Record<string, unknown> = Object.fromEntries(
 
 const modules = {
   "./_generated/api.js": async () => ({}),
-  "./parity.js": async () => stamped,
+  "./parity.js": async () => embeddedModule,
 };
 
-export const embeddedSchema = embedded(schema).store;
+export const embeddedSchema = embedded(schema);
 
 export interface SplitArgs {
   [key: string]: unknown;
@@ -567,10 +583,10 @@ export class Parity {
 
   static async open(name: string): Promise<Parity> {
     const store = await openNativeStore(nativeModule().Store, temporaryPath(name));
-    await store.setup(embeddedSchema);
+    await store.setup(embeddedSchema.store);
     return new Parity(
       convexTest(schema, modules),
-      new LocalRunner({ parity: stamped }, store, embeddedSchema),
+      new LocalRunner({ parity: embeddedModule }, store, embeddedSchema.store),
     );
   }
 

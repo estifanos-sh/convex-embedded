@@ -106,6 +106,16 @@ describe("db write parity", () => {
     await same("query", "get", at(seeded, 1, "id"));
   });
 
+  test("arguments are validated: an undeclared or missing argument is refused on both", async () => {
+    const [h, e] = await parity.step("mutation", "insert", {
+      doc: { kind: "a", rank: 1 },
+      extra: 1,
+    });
+    expect("error" in h && "error" in e).toBe(true);
+    const [h2, e2] = await parity.step("mutation", "insert", {});
+    expect("error" in h2 && "error" in e2).toBe(true);
+  });
+
   test("insert refuses system fields", async () => {
     for (const doc of [
       { kind: "a", rank: 1, _id: "x" },
@@ -166,6 +176,19 @@ describe("db write parity", () => {
     expect(garbage).toEqual({ ok: null });
     const [empty] = await same("query", "normalize", { table: "items", id: "" });
     expect(empty).toEqual({ ok: null });
+  });
+
+  test("db.get refuses a string that is no id, in a query and in a mutation alike", async () => {
+    for (const [kind, name] of [
+      ["query", "getRaw"],
+      ["mutation", "getRawInMutation"],
+    ] as const) {
+      const [, e] = await parity.step(kind, name, { id: "not an id" });
+      expect(e).toEqual({
+        error: "Invalid argument `id` for `db.get`: not an id is not a valid Convex ID",
+        name: "Error",
+      });
+    }
   });
 
   test("db.get with a table refuses an id from another table on both", async () => {

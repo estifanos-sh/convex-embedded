@@ -211,6 +211,9 @@ type QueryReference = FunctionReference<"query"> | PublicLocalQuery;
  */
 export class EmbeddedClient {
   private closed = false;
+  // Mutations accepted while open and not yet settled locally or handed to the deployment;
+  // `close` lets them commit before the store goes.
+  private readonly inflight = new Set<Promise<void>>();
   private opened = false;
   private runnerId = mutationReplicaId();
   private closePromise: Promise<void> | undefined;
@@ -500,14 +503,33 @@ export class EmbeddedClient {
     mutation: FunctionReference<"mutation"> | PublicLocalMutation,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    this.inflight.add(settled);
+    try {
+      return await this.mutate(mutation, args[0], settle);
+    } finally {
+      settle();
+      this.inflight.delete(settled);
+    }
+  }
+
+  private async mutate(
+    mutation: FunctionReference<"mutation"> | PublicLocalMutation,
+    arg: Record<string, Value> | undefined,
+    handedOff: () => void,
+  ): Promise<unknown> {
     const runner = await this.runner();
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
-    const checked = frozen(args[0]);
+    const checked = frozen(arg);
     return await this.record("mutation", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "mutation");
       live.set({ route: route.execution });
       if (route.execution === "hosted") {
+        handedOff();
         return this.runHosted(
           (client) => client.mutation(makeFunctionReference<"mutation">(name), route.args),
           "mutation",
@@ -610,13 +632,14 @@ export class EmbeddedClient {
     this.closePromise = (
       this.opened
         ? this.started.then(
-            ({ close }) => close(),
+            async ({ close }) => {
+              await Promise.allSettled(this.inflight);
+              await Promise.all([close(), this.hostedClient?.close()]);
+            },
             () => runner?.close?.(),
           )
-        : Promise.resolve(runner?.close?.())
-    )
-      .then(() => this.hostedClient?.close())
-      .catch(() => undefined);
+        : Promise.resolve(runner?.close?.()).then(() => this.hostedClient?.close())
+    ).catch(() => undefined);
     return this.closePromise;
   }
 
@@ -945,7 +968,6 @@ export class EmbeddedClient {
   private async runner(): Promise<Runner> {
     this.ensureOpen();
     const { runner } = await this.started;
-    this.ensureOpen();
     return runner;
   }
 
