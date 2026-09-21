@@ -442,6 +442,45 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     assert_eq!(manifest.version, 3);
 }
 
+/// The effects one hosted commit applied to a field share its commit timestamp as their cursor
+/// and travel together; a page carrying that run is ordered, not a protocol violation.
+#[test]
+fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_shared_cursor.db")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+
+    let [mut first, mut second] = text_increment_pair(&checkpoint);
+    first.cursor = "cursor:commit".to_owned();
+    second.cursor = "cursor:commit".to_owned();
+    let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    page.cursor = Some("cursor:incremental".to_owned());
+    page.merge[0].checkpoint = None;
+    page.merge[0].effects = vec![first, second];
+    page.merge[0].accepted_cursor = Some("cursor:commit".to_owned());
+    store.remote().page().write(&page).unwrap();
+
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:commit"));
+    assert_eq!(rows(&store)[0]["body"], "BremoteA");
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn queued_merge_effects_restart_from_exact_causal_log_references() {

@@ -517,7 +517,7 @@ fn decode_recent(
                 .collect::<RemoteResult<Vec<_>>>()?;
             if effects
                 .windows(2)
-                .any(|pair| pair[1].cursor <= pair[0].cursor)
+                .any(|pair| pair[1].cursor < pair[0].cursor)
                 || effects
                     .first()
                     .zip(after.as_deref())
@@ -926,6 +926,30 @@ mod tests {
         assert!(
             decode(stale).is_err(),
             "a window that stops short of the latest cursor is not a window"
+        );
+
+        let one_commit = Value::try_from(serde_json::json!({
+            "members": [], "changes": [],
+            "merge": [
+                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                  "epoch": 2, "latestCursor": "cursor-9",
+                  "recent": { "after": "cursor-7", "effects": [
+                      { "effectId": "e8", "cursor": "cursor-9", "bytes": { "$bytes": "AQ==" }, "hash": "h8" },
+                      { "effectId": "e9", "cursor": "cursor-9", "bytes": { "$bytes": "Ag==" }, "hash": "h9" },
+                  ] } },
+            ],
+        }))
+        .unwrap();
+        let page = decode(one_commit).unwrap();
+        assert_eq!(
+            page.merge[0]
+                .recent
+                .as_ref()
+                .expect("recent window")
+                .effects
+                .len(),
+            2,
+            "the effects one commit applied share its cursor"
         );
     }
 

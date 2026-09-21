@@ -238,10 +238,13 @@ fn validate_pull_merge_change(
             ));
         }
     }
-    let mut previous = change
+    // The effects one hosted commit applied share its cursor and travel together; only the
+    // checkpoint's cursor is a boundary the first effect must stand past.
+    let folded = change
         .checkpoint
         .as_ref()
         .and_then(|checkpoint| checkpoint.through_cursor.as_deref());
+    let mut previous: Option<&str> = None;
     let mut effect_ids = FxHashSet::default();
     for effect in &change.effects {
         if effect.effect_id.is_empty()
@@ -250,7 +253,8 @@ fn validate_pull_merge_change(
             || Sha256Hex::decode(&effect.hash).is_none()
             || hex(&Sha256::digest(&effect.payload)) != effect.hash
             || !effect_ids.insert(effect.effect_id.as_str())
-            || previous.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
+            || folded.is_some_and(|cursor| effect.cursor.as_str() <= cursor)
+            || previous.is_some_and(|cursor| effect.cursor.as_str() < cursor)
         {
             return Err(StorageError::Unsatisfiable(
                 "remote pull contains an invalid causal effect page".to_owned(),
@@ -615,10 +619,10 @@ impl Txn<'_> {
         let mut admit = Vec::with_capacity(change.effects.len());
         for effect in &change.effects {
             if effect.cursor.is_empty()
-                || previous_cursor.is_some_and(|previous| effect.cursor.as_str() <= previous)
+                || previous_cursor.is_some_and(|previous| effect.cursor.as_str() < previous)
             {
                 return Err(StorageError::Unsatisfiable(
-                    "remote merge effects are not strictly ordered by append cursor".to_owned(),
+                    "remote merge effects are not ordered by append cursor".to_owned(),
                 ));
             }
             let already_applied =

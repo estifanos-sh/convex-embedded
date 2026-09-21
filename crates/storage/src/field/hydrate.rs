@@ -63,9 +63,9 @@ pub(crate) fn hydrate_field(
                         "applied merge effect has no append cursor".to_owned(),
                     )
                 })?;
-                if imported_pending || prior_applied_cursor.is_some_and(|prior| cursor <= prior) {
+                if imported_pending || prior_applied_cursor.is_some_and(|prior| cursor < prior) {
                     return Err(StorageError::Unsatisfiable(
-                        "applied merge effects are not strictly append-cursor ordered".to_owned(),
+                        "applied merge effects are not append-cursor ordered".to_owned(),
                     ));
                 }
                 prior_applied_cursor = Some(cursor);

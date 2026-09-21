@@ -3626,6 +3626,15 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
         ..first
     };
     assert!(append_causal_effects(vec![duplicate], &mut effects).is_err());
+    let same_commit = crate::pull::PullEffect {
+        effect_id: "effect-2".to_owned(),
+        cursor: "cursor-1".to_owned(),
+        bytes: vec![2],
+        hash: crate::codec::sha256_hex(&[2]),
+    };
+    append_causal_effects(vec![same_commit], &mut effects)
+        .expect("the effects one commit applied share its cursor");
+    assert_eq!(effects.len(), 2);
 }
 
 fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::CheckpointChunk> {

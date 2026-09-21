@@ -590,7 +590,7 @@ pub(super) fn append_causal_effects(
             || codec::sha256_hex(&effect.bytes) != effect.hash
             || effects
                 .last()
-                .is_some_and(|last| effect.cursor <= last.cursor)
+                .is_some_and(|last| effect.cursor < last.cursor)
             || effects
                 .iter()
                 .any(|existing| existing.effect_id == effect.effect_id)
