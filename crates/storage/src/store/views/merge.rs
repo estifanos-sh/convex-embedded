@@ -794,12 +794,12 @@ impl Author<'_> {
                 StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
             })?;
             let (group_token, frame) = encoded.into_parts();
-            if merge::token::group_token_key(&group_token.bytes) != group_token.key {
+            if merge::token::GroupTokenValue::key(&group_token.bytes) != group_token.key {
                 return Err(StorageError::Unsatisfiable(
                     "merge encoded group token is forged".to_owned(),
                 ));
             }
-            let token = merge::token::decode_group_token(&group_token.bytes)
+            let token = merge::token::GroupTokenValue::decode(&group_token.bytes)
                 .map_err(StorageError::Unsatisfiable)?;
             let expected_group_token = crate::field::group_token(scope, author.group_id())?;
             if group_token != expected_group_token
@@ -870,12 +870,12 @@ impl Visibility<'_> {
                     "merge visibility reservation no longer matches its field epoch".to_owned(),
                 ));
             }
-            if merge::token::group_token_key(&target_group.bytes) != target_group.key {
+            if merge::token::GroupTokenValue::key(&target_group.bytes) != target_group.key {
                 return Err(StorageError::Unsatisfiable(
                     "merge visibility target token is forged".to_owned(),
                 ));
             }
-            let decoded = merge::token::decode_group_token(&target_group.bytes)
+            let decoded = merge::token::GroupTokenValue::decode(&target_group.bytes)
                 .map_err(StorageError::Unsatisfiable)?;
             if decoded.field_lineage_key != scope.lineage_key || decoded.epoch != scope.epoch {
                 return Err(StorageError::Unsatisfiable(

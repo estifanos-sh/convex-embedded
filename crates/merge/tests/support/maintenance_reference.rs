@@ -1099,8 +1099,7 @@ impl MaintenanceSubject {
                 .then_some(None)
             })
         });
-        merge::token::validate_position_anchor(scalar.is_some(), false, scalar.flatten(), None)
-            .is_ok()
+        scalar.is_some_and(|scalar| scalar.is_none_or(|(offset, count)| offset < count))
     }
 }
 

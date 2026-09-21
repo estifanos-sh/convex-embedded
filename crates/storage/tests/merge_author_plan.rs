@@ -699,15 +699,16 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     assert!(unknown_result.is_err());
 
     let mut foreign_identity =
-        merge::token::decode_identity_token(&inserted.scalars[0].operation_id.bytes)
+        merge::token::IdentityTokenValue::decode(&inserted.scalars[0].operation_id.bytes)
             .expect("scalar operation token");
     foreign_identity.field_lineage_key[0] ^= 1;
-    let foreign_bytes = merge::token::encode_identity_token(&foreign_identity)
+    let foreign_bytes = foreign_identity
+        .encode()
         .expect("foreign scalar operation token")
         .to_vec();
     let foreign = MergeScalarSelector {
         operation_id: MergeToken {
-            key: merge::token::identity_token_key(&foreign_bytes),
+            key: merge::token::IdentityTokenValue::key(&foreign_bytes),
             bytes: foreign_bytes,
         },
         scalar_offset: 0,
@@ -728,15 +729,16 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     assert!(foreign_result.is_err());
 
     let mut stale_identity =
-        merge::token::decode_identity_token(&inserted.scalars[0].operation_id.bytes)
+        merge::token::IdentityTokenValue::decode(&inserted.scalars[0].operation_id.bytes)
             .expect("scalar operation token");
     stale_identity.epoch += 1;
-    let stale_bytes = merge::token::encode_identity_token(&stale_identity)
+    let stale_bytes = stale_identity
+        .encode()
         .expect("stale scalar operation token")
         .to_vec();
     let stale = MergeScalarSelector {
         operation_id: MergeToken {
-            key: merge::token::identity_token_key(&stale_bytes),
+            key: merge::token::IdentityTokenValue::key(&stale_bytes),
             bytes: stale_bytes,
         },
         scalar_offset: 0,

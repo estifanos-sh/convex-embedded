@@ -3,12 +3,8 @@ use std::collections::HashMap;
 use merge::checkpoint::CausalScope;
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry, TextMarkAffinity};
 use merge::token::{
-    decode_identity_token, decode_position_token, encode_container_id_token,
-    encode_container_operation_token, encode_element_id_token, encode_element_operation_token,
-    encode_element_position_token, encode_group_id_token, encode_node_id_token,
-    encode_node_operation_token, encode_node_position_token, encode_operation_id_token,
-    group_token_key, identity_token_key, position_token_key, validate_position_token_scope,
-    IdentityKind, PositionAffinity, PositionContainer, PositionKind,
+    GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer,
+    PositionKind, PositionTokenValue, TokenIdentity,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -698,7 +694,7 @@ impl MergeFieldDraft {
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
         Ok(MergeToken {
-            key: position_token_key(&bytes),
+            key: PositionTokenValue::key(&bytes),
             bytes,
         })
     }
@@ -721,7 +717,7 @@ impl MergeFieldDraft {
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
         Ok(MergeToken {
-            key: position_token_key(&bytes),
+            key: PositionTokenValue::key(&bytes),
             bytes,
         })
     }
@@ -751,7 +747,7 @@ impl MergeFieldDraft {
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
         Ok(MergeToken {
-            key: position_token_key(&bytes),
+            key: PositionTokenValue::key(&bytes),
             bytes,
         })
     }
@@ -774,7 +770,7 @@ impl MergeFieldDraft {
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
         Ok(MergeToken {
-            key: position_token_key(&bytes),
+            key: PositionTokenValue::key(&bytes),
             bytes,
         })
     }
@@ -1595,10 +1591,10 @@ impl MergeFieldDraft {
         token: &MergeToken,
         kind: IdentityKind,
     ) -> Result<merge::token::IdentityTokenValue, StorageError> {
-        if identity_token_key(&token.bytes) != token.key {
+        if IdentityTokenValue::key(&token.bytes) != token.key {
             return Err(author_error("forged"));
         }
-        let value = decode_identity_token(&token.bytes).map_err(author_error)?;
+        let value = IdentityTokenValue::decode(&token.bytes).map_err(author_error)?;
         if value.field_lineage_key != self.scope.lineage_key {
             return Err(author_error("scopeMismatch"));
         }
@@ -1617,19 +1613,19 @@ impl MergeFieldDraft {
         container: &PositionContainer,
         kind: PositionKind,
     ) -> Result<merge::GroupPosition, StorageError> {
-        if position_token_key(&token.bytes) != token.key {
+        if PositionTokenValue::key(&token.bytes) != token.key {
             return Err(author_error("forged"));
         }
-        let value = decode_position_token(&token.bytes).map_err(author_error)?;
-        validate_position_token_scope(
-            &value,
-            &self.scope.lineage_key,
-            self.scope.epoch,
-            container,
-            kind,
-            value.parent,
-        )
-        .map_err(author_error)?;
+        let value = PositionTokenValue::decode(&token.bytes).map_err(author_error)?;
+        value
+            .verify(
+                &self.scope.lineage_key,
+                self.scope.epoch,
+                container,
+                kind,
+                value.parent,
+            )
+            .map_err(author_error)?;
         self.positions
             .get(&token.bytes)
             .cloned()
@@ -1687,8 +1683,14 @@ impl MergeFieldDraft {
 
     fn container_token(&self, container: &merge::ContainerId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_container_id_token(self.scope.lineage_key, self.scope.epoch, container)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Container,
+                TokenIdentity::Container(container),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
@@ -1697,22 +1699,40 @@ impl MergeFieldDraft {
         container: &merge::ContainerId,
     ) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_container_operation_token(self.scope.lineage_key, self.scope.epoch, container)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Operation,
+                TokenIdentity::Container(container),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
     fn node_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_node_id_token(self.scope.lineage_key, self.scope.epoch, node)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Node,
+                TokenIdentity::Node(node),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
     fn element_token(&self, element: &merge::ElementId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_element_id_token(self.scope.lineage_key, self.scope.epoch, element)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Element,
+                TokenIdentity::Element(element),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
@@ -1721,8 +1741,14 @@ impl MergeFieldDraft {
         element: &merge::ElementId,
     ) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_element_operation_token(self.scope.lineage_key, self.scope.epoch, element)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Operation,
+                TokenIdentity::Element(element),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
@@ -1731,8 +1757,14 @@ impl MergeFieldDraft {
         element: &merge::ElementId,
     ) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_element_position_token(self.scope.lineage_key, self.scope.epoch, element)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Position,
+                TokenIdentity::Element(element),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
@@ -1742,12 +1774,13 @@ impl MergeFieldDraft {
     ) -> Result<MergePositionWrite, StorageError> {
         Ok(MergePositionWrite {
             id: identity_token(
-                encode_operation_id_token(
+                IdentityTokenValue::new(
                     self.scope.lineage_key,
                     self.scope.epoch,
                     IdentityKind::Position,
-                    operation,
+                    TokenIdentity::Operation(operation),
                 )
+                .encode()
                 .map_err(author_error)?,
             ),
             operation_id: self.operation_token(operation)?,
@@ -1756,15 +1789,27 @@ impl MergeFieldDraft {
 
     fn node_operation_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_node_operation_token(self.scope.lineage_key, self.scope.epoch, node)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Operation,
+                TokenIdentity::Node(node),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 
     fn node_position_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
-            encode_node_position_token(self.scope.lineage_key, self.scope.epoch, node)
-                .map_err(author_error)?,
+            IdentityTokenValue::new(
+                self.scope.lineage_key,
+                self.scope.epoch,
+                IdentityKind::Position,
+                TokenIdentity::Node(node),
+            )
+            .encode()
+            .map_err(author_error)?,
         ))
     }
 }
@@ -1773,11 +1818,12 @@ pub(crate) fn group_token(
     scope: CausalScope,
     group: &merge::GroupId,
 ) -> Result<MergeToken, StorageError> {
-    let bytes = encode_group_id_token(scope.lineage_key, scope.epoch, group)
+    let bytes = GroupTokenValue::new(scope.lineage_key, scope.epoch, group)
+        .encode()
         .map_err(author_error)?
         .to_vec();
     Ok(MergeToken {
-        key: group_token_key(&bytes),
+        key: GroupTokenValue::key(&bytes),
         bytes,
     })
 }
@@ -1787,12 +1833,13 @@ pub(crate) fn operation_token(
     operation: &merge::OperationId,
 ) -> Result<MergeToken, StorageError> {
     Ok(identity_token(
-        encode_operation_id_token(
+        IdentityTokenValue::new(
             scope.lineage_key,
             scope.epoch,
             IdentityKind::Operation,
-            operation,
+            TokenIdentity::Operation(operation),
         )
+        .encode()
         .map_err(author_error)?,
     ))
 }
@@ -1800,7 +1847,7 @@ pub(crate) fn operation_token(
 fn identity_token(bytes: [u8; 66]) -> MergeToken {
     let bytes = bytes.to_vec();
     MergeToken {
-        key: identity_token_key(&bytes),
+        key: IdentityTokenValue::key(&bytes),
         bytes,
     }
 }

@@ -1,12 +1,8 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use merge::token::{
-    decode_group_token, decode_identity_token, decode_position_token, encode_group_token,
-    encode_identity_token, encode_position_token, group_token_key, identity_token_key,
-    position_token_key, scalar_identity_bytes, scalar_identity_key, validate_group_token,
-    validate_identity_token, validate_position_token_scope, GroupTokenValue, IdentityKind,
-    IdentityTokenValue, PositionAffinity, PositionAnchor, PositionContainer, PositionKind,
-    PositionTokenValue,
+    GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor,
+    PositionContainer, PositionKind, PositionTokenValue,
 };
 use serde_json::Value;
 
@@ -97,31 +93,29 @@ fn group_tokens_match_the_corpus_and_refuse_foreign_stale_or_unknown_groups() {
             "restoredKey",
         ),
     ] {
-        let encoded = encode_group_token(&value).unwrap();
+        let encoded = value.encode().unwrap();
         assert_eq!(encoded.as_slice(), bytes(fixture, bytes_key));
-        assert_eq!(group_token_key(&encoded), text(fixture, key));
-        assert_eq!(decode_group_token(&encoded).unwrap(), value);
-        validate_group_token(&value, &value.field_lineage_key, value.epoch, &known).unwrap();
+        assert_eq!(GroupTokenValue::key(&encoded), text(fixture, key));
+        assert_eq!(GroupTokenValue::decode(&encoded).unwrap(), value);
+        value
+            .verify(&value.field_lineage_key, value.epoch, &known)
+            .unwrap();
     }
     let expected = &fixture["expected"];
     assert_eq!(
-        validate_group_token(
-            &source,
-            &fixed(fixture, "otherLineageKeyHex"),
-            source.epoch,
-            &known
-        )
-        .unwrap_err(),
+        source
+            .verify(&fixed(fixture, "otherLineageKeyHex"), source.epoch, &known)
+            .unwrap_err(),
         text(expected, "crossScope")
     );
     assert_eq!(
-        validate_group_token(
-            &source,
-            &source.field_lineage_key,
-            epoch(fixture, "restoredEpoch"),
-            &known
-        )
-        .unwrap_err(),
+        source
+            .verify(
+                &source.field_lineage_key,
+                epoch(fixture, "restoredEpoch"),
+                &known
+            )
+            .unwrap_err(),
         text(expected, "staleAfterRestore")
     );
     let unknown = GroupTokenValue {
@@ -129,7 +123,8 @@ fn group_tokens_match_the_corpus_and_refuse_foreign_stale_or_unknown_groups() {
         ..source.clone()
     };
     assert_eq!(
-        validate_group_token(&unknown, &source.field_lineage_key, source.epoch, &known)
+        unknown
+            .verify(&source.field_lineage_key, source.epoch, &known)
             .unwrap_err(),
         text(expected, "forged")
     );
@@ -139,11 +134,12 @@ fn group_tokens_match_the_corpus_and_refuse_foreign_stale_or_unknown_groups() {
 fn group_tokens_are_one_current_fixed_layout() {
     let fixture = fixture();
     let fixture = &fixture["groupToken"];
-    let encoded = encode_group_token(&GroupTokenValue {
+    let encoded = GroupTokenValue {
         field_lineage_key: fixed(fixture, "fieldLineageKeyHex"),
         epoch: epoch(fixture, "sourceEpoch"),
         raw_group_id: fixed(fixture, "rawGroupIdHex"),
-    })
+    }
+    .encode()
     .unwrap();
 
     assert_eq!(encoded.len(), 68);
@@ -158,7 +154,7 @@ fn group_tokens_are_one_current_fixed_layout() {
     let mut malformed = encoded.to_vec();
     malformed.push(0);
     assert_eq!(
-        decode_group_token(&malformed).unwrap_err(),
+        GroupTokenValue::decode(&malformed).unwrap_err(),
         "group token has invalid width"
     );
 }
@@ -184,39 +180,34 @@ fn identity_tokens_match_the_corpus_and_validate_scope() {
             raw_identity: fixed(fixture, "rawIdentityHex"),
         };
         let known = BTreeSet::from([source.raw_identity]);
-        let encoded = encode_identity_token(&source).unwrap();
+        let encoded = source.encode().unwrap();
         assert_eq!(encoded.as_slice(), bytes(vector, "bytesHex"));
         assert_eq!(u64::from(encoded[0]), vector["tag"].as_u64().unwrap());
-        assert_eq!(identity_token_key(&encoded), text(vector, "key"));
-        assert_eq!(decode_identity_token(&encoded).unwrap(), source);
-        validate_identity_token(
-            &source,
-            &source.field_lineage_key,
-            source.epoch,
-            kind,
-            &known,
-        )
-        .unwrap();
+        assert_eq!(IdentityTokenValue::key(&encoded), text(vector, "key"));
+        assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), source);
+        source
+            .verify(&source.field_lineage_key, source.epoch, kind, &known)
+            .unwrap();
         assert_eq!(
-            validate_identity_token(
-                &source,
-                &fixed(fixture, "otherLineageKeyHex"),
-                source.epoch,
-                kind,
-                &known
-            )
-            .unwrap_err(),
+            source
+                .verify(
+                    &fixed(fixture, "otherLineageKeyHex"),
+                    source.epoch,
+                    kind,
+                    &known
+                )
+                .unwrap_err(),
             text(expected, "crossScope")
         );
         assert_eq!(
-            validate_identity_token(
-                &source,
-                &source.field_lineage_key,
-                epoch(fixture, "restoredEpoch"),
-                kind,
-                &known
-            )
-            .unwrap_err(),
+            source
+                .verify(
+                    &source.field_lineage_key,
+                    epoch(fixture, "restoredEpoch"),
+                    kind,
+                    &known
+                )
+                .unwrap_err(),
             text(expected, "staleAfterRestore")
         );
         let wrong_kind = if kind == IdentityKind::Operation {
@@ -225,14 +216,9 @@ fn identity_tokens_match_the_corpus_and_validate_scope() {
             IdentityKind::Operation
         };
         assert_eq!(
-            validate_identity_token(
-                &source,
-                &source.field_lineage_key,
-                source.epoch,
-                wrong_kind,
-                &known
-            )
-            .unwrap_err(),
+            source
+                .verify(&source.field_lineage_key, source.epoch, wrong_kind, &known)
+                .unwrap_err(),
             text(expected, "wrongKind")
         );
         let unknown = IdentityTokenValue {
@@ -240,18 +226,13 @@ fn identity_tokens_match_the_corpus_and_validate_scope() {
             ..source.clone()
         };
         assert_eq!(
-            validate_identity_token(
-                &unknown,
-                &source.field_lineage_key,
-                source.epoch,
-                kind,
-                &known
-            )
-            .unwrap_err(),
+            unknown
+                .verify(&source.field_lineage_key, source.epoch, kind, &known)
+                .unwrap_err(),
             text(expected, "forged")
         );
         if kind != IdentityKind::Operation {
-            assert!(scalar_identity_bytes(&encoded, 0).is_err());
+            assert!(IdentityTokenValue::scalar(&encoded, 0).is_err());
         }
     }
 }
@@ -266,32 +247,32 @@ fn restored_operation_and_scalar_tokens_match_the_corpus() {
         epoch: epoch(fixture, "restoredEpoch"),
         raw_identity: fixed(fixture, "rawIdentityHex"),
     };
-    let encoded = encode_identity_token(&restored).unwrap();
+    let encoded = restored.encode().unwrap();
     assert_eq!(
         encoded.as_slice(),
         bytes(fixture, "restoredOperationBytesHex")
     );
     assert_eq!(
-        identity_token_key(&encoded),
+        IdentityTokenValue::key(&encoded),
         text(fixture, "restoredOperationKey")
     );
-    assert_eq!(decode_identity_token(&encoded).unwrap(), restored);
-    validate_identity_token(
-        &restored,
-        &restored.field_lineage_key,
-        restored.epoch,
-        restored.kind,
-        &BTreeSet::from([restored.raw_identity]),
-    )
-    .unwrap();
+    assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), restored);
+    restored
+        .verify(
+            &restored.field_lineage_key,
+            restored.epoch,
+            restored.kind,
+            &BTreeSet::from([restored.raw_identity]),
+        )
+        .unwrap();
     let offset = u16::try_from(fixture["scalarOffset"].as_u64().unwrap()).unwrap();
-    assert!(scalar_identity_bytes(&encoded, offset + 1).is_err());
+    assert!(IdentityTokenValue::scalar(&encoded, offset + 1).is_err());
     assert_eq!(
-        scalar_identity_bytes(&encoded, offset).unwrap(),
+        IdentityTokenValue::scalar(&encoded, offset).unwrap(),
         bytes(fixture, "scalarBytesHex")
     );
     assert_eq!(
-        scalar_identity_key(&encoded, offset).unwrap(),
+        IdentityTokenValue::scalar_key(&encoded, offset).unwrap(),
         text(fixture, "scalarKey")
     );
 }
@@ -301,26 +282,26 @@ fn tokens_refuse_malformed_frames() {
     let fixture = fixture();
     let group = bytes(&fixture["groupToken"], "sourceBytesHex");
     let identity = bytes(&fixture["identityToken"]["vectors"][0], "bytesHex");
-    assert!(decode_group_token(&group[..group.len() - 1]).is_err());
+    assert!(GroupTokenValue::decode(&group[..group.len() - 1]).is_err());
     let mut extra = group.clone();
     extra.push(0);
-    assert!(decode_group_token(&extra).is_err());
+    assert!(GroupTokenValue::decode(&extra).is_err());
     let mut invalid_magic = group.clone();
     invalid_magic[0] ^= 1;
-    assert!(decode_group_token(&invalid_magic).is_err());
+    assert!(GroupTokenValue::decode(&invalid_magic).is_err());
     let mut zero = group;
     zero[44..60].fill(0);
-    assert!(decode_group_token(&zero).is_err());
-    assert!(decode_identity_token(&identity[..identity.len() - 1]).is_err());
+    assert!(GroupTokenValue::decode(&zero).is_err());
+    assert!(IdentityTokenValue::decode(&identity[..identity.len() - 1]).is_err());
     let mut extra = identity.clone();
     extra.push(0);
-    assert!(decode_identity_token(&extra).is_err());
+    assert!(IdentityTokenValue::decode(&extra).is_err());
     let mut invalid = identity.clone();
     invalid[0] = 255;
-    assert!(decode_identity_token(&invalid).is_err());
+    assert!(IdentityTokenValue::decode(&invalid).is_err());
     let mut zero = identity;
     zero[41..57].fill(0);
-    assert!(decode_identity_token(&zero).is_err());
+    assert!(IdentityTokenValue::decode(&zero).is_err());
 }
 
 #[test]
@@ -329,12 +310,12 @@ fn position_tokens_match_the_corpus_and_own_their_bytes() {
     let fixture = &fixture["position"];
     for vector in fixture["vectors"].as_array().unwrap() {
         let mut value = position_value(fixture, vector);
-        let encoded = encode_position_token(&value).unwrap();
+        let encoded = value.encode().unwrap();
         assert_eq!(encoded, bytes(vector, "bytesHex"));
-        assert_eq!(position_token_key(&encoded), text(vector, "key"));
-        assert_eq!(decode_position_token(&encoded).unwrap(), value);
+        assert_eq!(PositionTokenValue::key(&encoded), text(vector, "key"));
+        assert_eq!(PositionTokenValue::decode(&encoded).unwrap(), value);
 
-        let decoded = decode_position_token(&encoded).unwrap();
+        let decoded = PositionTokenValue::decode(&encoded).unwrap();
         let encoded_copy = encoded.clone();
         value.field_lineage_key.fill(0);
         assert_eq!(encoded, encoded_copy);
@@ -351,11 +332,11 @@ fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
     let root = bytes(&fixture["vectors"][0], "bytesHex");
     let container_offset = 32 + 8;
 
-    assert!(decode_position_token(&[]).is_err());
-    assert!(decode_position_token(&[0; 161]).is_err());
+    assert!(PositionTokenValue::decode(&[]).is_err());
+    assert!(PositionTokenValue::decode(&[0; 161]).is_err());
     let mut trailing = root.clone();
     trailing.push(0);
-    assert!(decode_position_token(&trailing).is_err());
+    assert!(PositionTokenValue::decode(&trailing).is_err());
     for offset in [
         container_offset,
         container_offset + 1,
@@ -364,61 +345,61 @@ fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
     ] {
         let mut invalid = root.clone();
         invalid[offset] = 0xff;
-        assert!(decode_position_token(&invalid).is_err());
+        assert!(PositionTokenValue::decode(&invalid).is_err());
     }
     let tree = bytes(&fixture["vectors"][3], "bytesHex");
     let mut invalid_parent = tree;
     invalid_parent[container_offset + 27] = 0xff;
-    assert!(decode_position_token(&invalid_parent).is_err());
+    assert!(PositionTokenValue::decode(&invalid_parent).is_err());
 
     let value = position_value(fixture, &fixture["vectors"][1]);
-    assert!(validate_position_token_scope(
-        &value,
-        &[0x22; 32],
-        value.epoch,
-        &value.container,
-        value.kind,
-        value.parent,
-    )
-    .is_err());
-    assert!(validate_position_token_scope(
-        &value,
-        &value.field_lineage_key,
-        value.epoch + 1,
-        &value.container,
-        value.kind,
-        value.parent,
-    )
-    .is_err());
-    assert!(validate_position_token_scope(
-        &value,
-        &value.field_lineage_key,
-        value.epoch,
-        &PositionContainer::Root,
-        value.kind,
-        value.parent,
-    )
-    .is_err());
-    assert!(validate_position_token_scope(
-        &value,
-        &value.field_lineage_key,
-        value.epoch,
-        &value.container,
-        PositionKind::Tree,
-        value.parent,
-    )
-    .is_err());
+    assert!(value
+        .verify(
+            &[0x22; 32],
+            value.epoch,
+            &value.container,
+            value.kind,
+            value.parent
+        )
+        .is_err());
+    assert!(value
+        .verify(
+            &value.field_lineage_key,
+            value.epoch + 1,
+            &value.container,
+            value.kind,
+            value.parent
+        )
+        .is_err());
+    assert!(value
+        .verify(
+            &value.field_lineage_key,
+            value.epoch,
+            &PositionContainer::Root,
+            value.kind,
+            value.parent
+        )
+        .is_err());
+    assert!(value
+        .verify(
+            &value.field_lineage_key,
+            value.epoch,
+            &value.container,
+            PositionKind::Tree,
+            value.parent
+        )
+        .is_err());
 
     let tree = position_value(fixture, &fixture["vectors"][3]);
-    assert!(validate_position_token_scope(
-        &tree,
-        &tree.field_lineage_key,
-        tree.epoch,
-        &tree.container,
-        tree.kind,
-        None,
-    )
-    .is_err());
+    assert!(tree
+        .verify(
+            &tree.field_lineage_key,
+            tree.epoch,
+            &tree.container,
+            tree.kind,
+            None
+        )
+        .is_err());
 }
 
 #[test]
@@ -428,22 +409,22 @@ fn position_tokens_enforce_kind_parent_affinity_and_identity_invariants() {
     let mut value = position_value(fixture, &fixture["vectors"][0]);
 
     value.parent = Some(fixed(fixture, "operationB"));
-    assert!(encode_position_token(&value).is_err());
+    assert!(value.encode().is_err());
     value.parent = None;
     value.anchor = PositionAnchor::Scalar({
         let mut scalar = [0_u8; 27];
         scalar[..25].copy_from_slice(&fixed::<25>(fixture, "operationA"));
         scalar
     });
-    assert!(encode_position_token(&value).is_err());
+    assert!(value.encode().is_err());
     value.anchor = PositionAnchor::Start;
     value.affinity = PositionAffinity::Right;
-    assert!(encode_position_token(&value).is_err());
+    assert!(value.encode().is_err());
     value.affinity = PositionAffinity::Left;
     value.container = PositionContainer::Dynamic([0; 25]);
-    assert!(encode_position_token(&value).is_err());
+    assert!(value.encode().is_err());
 
     let mut text = position_value(fixture, &fixture["vectors"][2]);
     text.anchor = PositionAnchor::Position(fixed(fixture, "operationA"));
-    assert!(encode_position_token(&text).is_err());
+    assert!(text.encode().is_err());
 }

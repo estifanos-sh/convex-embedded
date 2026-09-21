@@ -607,15 +607,16 @@ fn native_group_token(
     let mut raw_group_id = [0_u8; 24];
     raw_group_id[..16].copy_from_slice(&actor);
     raw_group_id[16..].copy_from_slice(&counter.to_be_bytes());
-    let bytes = merge::token::encode_group_token(&merge::token::GroupTokenValue {
+    let bytes = merge::token::GroupTokenValue {
         field_lineage_key: scope.lineage_key,
         epoch: scope.epoch,
         raw_group_id,
-    })
+    }
+    .encode()
     .map_err(StorageError::Unsatisfiable)?
     .to_vec();
     Ok(crate::MergeToken {
-        key: merge::token::group_token_key(&bytes),
+        key: merge::token::GroupTokenValue::key(&bytes),
         bytes,
     })
 }
@@ -626,16 +627,17 @@ fn native_identity_token(
     kind: merge::token::IdentityKind,
 ) -> Result<crate::MergeToken, StorageError> {
     let raw_identity = operation_text(value).map_err(|()| invalid_native_change("identity"))?;
-    let bytes = merge::token::encode_identity_token(&merge::token::IdentityTokenValue {
+    let bytes = merge::token::IdentityTokenValue {
         kind,
         field_lineage_key: scope.lineage_key,
         epoch: scope.epoch,
         raw_identity,
-    })
+    }
+    .encode()
     .map_err(StorageError::Unsatisfiable)?
     .to_vec();
     Ok(crate::MergeToken {
-        key: merge::token::identity_token_key(&bytes),
+        key: merge::token::IdentityTokenValue::key(&bytes),
         bytes,
     })
 }
@@ -652,9 +654,9 @@ fn native_scalar_token(
         .map_err(|_| invalid_native_change("scalar"))?;
     let operation_id =
         native_identity_token(scope, operation, merge::token::IdentityKind::Operation)?;
-    let bytes = merge::token::scalar_identity_bytes(&operation_id.bytes, scalar_offset)
+    let bytes = merge::token::IdentityTokenValue::scalar(&operation_id.bytes, scalar_offset)
         .map_err(StorageError::Unsatisfiable)?;
-    let key = merge::token::scalar_identity_key(&operation_id.bytes, scalar_offset)
+    let key = merge::token::IdentityTokenValue::scalar_key(&operation_id.bytes, scalar_offset)
         .map_err(StorageError::Unsatisfiable)?;
     Ok(crate::field::MergeChangeScalar {
         bytes,

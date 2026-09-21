@@ -11,8 +11,7 @@ use crate::protocol::{
     TextMarkAffinity,
 };
 use crate::token::{
-    encode_position_token, PositionAffinity, PositionAnchor, PositionContainer, PositionKind,
-    PositionTokenValue,
+    PositionAffinity, PositionAnchor, PositionContainer, PositionKind, PositionTokenValue,
 };
 use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
@@ -41,7 +40,7 @@ pub struct GroupPosition {
 
 impl GroupPosition {
     pub fn encode_token(&self, field_lineage_key: [u8; 32], epoch: u64) -> Result<Vec<u8>, String> {
-        encode_position_token(&PositionTokenValue {
+        PositionTokenValue {
             field_lineage_key,
             epoch,
             container: self.container,
@@ -49,7 +48,8 @@ impl GroupPosition {
             parent: self.parent,
             affinity: self.affinity,
             anchor: self.anchor,
-        })
+        }
+        .encode()
     }
 }
 

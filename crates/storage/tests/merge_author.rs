@@ -597,8 +597,8 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         panic!("visibility encoder produced an ordinary operation");
     };
     assert!(!*visible);
-    let target =
-        merge::token::decode_group_token(&ordinary.group_id.bytes).expect("decode target token");
+    let target = merge::token::GroupTokenValue::decode(&ordinary.group_id.bytes)
+        .expect("decode target token");
     let actor = merge::bytes::hex(&target.raw_group_id[..16]);
     let counter = u64::from_be_bytes(target.raw_group_id[16..].try_into().expect("counter bytes"));
     assert_eq!(group_id, &format!("{actor}:{counter}"));
@@ -1165,7 +1165,7 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         .expect("editor observation vector");
     let scenario: protocol::Scenario =
         serde_json::from_slice(&read(&vector.scenario)).expect("scenario");
-    let group = merge::token::decode_group_token(&published.group_id.bytes)
+    let group = merge::token::GroupTokenValue::decode(&published.group_id.bytes)
         .expect("published group token decodes");
     let actor_hex = merge::bytes::hex(&group.raw_group_id[..16]);
     let expected = remap_observation(scenario.expected, &actor_hex);
@@ -1380,7 +1380,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
 
     let mut unknown = dormant.id.clone();
     *unknown.bytes.last_mut().expect("identity ordinal") ^= 0x40;
-    unknown.key = merge::token::identity_token_key(&unknown.bytes);
+    unknown.key = merge::token::IdentityTokenValue::key(&unknown.bytes);
     let cases = [
         (active.id, serde_json::json!("active")),
         (dormant.id, serde_json::json!("dormant")),
@@ -1455,15 +1455,16 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         .to_string()
         .contains(expected["wrongKind"].as_str().expect("wrong kind label")));
 
-    let decoded = merge::token::decode_identity_token(&tree.id.bytes)
+    let decoded = merge::token::IdentityTokenValue::decode(&tree.id.bytes)
         .expect("container identity token decodes");
     let mut stale_value = decoded.clone();
     stale_value.epoch += 1;
-    let stale_bytes = merge::token::encode_identity_token(&stale_value)
+    let stale_bytes = stale_value
+        .encode()
         .expect("stale identity token encodes")
         .to_vec();
     let stale = MergeToken {
-        key: merge::token::identity_token_key(&stale_bytes),
+        key: merge::token::IdentityTokenValue::key(&stale_bytes),
         bytes: stale_bytes,
     };
     let error = source
@@ -1482,11 +1483,12 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
             .expect("other lineage key"),
     )
     .expect("other lineage key decodes");
-    let cross_scope_bytes = merge::token::encode_identity_token(&cross_scope_value)
+    let cross_scope_bytes = cross_scope_value
+        .encode()
         .expect("cross-scope identity token encodes")
         .to_vec();
     let cross_scope = MergeToken {
-        key: merge::token::identity_token_key(&cross_scope_bytes),
+        key: merge::token::IdentityTokenValue::key(&cross_scope_bytes),
         bytes: cross_scope_bytes,
     };
     let error = source
@@ -1597,7 +1599,7 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
     let node = source
         .tree_insert_at(Some(&tree.id), &position, MergeAuthorValue::Null)
         .expect("valid insert after refusals");
-    let node_identity = merge::token::decode_identity_token(&node.operation_id.bytes)
+    let node_identity = merge::token::IdentityTokenValue::decode(&node.operation_id.bytes)
         .expect("node operation token");
     assert_eq!(node_identity.raw_identity[24], 3);
     assert!(source
@@ -1619,8 +1621,9 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
     let after_parent_refusal = source
         .tree_insert_at(Some(&other_tree.id), &other_start, MergeAuthorValue::Null)
         .expect("valid insert after wrong-parent refusal");
-    let identity = merge::token::decode_identity_token(&after_parent_refusal.operation_id.bytes)
-        .expect("node operation token");
+    let identity =
+        merge::token::IdentityTokenValue::decode(&after_parent_refusal.operation_id.bytes)
+            .expect("node operation token");
     assert_eq!(identity.raw_identity[24], 4);
 }
 
@@ -1645,8 +1648,8 @@ fn malformed_canonical_values_are_refused_without_consuming_an_ordinal() {
     let operation = draft
         .map_assign(None, "valid", MergeAuthorValue::Integer("1".to_owned()))
         .expect("valid canonical value after refusals");
-    let identity =
-        merge::token::decode_identity_token(&operation.bytes).expect("operation identity token");
+    let identity = merge::token::IdentityTokenValue::decode(&operation.bytes)
+        .expect("operation identity token");
     assert_eq!(identity.raw_identity[24], 0);
 }
 
@@ -2258,7 +2261,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         )
         .expect("second element");
     assert_eq!(
-        merge::token::decode_identity_token(&second.position_id.bytes)
+        merge::token::IdentityTokenValue::decode(&second.position_id.bytes)
             .expect("sequence insertion position")
             .kind,
         merge::token::IdentityKind::Position
@@ -2267,13 +2270,13 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .sequence_move_at(Some(&sequence), &second.id, &start)
         .expect("sequence move");
     assert_eq!(
-        merge::token::decode_identity_token(&moved.id.bytes)
+        merge::token::IdentityTokenValue::decode(&moved.id.bytes)
             .expect("sequence move position")
             .kind,
         merge::token::IdentityKind::Position
     );
     assert_eq!(
-        merge::token::decode_identity_token(&moved.operation_id.bytes)
+        merge::token::IdentityTokenValue::decode(&moved.operation_id.bytes)
             .expect("sequence move operation")
             .kind,
         merge::token::IdentityKind::Operation
@@ -2306,13 +2309,13 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .tree_move_at(Some(&tree), &second_node.id, &tree_start)
         .expect("tree move");
     assert_eq!(
-        merge::token::decode_identity_token(&moved.id.bytes)
+        merge::token::IdentityTokenValue::decode(&moved.id.bytes)
             .expect("tree move position")
             .kind,
         merge::token::IdentityKind::Position
     );
     assert_eq!(
-        merge::token::decode_identity_token(&moved.operation_id.bytes)
+        merge::token::IdentityTokenValue::decode(&moved.operation_id.bytes)
             .expect("tree move operation")
             .kind,
         merge::token::IdentityKind::Operation

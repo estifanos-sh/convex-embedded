@@ -5,6 +5,7 @@ use binding::{
     RecoveryGroup, RecoverySubject, RefusalId, WriterEnvelope, WriterGroup, WriterIdentityStore,
     WriterVisibilityGroup, MAX_CURSOR_BYTES, MAX_PAGE_ITEMS,
 };
+use merge::token::{GroupTokenValue, IdentityTokenValue, PositionTokenValue};
 use protocol_model::{CanonicalValue, ContainerKind, Manifest, Scenario};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -749,7 +750,7 @@ fn binding_position_tokens_match_exact_bytes_and_round_trip() {
     for vector in &fixture.position.vectors {
         let value =
             binding_reference::position_from_vector(&fixture.position, vector).expect("vector");
-        let encoded = binding_reference::encode_position(&value).expect("encode position");
+        let encoded = value.encode().expect("encode position");
         assert_eq!(
             binding_reference::encode_hex(&encoded),
             vector.bytes_hex,
@@ -757,7 +758,7 @@ fn binding_position_tokens_match_exact_bytes_and_round_trip() {
             vector.name
         );
         assert_eq!(
-            binding_reference::decode_position(&encoded).expect("decode position"),
+            PositionTokenValue::decode(&encoded).expect("decode position"),
             value
         );
     }
@@ -881,47 +882,47 @@ fn binding_position_tokens_fail_closed_for_malformed_and_cross_scope_inputs() {
     old_lineage.extend_from_slice(&root[domain_length + 32..]);
     malformed.insert("oldVariableLineage", old_lineage);
     for bytes in malformed.values() {
-        assert!(binding_reference::decode_position(bytes).is_err());
+        assert!(PositionTokenValue::decode(bytes).is_err());
     }
     let vector = &fixture.position.vectors[1];
     let value = binding_reference::position_from_vector(&fixture.position, vector).expect("vector");
-    assert!(binding_reference::decode_position(&[]).is_err());
-    assert!(binding_reference::validate_position_scope(
-        &value,
-        &[0x22; 32],
-        value.epoch,
-        &value.container,
-        value.kind,
-        value.parent,
-    )
-    .is_err());
-    assert!(binding_reference::validate_position_scope(
-        &value,
-        &value.field_lineage_key,
-        value.epoch + 1,
-        &value.container,
-        value.kind,
-        value.parent,
-    )
-    .is_err());
-    assert!(binding_reference::validate_position_scope(
-        &value,
-        &value.field_lineage_key,
-        value.epoch,
-        &binding_reference::PositionContainer::Root,
-        value.kind,
-        value.parent,
-    )
-    .is_err());
-    assert!(binding_reference::validate_position_scope(
-        &value,
-        &value.field_lineage_key,
-        value.epoch,
-        &value.container,
-        binding_reference::PositionKind::Tree,
-        value.parent,
-    )
-    .is_err());
+    assert!(PositionTokenValue::decode(&[]).is_err());
+    assert!(value
+        .verify(
+            &[0x22; 32],
+            value.epoch,
+            &value.container,
+            value.kind,
+            value.parent
+        )
+        .is_err());
+    assert!(value
+        .verify(
+            &value.field_lineage_key,
+            value.epoch + 1,
+            &value.container,
+            value.kind,
+            value.parent
+        )
+        .is_err());
+    assert!(value
+        .verify(
+            &value.field_lineage_key,
+            value.epoch,
+            &binding_reference::PositionContainer::Root,
+            value.kind,
+            value.parent
+        )
+        .is_err());
+    assert!(value
+        .verify(
+            &value.field_lineage_key,
+            value.epoch,
+            &value.container,
+            binding_reference::PositionKind::Tree,
+            value.parent
+        )
+        .is_err());
     assert!(binding_reference::validate_anchor(false, false, None, None).is_err());
     assert!(binding_reference::validate_anchor(true, true, None, None).is_err());
     assert!(binding_reference::validate_anchor(true, false, Some((2, 2)), None).is_err());
@@ -979,33 +980,26 @@ fn binding_group_tokens_are_copy_owned_durable_and_scope_checked() {
             .try_into()
             .unwrap(),
     };
-    let returned = binding_reference::encode_group_token(&value).unwrap();
+    let returned = value.encode().unwrap();
     assert_eq!(
         binding_reference::encode_hex(&returned),
         group.source_bytes_hex
     );
-    assert_eq!(
-        binding_reference::group_token_key(&returned),
-        group.source_key
-    );
+    assert_eq!(GroupTokenValue::key(&returned), group.source_key);
     let persisted = returned;
-    let reopened = binding_reference::decode_group_token(&persisted).unwrap();
+    let reopened = GroupTokenValue::decode(&persisted).unwrap();
     assert_eq!(reopened, value);
     let known = std::collections::BTreeSet::from([value.raw_group_id]);
-    binding_reference::validate_group_token(
-        &reopened,
-        &value.field_lineage_key,
-        value.epoch,
-        &known,
-    )
-    .unwrap();
+    reopened
+        .verify(&value.field_lineage_key, value.epoch, &known)
+        .unwrap();
 
     let other: [u8; 32] = binding_reference::decode_hex_bytes(&group.other_lineage_key_hex)
         .unwrap()
         .try_into()
         .unwrap();
     assert_eq!(
-        binding_reference::validate_group_token(&value, &other, value.epoch, &known).unwrap_err(),
+        value.verify(&other, value.epoch, &known).unwrap_err(),
         group.expected.cross_scope
     );
     let forged = binding_reference::GroupTokenValue {
@@ -1016,24 +1010,16 @@ fn binding_group_tokens_are_copy_owned_durable_and_scope_checked() {
         ..value.clone()
     };
     assert_eq!(
-        binding_reference::validate_group_token(
-            &forged,
-            &value.field_lineage_key,
-            value.epoch,
-            &known
-        )
-        .unwrap_err(),
+        forged
+            .verify(&value.field_lineage_key, value.epoch, &known)
+            .unwrap_err(),
         group.expected.forged
     );
     let restored_epoch = group.restored_epoch.parse().unwrap();
     assert_eq!(
-        binding_reference::validate_group_token(
-            &value,
-            &value.field_lineage_key,
-            restored_epoch,
-            &known
-        )
-        .unwrap_err(),
+        value
+            .verify(&value.field_lineage_key, restored_epoch, &known)
+            .unwrap_err(),
         group.expected.stale_after_restore
     );
     let restored = binding_reference::GroupTokenValue {
@@ -1041,22 +1027,16 @@ fn binding_group_tokens_are_copy_owned_durable_and_scope_checked() {
         ..value.clone()
     };
     assert_eq!(
-        binding_reference::encode_hex(&binding_reference::encode_group_token(&restored).unwrap()),
+        binding_reference::encode_hex(&restored.encode().unwrap()),
         group.restored_bytes_hex
     );
     assert_eq!(
-        binding_reference::group_token_key(
-            &binding_reference::encode_group_token(&restored).unwrap()
-        ),
+        GroupTokenValue::key(&restored.encode().unwrap()),
         group.restored_key
     );
-    binding_reference::validate_group_token(
-        &restored,
-        &restored.field_lineage_key,
-        restored.epoch,
-        &known,
-    )
-    .unwrap();
+    restored
+        .verify(&restored.field_lineage_key, restored.epoch, &known)
+        .unwrap();
     assert_eq!(
         group
             .restored_uses
@@ -1119,25 +1099,17 @@ fn binding_identity_tokens_are_exact_keyed_scoped_and_restorable() {
             epoch: source_epoch,
             raw_identity: raw,
         };
-        let encoded = binding_reference::encode_identity_token(&value).unwrap();
+        let encoded = value.encode().unwrap();
         assert_eq!(vector.tag, vector.kind as u8 + 1);
         assert_eq!(binding_reference::encode_hex(&encoded), vector.bytes_hex);
-        assert_eq!(binding_reference::identity_token_key(&encoded), vector.key);
-        assert_eq!(
-            binding_reference::decode_identity_token(&encoded).unwrap(),
-            value
-        );
-        binding_reference::validate_identity_token(
-            &value,
-            &lineage,
-            source_epoch,
-            vector.kind,
-            &known,
-        )
-        .unwrap();
+        assert_eq!(IdentityTokenValue::key(&encoded), vector.key);
+        assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), value);
+        value
+            .verify(&lineage, source_epoch, vector.kind, &known)
+            .unwrap();
     }
 
-    let source = binding_reference::decode_identity_token(
+    let source = IdentityTokenValue::decode(
         &binding_reference::decode_hex_bytes(&identity.vectors[0].bytes_hex).unwrap(),
     )
     .unwrap();
@@ -1146,25 +1118,25 @@ fn binding_identity_tokens_are_exact_keyed_scoped_and_restorable() {
         .try_into()
         .unwrap();
     assert_eq!(
-        binding_reference::validate_identity_token(
-            &source,
-            &other,
-            source_epoch,
-            binding_reference::IdentityKind::Operation,
-            &known,
-        )
-        .unwrap_err(),
+        source
+            .verify(
+                &other,
+                source_epoch,
+                binding_reference::IdentityKind::Operation,
+                &known
+            )
+            .unwrap_err(),
         identity.expected.cross_scope
     );
     assert_eq!(
-        binding_reference::validate_identity_token(
-            &source,
-            &lineage,
-            source_epoch,
-            binding_reference::IdentityKind::Element,
-            &known,
-        )
-        .unwrap_err(),
+        source
+            .verify(
+                &lineage,
+                source_epoch,
+                binding_reference::IdentityKind::Element,
+                &known
+            )
+            .unwrap_err(),
         identity.expected.wrong_kind
     );
     let unknown = binding_reference::IdentityTokenValue {
@@ -1175,59 +1147,58 @@ fn binding_identity_tokens_are_exact_keyed_scoped_and_restorable() {
         ..source.clone()
     };
     assert_eq!(
-        binding_reference::validate_identity_token(
-            &unknown,
-            &lineage,
-            source_epoch,
-            binding_reference::IdentityKind::Operation,
-            &known,
-        )
-        .unwrap_err(),
+        unknown
+            .verify(
+                &lineage,
+                source_epoch,
+                binding_reference::IdentityKind::Operation,
+                &known
+            )
+            .unwrap_err(),
         identity.expected.forged
     );
     let restored_epoch = identity.restored_epoch.parse().unwrap();
     assert_eq!(
-        binding_reference::validate_identity_token(
-            &source,
+        source
+            .verify(
+                &lineage,
+                restored_epoch,
+                binding_reference::IdentityKind::Operation,
+                &known
+            )
+            .unwrap_err(),
+        identity.expected.stale_after_restore
+    );
+    let restored = IdentityTokenValue::decode(
+        &binding_reference::decode_hex_bytes(&identity.restored_operation_bytes_hex).unwrap(),
+    )
+    .unwrap();
+    restored
+        .verify(
             &lineage,
             restored_epoch,
             binding_reference::IdentityKind::Operation,
             &known,
         )
-        .unwrap_err(),
-        identity.expected.stale_after_restore
-    );
-    let restored = binding_reference::decode_identity_token(
-        &binding_reference::decode_hex_bytes(&identity.restored_operation_bytes_hex).unwrap(),
-    )
-    .unwrap();
-    binding_reference::validate_identity_token(
-        &restored,
-        &lineage,
-        restored_epoch,
-        binding_reference::IdentityKind::Operation,
-        &known,
-    )
-    .unwrap();
-    let restored_bytes = binding_reference::encode_identity_token(&restored).unwrap();
+        .unwrap();
+    let restored_bytes = restored.encode().unwrap();
     assert_eq!(
-        binding_reference::identity_token_key(&restored_bytes),
+        IdentityTokenValue::key(&restored_bytes),
         identity.restored_operation_key
     );
     assert_eq!(
         binding_reference::encode_hex(
-            &binding_reference::scalar_identity_bytes(&restored_bytes, identity.scalar_offset)
-                .unwrap()
+            &IdentityTokenValue::scalar(&restored_bytes, identity.scalar_offset).unwrap()
         ),
         identity.scalar_bytes_hex
     );
     assert_eq!(
-        binding_reference::scalar_identity_key(&restored_bytes, identity.scalar_offset).unwrap(),
+        IdentityTokenValue::scalar_key(&restored_bytes, identity.scalar_offset).unwrap(),
         identity.scalar_key
     );
     for vector in &fixture.position.vectors {
         assert_eq!(
-            binding_reference::position_token_key(
+            PositionTokenValue::key(
                 &binding_reference::decode_hex_bytes(&vector.bytes_hex).unwrap()
             ),
             vector.key
@@ -1268,10 +1239,10 @@ fn binding_unordered_lists_have_canonical_paginated_order() {
 fn binding_group_tokens_reject_malformed_bytes() {
     let fixture = fixture();
     let valid = binding_reference::decode_hex_bytes(&fixture.group_token.source_bytes_hex).unwrap();
-    assert!(binding_reference::decode_group_token(&valid[1..]).is_err());
+    assert!(GroupTokenValue::decode(&valid[1..]).is_err());
     let mut zero_actor = valid;
     zero_actor[44..60].fill(0);
-    assert!(binding_reference::decode_group_token(&zero_actor).is_err());
+    assert!(GroupTokenValue::decode(&zero_actor).is_err());
 }
 
 #[test]

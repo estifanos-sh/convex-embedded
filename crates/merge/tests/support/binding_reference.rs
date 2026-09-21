@@ -5,14 +5,8 @@
 
 use merge::hashing::domain;
 pub use merge::token::{
-    decode_group_token, decode_identity_token, decode_position_token as decode_position,
-    encode_group_token, encode_identity_token, encode_position_token as encode_position,
-    group_token_key, identity_token_key, position_token_key, scalar_identity_bytes,
-    scalar_identity_key, validate_group_token, validate_identity_token,
-    validate_position_anchor as validate_anchor, validate_position_capture as validate_capture,
-    validate_position_token_scope as validate_position_scope, GroupTokenValue, IdentityKind,
-    IdentityTokenValue, PositionAffinity as Affinity, PositionAnchor as Anchor, PositionContainer,
-    PositionKind, PositionTokenValue as PositionValue, PositionTreeParentValidity,
+    GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity as Affinity,
+    PositionAnchor as Anchor, PositionContainer, PositionKind, PositionTokenValue as PositionValue,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +16,47 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::protocol_model::{CanonicalValue, ContainerKind};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PositionTreeParentValidity {
+    pub encoded: Option<[u8; 25]>,
+    pub historical: Option<[u8; 25]>,
+}
+
+pub fn validate_anchor(
+    known: bool,
+    collected: bool,
+    scalar: Option<(usize, usize)>,
+    tree_parents: Option<PositionTreeParentValidity>,
+) -> Result<(), String> {
+    if !known {
+        return Err("position anchor is unknown".to_owned());
+    }
+    if collected {
+        return Err("position anchor was collected".to_owned());
+    }
+    if scalar.is_some_and(|(offset, count)| offset >= count) {
+        return Err("position scalar is out of range".to_owned());
+    }
+    if tree_parents.is_some_and(|parents| parents.encoded != parents.historical) {
+        return Err("position tree parent differs".to_owned());
+    }
+    Ok(())
+}
+
+pub fn validate_capture(
+    visible_length: usize,
+    position: usize,
+    affinity: &str,
+) -> Result<(), String> {
+    if position > visible_length {
+        return Err("position capture index is invalid".to_owned());
+    }
+    if affinity != "left" && affinity != "right" {
+        return Err("position capture affinity is invalid".to_owned());
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -456,7 +491,7 @@ pub fn position_from_vector(
         },
         anchor,
     };
-    encode_position(&value)?;
+    value.encode()?;
     Ok(value)
 }
 

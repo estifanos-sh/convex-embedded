@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 use storage::FieldAt;
 
 use merge::checkpoint::{CausalScope, FieldLineage};
-use merge::token::decode_group_token;
+use merge::token::GroupTokenValue;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -459,7 +459,9 @@ fn remote_merge_import_rebuilds_final_lineage_for_each_receiver_local_id() {
             )
             .unwrap();
         assert_eq!(
-            decode_group_token(&execution.group_id.bytes).unwrap().epoch,
+            GroupTokenValue::decode(&execution.group_id.bytes)
+                .unwrap()
+                .epoch,
             2
         );
         let materialized = store

@@ -4,7 +4,7 @@ use merge::{
     decode_group,
     protocol::{CanonicalValue, ContainerKind, Operation},
     token::{
-        decode_position_token, IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor,
+        IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor, PositionTokenValue,
     },
     Author, AuthorView, GroupHeader,
 };
@@ -230,7 +230,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
     let encoded = position
         .encode_token([0x55; 32], 7)
         .expect("position token");
-    let decoded = decode_position_token(&encoded).expect("encoded position token");
+    let decoded = PositionTokenValue::decode(&encoded).expect("encoded position token");
     assert_eq!(decoded.affinity, PositionAffinity::Left);
     assert_eq!(decoded.anchor, PositionAnchor::Start);
     assert!(first
