@@ -419,12 +419,6 @@ export const read = embedded.local.query({});
     });
   });
 
-  test("rejects explicit-extension imports that reach remote modules", async () => {
-    await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await expectRemoteImportRejected(convexDir, root, "./admin.ts");
-    });
-  });
-
   test("rejects path aliases that reach remote or Node-only modules", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(

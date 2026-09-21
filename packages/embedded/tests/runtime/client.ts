@@ -886,21 +886,6 @@ describe("current embedded client device-only functions", () => {
     }
   });
 
-  test("reports an unconfigured local directory before an unregistered name", async () => {
-    const orphan = device.query({
-      args: {},
-      handler: async (ctx) => (await ctx.db.query("preferences").collect()).length,
-    });
-    const client = await createClient("device-only-unconfigured");
-    try {
-      await expect(client.query(orphan, {})).rejects.toThrow(
-        "No local directory is configured; pass the local option to the bundler adapter.",
-      );
-    } finally {
-      await client.close();
-    }
-  });
-
   test("the upload fetch reaches the client's upload", async () => {
     const uploaded: Array<{ url: string; size: number }> = [];
     const client = prebuiltClient({

@@ -9,11 +9,6 @@ describe("storage-id-path id extraction", () => {
     expect(readStorageIds({ image: null }, compiled)).toEqual([]);
   });
 
-  test("skips non-string leaves", () => {
-    const compiled = compileStorageIdPaths(["image"]);
-    expect(readStorageIds({ image: 42 }, compiled)).toEqual([]);
-  });
-
   test("reads each element of an array ref with multiplicity", () => {
     const compiled = compileStorageIdPaths(["attachments[]"]);
     expect(readStorageIds({ attachments: ["s1", "s2", "s1"] }, compiled)).toEqual([

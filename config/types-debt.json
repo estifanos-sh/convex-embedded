@@ -298,9 +298,6 @@
   "packages/embedded/tests/storage/native.ts": {
     "nonNull": 3
   },
-  "packages/embedded/tests/surface/args.ts": {
-    "nonNull": 5
-  },
   "packages/embedded/tests/surface/artifact.ts": {
     "as": 3
   },

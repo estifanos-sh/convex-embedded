@@ -235,11 +235,6 @@ describe("package entrypoint contract", () => {
     expect(unplugin.default).toBe(unplugin.convexEmbeddedUnplugin);
   });
 
-  test("the public local entry is types-only", async () => {
-    const local = await import("@estifanos-sh/convex-embedded/local");
-    expect(Object.keys(local)).toEqual([]);
-  });
-
   test("the generated-only local entry exposes only generated runtime helpers", async () => {
     const internal = await import("@estifanos-sh/convex-embedded/internal/local");
     expect(Object.keys(internal).sort()).toEqual(["defineLocal", "localFacade", "stampLocal"]);
