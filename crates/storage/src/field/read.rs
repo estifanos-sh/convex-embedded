@@ -764,7 +764,7 @@ impl<'a> MergeMaterializedReader<'a> {
             .unwrap_or((None, None));
         let anchor = self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, container_kind)?;
-            self.capture_anchor(
+            Self::capture_anchor(
                 engine,
                 container,
                 position_kind,
@@ -803,7 +803,6 @@ impl<'a> MergeMaterializedReader<'a> {
     }
 
     fn capture_anchor(
-        &self,
         engine: &Engine,
         container: &str,
         position_kind: PositionKind,
