@@ -3637,6 +3637,25 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
     assert_eq!(effects.len(), 2);
 }
 
+/// The deployment pages a tail 512 effects at a time and folds it only once the rewrite is paid
+/// for, so the tail of a large document spans pages; the fetch accumulates them all.
+#[test]
+fn a_tail_spanning_several_hosted_pages_is_accumulated() {
+    let mut effects = Vec::new();
+    for page in 0..2 {
+        let incoming = (0..512)
+            .map(|index| crate::pull::PullEffect {
+                effect_id: format!("effect-{page}-{index}"),
+                cursor: format!("{:020}", page * 512 + index),
+                bytes: vec![1],
+                hash: crate::codec::sha256_hex(&[1]),
+            })
+            .collect();
+        append_causal_effects(incoming, &mut effects).expect("a tail spanning pages");
+    }
+    assert_eq!(effects.len(), 1_024);
+}
+
 fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::CheckpointChunk> {
     bytes
         .iter()

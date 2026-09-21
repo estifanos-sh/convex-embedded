@@ -42,7 +42,10 @@ const PROGRESS_IDLE_MS: u64 = 1_000;
 const MAX_CHECKPOINT_BYTES: usize = storage::WIRE_CHECKPOINT_MAX_BYTES;
 const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
 const MAX_CHECKPOINT_CHUNKS: usize = MAX_CHECKPOINT_BYTES.div_ceil(MAX_CHECKPOINT_CHUNK_BYTES);
-const MAX_CHECKPOINT_PAYLOADS: usize = 512;
+/// A field's tail past its checkpoint, across every page that carries it. The deployment pages
+/// the tail 512 effects at a time but folds it only once it has paid for the rewrite, so a large
+/// document's tail spans pages; this is the most effects one fold imports on the deployment.
+const MAX_CHECKPOINT_PAYLOADS: usize = 8_191;
 const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_CHECKPOINT_BYTES);
 /// How many merge history pulls a single page may hold open at once. Serially a page costs one
 /// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
