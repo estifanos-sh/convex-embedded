@@ -238,13 +238,11 @@ describe("Node native artifact loading", () => {
     "refuses an explicitly named artifact whose binding contract does not match",
     { timeout: 30_000 },
     () => {
-      const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
-      expect(packaged).toBeTypeOf("string");
+      const packaged = packagedArtifact();
       const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
       try {
-        const mismatched = writeMismatchedArtifact(packaged as string, directory);
-        process.env.CONVEX_EMBEDDED_NATIVE = mismatched;
-        expect(() => new NodeArtifact().open()).toThrow(
+        const mismatched = writeMismatchedArtifact(packaged, directory);
+        expect(() => new NodeArtifact({ explicit: mismatched }).open()).toThrow(
           `storage artifact binding contract mismatch at ${mismatched}`,
         );
       } finally {
@@ -258,17 +256,13 @@ describe("Node native artifact loading", () => {
    * explicitly named artifact would satisfy the refusal completely.
    */
   test("loads an explicitly named artifact whose binding contract matches", () => {
-    const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
-    expect(packaged).toBeTypeOf("string");
-    const previous = process.env.CONVEX_EMBEDDED_NATIVE;
-    try {
-      process.env.CONVEX_EMBEDDED_NATIVE = packaged;
-      expect(new NodeArtifact().open().module.bindingContractId()).toBe(
-        CURRENT_STORAGE_BINDING_CONTRACT_ID,
-      );
-    } finally {
-      if (previous === undefined) delete process.env.CONVEX_EMBEDDED_NATIVE;
-      else process.env.CONVEX_EMBEDDED_NATIVE = previous;
-    }
+    const explicit = new NodeArtifact({ explicit: packagedArtifact() }).open();
+    expect(explicit.module.bindingContractId()).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
   });
 });
+
+function packagedArtifact(): string {
+  const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
+  if (packaged === undefined) throw new Error("no packaged native artifact to load");
+  return packaged;
+}
