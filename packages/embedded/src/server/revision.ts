@@ -1,11 +1,12 @@
-import type { FunctionReference, GenericDataModel } from "convex/server";
+import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import type { WriteCapture } from "./capture";
-import { componentPath, referencePath, row } from "./hosted";
-import type { Installation, MergeKind } from "./installation";
+import { componentPath, row } from "./hosted";
+import type { Installation } from "./define";
+import type { EmbeddedMergeKind } from "../schema/meta";
 import { assertReplicatedReference, mutationCall, projectRevision } from "./query";
 import type { ReplayRequest } from "./replay";
 
@@ -16,33 +17,20 @@ export type RevisionCheckpoint = {
   rowId: string;
   snapshots: Array<{
     field: string;
-    kind: MergeKind;
+    kind: EmbeddedMergeKind;
     bytes: ArrayBuffer;
     hash: string;
   }>;
 };
 
-type RevisionRunMutation = (
-  ref: FunctionReference<
-    "mutation",
-    "public" | "internal",
-    Record<string, unknown>,
-    unknown,
-    string | undefined
-  >,
-  args: Record<string, unknown>,
-) => Promise<unknown>;
-
-type RevisionRunQuery = (
-  ref: FunctionReference<
-    "query",
-    "public" | "internal",
-    Record<string, unknown>,
-    unknown,
-    string | undefined
-  >,
-  args: Record<string, unknown>,
-) => Promise<unknown>;
+type MutationRef = FunctionReference<
+  "mutation",
+  "public" | "internal",
+  Record<string, unknown>,
+  unknown,
+  string | undefined
+>;
+type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "runMutation" | "runQuery">;
 
 export type RevisionExpectation = {
   table: string;
@@ -53,36 +41,24 @@ export type RevisionExpectation = {
 
 export class RevisionCapture {
   private readonly expectations: RevisionExpectation[] = [];
-  private readonly createReplay: Parameters<RevisionRunMutation>[0];
   private readonly checkpoints = new Map<number, RevisionCheckpoint>();
   private nextCheckpointOrdinal = 0;
   private nextOrdinal = 0;
-  private readonly prefix: string;
-  private readonly get: Parameters<RevisionRunQuery>[0];
-  private readonly retain: Parameters<RevisionRunMutation>[0];
-
+  private readonly component: Installation["component"];
   private readonly tableNames: string[];
   private readonly placements: EmbeddedSchemaPlacements;
   private readonly manifest: Installation["manifest"];
 
   constructor(
     private readonly capture: WriteCapture,
-    private readonly invoke: RevisionRunMutation,
-    private readonly inspect: RevisionRunQuery,
+    private readonly ctx: Ctx,
     { component, tableNames, placements, manifest }: Installation,
     private readonly replay: ReplayRequest | null,
   ) {
+    this.component = component;
     this.tableNames = tableNames;
     this.placements = placements;
     this.manifest = manifest;
-    const path = referencePath(component.rev.create);
-    if (!path?.endsWith("/rev/create")) {
-      throw new Error("Embedded revision component reference is malformed.");
-    }
-    this.prefix = path.slice(0, -"/rev/create".length);
-    this.get = component.rev.get;
-    this.createReplay = component.rev.createReplay;
-    this.retain = component.rev.retain;
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {
       if (this.checkpoints.has(checkpoint.ordinal)) {
         throw new Error(`Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`);
@@ -91,9 +67,16 @@ export class RevisionCapture {
     }
   }
 
-  private readonly invoked: RevisionRunMutation = async (ref, args) => {
+  // The component's typed references narrow their arguments; a revision request forwards the
+  // application's, so both hosted calls take the loose signature here.
+  private readonly inspect: (
+    ref: FunctionReference<"query", "public" | "internal", Record<string, unknown>, unknown>,
+    args: Record<string, unknown>,
+  ) => Promise<unknown> = (ref, args) => this.ctx.runQuery(ref, args);
+
+  private readonly invoked = async (ref: MutationRef, args: Record<string, unknown>) => {
     try {
-      return await this.invoke(ref, args);
+      return await this.ctx.runMutation(ref, args);
     } finally {
       this.capture.clearMaterialized();
     }
@@ -121,7 +104,7 @@ export class RevisionCapture {
         : undefined;
       this.nextOrdinal += 1;
       const snapshots = this.captured("create", requested);
-      const result = await this.invoked(replay ? this.createReplay : ref, {
+      const result = await this.invoked(replay ? this.component.rev.createReplay : ref, {
         ...revisionArgs(args, requested),
         ...(replay ? { replay } : {}),
         ...(snapshots === undefined ? {} : { snapshots }),
@@ -154,12 +137,12 @@ export class RevisionCapture {
     if (operation !== "restore") return await this.invoked(ref, args);
 
     const displaced = await this.current(args);
-    const selected = record(this.projectResult(await this.inspect(this.get, args)));
+    const selected = record(this.projectResult(await this.inspect(this.component.rev.get, args)));
     if (selected === undefined) throw new Error("Revision not found.");
     const target = revisionExpectation(selected);
     if (!sameRevisionValue(displaced, target)) {
       const snapshots = this.captured("retain", displaced);
-      await this.invoked(this.retain, {
+      await this.invoked(this.component.rev.retain, {
         ...displaced,
         origin: "displaced",
         ...(snapshots === undefined ? {} : { snapshots }),
@@ -197,10 +180,8 @@ export class RevisionCapture {
     );
   }
 
-  private operation(ref: Parameters<RevisionRunMutation>[0]): string | undefined {
-    const path = referencePath(ref);
-    const prefix = `${this.prefix}/rev/`;
-    return path?.startsWith(prefix) ? path.slice(prefix.length) : undefined;
+  private operation(ref: MutationRef): string | undefined {
+    return /\/rev\/(\w+)$/.exec(componentPath(ref) ?? "")?.[1];
   }
 
   private async current(args: Record<string, unknown>): Promise<RevisionExpectation> {

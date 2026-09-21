@@ -1,5 +1,5 @@
 import { ConvexError, asObjectValidator, v } from "convex/values";
-import type { GenericValidator, PropertyValidators } from "convex/values";
+import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
   GenericDataModel,
@@ -19,14 +19,12 @@ import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import { WriteCapture } from "./capture";
 import { EffectCursor } from "./effect";
-import { componentPath, referencePath } from "./hosted";
-import type { Installation } from "./installation";
+import { componentPath } from "./hosted";
+import type { Installation } from "./define";
 import {
   assertReplicatedReference,
   assertReplicatedTarget,
-  mutationCall,
   projectComponentQueryResult,
-  projectRevision,
   queryCall,
   type QueryMergeDisclosure,
 } from "./query";
@@ -44,14 +42,8 @@ import {
   type ReplayRequest,
 } from "./replay";
 import type { EmbeddedMutationCtx, MergeIntentWriter } from "./replicated";
-import {
-  RevisionCapture,
-  projectRevisionExpectation,
-  revisionArgs,
-  revisionExpectation,
-} from "./revision";
-import { ScheduleCapture } from "./schedule";
-import { UploadCapture } from "./storage";
+import { RevisionCapture } from "./revision";
+import { Allocations } from "./allocation";
 import { inspectWitnesses } from "./witness";
 
 /**
@@ -59,10 +51,10 @@ import { inspectWitnesses } from "./witness";
  * already checked the handler against the definition's validators, so only its presence matters.
  */
 export type MutationDefinition<Ctx> = {
-  args?: PropertyValidators | GenericValidator;
-  returns?: PropertyValidators | GenericValidator;
+  args?: PropertyValidators | GenericValidator | void;
+  returns?: PropertyValidators | GenericValidator | void;
   merge?: QueryMergeDisclosure;
-  handler: (ctx: Ctx, ...args: never[]) => unknown;
+  handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
 type MutationHandler = (
@@ -90,7 +82,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   }
   const registered = base({
     args: args.extend({ [REPLAY_FIELD]: v.optional(replayRequestValidator) }),
-    returns: mutationReturnsValidator(definition.returns),
+    ...(definition.returns === undefined
+      ? {}
+      : { returns: v.union(asObjectValidator(definition.returns), settlementValidator) }),
     handler: async (
       ctx: GenericMutationCtx<GenericDataModel>,
       {
@@ -121,7 +115,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         requestMetadata === undefined
       ) {
         capture.rejectHostedMerge();
-        const result = await handler(hostedIntentCtx(ctx, capture.db, installation), authoredArgs);
+        const result = await handler(
+          hostedIntentCtx(ctx, capture.db, capture, installation),
+          authoredArgs,
+        );
         // A direct call has no commit to detach through; the rows it deleted are reported
         // so their fields do not outlive them attached.
         const deleted = await capture.deletedMergeRows();
@@ -151,23 +148,37 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       );
       const mutationId = replay.mutationId;
       const effects = new EffectCursor(capture, replay.merge, mergeFields);
-      const schedules = new ScheduleCapture(ctx.scheduler, mutationId, replay.schedules);
-      const uploads = new UploadCapture(ctx.storage, mutationId, replay.uploads);
-      const db = effects.writer();
-      const revisions = new RevisionCapture(
-        capture,
-        ctx.runMutation.bind(ctx),
-        ctx.runQuery.bind(ctx),
-        installation,
-        replay,
+      const schedules = new Allocations(
+        mutationId,
+        replay.schedules,
+        "EMBEDDED_SCHEDULE_EFFECT",
+        "Mutation produced missing, reordered, or unexpected scheduled functions.",
       );
+      const uploads = new Allocations(
+        mutationId,
+        replay.uploads,
+        "EMBEDDED_UPLOAD_EFFECT",
+        "Mutation produced missing, reordered, or unexpected upload URLs.",
+      );
+      const revisions = new RevisionCapture(capture, ctx, installation, replay);
       const appCtx: EmbeddedMutationCtx<GenericDataModel> = {
         ...ctx,
-        db,
+        db: effects.writer(),
         runQuery: replicatedMutationQuery(ctx, installation),
         runMutation: revisions.runMutation,
-        scheduler: schedules.writer(),
-        storage: uploads.writer(),
+        scheduler: {
+          runAfter: (delay, reference, ...args) =>
+            schedules.noted(ctx.scheduler.runAfter(delay, reference, ...args)),
+          runAt: (at, reference, ...args) =>
+            schedules.noted(ctx.scheduler.runAt(at, reference, ...args)),
+          cancel: (id) => ctx.scheduler.cancel(id),
+        },
+        storage: {
+          generateUploadUrl: () => uploads.noted(ctx.storage.generateUploadUrl()),
+          getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
+          getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
+          delete: (id: GenericId<"_storage">) => ctx.storage.delete(id),
+        },
       };
       let result: unknown;
       try {
@@ -198,8 +209,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           result ?? null,
           mutationId,
           capture.inserts(),
-          schedules.ids(),
-          uploads.urls(),
+          schedules.list(),
+          uploads.list(),
           validatorIdReferences(definition.returns, result),
           {},
           new Map(Array.from(mergeFields, ([table, fields]) => [table, new Set(fields.keys())])),
@@ -220,8 +231,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         outcome: "applied" as const,
         result: result ?? null,
         inserts: capture.inserts(),
-        schedules: schedules.settled(),
-        uploads: uploads.settled(),
+        schedules: schedules.list().map((id, ordinal) => ({ ordinal, id })),
+        uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
         revisions: [],
       };
       const committed = await ctx
@@ -272,16 +283,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   });
 }
 
-function mutationReturnsValidator(
-  returns: PropertyValidators | GenericValidator | undefined,
-): GenericValidator | undefined {
-  if (returns === undefined) return undefined;
-  return v.union(asObjectValidator(returns), settlementValidator);
-}
-
 function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   projectedDb: GenericDatabaseWriter<GenericDataModel>,
+  capture: WriteCapture,
   installation: Installation,
 ): EmbeddedMutationCtx<GenericDataModel> {
   const reject = (): never => {
@@ -304,7 +309,7 @@ function hostedIntentCtx(
     ...ctx,
     db,
     runQuery: replicatedMutationQuery(ctx, installation),
-    runMutation: replicatedMutationCall(ctx, installation),
+    runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };
 }
 
@@ -324,35 +329,5 @@ function replicatedMutationQuery(
     }
     assertReplicatedReference(manifest, reference, "query");
     return await ctx.runQuery(reference, args);
-  });
-}
-
-function replicatedMutationCall(
-  ctx: GenericMutationCtx<GenericDataModel>,
-  { tableNames, placements, manifest }: Installation,
-): GenericMutationCtx<GenericDataModel>["runMutation"] {
-  return mutationCall(async (reference, args) => {
-    if (componentPath(reference) === undefined) {
-      assertReplicatedReference(manifest, reference, "mutation");
-      throw new Error(
-        "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
-      );
-    }
-    const path = referencePath(reference);
-    let componentArgs = args;
-    if (path?.endsWith("/rev/create") || path?.endsWith("/rev/retain")) {
-      const revision = projectRevisionExpectation(
-        placements,
-        tableNames,
-        revisionExpectation(args),
-      );
-      componentArgs = revisionArgs(args, revision);
-    }
-    const result = await ctx.runMutation(reference, componentArgs);
-    return path?.endsWith("/rev/create") ||
-      path?.endsWith("/rev/retain") ||
-      path?.endsWith("/rev/restore")
-      ? projectRevision(placements, tableNames, result)
-      : result;
   });
 }

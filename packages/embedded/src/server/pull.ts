@@ -20,7 +20,8 @@ import {
 } from "../contract/wire";
 import { canonicalJson, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
-import type { Installation } from "./installation";
+import { fieldValue } from "../schema/field";
+import type { Installation } from "./define";
 import {
   assertReplicatedTarget,
   completeQueryRows,
@@ -214,12 +215,6 @@ export class Pull {
   }
 }
 
-function valueAtPath(value: unknown, path: string): unknown {
-  let current = value;
-  for (const part of path.split(".")) current = record(current)?.[part];
-  return current;
-}
-
 function cursorBoundaryMatches(
   row: { _id: string },
   boundary: {
@@ -229,7 +224,7 @@ function cursorBoundaryMatches(
 ): boolean {
   if (row._id !== boundary.rowId) return false;
   return boundary.values.every((expected) => {
-    const actual = valueAtPath(row, expected.field);
+    const actual = fieldValue(row, expected.field);
     return "missing" in expected
       ? actual === undefined
       : canonicalJson(actual) === canonicalJson(expected.value);

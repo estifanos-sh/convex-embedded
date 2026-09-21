@@ -12,7 +12,7 @@ import { ReplicaId } from "../component/replica";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
-import type { Installation } from "./installation";
+import type { Installation } from "./define";
 import { assertReplicatedTarget } from "./query";
 import {
   REPLAY_FIELD,
@@ -85,93 +85,90 @@ export class Push {
       return null;
     }
     const runtime = currentRuntime(args.runtime);
-    if (args.kind === "mutation") {
-      if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
-      const identity = await identityAttribute(ctx);
-      const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
-      const { requestId } = await ctx.meta.getRequestMetadata();
-      const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
-        requestId,
-        functionName,
-        authoredArgs,
-        replay,
+    if (ReplicaId.decode(args.replicaId) === undefined) throw replicaIdRefused();
+    const identity = await identityAttribute(ctx);
+    const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
+    const { requestId } = await ctx.meta.getRequestMetadata();
+    const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
+      requestId,
+      functionName,
+      authoredArgs,
+      replay,
+    );
+    const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
+      functionName,
+    );
+    // The replicated mutation replays the request itself and returns the wire settlement;
+    // this call only survives its failure, which rolls the replay back and settles here.
+    try {
+      assertReplicatedTarget(manifest, functionName, "mutation");
+      assertWireAfterImages(replay.afterImages, placements);
+      if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
+        throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
+      }
+      const settlement = replayedSettlement(
+        await ctx.runMutation(target, { ...authoredArgs, [REPLAY_FIELD]: replay }),
       );
-      const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
-        functionName,
-      );
-      // The replicated mutation replays the request itself and returns the wire settlement;
-      // this call only survives its failure, which rolls the replay back and settles here.
-      try {
-        assertReplicatedTarget(manifest, functionName, "mutation");
-        assertWireAfterImages(replay.afterImages, placements);
-        if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
-          throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
-        }
-        const settlement = replayedSettlement(
-          await ctx.runMutation(target, { ...authoredArgs, [REPLAY_FIELD]: replay }),
-        );
-        if (settlement === undefined) {
-          throw new ConvexError({
-            code: "EMBEDDED_INELIGIBLE_FUNCTION",
-            message: "Only mutations created by defineEmbedded can be replayed.",
-          });
-        }
-        return settlement;
-      } catch (error) {
-        const duplicate = duplicateSettlement(error);
-        if (duplicate !== null) {
-          return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, duplicate));
-        }
-        const failure = embeddedFailure(error) ?? {
-          code: "EMBEDDED_REJECTED" as const,
-          targets: [],
-          reason: error instanceof Error ? error.message : String(error),
-        };
-        const outcome =
-          failure.code === "EMBEDDED_CONFLICT"
-            ? "conflict"
-            : failure.code === "EMBEDDED_REBASE"
-              ? "rebase"
-              : "rejected";
-        const targets = outcome === "rejected" ? [] : uniqueTargets(failure.targets);
-        if (outcome === "conflict") {
-          console.warn(
-            `embedded push ${replay.mutationId} (${functionName}) conflicted: ${failure.reason ?? "no witness detail"}`,
-          );
-        }
-        const changes = await this.changes(ctx, targets);
-        const targetKeys = new Set(targets.map(({ table, rowId }) => `${table}\u0000${rowId}`));
-        const revisions: RevisionCandidate[] =
-          outcome === "rebase"
-            ? []
-            : await divergentRevisionCandidates(
-                args.afterImages.filter((candidate) =>
-                  targetKeys.has(`${candidate.table}\u0000${candidate.rowId}`),
-                ),
-                changes,
-                this.installation.mergeFields,
-              );
-        const settlement = failureSettlement(replay.mutationId, failure.code, failure.reason);
-        return await ctx.runMutation(component.protocol.commit, {
-          request: {
-            kind: "failure",
-            replicaId: args.replicaId,
-            commitSeq: args.commitSeq,
-            consumedSeq: args.consumedSeq,
-            replayId: args.replayId,
-            fingerprint,
-            logicalFingerprint,
-            tokenHash,
-            runtime,
-            ...(identity === null ? {} : { identity }),
-            settlement,
-            changes,
-            revisions,
-          },
+      if (settlement === undefined) {
+        throw new ConvexError({
+          code: "EMBEDDED_INELIGIBLE_FUNCTION",
+          message: "Only mutations created by defineEmbedded can be replayed.",
         });
       }
+      return settlement;
+    } catch (error) {
+      const duplicate = duplicateSettlement(error);
+      if (duplicate !== null) {
+        return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, duplicate));
+      }
+      const failure = embeddedFailure(error) ?? {
+        code: "EMBEDDED_REJECTED" as const,
+        targets: [],
+        reason: error instanceof Error ? error.message : String(error),
+      };
+      const outcome =
+        failure.code === "EMBEDDED_CONFLICT"
+          ? "conflict"
+          : failure.code === "EMBEDDED_REBASE"
+            ? "rebase"
+            : "rejected";
+      const targets = outcome === "rejected" ? [] : uniqueTargets(failure.targets);
+      if (outcome === "conflict") {
+        console.warn(
+          `embedded push ${replay.mutationId} (${functionName}) conflicted: ${failure.reason ?? "no witness detail"}`,
+        );
+      }
+      const changes = await this.changes(ctx, targets);
+      const targetKeys = new Set(targets.map(({ table, rowId }) => `${table}\u0000${rowId}`));
+      const revisions: RevisionCandidate[] =
+        outcome === "rebase"
+          ? []
+          : await divergentRevisionCandidates(
+              args.afterImages.filter((candidate) =>
+                targetKeys.has(`${candidate.table}\u0000${candidate.rowId}`),
+              ),
+              changes,
+              this.installation.mergeFields,
+            );
+      const settlement = failureSettlement(replay.mutationId, failure.code, failure.reason);
+      return await ctx.runMutation(component.protocol.commit, {
+        request: {
+          kind: "failure",
+          replicaId: args.replicaId,
+          commitSeq: args.commitSeq,
+          consumedSeq: args.consumedSeq,
+          replayId: args.replayId,
+          fingerprint,
+          logicalFingerprint,
+          tokenHash,
+          runtime,
+          ...(identity === null ? {} : { identity }),
+          settlement,
+          changes,
+          revisions,
+        },
+      });
     }
-    throw new Error("Unknown Embedded protocol push.");
   }
 
   private async changes(

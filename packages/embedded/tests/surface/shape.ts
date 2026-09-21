@@ -164,7 +164,7 @@ describe("the published surface was read", () => {
       expect.arrayContaining(["merge.get", "merge.list", "merge.remove", "rev.get", "rev.list"]),
     );
     expect(ENDPOINTS.map((endpoint) => endpoint.path)).toEqual(
-      expect.arrayContaining(["Pull.query", "Push.mutation", "Upload.mutation"]),
+      expect.arrayContaining(["Pull.query", "Push.mutation", "Embedded.upload"]),
     );
     expect(MERGE_WRITERS.map((writer) => writer.path)).toEqual([
       "ctx.db.field.merge",

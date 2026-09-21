@@ -11,7 +11,7 @@ import {
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { disclosedFields, guardDisclosure } from "../schema/disclosure";
-import { emptyMergeValue, fillMergeValues } from "../schema/field";
+import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { diffStorageIds, readStorageIds } from "../storage/id";
 import {
   ProjectedQuery,
@@ -20,7 +20,7 @@ import {
   type HostedReader,
   type Projection,
 } from "./hosted";
-import type { Installation, MergeFields } from "./installation";
+import type { Installation, MergeFields } from "./define";
 import type { QueryMergeDisclosure } from "./query";
 import type { RevisionExpectation } from "./revision";
 
@@ -103,7 +103,7 @@ export class WriteCapture implements Projection {
     const declared = this.mergeFields.get(table);
     if (!declared) return;
     for (const field of declared.keys()) {
-      if (readField(value, field) === undefined) continue;
+      if (fieldValue(value, field) === undefined) continue;
       throw new ConvexError({
         code: "EMBEDDED_UNSUPPORTED",
         message: `A hosted insert cannot create the collaborative field ${table}.${field}: its initial causal state is authored by an Embedded client. Insert this row through a replicated mutation called from an Embedded client.`,
@@ -337,7 +337,7 @@ export class WriteCapture implements Projection {
     if (!declared) return;
     const initial = new Map<string, unknown>();
     for (const [field, kind] of declared) {
-      const initialValue = readField(value, field);
+      const initialValue = fieldValue(value, field);
       if (
         initialValue !== undefined &&
         canonicalJson(initialValue) !== canonicalJson(emptyMergeValue(kind))
@@ -512,12 +512,6 @@ class CapturedTable extends ProjectedTable {
   delete(id: GenericId<string>): Promise<void> {
     return this.capture.delete(this.table, id);
   }
-}
-
-export function readField(value: unknown, path: string): unknown {
-  let current = value;
-  for (const segment of path.split(".")) current = record(current)?.[segment];
-  return current;
 }
 
 const DELETE_FIELD = Symbol("delete field");

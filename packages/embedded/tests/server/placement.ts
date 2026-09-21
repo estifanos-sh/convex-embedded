@@ -27,14 +27,16 @@ const component = componentApi({ protocol: { installation: {}, pull: reference("
 describe("explicit function placement", () => {
   test("exposes placement namespaces without boolean routing", () => {
     const embedded = defineEmbedded({ component, schema });
-    expect(Object.keys(embedded).sort()).toEqual([
-      "pull",
-      "push",
-      "remote",
-      "replicated",
-      "revisions",
-      "upload",
-    ]);
+    expect(
+      [
+        embedded.pull,
+        embedded.push,
+        embedded.remote,
+        embedded.replicated,
+        embedded.revisions,
+        embedded.upload,
+      ].map((value) => typeof value),
+    ).toEqual(["function", "function", "object", "object", "function", "function"]);
 
     const replicated = embedded.replicated.query({ args: {}, handler: async () => null });
     const remote = embedded.remote.query({ args: {}, handler: async () => null });

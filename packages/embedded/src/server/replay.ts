@@ -142,21 +142,6 @@ export function assertWireAfterImages(
   }
 }
 
-export function effectReferencesMatch(
-  expected: readonly { mutationId: string; ordinal: number }[] | undefined,
-  mutationId: string,
-  count: number,
-): boolean {
-  return (
-    expected === undefined ||
-    (expected.length === count &&
-      expected.every(
-        (reference, ordinal) =>
-          reference.mutationId === mutationId && reference.ordinal === ordinal,
-      ))
-  );
-}
-
 export function assertExpectedInserts(
   mutationId: string,
   expected: InsertRef[],

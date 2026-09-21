@@ -15,7 +15,8 @@ import {
 } from "../schema/field";
 import type { WriteCapture } from "./capture";
 import { row } from "./hosted";
-import type { MergeFields, MergeKind } from "./installation";
+import type { MergeFields } from "./define";
+import type { EmbeddedMergeKind } from "../schema/meta";
 import type { MergeIntentWriter } from "./replicated";
 
 const SEED_ACTOR = "73656564000000000000000000000001";
@@ -132,7 +133,7 @@ export class EffectCursor {
   }
 
   private async consume(
-    kind: MergeKind,
+    kind: EmbeddedMergeKind,
     table: string,
     id: string,
     field: string,

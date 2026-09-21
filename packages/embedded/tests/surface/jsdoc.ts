@@ -130,7 +130,7 @@ const SURFACES = {
   "schema.d.mts": SCHEMA_SURFACE,
   "server.d.mts": [
     "DefineEmbeddedOptions",
-    "DefinedEmbedded",
+    "Embedded",
     "defineEmbedded",
     "DocFieldCapability",
     "TextFieldCapability",
@@ -189,7 +189,7 @@ const SURFACES = {
 const SEMANTIC_SURFACES = {
   "server.d.mts": {
     DefineEmbeddedOptions: ["@typeParam", "@remarks"],
-    DefinedEmbedded: ["@typeParam", "@remarks"],
+    Embedded: ["@typeParam"],
     defineEmbedded: ["@param", "@returns", "@example"],
     docField: ["@typeParam", "@param", "@returns"],
     textField: ["@param", "@returns"],
@@ -355,7 +355,7 @@ const ENTRYPOINT_EXPORTS = {
   "schema.d.mts": SCHEMA_SURFACE,
   "server.d.mts": [
     "DefineEmbeddedOptions",
-    "DefinedEmbedded",
+    "Embedded",
     "defineEmbedded",
     "DocFieldCapability",
     "TextFieldCapability",

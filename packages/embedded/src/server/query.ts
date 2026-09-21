@@ -27,7 +27,6 @@ import { pointerPart } from "../schema/id";
 import {
   projectWireDoc,
   assertReplicatedTable,
-  type EmbeddedSchema,
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { fillMergeValues } from "../schema/field";
@@ -41,8 +40,8 @@ import {
   type HostedReader,
   type Projection,
 } from "./hosted";
-import { fieldMeta } from "../schema/meta";
-import type { Installation, MergeFields, MergeKind } from "./installation";
+import type { Installation, MergeFields } from "./define";
+import type { EmbeddedMergeKind } from "../schema/meta";
 import {
   disclosedFields,
   guardDisclosure,
@@ -106,10 +105,10 @@ export type QueryMergeDisclosure = DisclosureMap;
  * checked the handler against the definition's validators, so only its presence matters here.
  */
 export type QueryDefinition<Ctx> = {
-  args?: PropertyValidators | GenericValidator;
-  returns?: PropertyValidators | GenericValidator;
+  args?: PropertyValidators | GenericValidator | void;
+  returns?: PropertyValidators | GenericValidator | void;
   merge?: QueryMergeDisclosure;
-  handler: (ctx: Ctx, ...args: never[]) => unknown;
+  handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
 type QueryHandler = (
@@ -211,55 +210,20 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
         {
-          [TRANSPORT_FIELD]: transport,
+          [TRANSPORT_FIELD]: given,
           ...authoredArgs
         }: Record<string, unknown> & { [TRANSPORT_FIELD]?: QueryTransport },
       ) => {
-        if (transport === undefined) {
-          const capture = new QueryCapture(
-            ctx.db,
-            installation,
-            disclosure,
-            materializer(ctx, component),
-          );
-          const appCtx: GenericQueryCtx<GenericDataModel> = {
-            ...ctx,
-            db: capture.reader(),
-            runQuery: queryCall(async (reference, args) => {
-              const component = componentPath(reference);
-              if (component !== undefined) {
-                return projectComponentQueryResult(
-                  installation.placements,
-                  installation.tableNames,
-                  component,
-                  await runQuery(ctx, reference, args),
-                );
-              }
-              assertReplicatedReference(manifest, reference, "query");
-              const nested = transportResult(
-                await runQuery(
-                  ctx,
-                  reference,
-                  withTransport(args, { kind: "direct", stack: [], topLevel: false }),
-                ),
-              );
-              if (nested === undefined || nested.embeddedResult === "ineligible") {
-                throw new Error(
-                  "EMBEDDED_QUERY_INELIGIBLE: replicated queries may only call replicated queries.",
-                );
-              }
-              return nested.result;
-            }),
-          };
-          return await handler(appCtx, authoredArgs);
+        // A call without a transport is the application's own; it reads through the same
+        // projection and returns its handler's bare result.
+        const transport: QueryTransport = given ?? { kind: "direct", stack: [], topLevel: false };
+        const metadata = given === undefined ? undefined : await ctx.meta.getFunctionMetadata();
+        if (metadata !== undefined) {
+          if (transport.topLevel && metadata.visibility !== "public") {
+            return ineligible("internal");
+          }
+          if (transport.stack.includes(metadata.name)) return ineligible("cycle");
         }
-
-        const metadata = await ctx.meta.getFunctionMetadata();
-        if (transport.topLevel && metadata.visibility !== "public") {
-          return ineligible("internal");
-        }
-        if (transport.stack.includes(metadata.name)) return ineligible("cycle");
-
         const componentId = transport.kind === "direct" ? "" : componentIdentity(component);
         if (transport.kind === "capture") {
           if (componentId !== transport.installation) return ineligible("foreign");
@@ -270,14 +234,19 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         ) {
           return ineligible("foreign");
         }
-
+        const provenance =
+          transport.kind === "capture"
+            ? transport.installation
+            : transport.kind === "live"
+              ? componentId
+              : "";
         const capture = new QueryCapture(
           ctx.db,
           installation,
           disclosure,
           materializer(ctx, component),
         );
-        const stack = [...transport.stack, metadata.name];
+        const stack = metadata === undefined ? [] : [...transport.stack, metadata.name];
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
           db: capture.reader(),
@@ -292,36 +261,17 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
               );
             }
             assertReplicatedReference(manifest, reference, "query");
-            const nestedTransport: QueryTransport =
-              transport.kind === "direct"
-                ? { kind: "direct", stack, topLevel: false }
-                : transport.kind === "capture"
-                  ? {
-                      kind: "capture",
-                      installation: transport.installation,
-                      stack,
-                      topLevel: false,
-                    }
-                  : {
-                      kind: "live",
-                      component: componentId,
-                      runtime: transport.runtime,
-                      stack,
-                      topLevel: false,
-                    };
             const nested = transportResult(
-              await runQuery(ctx, reference, withTransport(args, nestedTransport)),
+              await runQuery(
+                ctx,
+                reference,
+                withTransport(args, { ...transport, stack, topLevel: false }),
+              ),
             );
             if (nested === undefined || nested.embeddedResult === "ineligible") {
               throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.");
             }
-            const expectedInstallation =
-              transport.kind === "capture"
-                ? transport.installation
-                : transport.kind === "live"
-                  ? componentId
-                  : "";
-            if (nested.installation !== expectedInstallation) {
+            if (nested.installation !== provenance) {
               throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.");
             }
             capture.add(nested.rows);
@@ -329,21 +279,12 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           }),
         };
         const result = await handler(appCtx, authoredArgs);
+        if (given === undefined) return result;
         const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
-        return {
-          embeddedResult: "eligible" as const,
-          installation:
-            transport.kind === "capture"
-              ? transport.installation
-              : transport.kind === "live"
-                ? componentId
-                : "",
-          result,
-          rows,
-        };
+        return { embeddedResult: "eligible" as const, installation: provenance, result, rows };
       },
     });
     return Object.assign(registered, {
@@ -608,7 +549,7 @@ class QueryCapture implements Projection {
     });
   }
 
-  private selectedRequiredFields(table: string): ReadonlyMap<string, MergeKind> {
+  private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedMergeKind> {
     const required = this.requiredMergeFields.get(table);
     if (required === undefined || this.disclosure === undefined) return required ?? new Map();
     const selected = new Set(this.disclosure[table] ?? []);
@@ -799,31 +740,4 @@ export function replicatedMergeRow(
 ): QueryRow | undefined {
   const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
   return row?.mergeFields.includes(args.field) ? row : undefined;
-}
-
-export function schemaMergeFields(schema: EmbeddedSchema, requiredOnly = false): MergeFields {
-  const result: MergeFields = new Map();
-  for (const [table, definition] of Object.entries(schema.source)) {
-    const fields = new Map<string, MergeKind>();
-    collectMergeFields(definition.validator, "", fields, requiredOnly);
-    if (fields.size > 0) result.set(table, fields);
-  }
-  return result;
-}
-
-function collectMergeFields(
-  validator: GenericValidator,
-  prefix: string,
-  fields: Map<string, MergeKind>,
-  requiredOnly: boolean,
-): void {
-  const meta = fieldMeta.decode(validator);
-  if (meta?.placement === "replicated" && prefix !== "") {
-    if (!requiredOnly || validator.isOptional !== "optional") fields.set(prefix, meta.merge.kind);
-    return;
-  }
-  if (validator.kind !== "object") return;
-  for (const [field, child] of Object.entries(validator.fields)) {
-    collectMergeFields(child, prefix === "" ? field : `${prefix}.${field}`, fields, requiredOnly);
-  }
 }

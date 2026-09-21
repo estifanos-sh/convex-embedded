@@ -15,7 +15,7 @@ import {
   revisionValidator,
   type EmbeddedRevision,
 } from "../contract/revision";
-import type { EmbeddedComponent } from "./installation";
+import type { EmbeddedComponent } from "./define";
 import type { Remote } from "./remote";
 
 /**

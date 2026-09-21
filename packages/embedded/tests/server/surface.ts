@@ -188,14 +188,16 @@ interface ReplayCtx {
 describe("server surface", () => {
   test("requires only the component and app schema", () => {
     const embedded = defineEmbedded({ component, schema });
-    expect(Object.keys(embedded).sort()).toEqual([
-      "pull",
-      "push",
-      "remote",
-      "replicated",
-      "revisions",
-      "upload",
-    ]);
+    expect(
+      [
+        embedded.pull,
+        embedded.push,
+        embedded.remote,
+        embedded.replicated,
+        embedded.revisions,
+        embedded.upload,
+      ].map((value) => typeof value),
+    ).toEqual(["function", "function", "object", "object", "function", "function"]);
   });
 
   test("selects the sole public wire from an explicit offer", async () => {
@@ -2722,10 +2724,20 @@ describe("server surface", () => {
     });
     const handle = (value: unknown) => (ctx: unknown, args: unknown) => fn.invoke(value, ctx, args);
     const base = {
-      db: {},
+      db: {
+        normalizeId: (_table: string, id: string) => id,
+        get: async () => ({
+          _id: "documents:one",
+          _creationTime: 1,
+          owner: "owner",
+          title: "title",
+          secret: "hidden",
+        }),
+      },
       meta: {
         getFunctionMetadata: async () => ({ name: "documents:test", visibility: "internal" }),
       },
+      runQuery: async () => [],
     };
     await expect(handle(rejected)({ ...base, runMutation: async () => null }, {})).rejects.toThrow(
       /cannot call nested app mutations/,

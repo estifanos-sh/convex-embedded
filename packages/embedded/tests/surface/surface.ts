@@ -118,7 +118,7 @@ const ENTRYPOINTS = {
   server: {
     class: "stable app API",
     signatures: [
-      "declare function defineEmbedded<Schema extends EmbeddedSchema>(options: DefineEmbeddedOptions<Schema>): DefinedEmbedded<Schema>;",
+      "declare function defineEmbedded<Schema extends EmbeddedSchema>(options: DefineEmbeddedOptions<Schema>): Embedded<Schema>;",
     ],
   },
   local: {

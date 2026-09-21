@@ -19,9 +19,9 @@ import {
 import { v, type GenericId, type GenericValidator, type PropertyValidators } from "convex/values";
 
 import { docField, type DocFieldCapability } from "../schema/document";
-import type { Installation } from "./installation";
-import { replicatedMutation, type MutationDefinition } from "./mutation";
-import { replicatedQuery, type QueryDefinition, type QueryMergeDisclosure } from "./query";
+import type { Installation } from "./define";
+import { replicatedMutation } from "./mutation";
+import { replicatedQuery, type QueryMergeDisclosure } from "./query";
 
 export type MergeIntentWriter = {
   field: {
@@ -74,6 +74,22 @@ type Definition<
   handler: (ctx: Ctx, ...args: Rest) => Value;
 };
 
+/** Convex's generic builder signature over a replicated definition. */
+type Builder<
+  Ctx,
+  Registered extends "query" | "mutation",
+  Visibility extends "public" | "internal",
+> = <
+  Args extends ArgsValidator,
+  Returns extends ReturnsValidator,
+  Value extends ReturnValueForOptionalValidator<Returns> = ReturnValueForOptionalValidator<Returns>,
+  Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
+>(
+  definition: Definition<Ctx, Args, Returns, Value, Rest>,
+) => Registered extends "query"
+  ? RegisteredQuery<Visibility, ArgsArrayToObject<Rest>, Value>
+  : RegisteredMutation<Visibility, ArgsArrayToObject<Rest>, Value>;
+
 type DocAuthorize<
   DataModel extends GenericDataModel,
   Table extends TableNamesInDataModel<DataModel>,
@@ -99,72 +115,22 @@ type EmbeddedDocFunctions<
 
 /**
  * The builders for functions that can execute on a device as well as on the deployment. Each
- * takes a Convex definition and returns the registered function to export; the typed overload is
- * the public signature, and the implementation registers the definition's validators as given.
+ * takes a Convex definition and returns the registered function to export.
  *
  * @typeParam DataModel The replicated data model of the application schema.
  */
 export class Replicated<DataModel extends GenericDataModel> {
-  // A builder is often passed on detached, as `customQuery(replicated.query, …)` does.
-  constructor(private readonly installation: Installation) {
-    this.query = this.query.bind(this);
-    this.internalQuery = this.internalQuery.bind(this);
-    this.mutation = this.mutation.bind(this);
-    this.internalMutation = this.internalMutation.bind(this);
-    this.doc = this.doc.bind(this);
-  }
+  readonly query: Builder<GenericQueryCtx<DataModel>, "query", "public"> = (definition) =>
+    replicatedQuery(queryGeneric, this.installation, definition);
+  readonly internalQuery: Builder<GenericQueryCtx<DataModel>, "query", "internal"> = (definition) =>
+    replicatedQuery(internalQueryGeneric, this.installation, definition);
+  readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>
+    replicatedMutation(mutationGeneric, this.installation, definition);
+  readonly internalMutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "internal"> = (
+    definition,
+  ) => replicatedMutation(internalMutationGeneric, this.installation, definition);
 
-  query<
-    Args extends ArgsValidator,
-    Returns extends ReturnsValidator,
-    Value extends ReturnValueForOptionalValidator<Returns> =
-      ReturnValueForOptionalValidator<Returns>,
-    Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
-  >(
-    definition: Definition<GenericQueryCtx<DataModel>, Args, Returns, Value, Rest>,
-  ): RegisteredQuery<"public", ArgsArrayToObject<Rest>, Value>;
-  query(definition: QueryDefinition<GenericQueryCtx<DataModel>>) {
-    return replicatedQuery(queryGeneric, this.installation, definition);
-  }
-
-  internalQuery<
-    Args extends ArgsValidator,
-    Returns extends ReturnsValidator,
-    Value extends ReturnValueForOptionalValidator<Returns> =
-      ReturnValueForOptionalValidator<Returns>,
-    Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
-  >(
-    definition: Definition<GenericQueryCtx<DataModel>, Args, Returns, Value, Rest>,
-  ): RegisteredQuery<"internal", ArgsArrayToObject<Rest>, Value>;
-  internalQuery(definition: QueryDefinition<GenericQueryCtx<DataModel>>) {
-    return replicatedQuery(internalQueryGeneric, this.installation, definition);
-  }
-
-  mutation<
-    Args extends ArgsValidator,
-    Returns extends ReturnsValidator,
-    Value extends ReturnValueForOptionalValidator<Returns> =
-      ReturnValueForOptionalValidator<Returns>,
-    Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
-  >(
-    definition: Definition<EmbeddedMutationCtx<DataModel>, Args, Returns, Value, Rest>,
-  ): RegisteredMutation<"public", ArgsArrayToObject<Rest>, Value>;
-  mutation(definition: MutationDefinition<EmbeddedMutationCtx<DataModel>>) {
-    return replicatedMutation(mutationGeneric, this.installation, definition);
-  }
-
-  internalMutation<
-    Args extends ArgsValidator,
-    Returns extends ReturnsValidator,
-    Value extends ReturnValueForOptionalValidator<Returns> =
-      ReturnValueForOptionalValidator<Returns>,
-    Rest extends ArgsArrayForOptionalValidator<Args> = DefaultArgsForOptionalValidator<Args>,
-  >(
-    definition: Definition<EmbeddedMutationCtx<DataModel>, Args, Returns, Value, Rest>,
-  ): RegisteredMutation<"internal", ArgsArrayToObject<Rest>, Value>;
-  internalMutation(definition: MutationDefinition<EmbeddedMutationCtx<DataModel>>) {
-    return replicatedMutation(internalMutationGeneric, this.installation, definition);
-  }
+  constructor(private readonly installation: Installation) {}
 
   /**
    * The two functions that serve one collaborative document field, ready to export from a

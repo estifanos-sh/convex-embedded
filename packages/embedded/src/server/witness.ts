@@ -1,4 +1,4 @@
-import { ConvexError, v, type Value } from "convex/values";
+import { ConvexError, v, type Infer, type Value } from "convex/values";
 import type {
   GenericDataModel,
   GenericDocument,
@@ -12,7 +12,7 @@ import { hashDocument, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
 import { disclosedFields } from "../schema/disclosure";
 import type { WriteCapture } from "./capture";
-import type { Installation } from "./installation";
+import type { Installation } from "./define";
 import type { QueryMergeDisclosure } from "./query";
 import { boundedRejectionReason } from "./replay";
 
@@ -20,30 +20,6 @@ export const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
 const MAX_TRACKED_SCAN = 8_192;
 const MAX_MERGE_WITNESSES = 8_192;
-
-export type ReadWitness =
-  | {
-      kind: "point";
-      table: string;
-      rowId: string;
-      plainHash: string;
-      merge: Array<{
-        field: string;
-        epoch: number;
-        cursor?: string;
-      }>;
-    }
-  | {
-      kind: "range";
-      table: string;
-      index: string;
-      equality: Array<{ field: string; value: Value; commitTs?: true }>;
-      limit?: number;
-      lower?: { field: string; value: Value; inclusive: boolean; commitTs?: true };
-      upper?: { field: string; value: Value; inclusive: boolean; commitTs?: true };
-      order: "asc" | "desc";
-      membersHash: string;
-    };
 
 export const readWitnessValidator = v.union(
   pointReadWitnessValidator,
@@ -61,6 +37,8 @@ export const readWitnessValidator = v.union(
     membersHash: v.string(),
   }),
 );
+
+export type ReadWitness = Infer<typeof readWitnessValidator>;
 
 /**
  * Convex types an index range builder by the static shape of one index; a read witness names its
