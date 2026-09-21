@@ -540,46 +540,36 @@ fn native_tree_entry(
 fn native_change_value(
     scope: merge::checkpoint::CausalScope,
     value: &merge::protocol::CanonicalValue,
-) -> Result<crate::field::MergeReadValue, StorageError> {
+) -> Result<crate::field::MergeValue, StorageError> {
     use merge::protocol::CanonicalValue;
     Ok(match value {
-        CanonicalValue::Null => crate::field::MergeReadValue::Null,
-        CanonicalValue::Boolean { value } => {
-            crate::field::MergeReadValue::Boolean { value: *value }
-        }
-        CanonicalValue::String { value } => crate::field::MergeReadValue::String {
+        CanonicalValue::Null => crate::field::MergeValue::Null,
+        CanonicalValue::Boolean { value } => crate::field::MergeValue::Boolean { value: *value },
+        CanonicalValue::String { value } => crate::field::MergeValue::String {
             value: value.clone(),
         },
-        CanonicalValue::Integer { value } => crate::field::MergeReadValue::Integer {
+        CanonicalValue::Integer { value } => crate::field::MergeValue::Integer {
             value: value.clone(),
         },
-        CanonicalValue::Float { bits } => {
-            crate::field::MergeReadValue::Float { bits: bits.clone() }
-        }
-        CanonicalValue::Bytes { base64 } => crate::field::MergeReadValue::Bytes {
+        CanonicalValue::Float { bits } => crate::field::MergeValue::Float { bits: bits.clone() },
+        CanonicalValue::Bytes { base64 } => crate::field::MergeValue::Bytes {
             base64: base64.clone(),
         },
-        CanonicalValue::Container { container_id, kind } => {
-            crate::field::MergeReadValue::Container {
-                id: native_identity_token(
-                    scope,
-                    container_id,
-                    merge::token::IdentityKind::Container,
-                )?,
-                kind: *kind,
-            }
-        }
-        CanonicalValue::Array { items } => crate::field::MergeReadValue::Array {
+        CanonicalValue::Container { container_id, kind } => crate::field::MergeValue::Container {
+            id: native_identity_token(scope, container_id, merge::token::IdentityKind::Container)?,
+            kind: *kind,
+        },
+        CanonicalValue::Array { items } => crate::field::MergeValue::Array {
             items: items
                 .iter()
                 .map(|item| native_change_value(scope, item))
                 .collect::<Result<_, _>>()?,
         },
-        CanonicalValue::Object { entries } => crate::field::MergeReadValue::Object {
+        CanonicalValue::Object { entries } => crate::field::MergeValue::Object {
             entries: entries
                 .iter()
                 .map(|entry| {
-                    Ok(crate::field::MergeReadObjectEntry {
+                    Ok(crate::field::MergeObjectEntry {
                         key: entry.key.clone(),
                         value: native_change_value(scope, &entry.value)?,
                     })
@@ -1616,7 +1606,7 @@ mod tests {
             },
             owners: Vec::new(),
             data: crate::field::MergeChangeData::Set {
-                value: crate::field::MergeReadValue::String { value },
+                value: crate::field::MergeValue::String { value },
                 present: true,
             },
         }

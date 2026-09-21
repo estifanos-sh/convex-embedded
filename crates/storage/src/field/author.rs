@@ -8,6 +8,7 @@ use merge::token::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::{MergeObjectEntry, MergeValue};
 use crate::store::MergeGroupDraft;
 use crate::{MergeFieldKind, StorageError};
 
@@ -76,19 +77,6 @@ pub struct MergeFieldAuthorRequest {
     pub row_id: String,
     pub field: String,
     pub kind: MergeFieldKind,
-}
-
-#[derive(Clone, Debug)]
-pub enum MergeAuthorValue {
-    Null,
-    Boolean(bool),
-    String(String),
-    Integer(String),
-    Float(String),
-    Bytes(String),
-    Container { id: MergeToken, kind: ContainerKind },
-    Array(Vec<Self>),
-    Object(Vec<(String, Self)>),
 }
 
 const AUTHOR_PLAN_MAX_BYTES: usize = 262_144;
@@ -436,7 +424,7 @@ impl MergeFieldDraft {
         &mut self,
         container: Option<&MergeToken>,
         key: impl Into<String>,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
@@ -452,7 +440,7 @@ impl MergeFieldDraft {
     pub fn register_assign(
         &mut self,
         container: Option<&MergeToken>,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
@@ -480,7 +468,7 @@ impl MergeFieldDraft {
     pub fn set_add(
         &mut self,
         container: Option<&MergeToken>,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
@@ -493,7 +481,7 @@ impl MergeFieldDraft {
     pub fn set_retract(
         &mut self,
         container: Option<&MergeToken>,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
@@ -520,7 +508,7 @@ impl MergeFieldDraft {
         container: &MergeToken,
         parent: Option<&MergeToken>,
         after: Option<&MergeToken>,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergePlacement, StorageError> {
         let container = self.container_id(container)?;
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
@@ -671,7 +659,7 @@ impl MergeFieldDraft {
         &mut self,
         container: Option<&MergeToken>,
         position: &MergeToken,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergePlacement, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
@@ -690,7 +678,7 @@ impl MergeFieldDraft {
         &mut self,
         container: Option<&MergeToken>,
         position: &MergeToken,
-        value: MergeAuthorValue,
+        value: MergeValue,
     ) -> Result<MergePlacement, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
@@ -778,7 +766,7 @@ impl MergeFieldDraft {
         container: Option<&MergeToken>,
         scalars: &[MergeScalarSelector],
         key: impl Into<String>,
-        value: MergeAuthorValue,
+        value: MergeValue,
         affinity: TextMarkAffinity,
     ) -> Result<MergeToken, StorageError> {
         let container = container
@@ -1310,40 +1298,45 @@ impl MergeFieldDraft {
     fn plan_value(
         slots: &[MergeAuthorSlot],
         value: MergeAuthorPlanValue,
-    ) -> Result<MergeAuthorValue, StorageError> {
+    ) -> Result<MergeValue, StorageError> {
         Ok(match value {
-            MergeAuthorPlanValue::Null => MergeAuthorValue::Null,
-            MergeAuthorPlanValue::Boolean { value } => MergeAuthorValue::Boolean(value),
-            MergeAuthorPlanValue::String { value } => MergeAuthorValue::String(value),
-            MergeAuthorPlanValue::Integer { value } => MergeAuthorValue::Integer(value),
-            MergeAuthorPlanValue::Float { bits } => MergeAuthorValue::Float(bits),
-            MergeAuthorPlanValue::Bytes { base64 } => MergeAuthorValue::Bytes(base64),
+            MergeAuthorPlanValue::Null => MergeValue::Null,
+            MergeAuthorPlanValue::Boolean { value } => MergeValue::Boolean { value },
+            MergeAuthorPlanValue::String { value } => MergeValue::String { value },
+            MergeAuthorPlanValue::Integer { value } => MergeValue::Integer { value },
+            MergeAuthorPlanValue::Float { bits } => MergeValue::Float { bits },
+            MergeAuthorPlanValue::Bytes { base64 } => MergeValue::Bytes { base64 },
             MergeAuthorPlanValue::Container { kind, reference } => match reference {
                 MergeAuthorReference::Slot {
                     slot,
                     output: Some(MergeAuthorSlotOutput::Container),
                     ..
-                } => MergeAuthorValue::Container {
+                } => MergeValue::Container {
                     id: Self::container_slot(slots, slot)?,
                     kind,
                 },
                 MergeAuthorReference::External { token } => {
-                    MergeAuthorValue::Container { id: token, kind }
+                    MergeValue::Container { id: token, kind }
                 }
                 _ => return Err(author_error("container value needs a container reference")),
             },
-            MergeAuthorPlanValue::Array { items } => MergeAuthorValue::Array(
-                items
+            MergeAuthorPlanValue::Array { items } => MergeValue::Array {
+                items: items
                     .into_iter()
                     .map(|item| Self::plan_value(slots, item))
                     .collect::<Result<_, _>>()?,
-            ),
-            MergeAuthorPlanValue::Object { entries } => MergeAuthorValue::Object(
-                entries
+            },
+            MergeAuthorPlanValue::Object { entries } => MergeValue::Object {
+                entries: entries
                     .into_iter()
-                    .map(|entry| Ok((entry.key, Self::plan_value(slots, entry.value)?)))
+                    .map(|entry| {
+                        Ok(MergeObjectEntry {
+                            key: entry.key,
+                            value: Self::plan_value(slots, entry.value)?,
+                        })
+                    })
                     .collect::<Result<_, StorageError>>()?,
-            ),
+            },
         })
     }
 
@@ -1419,15 +1412,15 @@ impl MergeFieldDraft {
         })
     }
 
-    fn value(&self, value: MergeAuthorValue) -> Result<CanonicalValue, StorageError> {
+    fn value(&self, value: MergeValue) -> Result<CanonicalValue, StorageError> {
         Ok(match value {
-            MergeAuthorValue::Null => CanonicalValue::Null,
-            MergeAuthorValue::Boolean(value) => CanonicalValue::Boolean { value },
-            MergeAuthorValue::String(value) => CanonicalValue::String { value },
-            MergeAuthorValue::Integer(value) => CanonicalValue::Integer { value },
-            MergeAuthorValue::Float(bits) => CanonicalValue::Float { bits },
-            MergeAuthorValue::Bytes(base64) => CanonicalValue::Bytes { base64 },
-            MergeAuthorValue::Container { id, kind } => {
+            MergeValue::Null => CanonicalValue::Null,
+            MergeValue::Boolean { value } => CanonicalValue::Boolean { value },
+            MergeValue::String { value } => CanonicalValue::String { value },
+            MergeValue::Integer { value } => CanonicalValue::Integer { value },
+            MergeValue::Float { bits } => CanonicalValue::Float { bits },
+            MergeValue::Bytes { base64 } => CanonicalValue::Bytes { base64 },
+            MergeValue::Container { id, kind } => {
                 let container = self.container_id(&id)?;
                 let value = self.inner.author.container_value(&container)?;
                 let CanonicalValue::Container {
@@ -1441,19 +1434,19 @@ impl MergeFieldDraft {
                 }
                 value
             }
-            MergeAuthorValue::Array(items) => CanonicalValue::Array {
+            MergeValue::Array { items } => CanonicalValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| self.value(item))
                     .collect::<Result<_, _>>()?,
             },
-            MergeAuthorValue::Object(entries) => {
+            MergeValue::Object { entries } => {
                 let mut entries = entries
                     .into_iter()
-                    .map(|(key, value)| {
+                    .map(|entry| {
                         Ok(ObjectEntry {
-                            key,
-                            value: self.value(value)?,
+                            key: entry.key,
+                            value: self.value(entry.value)?,
                         })
                     })
                     .collect::<Result<Vec<_>, StorageError>>()?;

@@ -11,8 +11,8 @@ mod state;
 pub(crate) use author::MergeEncodedGroup;
 pub(crate) use author::{group_token, identity_token};
 pub use author::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
-    MergeFieldDraft, MergeScalarSelector, MergeToken, MergeVisibilityGroup,
+    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDraft,
+    MergeScalarSelector, MergeToken, MergeVisibilityGroup,
 };
 pub use merge::protocol::{
     MarkBoundaryAffinity as MergeMarkBoundaryAffinity, TextMarkAffinity as MergeTextMarkAffinity,
@@ -40,5 +40,5 @@ pub(crate) use hydrate::{
 pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_equal_iteratively};
 pub(crate) use read::MergeMaterializedReader;
 pub use read::{MergeMaterializedReadRequest, MergeMaterializedReadResult};
-pub(crate) use read::{MergeReadObjectEntry, MergeReadValue};
+pub use read::{MergeObjectEntry, MergeValue};
 pub(crate) use row::{archive_rev_id, extract_cols, projection_to_state, rev_doc_read};

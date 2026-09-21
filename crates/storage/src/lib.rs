@@ -44,10 +44,10 @@ pub use contract::{
 };
 pub use error::StorageError;
 pub use field::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
-    MergeFieldDraft, MergeMarkBoundaryAffinity, MergeMaterializedReadRequest,
-    MergeMaterializedReadResult, MergePositionAffinity, MergeScalarSelector, MergeTextMarkAffinity,
-    MergeToken, MergeTokenizedChangePage, MergeVisibilityGroup,
+    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDraft,
+    MergeMarkBoundaryAffinity, MergeMaterializedReadRequest, MergeMaterializedReadResult,
+    MergeObjectEntry, MergePositionAffinity, MergeScalarSelector, MergeTextMarkAffinity,
+    MergeToken, MergeTokenizedChangePage, MergeValue, MergeVisibilityGroup,
 };
 
 /// WAL length at which a commit reports [`CommitResult::wal_checkpoint_due`]. With 4 KiB pages

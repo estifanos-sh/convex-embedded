@@ -27,7 +27,7 @@ pub(crate) enum MergeReadContainer {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum MergeReadValue {
+pub enum MergeValue {
     Null,
     Boolean { value: bool },
     String { value: String },
@@ -36,13 +36,13 @@ pub enum MergeReadValue {
     Bytes { base64: String },
     Container { id: MergeToken, kind: ContainerKind },
     Array { items: Vec<Self> },
-    Object { entries: Vec<MergeReadObjectEntry> },
+    Object { entries: Vec<MergeObjectEntry> },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct MergeReadObjectEntry {
+pub struct MergeObjectEntry {
     pub key: String,
-    pub value: MergeReadValue,
+    pub value: MergeValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -50,7 +50,7 @@ pub struct MergeReadObjectEntry {
 pub(crate) struct MergeReadMapEntry {
     key: String,
     operation_id: MergeToken,
-    value: MergeReadValue,
+    value: MergeValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -58,7 +58,7 @@ pub(crate) struct MergeReadMapEntry {
 pub(crate) struct MergeReadSequenceEntry {
     id: MergeToken,
     position_id: MergeToken,
-    value: MergeReadValue,
+    value: MergeValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -67,7 +67,7 @@ pub(crate) struct MergeReadTreeEntry {
     id: MergeToken,
     parent_node_id: Option<MergeToken>,
     position_id: MergeToken,
-    value: MergeReadValue,
+    value: MergeValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -100,7 +100,7 @@ pub(crate) struct MergeReadTextRun {
 pub(crate) struct MergeReadTextMark {
     key: String,
     operation_id: MergeToken,
-    value: MergeReadValue,
+    value: MergeValue,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -154,7 +154,7 @@ struct KeyArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ValueArgs {
-    value: MergeReadValue,
+    value: MergeValue,
 }
 
 #[derive(Deserialize)]
@@ -385,7 +385,7 @@ impl<'a> MergeMaterializedReader<'a> {
     pub(crate) fn register_get(
         &self,
         address: &MergeReadContainer,
-    ) -> Result<Option<(MergeToken, MergeReadValue)>, StorageError> {
+    ) -> Result<Option<(MergeToken, MergeValue)>, StorageError> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Register)?;
             engine
@@ -439,7 +439,7 @@ impl<'a> MergeMaterializedReader<'a> {
         &self,
         address: &MergeReadContainer,
         pagination: MergeReadPagination,
-    ) -> Result<MergeReadPage<MergeReadValue>, StorageError> {
+    ) -> Result<MergeReadPage<MergeValue>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Set)?;
             let values = engine
@@ -990,39 +990,35 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    fn value(
-        &self,
-        engine: &Engine,
-        value: CanonicalValue,
-    ) -> Result<MergeReadValue, StorageError> {
+    fn value(&self, engine: &Engine, value: CanonicalValue) -> Result<MergeValue, StorageError> {
         let value = match value {
-            CanonicalValue::Null => MergeReadValue::Null,
-            CanonicalValue::Boolean { value } => MergeReadValue::Boolean { value },
-            CanonicalValue::String { value } => MergeReadValue::String { value },
-            CanonicalValue::Integer { value } => MergeReadValue::Integer { value },
-            CanonicalValue::Float { bits } => MergeReadValue::Float { bits },
-            CanonicalValue::Bytes { base64 } => MergeReadValue::Bytes { base64 },
+            CanonicalValue::Null => MergeValue::Null,
+            CanonicalValue::Boolean { value } => MergeValue::Boolean { value },
+            CanonicalValue::String { value } => MergeValue::String { value },
+            CanonicalValue::Integer { value } => MergeValue::Integer { value },
+            CanonicalValue::Float { bits } => MergeValue::Float { bits },
+            CanonicalValue::Bytes { base64 } => MergeValue::Bytes { base64 },
             CanonicalValue::Container { container_id, kind } => {
                 let id = engine
                     .container(&container_id)
                     .identity()
                     .map_err(engine_error)?;
-                MergeReadValue::Container {
+                MergeValue::Container {
                     id: self.container_token(&id)?,
                     kind,
                 }
             }
-            CanonicalValue::Array { items } => MergeReadValue::Array {
+            CanonicalValue::Array { items } => MergeValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| self.value(engine, item))
                     .collect::<Result<_, _>>()?,
             },
-            CanonicalValue::Object { entries } => MergeReadValue::Object {
+            CanonicalValue::Object { entries } => MergeValue::Object {
                 entries: entries
                     .into_iter()
                     .map(|entry| {
-                        Ok(MergeReadObjectEntry {
+                        Ok(MergeObjectEntry {
                             key: entry.key,
                             value: self.value(engine, entry.value)?,
                         })
@@ -1039,7 +1035,7 @@ impl<'a> MergeMaterializedReader<'a> {
     fn input_value(
         &self,
         engine: &Engine,
-        value: MergeReadValue,
+        value: MergeValue,
     ) -> Result<CanonicalValue, StorageError> {
         let value = self.input_value_at(engine, value, 0)?;
         value.validate().map_err(read_error)?;
@@ -1049,20 +1045,20 @@ impl<'a> MergeMaterializedReader<'a> {
     fn input_value_at(
         &self,
         engine: &Engine,
-        value: MergeReadValue,
+        value: MergeValue,
         depth: usize,
     ) -> Result<CanonicalValue, StorageError> {
         if depth > 16 {
             return Err(read_error("value nesting exceeds limit"));
         }
         Ok(match value {
-            MergeReadValue::Null => CanonicalValue::Null,
-            MergeReadValue::Boolean { value } => CanonicalValue::Boolean { value },
-            MergeReadValue::String { value } => CanonicalValue::String { value },
-            MergeReadValue::Integer { value } => CanonicalValue::Integer { value },
-            MergeReadValue::Float { bits } => CanonicalValue::Float { bits },
-            MergeReadValue::Bytes { base64 } => CanonicalValue::Bytes { base64 },
-            MergeReadValue::Container { id, kind } => {
+            MergeValue::Null => CanonicalValue::Null,
+            MergeValue::Boolean { value } => CanonicalValue::Boolean { value },
+            MergeValue::String { value } => CanonicalValue::String { value },
+            MergeValue::Integer { value } => CanonicalValue::Integer { value },
+            MergeValue::Float { bits } => CanonicalValue::Float { bits },
+            MergeValue::Bytes { base64 } => CanonicalValue::Bytes { base64 },
+            MergeValue::Container { id, kind } => {
                 let identity = self.checked_identity(&id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
                 let container_id = engine
@@ -1077,13 +1073,13 @@ impl<'a> MergeMaterializedReader<'a> {
                     kind,
                 }
             }
-            MergeReadValue::Array { items } => CanonicalValue::Array {
+            MergeValue::Array { items } => CanonicalValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| self.input_value_at(engine, item, depth + 1))
                     .collect::<Result<_, _>>()?,
             },
-            MergeReadValue::Object { entries } => CanonicalValue::Object {
+            MergeValue::Object { entries } => CanonicalValue::Object {
                 entries: entries
                     .into_iter()
                     .map(|entry| {
@@ -1307,7 +1303,7 @@ trait BindingResult {
     }
 }
 
-impl BindingResult for MergeReadValue {
+impl BindingResult for MergeValue {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         match self {
             Self::Null => output.push(0),
@@ -1608,7 +1604,7 @@ mod tests {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
     }
 
-    fn bytes_value(encoded_length: usize) -> MergeReadValue {
+    fn bytes_value(encoded_length: usize) -> MergeValue {
         let payload_length = (0..encoded_length)
             .find(|payload| {
                 let mut prefix = Vec::new();
@@ -1616,7 +1612,7 @@ mod tests {
                 1 + prefix.len() + payload == encoded_length
             })
             .expect("fixture length has a bytes-value spelling");
-        MergeReadValue::Bytes {
+        MergeValue::Bytes {
             base64: base64::encode(vec![0x61; payload_length]),
         }
     }
@@ -2079,7 +2075,7 @@ mod tests {
             )
             .expect("root map read")
             .expect("outline entry");
-        let MergeReadValue::Container {
+        let MergeValue::Container {
             id: tree_id,
             kind: ContainerKind::Tree,
         } = map.value
@@ -2136,10 +2132,10 @@ mod tests {
             )
             .expect("tree list");
         assert!(tree_page.is_done);
-        let MergeReadValue::Object { entries } = &tree_page.page[0].value else {
+        let MergeValue::Object { entries } = &tree_page.page[0].value else {
             panic!("tree value is an object")
         };
-        let MergeReadValue::Container {
+        let MergeValue::Container {
             id: text_id,
             kind: ContainerKind::Text,
         } = &entries[0].value

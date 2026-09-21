@@ -6,7 +6,7 @@ use merge::protocol::ContainerKind;
 use serde::Serialize;
 
 use crate::error::StorageError;
-use crate::field::{MergeField, MergeReadValue, MergeToken};
+use crate::field::{MergeField, MergeToken, MergeValue};
 use crate::types::MergeFieldKind;
 
 pub(crate) const CHANGE_VERSION_ITEM_LIMIT: usize = 256;
@@ -132,7 +132,7 @@ pub enum MergeChangeData {
         value: String,
     },
     Set {
-        value: MergeReadValue,
+        value: MergeValue,
         present: bool,
     },
     Map {
@@ -170,7 +170,7 @@ pub enum MergeChangeData {
 #[serde(rename_all = "camelCase")]
 pub struct MergeChangeValueEntry {
     pub operation_id: MergeToken,
-    pub value: MergeReadValue,
+    pub value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -178,7 +178,7 @@ pub struct MergeChangeValueEntry {
 pub struct MergeChangeMapEntry {
     pub key: String,
     pub operation_id: MergeToken,
-    pub value: MergeReadValue,
+    pub value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -186,7 +186,7 @@ pub struct MergeChangeMapEntry {
 pub struct MergeChangeSequenceEntry {
     pub id: MergeToken,
     pub position_id: MergeToken,
-    pub value: MergeReadValue,
+    pub value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -211,7 +211,7 @@ pub struct MergeChangeTreeEntry {
     pub id: MergeToken,
     pub parent_node_id: Option<MergeToken>,
     pub position_id: MergeToken,
-    pub value: MergeReadValue,
+    pub value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -10,11 +10,11 @@ use merge::{GroupId, NodeId, OperationId, ScalarId};
 use serde::Deserialize;
 use serde_json::Value;
 use storage::{
-    CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorValue,
-    MergeEffectStatus, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
+    CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeEffectStatus,
+    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
     MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeRemoteWrite, MergeToken,
-    MutationCall, RemoteSettlementOutcome, RemoteSettlementWrite, RowKey, StoreSchema, TableDef,
-    TablePlacement, WriteBatch,
+    MergeValue, MutationCall, RemoteSettlementOutcome, RemoteSettlementWrite, RowKey, StoreSchema,
+    TableDef, TablePlacement, WriteBatch,
 };
 
 #[path = "../../merge/tests/support/protocol.rs"]
@@ -318,7 +318,13 @@ fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
             .open(field_author_request())
             .expect("open author");
         draft
-            .map_assign(None, key, MergeAuthorValue::String(key.to_owned()))
+            .map_assign(
+                None,
+                key,
+                MergeValue::String {
+                    value: key.to_owned(),
+                },
+            )
             .expect("stage assignment");
         committed.push(commit_field_author(
             &store,
@@ -398,7 +404,13 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
         .open(request)
         .expect("reserve authoring group");
     draft
-        .map_assign(None, "title", MergeAuthorValue::String("native".to_owned()))
+        .map_assign(
+            None,
+            "title",
+            MergeValue::String {
+                value: "native".to_owned(),
+            },
+        )
         .expect("stage map assignment");
     let prepared = store
         .merge()
@@ -571,7 +583,9 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         .map_assign(
             None,
             "title",
-            MergeAuthorValue::String("visible".to_owned()),
+            MergeValue::String {
+                value: "visible".to_owned(),
+            },
         )
         .expect("stage ordinary group");
     let ordinary = commit_field_author(&store, ordinary, "ordinary");
@@ -952,7 +966,7 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         .map_assign(
             None,
             "outline",
-            MergeAuthorValue::Container {
+            MergeValue::Container {
                 id: tree.id.clone(),
                 kind: ContainerKind::Tree,
             },
@@ -973,13 +987,15 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         .tree_insert_at(
             Some(&tree.id),
             &tree_start,
-            MergeAuthorValue::Object(vec![(
-                "title".to_owned(),
-                MergeAuthorValue::Container {
-                    id: text.id.clone(),
-                    kind: ContainerKind::Text,
-                },
-            )]),
+            MergeValue::Object {
+                entries: vec![storage::MergeObjectEntry {
+                    key: "title".to_owned(),
+                    value: MergeValue::Container {
+                        id: text.id.clone(),
+                        kind: ContainerKind::Text,
+                    },
+                }],
+            },
         )
         .expect("insert block");
     let tree_end = draft
@@ -1014,7 +1030,7 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
             Some(&text.id),
             &insertion.scalars,
             "bold",
-            MergeAuthorValue::Boolean(true),
+            MergeValue::Boolean { value: true },
             TextMarkAffinity {
                 start: MarkBoundaryAffinity::Fixed,
                 end: MarkBoundaryAffinity::Fixed,
@@ -1223,7 +1239,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .map_assign(
             None,
             "active",
-            MergeAuthorValue::Container {
+            MergeValue::Container {
                 id: active.id.clone(),
                 kind: ContainerKind::Text,
             },
@@ -1236,7 +1252,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .map_assign(
             None,
             "discarded",
-            MergeAuthorValue::Container {
+            MergeValue::Container {
                 id: dormant.id.clone(),
                 kind: ContainerKind::Text,
             },
@@ -1255,7 +1271,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .map_assign(
             None,
             "discarded",
-            MergeAuthorValue::Container {
+            MergeValue::Container {
                 id: current.id,
                 kind: ContainerKind::Text,
             },
@@ -1329,12 +1345,12 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     let mut forged = tree.id.clone();
     forged.key.push('x');
     let error = source
-        .tree_insert(&forged, None, None, MergeAuthorValue::Null)
+        .tree_insert(&forged, None, None, MergeValue::Null)
         .expect_err("forged token key is refused");
     assert!(error.to_string().contains("forged"));
 
     let error = source
-        .tree_insert(&tree.operation_id, None, None, MergeAuthorValue::Null)
+        .tree_insert(&tree.operation_id, None, None, MergeValue::Null)
         .expect_err("operation token cannot select a container");
     assert!(error
         .to_string()
@@ -1353,7 +1369,7 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         bytes: stale_bytes,
     };
     let error = source
-        .tree_insert(&stale, None, None, MergeAuthorValue::Null)
+        .tree_insert(&stale, None, None, MergeValue::Null)
         .expect_err("stale token is refused");
     assert!(error.to_string().contains(
         expected["staleAfterRestore"]
@@ -1377,7 +1393,7 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         bytes: cross_scope_bytes,
     };
     let error = source
-        .tree_insert(&cross_scope, None, None, MergeAuthorValue::Null)
+        .tree_insert(&cross_scope, None, None, MergeValue::Null)
         .expect_err("cross-scope token is refused");
     assert!(error.to_string().contains(
         expected["crossScope"]
@@ -1394,7 +1410,7 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         .create_container(ContainerKind::Tree)
         .expect("create unpublished tree");
     assert!(source
-        .tree_insert(&unpublished_tree.id, None, None, MergeAuthorValue::Null)
+        .tree_insert(&unpublished_tree.id, None, None, MergeValue::Null)
         .is_err());
     drop(unpublished);
 
@@ -1402,7 +1418,7 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         .map_assign(
             None,
             "outline",
-            MergeAuthorValue::Container {
+            MergeValue::Container {
                 id: tree.id.clone(),
                 kind: ContainerKind::Tree,
             },
@@ -1416,13 +1432,13 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         .open(field_author_request())
         .expect("begin token consumer");
     consumer
-        .tree_insert(&tree.id, None, None, MergeAuthorValue::Null)
+        .tree_insert(&tree.id, None, None, MergeValue::Null)
         .expect("materialized container token remains a selector");
     assert!(consumer
         .map_assign(
             None,
             "republish",
-            MergeAuthorValue::Container {
+            MergeValue::Container {
                 id: tree.id,
                 kind: ContainerKind::Tree,
             },
@@ -1462,10 +1478,10 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
     let mut forged = position.clone();
     forged.key.push('x');
     assert!(source
-        .tree_insert_at(Some(&tree.id), &forged, MergeAuthorValue::Null)
+        .tree_insert_at(Some(&tree.id), &forged, MergeValue::Null)
         .is_err());
     assert!(source
-        .tree_insert_at(Some(&other_tree.id), &position, MergeAuthorValue::Null)
+        .tree_insert_at(Some(&other_tree.id), &position, MergeValue::Null)
         .is_err());
     assert!(source
         .text_insert_at(Some(&text.id), &position, "wrong kind")
@@ -1477,12 +1493,12 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
         .open(field_author_request())
         .expect("begin other draft");
     assert!(other
-        .tree_insert_at(Some(&tree.id), &position, MergeAuthorValue::Null)
+        .tree_insert_at(Some(&tree.id), &position, MergeValue::Null)
         .is_err());
     drop(other);
 
     let node = source
-        .tree_insert_at(Some(&tree.id), &position, MergeAuthorValue::Null)
+        .tree_insert_at(Some(&tree.id), &position, MergeValue::Null)
         .expect("valid insert after refusals");
     let node_identity = merge::token::IdentityTokenValue::decode(&node.operation_id.bytes)
         .expect("node operation token");
@@ -1504,7 +1520,7 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
         )
         .expect("capture other tree start");
     let after_parent_refusal = source
-        .tree_insert_at(Some(&other_tree.id), &other_start, MergeAuthorValue::Null)
+        .tree_insert_at(Some(&other_tree.id), &other_start, MergeValue::Null)
         .expect("valid insert after wrong-parent refusal");
     let identity =
         merge::token::IdentityTokenValue::decode(&after_parent_refusal.operation_id.bytes)
@@ -1523,15 +1539,29 @@ fn malformed_canonical_values_are_refused_without_consuming_an_ordinal() {
         .open(field_author_request())
         .expect("begin value draft");
     for value in [
-        MergeAuthorValue::Integer("01".to_owned()),
-        MergeAuthorValue::Float("7FF8000000000000".to_owned()),
-        MergeAuthorValue::Float("7ff0000000000001".to_owned()),
-        MergeAuthorValue::Bytes("!".to_owned()),
+        MergeValue::Integer {
+            value: "01".to_owned(),
+        },
+        MergeValue::Float {
+            bits: "7FF8000000000000".to_owned(),
+        },
+        MergeValue::Float {
+            bits: "7ff0000000000001".to_owned(),
+        },
+        MergeValue::Bytes {
+            base64: "!".to_owned(),
+        },
     ] {
         assert!(draft.map_assign(None, "invalid", value).is_err());
     }
     let operation = draft
-        .map_assign(None, "valid", MergeAuthorValue::Integer("1".to_owned()))
+        .map_assign(
+            None,
+            "valid",
+            MergeValue::Integer {
+                value: "1".to_owned(),
+            },
+        )
         .expect("valid canonical value after refusals");
     let identity = merge::token::IdentityTokenValue::decode(&operation.bytes)
         .expect("operation identity token");
@@ -2164,7 +2194,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
             .map_assign(
                 None,
                 key,
-                MergeAuthorValue::Container {
+                MergeValue::Container {
                     id: created.id.clone(),
                     kind,
                 },
@@ -2180,14 +2210,24 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
     let text = create("text", ContainerKind::Text);
 
     draft
-        .register_assign(Some(&register), MergeAuthorValue::Null)
+        .register_assign(Some(&register), MergeValue::Null)
         .expect("register assign");
     draft.count_add(Some(&count), "1").expect("count add");
     draft
-        .set_add(Some(&set), MergeAuthorValue::String("member".to_owned()))
+        .set_add(
+            Some(&set),
+            MergeValue::String {
+                value: "member".to_owned(),
+            },
+        )
         .expect("set add");
     draft
-        .set_retract(Some(&set), MergeAuthorValue::String("member".to_owned()))
+        .set_retract(
+            Some(&set),
+            MergeValue::String {
+                value: "member".to_owned(),
+            },
+        )
         .expect("set retract");
     draft.map_retract(None, "obsolete").expect("map retract");
 
@@ -2203,7 +2243,9 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .sequence_insert_at(
             Some(&sequence),
             &start,
-            MergeAuthorValue::String("first".to_owned()),
+            MergeValue::String {
+                value: "first".to_owned(),
+            },
         )
         .expect("first element");
     let end = draft
@@ -2218,7 +2260,9 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .sequence_insert_at(
             Some(&sequence),
             &end,
-            MergeAuthorValue::String("second".to_owned()),
+            MergeValue::String {
+                value: "second".to_owned(),
+            },
         )
         .expect("second element");
     assert_eq!(
@@ -2253,7 +2297,9 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .tree_insert_at(
             Some(&tree),
             &tree_start,
-            MergeAuthorValue::String("first node".to_owned()),
+            MergeValue::String {
+                value: "first node".to_owned(),
+            },
         )
         .expect("first node");
     let tree_end = draft
@@ -2263,7 +2309,9 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .tree_insert_at(
             Some(&tree),
             &tree_end,
-            MergeAuthorValue::String("second node".to_owned()),
+            MergeValue::String {
+                value: "second node".to_owned(),
+            },
         )
         .expect("second node");
     let moved = draft
@@ -2300,7 +2348,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
             Some(&text),
             &insertion.scalars[..2],
             "bold",
-            MergeAuthorValue::Boolean(true),
+            MergeValue::Boolean { value: true },
             affinity,
         )
         .expect("mark assign");
@@ -2366,7 +2414,7 @@ fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
             None,
             &insertion.scalars,
             "bold",
-            MergeAuthorValue::Boolean(true),
+            MergeValue::Boolean { value: true },
             TextMarkAffinity {
                 start: MarkBoundaryAffinity::Fixed,
                 end: MarkBoundaryAffinity::Fixed,

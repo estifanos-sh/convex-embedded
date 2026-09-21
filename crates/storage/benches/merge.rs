@@ -4,9 +4,9 @@ use storage::FieldAt;
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use storage::{
     CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan,
-    MergeAuthorValue, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
-    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergePositionAffinity,
-    MergeTextMarkAffinity, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp,
+    MergeOperation, MergePositionAffinity, MergeTextMarkAffinity, MergeValue, MutationCall, RowKey,
+    StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);
@@ -211,7 +211,7 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
                     None,
                     &insertion.scalars,
                     "bold",
-                    MergeAuthorValue::Boolean(true),
+                    MergeValue::Boolean { value: true },
                     fixed_affinity(),
                 )
                 .expect("mark benchmark text");
@@ -307,43 +307,55 @@ fn add_overlapping_marks(
         (
             scalars,
             "style",
-            MergeAuthorValue::String("base".to_owned()),
+            MergeValue::String {
+                value: "base".to_owned(),
+            },
             fixed_affinity(),
         ),
         (
             &scalars[quarter..],
             "style",
-            MergeAuthorValue::String("trailing".to_owned()),
+            MergeValue::String {
+                value: "trailing".to_owned(),
+            },
             expand_affinity(),
         ),
         (
             &scalars[quarter..three_quarters],
             "style",
-            MergeAuthorValue::String("middle".to_owned()),
+            MergeValue::String {
+                value: "middle".to_owned(),
+            },
             fixed_affinity(),
         ),
         (
             &scalars[..middle],
             "color",
-            MergeAuthorValue::String("red".to_owned()),
+            MergeValue::String {
+                value: "red".to_owned(),
+            },
             expand_affinity(),
         ),
         (
             &scalars[quarter..],
             "color",
-            MergeAuthorValue::String("blue".to_owned()),
+            MergeValue::String {
+                value: "blue".to_owned(),
+            },
             fixed_affinity(),
         ),
         (
             &scalars[middle..],
             "link",
-            MergeAuthorValue::String("https://example.invalid".to_owned()),
+            MergeValue::String {
+                value: "https://example.invalid".to_owned(),
+            },
             fixed_affinity(),
         ),
         (
             &scalars[quarter..three_quarters],
             "comment",
-            MergeAuthorValue::Boolean(true),
+            MergeValue::Boolean { value: true },
             expand_affinity(),
         ),
     ] {

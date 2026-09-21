@@ -624,7 +624,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     seed.map_assign(
         None,
         "text",
-        storage::MergeAuthorValue::Container {
+        storage::MergeValue::Container {
             id: text.id.clone(),
             kind: merge::protocol::ContainerKind::Text,
         },
@@ -885,7 +885,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     seed.map_assign(
         None,
         "sequence",
-        storage::MergeAuthorValue::Container {
+        storage::MergeValue::Container {
             id: sequence.id.clone(),
             kind: merge::protocol::ContainerKind::Sequence,
         },
@@ -894,7 +894,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     seed.map_assign(
         None,
         "tree",
-        storage::MergeAuthorValue::Container {
+        storage::MergeValue::Container {
             id: tree.id.clone(),
             kind: merge::protocol::ContainerKind::Tree,
         },
@@ -912,7 +912,9 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
         .sequence_insert_at(
             Some(&sequence.id),
             &sequence_start,
-            storage::MergeAuthorValue::String("old".to_owned()),
+            storage::MergeValue::String {
+                value: "old".to_owned(),
+            },
         )
         .expect("insert sequence element");
     let node = seed
@@ -920,7 +922,9 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
             &tree.id,
             None,
             None,
-            storage::MergeAuthorValue::String("old".to_owned()),
+            storage::MergeValue::String {
+                value: "old".to_owned(),
+            },
         )
         .expect("insert tree node");
     let sibling = seed
@@ -928,7 +932,9 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
             &tree.id,
             None,
             Some(&node.id),
-            storage::MergeAuthorValue::String("sibling".to_owned()),
+            storage::MergeValue::String {
+                value: "sibling".to_owned(),
+            },
         )
         .expect("insert tree sibling");
     let seed = store.merge().author().encode(seed).expect("encode seed");
