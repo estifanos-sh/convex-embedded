@@ -1,20 +1,18 @@
 import { Value } from "../runtime/value";
-import { encodeColKeys } from "./keys";
+import type { Change } from "../runtime/change";
 import { extractColEntries } from "../runtime/doc";
+import { encodeColKeys } from "./keys";
 import { pendingColumn } from "./types";
 import type {
   Bound,
   ColValue,
   CountSpec,
   DocPage,
-  DocWrite,
   KeyPage,
-  OneDocWriteCommit,
   ReadSpec,
   StoreSchema,
   StoredDoc,
   TableDef,
-  WriteBatch,
 } from "./types";
 
 type ReadCacheKind = "count" | "doc" | "key" | "page";
@@ -27,135 +25,79 @@ export interface ReadCacheStats {
   misses: Record<ReadCacheKind, number>;
 }
 
+const READ_CACHE_LIMIT_BYTES = 64 * 1024 * 1024;
+
+const CREATION_TIME_COLUMN = "creation_time_ms";
+
+const ID_COLUMN = "id";
+
+interface CachedValue<T> {
+  bytes: number;
+  shareable: boolean;
+  table: string;
+  value: T;
+  window?: Window;
+}
+
+type CacheLookup<T> = { found: true; value: T } | { found: false };
+
+/**
+ * A cached page's place in its index order, so a written row can be proven absent from it: a
+ * row outside the scan's bounds, or past the last row of a page that filled and closed.
+ */
+interface Window {
+  bounds: Bound[];
+  closed: boolean;
+  columns: string[];
+  last: Uint8Array[] | undefined;
+  order: "asc" | "desc";
+  table: TableDef;
+}
+
+/** A read slot: the table's epoch when the read began, so a read that raced a commit is not kept. */
+interface CacheSlot {
+  cleared: number;
+  epoch: number;
+  key: string;
+  kind: ReadCacheKind;
+  table: string;
+}
+
 function cacheKey(value: unknown): string {
   return JSON.stringify(value, (_key, child) =>
     typeof child === "bigint" ? { $integer: child.toString() } : child,
   );
 }
 
-const READ_CACHE_LIMIT_BYTES = 64 * 1024 * 1024;
-
-interface CachedValue<T> {
-  bytes: number;
-  retention?: PageRetention;
-  shareable: boolean;
-  table: string;
-  value: T;
+/** The store's own byte collation of one index value. */
+function encoded(value: ColValue): Uint8Array {
+  return encodeColKeys([["", value]]).subarray(8);
 }
 
-type CacheLookup<T> = { found: true; value: T } | { found: false };
-
-interface CachedDocWrite {
-  doc: StoredDoc;
-  table: string;
-}
-
-export type EncodedKey = Uint8Array;
-
-export type RetentionBound =
-  | { kind: "eq"; value: EncodedKey }
-  | {
-      kind: "range";
-      lower?: EncodedKey;
-      lowerInclusive?: boolean;
-      upper?: EncodedKey;
-      upperInclusive?: boolean;
-    };
-
-export interface PageRetention {
-  bounds: RetentionBound[];
-  closed: boolean;
-  columns: string[];
-  lastKey: EncodedKey[] | undefined;
-  order: "asc" | "desc";
-  schema: string;
-}
-
-export const CREATION_TIME_COLUMN = "creation_time_ms";
-
-export const ID_COLUMN = "id";
-
-export interface InsertedRow {
-  cols: ReadonlyMap<string, EncodedKey>;
-  creationTime: EncodedKey;
-}
-
-function compareEncoded(left: EncodedKey, right: EncodedKey): number {
+function compare(left: Uint8Array, right: Uint8Array): number {
   for (const [index, byte] of left.entries()) {
     const other = right[index];
     if (other === undefined) break;
-    const difference = byte - other;
-    if (difference !== 0) return difference;
+    if (byte !== other) return byte - other;
   }
   return left.length - right.length;
 }
 
-function compareOrderKeys(left: readonly EncodedKey[], right: readonly EncodedKey[]): number {
+function compareKeys(left: readonly Uint8Array[], right: readonly Uint8Array[]): number {
   for (const [index, key] of left.entries()) {
     const other = right[index];
     if (other === undefined) break;
-    const difference = compareEncoded(key, other);
+    const difference = compare(key, other);
     if (difference !== 0) return difference;
   }
   return 0;
 }
 
-function orderKey(retention: PageRetention, row: InsertedRow): EncodedKey[] | undefined {
-  const key: EncodedKey[] = [];
-  for (const column of retention.columns) {
-    if (column === CREATION_TIME_COLUMN) {
-      key.push(row.creationTime);
-      continue;
-    }
-    const value = row.cols.get(column);
-    if (!value) return undefined;
-    key.push(value);
-  }
-  return key;
+function orderable(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
-function outsideBounds(retention: PageRetention, key: readonly EncodedKey[]): boolean {
-  for (const [index, bound] of retention.bounds.entries()) {
-    const value = key[index];
-    if (!value) return false;
-    if (bound.kind === "eq") {
-      if (compareEncoded(value, bound.value) !== 0) return true;
-      continue;
-    }
-    if (bound.lower) {
-      const against = compareEncoded(value, bound.lower);
-      if (against < 0 || (against === 0 && bound.lowerInclusive === false)) return true;
-    }
-    if (bound.upper) {
-      const against = compareEncoded(value, bound.upper);
-      if (against > 0 || (against === 0 && bound.upperInclusive === false)) return true;
-    }
-  }
-  return false;
-}
-
-function insertMissesPage(retention: PageRetention, row: InsertedRow): boolean {
-  const key = orderKey(retention, row);
-  if (!key) return false;
-  if (outsideBounds(retention, key)) return true;
-  if (!retention.closed || !retention.lastKey) return false;
-  const against = compareOrderKeys(key, retention.lastKey);
-  return retention.order === "asc" ? against > 0 : against < 0;
-}
-
-function dataOnly(batch: WriteBatch): boolean {
-  if ((batch.localFieldWrites?.length ?? 0) > 0) return false;
-  if ((batch.localFieldDeletes?.length ?? 0) > 0) return false;
-  if (batch.docWrites.length === 0 || batch.deletes.length > 0) return false;
-  if ((batch.mergeOps?.length ?? 0) > 0) return false;
-  if ((batch.freshIds?.length ?? 0) > 0) return false;
-  const dataOnlyIds = batch.dataOnlyIds ?? [];
-  if (dataOnlyIds.length !== batch.docWrites.length) return false;
-  const dataOnly = new Set(dataOnlyIds.map((row) => `${row.table}\0${row.id}`));
-  return batch.docWrites.every((docWrite) => dataOnly.has(`${docWrite.table}\0${docWrite.id}`));
-}
-
-function retentionColumns(table: TableDef, index: string | undefined): string[] | undefined {
+function windowColumns(table: TableDef, index: string | undefined): string[] | undefined {
   if (table.columns.some(({ name }) => name === CREATION_TIME_COLUMN || name === ID_COLUMN))
     return undefined;
   if (index === undefined) return [CREATION_TIME_COLUMN];
@@ -163,115 +105,55 @@ function retentionColumns(table: TableDef, index: string | undefined): string[] 
   if (!def) return undefined;
   if (!def.columns && def.fields.some((field) => field.startsWith("_"))) return undefined;
   const columns = def.columns ?? def.fields;
-  if (columns.some((column) => column === ID_COLUMN)) return undefined;
+  if (columns.includes(ID_COLUMN)) return undefined;
   return columns.includes(CREATION_TIME_COLUMN) ? [...columns] : [...columns, CREATION_TIME_COLUMN];
 }
 
-function nativeOrderValue(value: ColValue): boolean {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function retentionBounds(
-  bounds: Bound[] | undefined,
-  columns: string[],
-): RetentionBound[] | undefined {
-  if (!bounds || bounds.length === 0) return [];
-  if (bounds.length > columns.length) return undefined;
-  const out: RetentionBound[] = [];
-  for (const [index, bound] of bounds.entries()) {
-    const native = columns[index] === CREATION_TIME_COLUMN;
-    if (bound.kind === "eq") {
-      if (native && !nativeOrderValue(bound.value)) return undefined;
-      const [encoded] = encodedOrderKey([bound.value]) ?? [];
-      if (!encoded) return undefined;
-      out.push({ kind: "eq", value: encoded });
-      continue;
-    }
-    if (
-      native &&
-      [bound.lower, bound.upper].some((edge) => edge !== undefined && !nativeOrderValue(edge))
-    ) {
-      return undefined;
-    }
-    const [lower, upper] = encodedOrderKey([bound.lower, bound.upper]) ?? [];
-    if (!lower || !upper) return undefined;
-    out.push({
-      kind: "range",
-      ...(bound.lower === undefined ? {} : { lower, lowerInclusive: bound.lowerInclusive }),
-      ...(bound.upper === undefined ? {} : { upper, upperInclusive: bound.upperInclusive }),
-    });
-  }
-  return out;
-}
-
-function rowOrderKey(table: TableDef, columns: string[], doc: StoredDoc): EncodedKey[] | undefined {
+function orderKey(window: Window, doc: StoredDoc): Uint8Array[] | undefined {
   let entries;
   try {
-    entries = new Map(extractColEntries(table, doc));
+    entries = new Map(extractColEntries(window.table, doc));
   } catch {
     return undefined;
   }
-  const values: ColValue[] = [];
-  for (const column of columns) {
+  const key: Uint8Array[] = [];
+  for (const column of window.columns) {
     if (column === CREATION_TIME_COLUMN) {
-      if (!nativeOrderValue(doc._creationTime)) return undefined;
-      values.push(doc._creationTime);
+      if (!orderable(doc._creationTime)) return undefined;
+      key.push(encoded(doc._creationTime));
       continue;
     }
-    if (!entries.has(column)) return undefined;
-    values.push(entries.get(column));
+    const value = entries.get(column);
+    if (!entries.has(column) || pendingColumn(value)) return undefined;
+    key.push(encoded(value));
   }
-  return encodedOrderKey(values);
+  return key;
 }
 
-function insertedRow(docWrite: DocWrite): InsertedRow | undefined {
-  if (docWrite.pendingCommitTs === true) return undefined;
-  if (!nativeOrderValue(docWrite.creationTime)) return undefined;
-  const entries = Array.isArray(docWrite.cols) ? docWrite.cols : Object.entries(docWrite.cols);
-  const encoded = encodedOrderKey([...entries.map(([, value]) => value), docWrite.creationTime]);
-  if (!encoded) return undefined;
-  const creationTime = encoded[entries.length];
-  if (creationTime === undefined || encoded.length !== entries.length + 1) return undefined;
-  const cols = new Map<string, EncodedKey>();
-  for (const [index, [name]] of entries.entries()) {
-    const key = encoded[index];
-    if (key === undefined) return undefined;
-    cols.set(name, key);
+function outside(bound: Bound, value: Uint8Array): boolean {
+  if (bound.kind === "eq") return compare(value, encoded(bound.value)) !== 0;
+  if (bound.lower !== undefined) {
+    const against = compare(value, encoded(bound.lower));
+    if (against < 0 || (against === 0 && bound.lowerInclusive === false)) return true;
   }
-  return { cols, creationTime };
-}
-
-function encodedOrderKey(values: ColValue[]): EncodedKey[] | undefined {
-  for (const value of values) if (pendingColumn(value)) return undefined;
-  const frame = encodeColKeys(
-    values.map((value, index): [name: string, value: ColValue] => [String(index), value]),
-  );
-  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-  const keys: EncodedKey[] = [];
-  let offset = 4;
-  for (let index = 0; index < values.length; index += 1) {
-    const length = view.getUint32(offset, true);
-    offset += 4;
-    keys.push(frame.subarray(offset, offset + length));
-    offset += length;
+  if (bound.upper !== undefined) {
+    const against = compare(value, encoded(bound.upper));
+    if (against > 0 || (against === 0 && bound.upperInclusive === false)) return true;
   }
-  return keys;
+  return false;
 }
 
-function docWriteToStoredDoc(docWrite: WriteBatch["docWrites"][number]): StoredDoc {
-  return {
-    _creationTime: docWrite.creationTime,
-    _id: docWrite.id,
-    ...docWrite.data,
-  };
-}
-
-interface CacheSlot {
-  generation: number;
-  global: number;
-  key: string;
-  kind: ReadCacheKind;
-  table: string;
+/** Whether `doc`, a row the page does not hold, provably cannot appear in it. */
+function misses(window: Window, doc: StoredDoc): boolean {
+  const key = orderKey(window, doc);
+  if (!key) return false;
+  for (const [index, bound] of window.bounds.entries()) {
+    const value = key[index];
+    if (value !== undefined && outside(bound, value)) return true;
+  }
+  if (!window.closed || !window.last) return false;
+  const against = compareKeys(key, window.last);
+  return window.order === "asc" ? against > 0 : against < 0;
 }
 
 class CacheStore<T> {
@@ -324,9 +206,14 @@ class CacheStore<T> {
   }
 }
 
+/**
+ * What the store answered until a change reached it. A change is applied as the runtime sees it:
+ * a table changed wholesale drops everything of it; a changed row drops its document, every count
+ * and key page of its table, and every page it can appear in, and its after image, when known,
+ * becomes the cached document.
+ */
 export class ReadCache {
   private bytes = 0;
-  private globalEpoch = 0;
   private readonly count = new CacheStore<number | null>();
   private readonly doc = new CacheStore<StoredDoc | undefined>();
   private readonly key = new CacheStore<KeyPage>();
@@ -334,8 +221,8 @@ export class ReadCache {
   private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
   private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
   private schema: StoreSchema | undefined;
-  private readonly docTableEpochs = new Map<string, number>();
-  private readonly queryTableEpochs = new Map<string, number>();
+  private cleared = 0;
+  private readonly epochs = new Map<string, number>();
 
   adoptSchema(schema: StoreSchema): void {
     this.clear();
@@ -343,25 +230,19 @@ export class ReadCache {
   }
 
   docSlot(table: string, id: string): CacheSlot {
-    return {
-      generation: this.docTableEpoch(table),
-      global: this.globalEpoch,
-      key: `${table}\0${id}`,
-      kind: "doc",
-      table,
-    };
+    return this.slot("doc", table, `${table}\0${id}`);
   }
 
   pageSlot(spec: ReadSpec): CacheSlot {
-    return this.querySlot("page", spec.table, cacheKey(spec));
+    return this.slot("page", spec.table, cacheKey(spec));
   }
 
   keySlot(spec: ReadSpec): CacheSlot {
-    return this.querySlot("key", spec.table, cacheKey(spec));
+    return this.slot("key", spec.table, cacheKey(spec));
   }
 
   countSlot(spec: CountSpec): CacheSlot {
-    return this.querySlot("count", spec.table, cacheKey(spec));
+    return this.slot("count", spec.table, cacheKey(spec));
   }
 
   readDoc(slot: CacheSlot): CacheLookup<StoredDoc | undefined> {
@@ -372,47 +253,13 @@ export class ReadCache {
     return this.write(this.doc, slot, value);
   }
 
-  deleteDoc(table: string, id: string): void {
-    this.delete(this.doc, `${table}\0${id}`);
-  }
-
   readPage(slot: CacheSlot): DocPage | undefined {
     const lookup = this.get(this.page, slot);
     return lookup.found ? lookup.value : undefined;
   }
 
   writePage(slot: CacheSlot, value: DocPage, spec: ReadSpec): DocPage {
-    return this.write(this.page, slot, value, this.pageRetention(spec, value));
-  }
-
-  private writePageDocs(rows: CachedDocWrite[]): void {
-    if (!rows.length || this.page.size === 0) return;
-    const byTable = new Map<string, Map<string, StoredDoc>>();
-    for (const row of rows) {
-      const rewrites = byTable.get(row.table);
-      if (rewrites) rewrites.set(row.doc._id, row.doc);
-      else byTable.set(row.table, new Map([[row.doc._id, row.doc]]));
-    }
-    for (const [table, byId] of byTable) {
-      const cached = this.page.in(table);
-      if (!cached) continue;
-      const updates: [string, DocPage, PageRetention | undefined][] = [];
-      for (const [key, entry] of cached) {
-        let changed = false;
-        const docs = entry.value.docs.map((doc) => {
-          const row = byId.get(doc._id);
-          if (!row) return doc;
-          changed = true;
-          return row;
-        });
-        if (changed) {
-          updates.push([key, { cursor: entry.value.cursor, docs }, entry.retention]);
-        }
-      }
-      for (const [key, page, retention] of updates) {
-        this.write(this.page, this.querySlot("page", table, key), page, retention);
-      }
-    }
+    return this.write(this.page, slot, value, this.window(spec, value));
   }
 
   readKey(slot: CacheSlot): KeyPage | undefined {
@@ -432,89 +279,42 @@ export class ReadCache {
     return this.write(this.count, slot, value);
   }
 
-  applyCommit(tables: string[], batch: WriteBatch): void {
-    if (dataOnly(batch)) {
-      this.writePageDocs(
-        batch.docWrites.map((docWrite) => ({
-          doc: docWriteToStoredDoc(docWrite),
-          table: docWrite.table,
-        })),
-      );
-    } else {
-      this.invalidateCommitted(tables, batch);
-    }
-    const freshIds =
-      batch.freshIds && batch.freshIds.length > 0
-        ? new Set(batch.freshIds.map((row) => `${row.table}\0${row.id}`))
-        : undefined;
-    for (const deleteRow of batch.deletes) this.deleteDoc(deleteRow.table, deleteRow.id);
-    for (const docWrite of batch.docWrites) {
-      if (freshIds?.has(`${docWrite.table}\0${docWrite.id}`)) continue;
-      this.writeDoc(this.docSlot(docWrite.table, docWrite.id), docWriteToStoredDoc(docWrite));
-    }
-  }
-
-  applyOneDocWrite(tables: string[], one: OneDocWriteCommit): void {
-    if (one.dataOnly === true) {
-      this.writePageDocs([{ doc: docWriteToStoredDoc(one.docWrite), table: one.docWrite.table }]);
-    } else {
-      this.invalidateCommitted(tables, {
-        deletes: [],
-        docWrites: [one.docWrite],
-        ...(one.fresh === true
-          ? { freshIds: [{ table: one.docWrite.table, id: one.docWrite.id }] }
-          : {}),
-      });
-    }
-    if (one.fresh !== true) {
-      this.writeDoc(
-        this.docSlot(one.docWrite.table, one.docWrite.id),
-        docWriteToStoredDoc(one.docWrite),
-      );
-    }
-  }
-
-  invalidateTables(tables: Iterable<string>): void {
-    for (const table of new Set(tables)) {
-      this.docTableEpochs.set(table, this.docTableEpoch(table) + 1);
+  apply(change: Change): void {
+    for (const table of change.tables) {
+      this.epochs.set(table, this.epoch(table) + 1);
+      this.dropTable(this.count, table);
       this.dropTable(this.doc, table);
-      this.invalidateQueries(table);
+      this.dropTable(this.key, table);
+      this.dropTable(this.page, table);
     }
-  }
-
-  private invalidateTableQueries(tables: Iterable<string>): void {
-    for (const table of new Set(tables)) this.invalidateQueries(table);
-  }
-
-  invalidateQueriesForInserts(table: string, rows: InsertedRow[], schema: string): void {
-    this.queryTableEpochs.set(table, this.queryTableEpoch(table) + 1);
-    this.dropTable(this.count, table);
-    this.dropTable(this.key, table);
-    const cached = this.page.in(table);
-    if (!cached) return;
-    const reached: string[] = [];
-    for (const [key, entry] of cached) {
-      const retention = entry.retention;
-      if (
-        retention &&
-        retention.schema === schema &&
-        rows.every((row) => insertMissesPage(retention, row))
-      )
-        continue;
-      reached.push(key);
+    for (const [table, rows] of change.rows) {
+      if (change.tables.has(table)) continue;
+      this.epochs.set(table, this.epoch(table) + 1);
+      this.dropTable(this.count, table);
+      this.dropTable(this.key, table);
+      for (const [key, entry] of [...(this.page.in(table) ?? [])]) {
+        const survives = [...rows].every(
+          ([id, doc]) =>
+            !entry.value.docs.some((held) => held._id === id) &&
+            (doc === undefined || (entry.window !== undefined && misses(entry.window, doc))),
+        );
+        if (!survives) this.delete(this.page, key);
+      }
+      for (const [id, doc] of rows) {
+        if (doc === undefined) this.delete(this.doc, `${table}\0${id}`);
+        else this.writeDoc(this.docSlot(table, id), doc);
+      }
     }
-    for (const key of reached) this.delete(this.page, key);
   }
 
   clear(): void {
     this.bytes = 0;
-    this.globalEpoch += 1;
     this.count.clear();
     this.doc.clear();
     this.key.clear();
     this.page.clear();
-    this.docTableEpochs.clear();
-    this.queryTableEpochs.clear();
+    this.epochs.clear();
+    this.cleared += 1;
   }
 
   stats(): ReadCacheStats {
@@ -531,85 +331,42 @@ export class ReadCache {
     };
   }
 
-  private pageRetention(spec: ReadSpec, page: DocPage): PageRetention | undefined {
-    const schema = this.schema;
-    if (!schema) return undefined;
-    const table = schema.tables.find((def) => def.name === spec.table);
+  private window(spec: ReadSpec, page: DocPage): Window | undefined {
+    const table = this.schema?.tables.find((def) => def.name === spec.table);
     if (!table) return undefined;
-    const columns = retentionColumns(table, spec.index);
+    const columns = windowColumns(table, spec.index);
     if (!columns) return undefined;
-    if (spec.index === undefined && (spec.bounds?.length ?? 0) > 0) return undefined;
-    const bounds = retentionBounds(spec.bounds, columns);
-    if (!bounds) return undefined;
-    const pageSize = spec.pageSize;
-    const last = page.docs[page.docs.length - 1];
-    return {
+    const bounds = spec.bounds ?? [];
+    if ((spec.index === undefined && bounds.length > 0) || bounds.length > columns.length)
+      return undefined;
+    for (const [index, bound] of bounds.entries()) {
+      const edges = bound.kind === "eq" ? [bound.value] : [bound.lower, bound.upper];
+      if (edges.some((edge) => pendingColumn(edge))) return undefined;
+      if (
+        columns[index] === CREATION_TIME_COLUMN &&
+        !edges.every((edge) => edge === undefined || orderable(edge))
+      )
+        return undefined;
+    }
+    const window: Window = {
       bounds,
-      closed: pageSize !== undefined && page.docs.length >= pageSize && page.cursor !== null,
+      closed:
+        spec.pageSize !== undefined && page.docs.length >= spec.pageSize && page.cursor !== null,
       columns,
-      lastKey: last ? rowOrderKey(table, columns, last) : undefined,
+      last: undefined,
       order: spec.order,
-      schema: schema.hash,
+      table,
     };
+    const last = page.docs.at(-1);
+    return { ...window, last: last === undefined ? undefined : orderKey(window, last) };
   }
 
-  private insertOnlyRows(batch: WriteBatch): Map<string, InsertedRow[]> | undefined {
-    if (!this.schema) return undefined;
-    if (batch.deletes.length > 0) return undefined;
-    if (batch.docWrites.length === 0) return undefined;
-    if ((batch.mergeOps?.length ?? 0) > 0) return undefined;
-    if ((batch.mergeRestores?.length ?? 0) > 0) return undefined;
-    if ((batch.localFieldWrites?.length ?? 0) > 0) return undefined;
-    if ((batch.localFieldDeletes?.length ?? 0) > 0) return undefined;
-    const fresh = new Set((batch.freshIds ?? []).map((row) => `${row.table}\0${row.id}`));
-    const rows = new Map<string, InsertedRow[]>();
-    for (const docWrite of batch.docWrites) {
-      if (!fresh.has(`${docWrite.table}\0${docWrite.id}`)) return undefined;
-      const row = insertedRow(docWrite);
-      if (!row) return undefined;
-      const existing = rows.get(docWrite.table);
-      if (existing) existing.push(row);
-      else rows.set(docWrite.table, [row]);
-    }
-    return rows;
-  }
-
-  private invalidateCommitted(tables: string[], batch: WriteBatch): void {
-    const inserts = this.insertOnlyRows(batch);
-    const schema = this.schema?.hash;
-    if (!inserts || schema === undefined) {
-      this.invalidateTableQueries(tables);
-      return;
-    }
-    for (const table of new Set(tables)) {
-      const rows = inserts.get(table);
-      if (rows) this.invalidateQueriesForInserts(table, rows, schema);
-      else this.invalidateQueries(table);
-    }
-  }
-
-  private querySlot(kind: ReadCacheKind, table: string, key: string): CacheSlot {
-    return { generation: this.queryTableEpoch(table), global: this.globalEpoch, key, kind, table };
-  }
-
-  private invalidateQueries(table: string): void {
-    this.queryTableEpochs.set(table, this.queryTableEpoch(table) + 1);
-    this.dropTable(this.count, table);
-    this.dropTable(this.key, table);
-    this.dropTable(this.page, table);
+  private slot(kind: ReadCacheKind, table: string, key: string): CacheSlot {
+    return { cleared: this.cleared, epoch: this.epoch(table), key, kind, table };
   }
 
   private dropTable<T>(store: CacheStore<T>, table: string): void {
-    const cached = store.in(table);
-    if (!cached) return;
-    for (const key of Array.from(cached.keys())) this.delete(store, key);
-  }
-
-  private stale(slot: CacheSlot): boolean {
-    if (slot.global !== this.globalEpoch) return true;
-    const generation =
-      slot.kind === "doc" ? this.docTableEpoch(slot.table) : this.queryTableEpoch(slot.table);
-    return slot.generation !== generation;
+    for (const key of [...(store.in(table)?.keys() ?? [])]) this.delete(store, key);
   }
 
   private get<T>(store: CacheStore<T>, slot: CacheSlot): CacheLookup<T> {
@@ -623,9 +380,16 @@ export class ReadCache {
     return { found: true, value: entry.shareable ? entry.value : Value.clone(entry.value) };
   }
 
-  private write<T>(store: CacheStore<T>, slot: CacheSlot, value: T, retention?: PageRetention): T {
-    const entry = freezeCached(value, slot.table, retention);
-    if (!this.stale(slot)) {
+  private write<T>(store: CacheStore<T>, slot: CacheSlot, value: T, window?: Window): T {
+    const frozen = Value.freeze(value);
+    const entry: CachedValue<T> = {
+      bytes: frozen.bytes,
+      shareable: frozen.shareable,
+      table: slot.table,
+      value,
+      ...(window ? { window } : {}),
+    };
+    if (slot.cleared === this.cleared && slot.epoch === this.epoch(slot.table)) {
       this.delete(store, slot.key);
       store.add(slot.key, entry);
       this.bytes += entry.bytes;
@@ -658,26 +422,7 @@ export class ReadCache {
     return true;
   }
 
-  private docTableEpoch(table: string): number {
-    return this.docTableEpochs.get(table) ?? 0;
+  private epoch(table: string): number {
+    return this.epochs.get(table) ?? 0;
   }
-
-  private queryTableEpoch(table: string): number {
-    return this.queryTableEpochs.get(table) ?? 0;
-  }
-}
-
-function freezeCached<T>(
-  value: T,
-  table: string,
-  retention: PageRetention | undefined,
-): CachedValue<T> {
-  const frozen = Value.freeze(value);
-  return {
-    bytes: frozen.bytes,
-    ...(retention ? { retention } : {}),
-    shareable: frozen.shareable,
-    table,
-    value,
-  };
 }

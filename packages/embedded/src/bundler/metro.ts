@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { record } from "../lib/record";
@@ -71,7 +71,11 @@ class Metro {
     previous: MetroResolveRequest | undefined,
   ): Promise<Metro> {
     const metro = new Metro(bundle, cache, previous);
-    await mkdir(path.join(cache, "local"), { recursive: true });
+    const shims = path.join(cache, "local");
+    await mkdir(shims, { recursive: true });
+    const current = new Set(
+      Object.keys(bundle.localModules).map((moduleId) => metro.shim(moduleId)),
+    );
     await Promise.all([
       write(metro.registryPath, bundle.virtual.registry()),
       write(metro.identityPath, bundle.virtual.identity()),
@@ -79,6 +83,12 @@ class Metro {
         const facade = bundle.virtual.facade(module.file);
         if (facade === undefined) throw new Error(`Missing local facade for ${moduleId}.`);
         await write(metro.shim(moduleId), facade);
+      }),
+      // A facade left behind by a device-only module the project no longer has would still
+      // import a source outside the graph.
+      ...(await readdir(shims)).flatMap((entry) => {
+        const stale = path.join(shims, entry);
+        return current.has(stale) ? [] : [rm(stale, { force: true })];
       }),
     ]);
     return metro;

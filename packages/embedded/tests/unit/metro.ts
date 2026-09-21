@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { describe, expect, test, vi } from "vitest";
 
+import { record } from "../../src/lib/record";
 import { Bundle } from "../../src/bundler/bundle";
 import { Project } from "../../src/bundler/project";
 import { Virtual, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
@@ -145,6 +146,30 @@ describe("embedded Metro adapter", () => {
       expect(shim).toContain('export const setCompact = embeddedLocal["setCompact"]');
       expect(shim).not.toContain("stampLocal");
       expect(shim).toContain(`export * from "${Virtual.source.encode(drafts)}"`);
+    });
+  });
+
+  test("removes the facade of a device-only module the project no longer has", async () => {
+    await withFixture(async ({ convexDir, root }) => {
+      await writeEmbeddedEntrypoint(convexDir);
+      const localDir = path.join(root, "local");
+      const drafts = path.join(localDir, "drafts.ts");
+      await file(localDir, "drafts.ts", localFunctions());
+      await file(localDir, "prefs.ts", localFunctions());
+      const previous = vi.fn((_context, moduleName: string) =>
+        moduleName === "./drafts" ? { filePath: drafts, moduleName } : { moduleName },
+      );
+      const config: TestMetroConfig = { projectRoot: root, resolver: { resolveRequest: previous } };
+      const context = { resolveRequest: previous };
+      const first = await withConvexEmbedded(config, { local: localDir, schema: fixtureSchema });
+      const shim = record(first.resolver.resolveRequest(context, "./drafts", "ios"))?.moduleName;
+      if (typeof shim !== "string") throw new Error("the facade did not resolve to a file");
+      await expect(readFile(shim, "utf8")).resolves.toContain("localFacade");
+
+      await rm(drafts);
+      await withConvexEmbedded(config, { local: localDir, schema: fixtureSchema });
+
+      await expect(readFile(shim, "utf8")).rejects.toThrow();
     });
   });
 

@@ -1,3 +1,4 @@
+import { Change } from "../runtime/change";
 import { Value } from "../runtime/value";
 import { remoteTickTables } from "../runtime/rev";
 import type { StorageBackend, StoreBinding } from "./binding";
@@ -15,8 +16,8 @@ import { pendingColumn } from "./types";
 
 /**
  * The runtime's store: the port plus what only this process holds. A read cache answers repeated
- * reads until a commit, a replication tick, or a bound schema touches their tables, and a commit
- * resolves the batch's pending commit timestamp in place.
+ * reads until a commit, a replication tick, or a bound schema changes what they read, and a
+ * commit resolves the batch's pending commit timestamp in place.
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StorageBackend {
   private readonly readCache = new ReadCache();
@@ -80,7 +81,9 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
           );
         }
         const result = await binding.doc.commit(commit, options);
-        this.readCache.applyOneDocWrite(result.changedTables, commit);
+        this.readCache.apply(
+          this.change(result.changedTables, { docWrites: [docWrite], deletes: [] }),
+        );
         return result;
       },
     };
@@ -170,7 +173,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
     const commit = await this.binding.commit(batch, options);
     if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
-    this.readCache.applyCommit(commit.changedTables, batch);
+    this.readCache.apply(this.change(commit.changedTables, batch));
     return commit;
   }
 
@@ -205,8 +208,15 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   private observe(tick: RemoteTick): RemoteTick {
     if ((tick.storeWrites ?? 0) > 0) this.remoteStoreChanged?.();
     const { storeWrites: _storeWrites, ...observed } = tick;
-    this.readCache.invalidateTables(remoteTickTables(observed));
+    this.readCache.apply(Change.wholesale(remoteTickTables(observed)));
     return observed;
+  }
+
+  /** The batch's rows, and wholesale any table the store reports changed beyond them. */
+  private change(changedTables: string[], batch: WriteBatch): Change {
+    const change = Change.batch(batch);
+    change.add(Change.wholesale(changedTables.filter((table) => !change.rows.has(table))));
+    return change;
   }
 }
 

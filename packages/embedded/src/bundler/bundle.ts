@@ -364,7 +364,10 @@ export class Bundle {
     );
   }
 
-  /** The setup exports of every local module, its own and the ones it re-exports by name. */
+  /**
+   * The setup exports of every local module: its own, and the ones it re-exports by name from
+   * another local module, followed to a fixed point so a cycle of re-exports resolves like ESM.
+   */
   private setups(): Map<string, Set<string>> {
     const moduleByFile = new Map(
       Object.entries(this.localModules).map(([moduleId, module]) => [
@@ -372,37 +375,32 @@ export class Bundle {
         moduleId,
       ]),
     );
-    const cache = new Map<string, Set<string>>();
-    const reading = new Set<string>();
-    const read = (moduleId: string): Set<string> => {
-      const cached = cache.get(moduleId);
-      if (cached !== undefined) return cached;
-      if (reading.has(moduleId)) {
-        throw new Error(`device-only setup exports contain a cycle at ${moduleId}`);
-      }
-      const module = this.localModules[moduleId];
-      if (module === undefined) return new Set();
-      reading.add(moduleId);
-      const file = path.normalize(module.file);
-      const source = this.graph.source(file);
-      const exported = new Set(source.setups);
-      for (const reexport of source.reexports) {
-        const target = localReexport(file, reexport.specifier, moduleByFile);
-        if (target === undefined) continue;
-        const targetExports = read(target);
-        for (const [sourceName, exportedName] of reexport.names) {
-          if (targetExports.has(sourceName)) exported.add(exportedName);
+    const files = new Map(
+      Object.entries(this.localModules)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([moduleId, module]) => [moduleId, path.normalize(module.file)]),
+    );
+    const setups = new Map(
+      [...files].map(([moduleId, file]) => [moduleId, new Set(this.graph.source(file).setups)]),
+    );
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [moduleId, file] of files) {
+        const exported = setups.get(moduleId);
+        for (const reexport of this.graph.source(file).reexports) {
+          const target = localReexport(file, reexport.specifier, moduleByFile);
+          const targetExports = target === undefined ? undefined : setups.get(target);
+          if (exported === undefined || targetExports === undefined) continue;
+          for (const [sourceName, exportedName] of reexport.names) {
+            if (targetExports.has(sourceName) && !exported.has(exportedName)) {
+              exported.add(exportedName);
+              grew = true;
+            }
+          }
         }
       }
-      reading.delete(moduleId);
-      cache.set(moduleId, exported);
-      return exported;
-    };
-    return new Map(
-      Object.keys(this.localModules)
-        .sort()
-        .map((moduleId) => [moduleId, read(moduleId)]),
-    );
+    }
+    return setups;
   }
 }
 

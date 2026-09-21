@@ -57,6 +57,7 @@ catalog:
   fallow: 3.14.0
   prosemirror-model: 1.25.9
   prosemirror-state: ^1.4.4
+  oxc-parser: 0.146.0
 overrides:
   prosemirror-model: 1.25.9
   vite: "catalog:"

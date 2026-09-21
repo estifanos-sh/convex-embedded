@@ -183,6 +183,36 @@ export const carryHistory = local.internalAction({ handler: () => null });
     });
   });
 
+  test("resolves setup re-exports through a cycle of device-only modules", async () => {
+    await withEmbeddedFixture(async ({ localDir, root }) => {
+      await file(
+        localDir,
+        "a.ts",
+        `import { local } from "../convex/embedded.generated";
+export { openB as fromB } from "./b";
+export const openA = local.internalAction({ handler: () => null });
+`,
+      );
+      await file(
+        localDir,
+        "b.ts",
+        `import { local } from "../convex/embedded.generated";
+export { openA as fromA } from "./a";
+export const openB = local.internalAction({ handler: () => null });
+`,
+      );
+
+      const bundle = await createFixtureBundle(root, localDir);
+
+      expect(bundle.artifact.setups.map((setup) => setup.reference)).toEqual([
+        "local/a:fromB",
+        "local/a:openA",
+        "local/b:fromA",
+        "local/b:openB",
+      ]);
+    });
+  });
+
   const moduleSegment = fc.stringMatching(/^[a-z][a-z0-9]{0,7}$/);
   const moduleExtension = fc.constantFrom(
     ".ts",

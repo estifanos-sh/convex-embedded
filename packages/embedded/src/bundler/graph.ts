@@ -44,10 +44,8 @@ export class ModuleGraph {
   async read(file: string): Promise<Lexical> {
     const existing = this.sources.get(file);
     if (existing !== undefined) return existing;
-    const source = Lexical.decode(await readFile(file, "utf8"));
-    if (source === undefined) {
-      throw new Error(`Convex source ${file} has an unterminated string or comment`);
-    }
+    const source = Lexical.decode(await readFile(file, "utf8"), file);
+    if (source === undefined) throw new Error(`Convex source ${file} does not parse`);
     this.sources.set(file, source);
     return source;
   }
