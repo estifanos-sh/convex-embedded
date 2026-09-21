@@ -14,7 +14,7 @@ import {
   type EmbeddedErrorCode,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
-import type { EmbeddedConnectionErrorCode } from "../../src/runtime/client";
+import type { EmbeddedConnectionErrorCode } from "../../src/runtime/connection";
 
 const CONTRACT_CODES: EmbeddedErrorCode[] = [
   "EMBEDDED_CLOSED",

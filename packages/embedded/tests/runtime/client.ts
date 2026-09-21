@@ -293,13 +293,15 @@ describe("current embedded client", () => {
     let starts = 0;
     let resets = 0;
     const client = new EmbeddedClient({
-      resetLocalStore: async () => {
-        resets += 1;
-      },
-      start: async () => {
-        starts += 1;
-        if (starts === 1) throw new Error("incompatible local store");
-        return { runner: prebuiltRunner(false) };
+      runner: {
+        ...prebuiltRunner(false),
+        open: async () => {
+          starts += 1;
+          if (starts === 1) throw new Error("incompatible local store");
+        },
+        reset: async () => {
+          resets += 1;
+        },
       },
     });
     await expect(client.open()).rejects.toThrow("incompatible local store");
@@ -321,13 +323,15 @@ describe("current embedded client", () => {
     let starts = 0;
     let resets = 0;
     const client = new EmbeddedClient({
-      resetLocalStore: async () => {
-        resets += 1;
-      },
-      start: async () => {
-        starts += 1;
-        if (starts < 3) throw new Error(`incompatible local store ${starts}`);
-        return { runner: prebuiltRunner(false) };
+      runner: {
+        ...prebuiltRunner(false),
+        open: async () => {
+          starts += 1;
+          if (starts < 3) throw new Error(`incompatible local store ${starts}`);
+        },
+        reset: async () => {
+          resets += 1;
+        },
       },
     });
     await expect(client.open()).rejects.toThrow("incompatible local store 1");
@@ -889,12 +893,10 @@ describe("current embedded client device-only functions", () => {
   test("the upload fetch reaches the client's upload", async () => {
     const uploaded: Array<{ url: string; size: number }> = [];
     const client = prebuiltClient({
-      runner: {
-        ...prebuiltRunner(true),
-        upload: async (url, blob) => {
-          uploaded.push({ url, size: blob.size });
-          return { storageId: "_storage|1" };
-        },
+      ...prebuiltRunner(true),
+      upload: async (url, blob) => {
+        uploaded.push({ url, size: blob.size });
+        return { storageId: "_storage|1" };
       },
     });
     try {
@@ -909,7 +911,7 @@ describe("current embedded client device-only functions", () => {
     }
   });
 
-  test("watches one subscription for separate copies of the same registration", async () => {
+  test("watches separate copies of the same registration", async () => {
     const client = await createClient("device-only-copies", {
       "sync/prefs": () => Promise.resolve(prefs),
     });
@@ -921,11 +923,16 @@ describe("current embedded client device-only functions", () => {
       await new Promise<void>((resolve) => {
         stop = watch.onUpdate(resolve);
       });
+      let stopCopy: (() => void) | undefined;
       try {
-        // A fresh entry would answer undefined until the runner ran it; the shared one answers now.
-        expect(client.watch(copy, {}).localQueryResult()).toEqual([true]);
+        const shared = client.watch(copy, {});
+        await new Promise<void>((resolve) => {
+          stopCopy = shared.onUpdate(resolve);
+        });
+        expect(shared.localQueryResult()).toEqual([true]);
       } finally {
         stop?.();
+        stopCopy?.();
       }
     } finally {
       await client.close();
@@ -948,17 +955,17 @@ describe("current embedded client device-only functions", () => {
       await setup(storeSchema);
     };
     const client = new EmbeddedClient({
-      start: async () => ({
-        schema,
-        modules: { messages: modules },
-        localModules: {
-          "local/sync/prefs": async () => {
-            await setupRunning;
-            return prefs;
-          },
+      localModules: {
+        "local/sync/prefs": async () => {
+          await setupRunning;
+          return prefs;
         },
-        store,
-      }),
+      },
+      store: {
+        modules: { messages: modules },
+        open: async () => store,
+        schema: schema.runtime,
+      },
     });
     try {
       await client.open();
@@ -1202,7 +1209,7 @@ describe("current embedded client hosted transport", () => {
       };
       const client = new EmbeddedClient({
         hosted: { url: server.url.replace("ws://", "http://") },
-        start: async () => ({ runner }),
+        runner,
       });
       let stop: (() => void) | undefined;
       try {
@@ -1316,7 +1323,7 @@ async function createRemoteClient(
   fields(store).remote = remote;
   const client = new EmbeddedClient({
     hosted: { url: "http://remote.invalid" },
-    start: async () => ({ schema, modules: { messages: modules }, store }),
+    store: { modules: { messages: modules }, open: async () => store, schema: schema.runtime },
   });
   observe?.(client);
   await client.open();

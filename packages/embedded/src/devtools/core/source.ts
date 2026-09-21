@@ -1,8 +1,8 @@
 import { errorMessage } from "../../lib/error";
 import { Signal } from "../../lib/signal";
 import { getWallTime } from "../../lib/time";
-import type { ClientDevtools } from "../../runtime/bridge";
-import type { EmbeddedConnectionState } from "../../runtime/client";
+import type { EmbeddedClient } from "../../runtime/client";
+import type { EmbeddedConnectionState } from "../../runtime/connection";
 import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
 import type { Span, SpanListener } from "../../runtime/trace";
 import { mergeView } from "./merge";
@@ -16,7 +16,7 @@ import type {
 } from "./types";
 
 export type DevtoolsRuntime = Pick<
-  ClientDevtools,
+  EmbeddedClient["devtools"],
   | "resettable"
   | "resetLocalStore"
   | "run"
@@ -109,7 +109,7 @@ export class DevtoolsSource {
     return (
       this.runtime.status === "error" &&
       runtimeFailureRecovery(this.runtime.error).reset &&
-      this.devtools.resettable
+      this.devtools.resettable()
     );
   }
 

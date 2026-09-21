@@ -29,9 +29,13 @@ import type {
   PublicLocalMutation,
   PublicLocalQuery,
 } from "../local/types";
-import { EMBEDDED_LOCAL_GRAPH_HASH, EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
+import {
+  EMBEDDED_LOCAL_GRAPH_HASH,
+  EMBEDDED_LOCAL_REFERENCE,
+  Local,
+  validateLocalSetup,
+} from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
-import type { EmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
@@ -55,7 +59,6 @@ import {
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
 } from "./connection";
-import { ClientDevtools } from "./bridge";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import { Field, type FieldBackend, type FieldValue } from "../merge/binding";
@@ -76,30 +79,6 @@ import type {
   TextOptions,
 } from "./field";
 import { capability as fieldCapability, type MergeFieldCapabilityKind } from "../schema/document";
-
-export type { EmbeddedSchema } from "../schema/define";
-export type {
-  CountHandle,
-  CountOptions,
-  DocChange,
-  DocContainerHandle,
-  DocHandle,
-  DocOptions,
-  DocStatus,
-  SetHandle,
-  SetOptions,
-  TextHandle,
-  TextOptions,
-} from "./field";
-export type {
-  ConnectionFrame,
-  EmbeddedConnectionError,
-  EmbeddedConnectionErrorCode,
-  EmbeddedConnectionState,
-  EmbeddedLocalConnectionState,
-  EmbeddedReplicationConnectionState,
-} from "./connection";
-export type { OpenTelemetry } from "./otel";
 
 /**
  * One traced unit of client or runtime work.
@@ -161,6 +140,12 @@ export type LocalArgs<Fn> =
     ? [args?: Record<string, never>]
     : [args: LocalFunctionArgs<Fn>];
 
+/** A bundled setup action as its module graph stamped it. @internal */
+export interface LocalSetup {
+  graphHash: string;
+  reference: string;
+}
+
 /** The hosted identity a client negotiated, shared with the runtime that owns the store. @internal */
 export class EmbeddedAuthState {
   fetchToken?: AuthTokenFetcher;
@@ -177,60 +162,52 @@ export interface ConvexEmbeddedRemoteOptions {
   operationTimeoutMs?: number;
 }
 
-/** A store the client opens and owns a runner for. @internal */
-export type EmbeddedStoreStart = {
-  modules: ConvexModules;
-  localModules?: ConvexLocalModules;
-  store: StorageBackend | Promise<StorageBackend>;
-} & (
-  | { schema: EmbeddedSchema; manifest?: never; moduleGraphHash?: never; storeSchema?: never }
-  | {
-      manifest: RuntimeFunctionManifest;
-      moduleGraphHash: string;
-      schema?: never;
-      storeSchema: StoreSchema;
-    }
-);
+/**
+ * A runner another owner built: the client opens it with the stamped setup, closes it with the
+ * client, and, after a failed open, asks it to reset the local store before opening again.
+ * @internal
+ */
+export interface EmbeddedRunner extends Runner {
+  open?(setup: LocalSetup | undefined): Promise<void>;
+  reset?(): Promise<void>;
+}
 
-/** A runner another owner built and closes. @internal */
-export interface EmbeddedRuntimeStart {
-  close?: () => Promise<void> | void;
-  runner: Runner;
+/** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
+export interface EmbeddedStore {
+  manifest?: RuntimeFunctionManifest;
+  modules: ConvexModules;
+  schema: StoreSchema;
+  open(): Promise<StorageBackend>;
 }
 
 /** @internal */
 export interface EmbeddedClientOptions {
   authState?: EmbeddedAuthState;
   hosted?: ConvexEmbeddedRemoteOptions;
-  start(setup?: LocalSetupAction): Promise<EmbeddedStoreStart | EmbeddedRuntimeStart>;
-  resetLocalStore?(): Promise<void>;
+  /** The device-only modules the client bundles; a setup action must be registered in them. */
+  localModules?: ConvexLocalModules;
+  /** The module graph a setup action must be stamped with, when the platform pins one. */
+  moduleGraphHash?: string;
   /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
   otel?: OpenTelemetry;
+  runner?: EmbeddedRunner;
+  store?: EmbeddedStore;
 }
 
 interface ClientState {
-  close: () => Promise<void> | void;
+  close: () => Promise<void>;
   runner: Runner;
-}
-
-interface QueryState<T = unknown> {
-  args: Record<string, unknown>;
-  callbacks: Set<() => void>;
-  error: unknown;
-  key: string;
-  name: string;
-  stop: StopOnUpdate | undefined;
-  value: T | undefined;
 }
 
 type FunctionKind = "query" | "mutation" | "action";
 type LocalFunction = PublicLocalQuery | PublicLocalMutation | LocalSetupAction;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
+type QueryReference = FunctionReference<"query"> | PublicLocalQuery;
 
 /**
  * The platform-neutral Convex Embedded client lifecycle and query surface.
  *
- * Platform entrypoints provide the durable store and runtime implementation.
+ * Platform entrypoints provide the durable store or the runner over it.
  */
 export class EmbeddedClient {
   private closed = false;
@@ -239,13 +216,9 @@ export class EmbeddedClient {
   private closePromise: Promise<void> | undefined;
   private nextMutationId = 1;
   private readonly localRoutes = new Map<string, LocalRoute>();
-  private readonly localKeys = new WeakMap<object, string>();
-  private nextLocalKey = 0;
-  private readonly queries = new Map<string, QueryState>();
+  private readonly watches = new Set<QueryWatch>();
   private started!: Promise<ClientState>;
   private readonly options: EmbeddedClientOptions;
-  /** What the devtools panel drives on this client. @internal */
-  readonly devtools: ClientDevtools;
   private openIdentity: string | undefined;
   private openSetup: LocalSetupAction | undefined;
   private readonly authState: EmbeddedAuthState;
@@ -262,7 +235,7 @@ export class EmbeddedClient {
     }),
     true,
   );
-  private resetStorePromise: Promise<void> | undefined;
+  private resetPromise: Promise<void> | undefined;
   /** The client's own spans and every runtime span published through it. */
   protected readonly tracer: Trace = new Trace("client");
 
@@ -291,7 +264,7 @@ export class EmbeddedClient {
       this.authState.onChange = onChange;
       this.hostedClient?.setAuth(fetchToken);
       const generation = ++this.authGeneration;
-      if (this.opened) void this.refreshIdentity(generation);
+      if (this.opened) this.refreshIdentity(generation).catch(() => undefined);
     },
     clear: () => {
       this.ensureNotClosed();
@@ -305,6 +278,32 @@ export class EmbeddedClient {
     },
   };
 
+  /**
+   * What the devtools panel drives on this client: store inspection and edits go to the runtime;
+   * a function runs through the client's own routing. @internal
+   */
+  readonly devtools = {
+    resettable: (): boolean =>
+      this.options.runner?.reset !== undefined &&
+      this.opened &&
+      this.state.get().local.status === "failed",
+    resetLocalStore: (): Promise<void> => this.reset(),
+    run: (input: { args: Record<string, unknown>; kind: FunctionKind; path: string }) =>
+      input.kind === "query"
+        ? this.query(makeFunctionReference<"query">(input.path), input.args)
+        : input.kind === "mutation"
+          ? this.mutation(makeFunctionReference<"mutation">(input.path), input.args)
+          : this.action(makeFunctionReference<"action">(input.path), input.args),
+    snapshot: async () => (await this.runner()).devtools.snapshot(),
+    counts: async (tables: string[]) => (await this.runner()).devtools.counts(tables),
+    rows: async (table: string, cursor?: string | null, limit?: number) =>
+      (await this.runner()).devtools.rows(table, cursor, limit),
+    patch: async (table: string, id: string, fields: Record<string, unknown>) =>
+      (await this.runner()).devtools.patch(table, id, fields),
+    remove: async (table: string, id: string) => (await this.runner()).devtools.remove(table, id),
+    clear: async () => (await this.runner()).devtools.clear(),
+  };
+
   constructor(options: EmbeddedClientOptions) {
     this.options = options;
     this.authState = options.authState ?? new EmbeddedAuthState();
@@ -313,10 +312,6 @@ export class EmbeddedClient {
       const mirror = new OtelMirror(options.otel);
       this.tracer.subscribe((span) => mirror.span(span));
     }
-    this.devtools = new ClientDevtools(this, () => this.runner(), {
-      available: () => this.resettable,
-      run: () => this.resetLocalStore(),
-    });
   }
 
   /**
@@ -429,12 +424,12 @@ export class EmbeddedClient {
 
   private async start(setup: LocalSetupAction | undefined): Promise<void> {
     if (this.closed) throw new EmbeddedClosedError();
+    const identity = setupIdentity(setup);
     if (this.opened) {
-      if (this.openIdentity !== setupIdentity(setup)) throw new EmbeddedOpenMismatchError();
+      if (this.openIdentity !== identity) throw new EmbeddedOpenMismatchError();
       await this.started;
       return;
     }
-    const identity = setupIdentity(setup);
     this.opened = true;
     this.openSetup = setup;
     this.openIdentity = identity;
@@ -442,12 +437,7 @@ export class EmbeddedClient {
       local: { status: "starting" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
     });
-    this.started = Promise.resolve()
-      .then(async () => {
-        if (this.closed) throw new EmbeddedClosedError();
-        return await this.options.start(setup);
-      })
-      .then((start) => ("runner" in start ? this.adopt(start) : this.init(start, setup)));
+    this.started = Promise.resolve().then(() => this.launch(setup));
     void this.started.then(
       () => this.apply({ local: { persistence: "durable", status: "ready" } }),
       (error) => this.failLocalStart(error),
@@ -472,10 +462,7 @@ export class EmbeddedClient {
     query: Query,
     ...args: LocalArgs<Query>
   ): LocalFunctionReturns<Query>;
-  async query(
-    query: FunctionReference<"query"> | PublicLocalQuery,
-    ...args: [Record<string, Value>?]
-  ): Promise<unknown> {
+  async query(query: QueryReference, ...args: [Record<string, Value>?]): Promise<unknown> {
     const runner = await this.runner();
     const target = reference(query, runner.local.configured);
     const name = functionName(target);
@@ -603,22 +590,9 @@ export class EmbeddedClient {
     query: Query,
     ...args: LocalArgs<Query>
   ): Watch<Awaited<LocalFunctionReturns<Query>>>;
-  watch(
-    query: FunctionReference<"query"> | PublicLocalQuery,
-    ...args: [Record<string, Value>?]
-  ): Watch<unknown> {
+  watch(query: QueryReference, ...args: [Record<string, Value>?]): Watch<unknown> {
     this.ensureOpen();
-    const checked = frozen(args[0]);
-    const name = this.referenceKey(query);
-    const key = JSON.stringify({ name, args: convexToJson(checked) });
-    return {
-      onUpdate: (callback) => this.listen(query, key, name, checked, callback),
-      localQueryResult: () => {
-        const state = this.queries.get(key);
-        if (state?.error) throw state.error;
-        return state?.value;
-      },
-    };
+    return new QueryWatch(this, query, frozen(args[0]));
   }
 
   /**
@@ -630,24 +604,57 @@ export class EmbeddedClient {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.apply({ local: { status: "closed" }, replication: { status: "closed" } });
-    for (const state of this.queries.values()) {
-      state.stop?.();
-      state.stop = undefined;
-      state.callbacks.clear();
-    }
-    this.queries.clear();
+    for (const watch of this.watches) watch.stop();
+    // A runner whose open failed was never adopted, so nothing but this close reaches it.
+    const { runner } = this.options;
     this.closePromise = (
       this.opened
-        ? this.started.then(async ({ close }) => {
-            await Promise.all([close(), this.hostedClient?.close()]);
-          })
-        : Promise.resolve(this.hostedClient?.close()).then(() => undefined)
-    ).catch(() => undefined);
+        ? this.started.then(
+            ({ close }) => close(),
+            () => runner?.close?.(),
+          )
+        : Promise.resolve(runner?.close?.())
+    )
+      .then(() => this.hostedClient?.close())
+      .catch(() => undefined);
     return this.closePromise;
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
     await this.close();
+  }
+
+  /** Subscribes `watch` on the runner or the hosted client; the unsubscriber is what it returns. @internal */
+  async subscribe(
+    watch: QueryWatch,
+    query: QueryReference,
+    args: Record<string, unknown>,
+    publish: (value: unknown, error: unknown) => void,
+  ): Promise<StopOnUpdate> {
+    this.watches.add(watch);
+    const { runner } = await this.started;
+    const target = reference(query, runner.local.configured);
+    const name = functionName(target);
+    const route = await this.route(runner, name, args, "query");
+    const stop =
+      route.execution === "hosted"
+        ? this.requireHostedClient().onUpdate(
+            makeFunctionReference<"query">(name),
+            route.args,
+            (value) => publish(value, undefined),
+            (error) => publish(undefined, error),
+          )
+        : runner.watch(
+            target,
+            args,
+            (value) => publish(value, undefined),
+            (error) => publish(undefined, error),
+            { auth: await this.currentAuth() },
+          );
+    return () => {
+      this.watches.delete(watch);
+      stop();
+    };
   }
 
   private async field<S, K extends "map" | "text" | "count" | "set", Member = FieldValue<S>>(
@@ -702,26 +709,19 @@ export class EmbeddedClient {
     );
   }
 
-  private get resettable(): boolean {
-    return (
-      this.options.resetLocalStore !== undefined &&
-      this.opened &&
-      this.state.get().local.status === "failed"
-    );
-  }
-
-  private resetLocalStore(): Promise<void> {
-    this.resetStorePromise ??= (async () => {
-      if (!this.options.resetLocalStore) {
+  private reset(): Promise<void> {
+    this.resetPromise ??= (async () => {
+      const { runner } = this.options;
+      if (runner?.reset === undefined) {
         throw new Error("This embedded runtime cannot reset its local store.");
       }
-      if (!this.resettable) {
+      if (!this.devtools.resettable()) {
         throw new Error(
           "Local-store reset is available only after the embedded runtime fails to open.",
         );
       }
       await this.started.catch(() => undefined);
-      await this.options.resetLocalStore();
+      await runner.reset();
       const setup = this.openSetup;
       this.opened = false;
       this.openSetup = undefined;
@@ -732,43 +732,73 @@ export class EmbeddedClient {
       });
       await this.start(setup);
     })().finally(() => {
-      this.resetStorePromise = undefined;
+      this.resetPromise = undefined;
     });
-    return this.resetStorePromise;
+    return this.resetPromise;
   }
 
-  private async adopt(start: EmbeddedRuntimeStart): Promise<ClientState> {
-    const { runner } = start;
+  private async launch(setup: LocalSetupAction | undefined): Promise<ClientState> {
+    if (this.closed) throw new EmbeddedClosedError();
+    const { runner, store } = this.options;
+    const stamped =
+      setup === undefined
+        ? undefined
+        : await this.stamped(setup, store === undefined ? "browser" : "local");
+    if (store !== undefined) return this.init(store, stamped);
+    if (runner === undefined) throw new Error("The embedded client has no runner or store.");
+    await runner.open?.(stamped);
+    return this.adopt(runner);
+  }
+
+  private async stamped(
+    setup: LocalSetupAction,
+    environment: "browser" | "local",
+  ): Promise<LocalSetup> {
+    const stamped = stamp(setup);
+    const { localModules, moduleGraphHash } = this.options;
+    if (moduleGraphHash !== undefined && stamped.graphHash !== moduleGraphHash) {
+      throw new Error(
+        `Candidate setup does not match the loaded ${environment} module graph. Import it from this application build.`,
+      );
+    }
+    await validateLocalSetup(stamped, localModules, environment);
+    return stamped;
+  }
+
+  private async adopt(runner: EmbeddedRunner): Promise<ClientState> {
     const stops = [
       runner.trace === this.tracer
         ? undefined
         : runner.trace.subscribe((span) => this.tracer.publish(span)),
       runner.connection?.subscribe((frame) => this.apply(frame)),
     ];
-    const close = async (): Promise<void> => {
+    const stop = (): void => {
       for (const stop of stops) stop?.();
-      await start.close?.();
     };
     try {
       if (this.closed) throw new EmbeddedClosedError();
       await this.readCachedIdentity(runner, this.authGeneration);
       if (this.hosted !== undefined) void this.refreshRunnerIdentity(runner, this.authGeneration);
-      return { close, runner };
+      return {
+        close: async () => {
+          stop();
+          await runner.close?.();
+        },
+        runner,
+      };
     } catch (error) {
-      await close().catch(() => undefined);
+      stop();
       throw error;
     }
   }
 
-  private async init(
-    options: EmbeddedStoreStart,
-    setup: LocalSetupAction | undefined,
-  ): Promise<ClientState> {
-    const baseSchema = options.storeSchema ?? options.schema.runtime;
+  private async init(source: EmbeddedStore, setup: LocalSetup | undefined): Promise<ClientState> {
     const schema =
-      setup === undefined ? baseSchema : { ...baseSchema, setupHash: this.openIdentity ?? "" };
-    const moduleGraphHash = options.moduleGraphHash ?? "direct-runtime";
-    const store = await options.store;
+      setup === undefined
+        ? source.schema
+        : { ...source.schema, setupHash: this.openIdentity ?? "" };
+    const moduleGraphHash = this.options.moduleGraphHash ?? "direct-runtime";
+    const store = await source.open();
     const hosted = this.hosted;
     const opening = this.tracer.open("runtime.open", { runner: "local", persistence: "durable" });
     let runner: Runner;
@@ -776,10 +806,10 @@ export class EmbeddedClient {
       opening.event("store-open");
       runner = await new Setup<Runner>(store, {
         runner: async ({ schema: runnerSchema, mode, remote }) => {
-          const candidateRunner = new LocalRunner(options.modules, store, runnerSchema, {
+          const candidateRunner = new LocalRunner(source.modules, store, runnerSchema, {
             trace: this.tracer,
-            localModules: options.localModules,
-            manifest: options.manifest,
+            localModules: this.options.localModules,
+            manifest: source.manifest,
             mode,
             moduleGraphHash,
             remote,
@@ -793,11 +823,7 @@ export class EmbeddedClient {
         action:
           setup &&
           (async (setupRunner) => {
-            await setupRunner.action(
-              reference(setup, setupRunner.local.configured),
-              {},
-              { allowInternal: true, auth: null },
-            );
+            await setupRunner.action(setup.reference, {}, { allowInternal: true, auth: null });
           }),
       }).open();
     } catch (error) {
@@ -869,96 +895,6 @@ export class EmbeddedClient {
     };
   }
 
-  private listen(
-    query: FunctionReference<"query"> | PublicLocalQuery,
-    key: string,
-    name: string,
-    args: Record<string, unknown>,
-    callback: () => void,
-  ): () => void {
-    this.ensureOpen();
-    let state = this.queries.get(key);
-    if (!state) {
-      state = {
-        args,
-        callbacks: new Set(),
-        error: undefined,
-        key,
-        name,
-        stop: undefined,
-        value: undefined,
-      };
-      this.queries.set(key, state);
-    }
-    state.callbacks.add(callback);
-    void this.startQuery(query, args, state);
-    let active = true;
-    return () => {
-      if (!active) return;
-      active = false;
-      state.callbacks.delete(callback);
-      if (this.queries.get(state.key) !== state || state.callbacks.size) return;
-      state.stop?.();
-      state.stop = undefined;
-      this.queries.delete(state.key);
-    };
-  }
-
-  private async startQuery(
-    query: FunctionReference<"query"> | PublicLocalQuery,
-    args: Record<string, unknown>,
-    state: QueryState,
-  ): Promise<void> {
-    const live = () =>
-      !this.closed &&
-      !state.stop &&
-      state.callbacks.size > 0 &&
-      this.queries.get(state.key) === state;
-    const publish = (value: unknown, error: unknown): void => {
-      if (this.closed || this.queries.get(state.key) !== state) return;
-      this.publish(state, value, error);
-    };
-    try {
-      if (state.stop) return;
-      const { runner } = await this.started;
-      if (!live()) return;
-      const target = reference(query, runner.local.configured);
-      state.name = functionName(target);
-      const route = await this.route(runner, state.name, args, "query");
-      if (!live()) return;
-      if (route.execution === "hosted") {
-        state.stop = this.requireHostedClient().onUpdate(
-          makeFunctionReference<"query">(state.name),
-          route.args,
-          (value) => publish(value, undefined),
-          (error) => publish(undefined, error),
-        );
-        return;
-      }
-      state.stop = runner.watch(
-        target,
-        args,
-        (value) => publish(value, undefined),
-        (error) => publish(undefined, error),
-        { auth: await this.currentAuth() },
-      );
-    } catch (error) {
-      this.publish(state, undefined, error);
-    }
-  }
-
-  private publish(state: QueryState, value: unknown, error: unknown): void {
-    state.value = value;
-    state.error = error;
-    for (const callback of Array.from(state.callbacks)) {
-      try {
-        callback();
-      } catch (error) {
-        reportListenerError(error);
-      }
-    }
-  }
-
   // Argument and result images are only rendered when someone observes the trace.
   private async record<T>(
     kind: "query" | "mutation" | "action" | "upload",
@@ -1009,20 +945,6 @@ export class EmbeddedClient {
     const { runner } = await this.started;
     this.ensureOpen();
     return runner;
-  }
-
-  // An unstamped local function has no name yet; its watch is keyed by identity until it fails.
-  private referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {
-    const local = Local.decode(ref);
-    if (local === undefined) return functionName(ref);
-    const name = local[EMBEDDED_LOCAL_REFERENCE];
-    if (name !== undefined) return name;
-    let key = this.localKeys.get(ref);
-    if (key === undefined) {
-      key = `local#${++this.nextLocalKey}`;
-      this.localKeys.set(ref, key);
-    }
-    return key;
   }
 
   private ensureOpen(): void {
@@ -1162,6 +1084,66 @@ export class EmbeddedClient {
   }
 }
 
+/**
+ * One query's reactive local result: the runner or hosted subscription it holds while anyone
+ * listens, and the latest value or error it delivered.
+ */
+class QueryWatch implements Watch<unknown> {
+  private value: unknown;
+  private error: unknown;
+  private readonly callbacks = new Set<() => void>();
+  private subscription: Promise<StopOnUpdate> | undefined;
+
+  constructor(
+    private readonly client: EmbeddedClient,
+    private readonly query: QueryReference,
+    private readonly args: Record<string, unknown>,
+  ) {}
+
+  onUpdate(callback: () => void): () => void {
+    this.callbacks.add(callback);
+    this.subscription ??= this.client
+      .subscribe(this, this.query, this.args, (value, error) => this.publish(value, error))
+      .catch((error: unknown) => {
+        this.publish(undefined, error);
+        return () => undefined;
+      });
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      this.callbacks.delete(callback);
+      if (this.callbacks.size === 0) this.stop();
+    };
+  }
+
+  localQueryResult(): unknown {
+    if (this.error) throw this.error;
+    return this.value;
+  }
+
+  /** Ends the subscription; a value that lands afterwards is not delivered. */
+  stop(): void {
+    const { subscription } = this;
+    this.subscription = undefined;
+    this.callbacks.clear();
+    void subscription?.then((stop) => stop());
+  }
+
+  private publish(value: unknown, error: unknown): void {
+    if (this.subscription === undefined) return;
+    this.value = value;
+    this.error = error;
+    for (const callback of Array.from(this.callbacks)) {
+      try {
+        callback();
+      } catch (error) {
+        reportListenerError(error);
+      }
+    }
+  }
+}
+
 function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
   const checked = RuntimeValue.object(args ?? {});
   RuntimeValue.freeze(checked);
@@ -1191,8 +1173,7 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
   return `${reference}\u0000${graphHash}`;
 }
 
-/** @internal */
-export function stamp(setup: LocalSetupAction): { reference: string; graphHash: string } {
+function stamp(setup: LocalSetupAction): LocalSetup {
   const local = Local.decode(setup);
   const reference = local?.[EMBEDDED_LOCAL_REFERENCE];
   const graphHash = local?.[EMBEDDED_LOCAL_GRAPH_HASH];

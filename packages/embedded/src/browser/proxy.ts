@@ -8,7 +8,12 @@ import type {
 } from "../runtime/runner";
 import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
-import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
+import type {
+  ConvexEmbeddedRemoteOptions,
+  EmbeddedAuthState,
+  EmbeddedRunner,
+  LocalSetup,
+} from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import { Signal } from "../lib/signal";
@@ -22,7 +27,9 @@ import type {
 } from "../storage/types";
 import { NativeField } from "../runtime/field";
 import { Trace } from "../runtime/trace";
-import { Ownership, type PageLockManager } from "./ownership";
+import { storageOwnerLockName } from "./coordinator/protocol";
+import type { BundleIdentity } from "./identity";
+import { Opfs } from "./opfs";
 import {
   deserializeError,
   serializeError,
@@ -34,30 +41,44 @@ import {
   type WorkerResponse,
 } from "./protocol";
 import { record } from "../lib/record";
+import { browserStorageId, browserStoragePath } from "./storage";
 
 export interface WorkerRunnerInit {
-  identity: RuntimeIdentity;
+  bundle: BundleIdentity;
   initTimeoutMs?: number;
   remote?: ConvexEmbeddedRemoteOptions;
   requestTimeoutMs?: number;
-  setup?: { graphHash: string; reference: string };
-  storagePath: string;
+}
+
+/** The Web Locks manager as the page requests its storage-owner lock: at once, or queued. */
+export interface PageLockManager {
+  request<T>(
+    name: string,
+    options: { ifAvailable: true } | { signal: AbortSignal },
+    callback: (lock: object | null) => T | Promise<T>,
+  ): Promise<T>;
 }
 
 type BrowserEvent = "freeze" | "offline" | "online" | "pagehide" | "pageshow" | "resume";
 
 export interface BrowserGlobal {
   addEventListener?: (type: BrowserEvent, callback: () => void) => void;
-  navigator?: { onLine?: boolean };
+  navigator?: { onLine?: boolean; locks?: PageLockManager };
   removeEventListener?: (type: BrowserEvent, callback: () => void) => void;
 }
 
-/** One worker generation: the dedicated worker, the page's lock claim, and the init it answered. */
+/**
+ * One worker generation: the dedicated worker, the page's claim on its storage-owner lock, and
+ * the init it answered. `claim` answers whether the page owned storage when it first asked; a
+ * follower keeps `queued` requesting the lock and holds it, once it arrives, until `released`.
+ */
 interface Link {
   /** What ended the generation, once it is disposed. */
   ended?: Error;
   owner: boolean;
-  readonly ownership: Ownership;
+  readonly claim: PromiseWithResolvers<boolean>;
+  readonly queued: AbortController;
+  readonly released: PromiseWithResolvers<void>;
   ready: Promise<void>;
   readonly runnerId: string;
   readonly stop: () => void;
@@ -109,6 +130,10 @@ export class IndeterminateMutationError extends Error {
   }
 }
 
+declare const Worker:
+  | undefined
+  | (new (url: URL, options: { name?: string; type: "module" }) => EmbeddedWorker);
+
 /**
  * The page's runner over its worker generations: every method crosses as `invoke(path, args)`
  * under its own path. A generation is opened as storage owner or follower on the page's lock and
@@ -116,12 +141,14 @@ export class IndeterminateMutationError extends Error {
  * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
  * the device's network hint is forwarded, damped, to the worker's remote.
  */
-export class WorkerRunner implements Runner {
+export class WorkerRunner implements EmbeddedRunner {
   state: "active" | "suspended" | "closed" = "active";
   readonly local = { configured: false };
   private link: Link | undefined;
   /** What ended the current generation, when it was not a suspension. */
   private error: Error | undefined;
+  private runtime: RuntimeIdentity | undefined;
+  private setup: LocalSetup | undefined;
   private nextId = 1;
   private nextWatchId = 1;
   private observed = false;
@@ -142,15 +169,24 @@ export class WorkerRunner implements Runner {
     | undefined;
 
   constructor(
-    private readonly source: () => EmbeddedWorker,
     private readonly init: WorkerRunnerInit,
     private readonly auth?: EmbeddedAuthState,
-    private readonly locks?: PageLockManager,
     private readonly global: BrowserGlobal = globalThis,
+    // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
+    private readonly source: () => EmbeddedWorker = () => {
+      if (typeof Worker === "undefined") {
+        throw new Error(
+          "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
+        );
+      }
+      return new Worker(new URL("./browser-embedded.mjs", import.meta.url), {
+        name: "convex-embedded",
+        type: "module",
+      });
+    },
   ) {
     this.requestTimeoutMs = init.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.initTimeoutMs = init.initTimeoutMs ?? init.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
-    this.link = this.open();
     const suspend = () => this.suspend();
     const resume = () => void this.resume();
     this.listeners.set("freeze", suspend);
@@ -177,20 +213,38 @@ export class WorkerRunner implements Runner {
         };
         this.hint(false);
       });
-      if (global.navigator?.onLine === false) {
+    }
+  }
+
+  /**
+   * Opens the first generation for `setup`, resolving once its init is answered. The storage id
+   * is read only here, so a client that never opens touches no origin storage; a generation that
+   * failed is replaced by the next `open`.
+   */
+  async open(setup: LocalSetup | undefined): Promise<void> {
+    this.ensureOpen();
+    if (this.runtime === undefined) {
+      for (const [type, listener] of this.listeners) this.global.addEventListener?.(type, listener);
+      if (this.init.remote !== undefined && this.global.navigator?.onLine === false) {
         queueMicrotask(() => this.listeners.get("offline")?.());
       }
     }
-    for (const [type, listener] of this.listeners) global.addEventListener?.(type, listener);
+    this.setup = setup;
+    this.runtime = {
+      ...this.init.bundle.runtime(browserStorageId()),
+      ...(setup === undefined
+        ? {}
+        : { setupGraphHash: setup.graphHash, setupReference: setup.reference }),
+    };
+    this.error = undefined;
+    new Opfs().persist();
+    this.link = this.spawn();
+    await this.link.ready;
   }
 
-  /** The current generation's init, for whoever must know it answered. */
-  initialized(): Promise<void> {
-    try {
-      return this.current().ready;
-    } catch (error) {
-      return Promise.reject(error);
-    }
+  /** Deletes the page's store; the next `open` starts fresh. */
+  async reset(): Promise<void> {
+    await new Opfs().delete(browserStoragePath());
   }
 
   /**
@@ -383,7 +437,7 @@ export class WorkerRunner implements Runner {
     if (this.state !== "suspended") return;
     this.state = "active";
     this.error = undefined;
-    const link = this.temporaryStorage && this.link ? this.link : this.open();
+    const link = this.temporaryStorage && this.link ? this.link : this.spawn();
     this.link = link;
     for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
     if (this.networkOnline !== undefined) {
@@ -425,11 +479,11 @@ export class WorkerRunner implements Runner {
     if (link) this.dispose(link, error, { terminate: true });
   }
 
-  private open(): Link {
+  private spawn(): Link {
+    const { runtime: identity, setup } = this;
+    if (identity === undefined) throw new Error("ConvexEmbeddedClient has not been opened.");
     const worker = this.source();
-    const ownership = new Ownership(this.init.identity, this.locks);
     const runnerId = randomId("runner");
-    debugHook()?.({ detail: { runnerId }, phase: "main:worker:init", source: "worker" });
     const onMessage = (event: { data: WorkerResponse }) => {
       if (this.link === link) this.receive(link, event.data);
     };
@@ -442,20 +496,14 @@ export class WorkerRunner implements Runner {
     worker.addEventListener("message", onMessage);
     worker.addEventListener("error", onError);
     worker.addEventListener("messageerror", onError);
-    const stopOwnership = ownership.state.subscribe((state) => {
-      if (state === "held")
-        void this.own(link).catch((error: unknown) => this.fail(link, asError(error)));
-      if (state === "released" && ownership.error !== undefined) {
-        this.fail(link, asError(ownership.error));
-      }
-    });
     const link: Link = {
+      claim: Promise.withResolvers<boolean>(),
       owner: false,
-      ownership,
+      queued: new AbortController(),
       ready: Promise.resolve(),
+      released: Promise.withResolvers<void>(),
       runnerId,
       stop: () => {
-        stopOwnership();
         worker.removeEventListener("message", onMessage);
         worker.removeEventListener("error", onError);
         worker.removeEventListener("messageerror", onError);
@@ -464,27 +512,27 @@ export class WorkerRunner implements Runner {
     };
     worker.start?.();
     const { init, auth } = this;
-    link.ready = ownership.initial.then(async (storageOwner) => {
+    link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
       const localConfigured = await this.request(
         link,
         {
-          identity: init.identity,
+          identity,
           op: "init",
           remote: init.remote
             ? {
                 authFetchToken: auth !== undefined,
                 convexClientHeader: init.remote.convexClientHeader,
-                moduleGraphHash: init.identity.moduleGraphHash,
+                moduleGraphHash: identity.moduleGraphHash,
                 operationTimeoutMs: init.remote.operationTimeoutMs,
-                contractId: init.identity.contractId,
+                contractId: identity.contractId,
                 receiveTimeoutMs: init.remote.receiveTimeoutMs,
-                schemaHash: init.identity.schemaHash,
+                schemaHash: identity.schemaHash,
                 url: init.remote.url,
               }
             : undefined,
-          setup: init.setup,
-          storagePath: init.storagePath,
+          setup,
+          storagePath: browserStoragePath(),
           storageOwner,
         },
         { timeoutMs: this.initTimeoutMs },
@@ -493,7 +541,43 @@ export class WorkerRunner implements Runner {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
+    this.claim(link, identity);
     return link;
+  }
+
+  /**
+   * The page's claim on its storage-owner lock. The first answer opens the worker as owner or
+   * follower; a follower keeps a request queued and holds the lock once it arrives, until the
+   * generation is disposed.
+   */
+  private claim(link: Link, identity: RuntimeIdentity): void {
+    const locks = this.global.navigator?.locks;
+    if (!locks) {
+      link.claim.reject(
+        new Error("ConvexEmbeddedClient browser runtime requires Web Locks support."),
+      );
+      return;
+    }
+    const name = storageOwnerLockName(identity);
+    const hold = async (): Promise<void> => {
+      if (link.ended) return;
+      link.claim.resolve(true);
+      await this.own(link);
+      await link.released.promise;
+    };
+    void locks
+      .request(name, { ifAvailable: true }, async (lock) => {
+        if (lock !== null) return hold();
+        link.claim.resolve(false);
+      })
+      .then(() => {
+        if (link.ended || link.owner) return;
+        return locks.request(name, { signal: link.queued.signal }, hold);
+      })
+      .catch((error: unknown) => {
+        link.claim.reject(error);
+        this.fail(link, asError(error));
+      });
   }
 
   /** Tells the worker once that this page now owns storage. */
@@ -646,7 +730,10 @@ export class WorkerRunner implements Runner {
     this.error = error;
     this.terminate(error);
     for (const watch of this.watches.values()) {
-      if (!watch.stopped) callWatchError(watch, error);
+      if (watch.stopped) continue;
+      try {
+        watch.onError(error);
+      } catch {}
     }
     this.watches.clear();
   }
@@ -654,7 +741,9 @@ export class WorkerRunner implements Runner {
   private dispose(link: Link, error: Error, options: { terminate: boolean }): void {
     link.ended = error;
     link.stop();
-    link.ownership.close(error);
+    link.claim.reject(error);
+    link.queued.abort();
+    link.released.resolve();
     if (options.terminate) {
       link.worker.close?.();
       link.worker.terminate?.();
@@ -818,12 +907,6 @@ function workerEventLocation(value: Record<string, unknown>): string {
   return column === undefined ? `${value.filename}:${line}` : `${value.filename}:${line}:${column}`;
 }
 
-function callWatchError(watch: Watch, error: Error): void {
-  try {
-    watch.onError(error);
-  } catch {}
-}
-
 function applyWatchPatch(value: unknown, patch: WatchPatch): unknown {
   if (patch.kind !== "arrayRows" || !Array.isArray(value) || value.length !== patch.length) {
     throw new Error("Embedded watch patch cannot be applied to the cached query result.");
@@ -836,15 +919,4 @@ function applyWatchPatch(value: unknown, patch: WatchPatch): unknown {
     next[change.index] = change.value;
   }
   return next;
-}
-
-function debugHook():
-  | ((event: { detail?: unknown; phase: string; source: "worker" }) => void)
-  | undefined {
-  const hook: unknown = Reflect.get(globalThis, "__CONVEX_EMBEDDED_DEBUG_LOG__");
-  return typeof hook === "function"
-    ? (event) => {
-        hook(event);
-      }
-    : undefined;
 }

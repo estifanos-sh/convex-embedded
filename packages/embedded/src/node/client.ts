@@ -1,27 +1,10 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { EmbeddedClient, stamp, type ConvexModules, type OpenTelemetry } from "../runtime/client";
-import { validateLocalSetup } from "../local/internal";
-import { LocalModules } from "../runtime/local-modules";
+import { EmbeddedClient, type ConvexModules } from "../runtime/client";
+import type { OpenTelemetry } from "../runtime/otel";
 import type { EmbeddedSchema } from "../schema/define";
 import { Artifact } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
-
-export type {
-  ConvexLocalModules,
-  ConvexModules,
-  EmbeddedConnectionError,
-  EmbeddedConnectionErrorCode,
-  EmbeddedConnectionState,
-  EmbeddedLocalConnectionState,
-  EmbeddedReplicationConnectionState,
-  EmbeddedSpan,
-  EmbeddedSpanAttributes,
-  EmbeddedSpanEvent,
-  OpenTelemetry,
-  Watch,
-} from "../runtime/client";
-export type { EmbeddedSchema } from "../schema/define";
 
 // A static `node:module` import is hoisted into browser entry chunks when this package is packed.
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
@@ -90,24 +73,25 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         options.url === undefined
           ? undefined
           : { url: options.url, convexClientHeader: options.convexClientHeader },
+      localModules:
+        options.local === undefined
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(options.local).map(([path, load]) => [`local/${path}`, load]),
+            ),
       otel: options.otel,
-      start: async (setup) => {
-        const local =
-          options.local === undefined
-            ? undefined
-            : await LocalModules.open(options.local, "local/");
-        if (setup !== undefined) await validateLocalSetup(stamp(setup), local?.modules, "local");
-        return {
-          schema: options.schema,
-          modules: options.modules,
-          localModules: local?.modules,
-          store: NativeStore.open(
-            artifact.module.Store,
-            options.path,
-            options.path,
-            EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-          ).then((binding) => new Store(binding)),
-        };
+      store: {
+        modules: options.modules,
+        schema: options.schema.runtime,
+        open: async () =>
+          new Store(
+            await NativeStore.open(
+              artifact.module.Store,
+              options.path,
+              options.path,
+              EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+            ),
+          ),
       },
     });
   }

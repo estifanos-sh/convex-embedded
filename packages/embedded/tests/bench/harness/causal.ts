@@ -11,7 +11,7 @@ import type { Id } from "../../../../../convex/_generated/dataModel";
 import schema from "../../../../../convex/schema";
 import { getTimerTime } from "../../../src/lib/time";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
-import type { EmbeddedSpanEvent } from "../../../src/node/client";
+import type { EmbeddedSpanEvent } from "../../../src/runtime/client";
 import { setTimeout as sleep } from "node:timers/promises";
 
 /** What the settlement timer starts and stops on. Printed and embedded in every report. */

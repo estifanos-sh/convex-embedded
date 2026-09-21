@@ -8,7 +8,7 @@ import type { EmbeddedClient } from "../../src/runtime/client";
 import type {
   EmbeddedConnectionState,
   EmbeddedReplicationConnectionState,
-} from "../../src/runtime/client";
+} from "../../src/runtime/connection";
 import { connectionError, type ConnectionFrame } from "../../src/runtime/connection";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
 import type { Span, SpanEvent } from "../../src/runtime/trace";
@@ -26,7 +26,7 @@ async function replicatingClient(): Promise<{
 }> {
   const runner = new FrameRunner();
   const frame = (frame: ConnectionFrame) => runner.frame(frame);
-  const client = prebuiltClient({ runner }, { hosted: HOSTED });
+  const client = prebuiltClient(runner, { hosted: HOSTED });
   await client.open();
   return { client, frame };
 }
@@ -40,7 +40,15 @@ const REPLICATION_FAULT: ConnectionFrame = {
 
 /** A client whose runtime acquisition rejects: the local-fault half of the rule. */
 function unopenableClient(message: string): EmbeddedClient {
-  return prebuiltClient(Promise.reject(new Error(message)), { hosted: HOSTED });
+  const runner = new FrameRunner();
+  return prebuiltClient(
+    Object.assign(runner, {
+      open: async () => {
+        throw new Error(message);
+      },
+    }),
+    { hosted: HOSTED },
+  );
 }
 
 const faultSchema = defineEmbeddedSchema({ notes: replicatedTable({ title: v.string() }) });

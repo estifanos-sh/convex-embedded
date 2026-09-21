@@ -1,4 +1,4 @@
-import type { EmbeddedReplicationConnectionState } from "../runtime/client";
+import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";

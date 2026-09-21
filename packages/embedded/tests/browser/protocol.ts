@@ -1,11 +1,10 @@
 import { expect, test } from "vitest";
 import { commands } from "vitest/browser";
 
-import type { EmbeddedWorker, RuntimeIdentity } from "../../src/browser/protocol";
+import { BundleIdentity } from "../../src/browser/identity";
+import type { EmbeddedWorker } from "../../src/browser/protocol";
 import { WorkerRunner } from "../../src/browser/proxy";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
 
@@ -72,15 +71,6 @@ test("hidden and terminated owners release storage to convergent followers", asy
   expect(result.finalTitle).toBe(`${runId}:terminated-follower`);
 }, 70_000);
 
-const silentIdentity: RuntimeIdentity = {
-  moduleGraphHash: "modules",
-  packageVersion: "0.0.0",
-  contractId: CURRENT_WIRE_CONTRACT_ID,
-  schemaHash: "schema",
-  storageId: "silent-init",
-  storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
-};
-
 test("a silent worker fails initialization generically before 30 seconds", async () => {
   const worker: EmbeddedWorker = {
     addEventListener() {},
@@ -91,15 +81,15 @@ test("a silent worker fails initialization generically before 30 seconds", async
     terminate() {},
   };
   const runner = new WorkerRunner(
-    () => worker,
-    { identity: silentIdentity, storagePath: "silent-init.db" },
+    { bundle: new BundleIdentity("modules", "schema") },
     undefined,
-    { request: async (_name, _options, callback) => await callback({}) },
+    { navigator: { locks: { request: async (_name, _options, callback) => await callback({}) } } },
+    () => worker,
   );
   const startedAt = getTimerTime();
   let failure: unknown;
   try {
-    await runner.initialized();
+    await runner.open(undefined);
   } catch (error) {
     failure = error;
   }

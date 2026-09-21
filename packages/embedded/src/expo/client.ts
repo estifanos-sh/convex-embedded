@@ -3,25 +3,10 @@ import * as Crypto from "expo-crypto";
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { EmbeddedClient, stamp, type OpenTelemetry } from "../runtime/client";
-import { validateLocalSetup } from "../local/internal";
-import { LocalModules } from "../runtime/local-modules";
+import { EmbeddedClient } from "../runtime/client";
+import type { OpenTelemetry } from "../runtime/otel";
 import { ExpoCrypto } from "./crypto";
 import { ExpoRuntime, type NativeModule } from "./runtime";
-
-export type {
-  EmbeddedConnectionError,
-  EmbeddedConnectionErrorCode,
-  EmbeddedConnectionState,
-  EmbeddedLocalConnectionState,
-  EmbeddedReplicationConnectionState,
-  EmbeddedSpan,
-  EmbeddedSpanAttributes,
-  EmbeddedSpanEvent,
-  OpenTelemetry,
-  Watch,
-} from "../runtime/client";
-export type { EmbeddedSchema } from "../schema/define";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";
 
@@ -81,26 +66,17 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
               operationTimeoutMs: options.operationTimeoutMs,
               receiveTimeoutMs: options.receiveTimeoutMs,
             },
+      localModules,
+      moduleGraphHash: embeddedIdentity.moduleGraphHash,
       otel: options.otel,
-      start: async (setup) => {
-        if (setup !== undefined) {
-          const stamped = stamp(setup);
-          if (stamped.graphHash !== embeddedIdentity.moduleGraphHash) {
-            throw new Error("Candidate setup graph identity does not match the native runtime.");
-          }
-          await validateLocalSetup(stamped, localModules, "local");
-        }
-        const runtime = ExpoRuntime.open(
-          requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative"),
-        );
-        return {
-          localModules: (await LocalModules.open(localModules)).modules,
-          manifest: embeddedManifest,
-          moduleGraphHash: embeddedIdentity.moduleGraphHash,
-          modules,
-          storeSchema: embeddedSchema.runtimeStoreSchema,
-          store: runtime.store(path),
-        };
+      store: {
+        manifest: embeddedManifest,
+        modules,
+        schema: embeddedSchema.runtimeStoreSchema,
+        open: () =>
+          ExpoRuntime.open(requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative")).store(
+            path,
+          ),
       },
     });
   }

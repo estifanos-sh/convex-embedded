@@ -2,7 +2,7 @@ import { vi } from "vitest";
 
 import type { DevtoolsClient, DevtoolsRuntime } from "../../src/devtools/core/source";
 import { Signal } from "../../src/lib/signal";
-import type { EmbeddedConnectionState } from "../../src/runtime/client";
+import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { RunnerDevtoolsSnapshot } from "../../src/runtime/runner";
 import { Trace } from "../../src/runtime/trace";
 
@@ -29,7 +29,7 @@ export function devtoolsRuntime(
   overrides: Partial<DevtoolsRuntime> = {},
 ) {
   return {
-    resettable: false,
+    resettable: () => false,
     resetLocalStore: async () => undefined,
     run: async () => undefined,
     rows: async (table: string) => ({ cursor: null, isDone: true, rows: [], table }),

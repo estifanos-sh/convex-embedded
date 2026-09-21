@@ -1,7 +1,6 @@
 import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
 import { Signal, type Source } from "../lib/signal";
-import { callSafely } from "./call";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { CommitResult } from "../storage/types";
 
@@ -178,7 +177,9 @@ export class Trace {
   /** Publishes a span produced elsewhere, such as one that crossed a worker boundary. */
   publish(span: Span): void {
     const { upstream } = this.options;
-    if (upstream) callSafely(() => upstream(span));
+    try {
+      upstream?.(span);
+    } catch {}
     this.spans.write(span);
   }
 

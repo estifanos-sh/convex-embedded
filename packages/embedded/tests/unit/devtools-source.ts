@@ -3,7 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import { DevtoolsSource } from "../../src/devtools/core/source";
 import { runtimeFailureRecovery } from "../../src/devtools/core/runtime-failure";
 import { time } from "../../src/devtools/ui/dom";
-import type { EmbeddedConnectionState } from "../../src/runtime/client";
+import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { devtoolsClient, devtoolsRuntime, emptyRuntime } from "../testkit/devtools";
 
@@ -61,7 +61,7 @@ describe("devtools runtime recovery", () => {
               "storage artifact binding contract mismatch at wasm: expected new, got old",
             );
           },
-          { resettable: true, resetLocalStore },
+          { resettable: () => true, resetLocalStore },
         ),
       ),
     );

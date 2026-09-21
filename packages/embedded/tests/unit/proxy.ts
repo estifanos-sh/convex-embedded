@@ -3,9 +3,8 @@ import { describe, expect, test, vi } from "vitest";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
-import type { EmbeddedWorker, RuntimeIdentity, WorkerRequest } from "../../src/browser/protocol";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
+import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
+import { BundleIdentity } from "../../src/browser/identity";
 import { commitSpan, reported } from "../testkit/runtime";
 import { locks as pageLocks } from "../testkit/browser/locks";
 import type { Signal } from "../../src/lib/signal";
@@ -43,20 +42,13 @@ function fakeWorker(): FakeWorker {
   } as FakeWorker;
 }
 
-const identity: RuntimeIdentity = {
-  moduleGraphHash: "modules",
-  packageVersion: "0.0.0",
-  contractId: CURRENT_WIRE_CONTRACT_ID,
-  schemaHash: "schema",
-  storageId: "proxy",
-  storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
-};
+const bundle = new BundleIdentity("modules", "schema");
 
 /** A runner over `worker` whose page holds the storage lock while the generation lives. */
 function runnerOver(
   worker: EmbeddedWorker,
   init: Partial<WorkerRunnerInit> = {},
-): { held: () => boolean; runner: WorkerRunner } {
+): { held: () => boolean; opened: Promise<void>; runner: WorkerRunner } {
   let held = false;
   const locks = pageLocks({
     request: async <T>(
@@ -73,13 +65,14 @@ function runnerOver(
     },
   });
   const runner = new WorkerRunner(
-    () => worker,
-    { identity, storagePath: "test.db", ...init },
+    { bundle, ...init },
     undefined,
-    locks,
-    {},
+    { navigator: { locks } },
+    () => worker,
   );
-  return { held: () => held, runner };
+  const opened = runner.open(undefined);
+  opened.catch(() => undefined);
+  return { held: () => held, opened, runner };
 }
 
 describe("worker runner death surfacing", () => {
@@ -125,10 +118,10 @@ describe("worker runner death surfacing", () => {
 
   test("publishes forwarded spans into the page trace and tells the worker when anyone listens", async () => {
     const worker = fakeWorker();
-    const { runner } = runnerOver(worker);
+    const { opened, runner } = runnerOver(worker);
     await settled();
     worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
-    await runner.initialized();
+    await opened;
     const spans: Span[] = [];
     const span = commitSpan("remote", ["documents"]);
 
@@ -187,7 +180,7 @@ describe("worker runner death surfacing", () => {
 
   test("a terminal store event disposes the runner and releases page ownership", async () => {
     const worker = fakeWorker();
-    const { held, runner } = runnerOver(worker);
+    const { held, opened } = runnerOver(worker);
     await settled();
 
     worker.emit("message", {
@@ -200,7 +193,7 @@ describe("worker runner death surfacing", () => {
 
     expect(worker.terminated).toBe(true);
     expect(held()).toBe(false);
-    await expect(runner.initialized()).rejects.toMatchObject({
+    await expect(opened).rejects.toMatchObject({
       message: "store instance is terminal",
       name: "StoreTerminalError",
     });
@@ -208,22 +201,21 @@ describe("worker runner death surfacing", () => {
 
   test("terminates synchronously during page teardown", async () => {
     const worker = fakeWorker();
-    const { runner } = runnerOver(worker);
-    const initialized = runner.initialized();
+    const { opened, runner } = runnerOver(worker);
 
     runner.terminate();
 
     expect(worker.terminated).toBe(true);
-    await expect(initialized).rejects.toThrow("terminated during page teardown");
+    await expect(opened).rejects.toThrow("terminated during page teardown");
   });
 
   test("uses the dedicated initialization timeout instead of the ordinary request timeout", async () => {
     const worker = fakeWorker();
-    const { runner } = runnerOver(worker, { initTimeoutMs: 40, requestTimeoutMs: 5 });
+    const { opened } = runnerOver(worker, { initTimeoutMs: 40, requestTimeoutMs: 5 });
 
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(worker.terminated).toBe(false);
-    await expect(runner.initialized()).rejects.toThrow('request "init" timed out after 40ms');
+    await expect(opened).rejects.toThrow('request "init" timed out after 40ms');
     expect(worker.terminated).toBe(true);
   });
 
@@ -231,8 +223,7 @@ describe("worker runner death surfacing", () => {
     vi.useFakeTimers();
     try {
       const worker = fakeWorker();
-      const { runner } = runnerOver(worker, { initTimeoutMs: 15_000 });
-      const initialized = runner.initialized();
+      const { opened } = runnerOver(worker, { initTimeoutMs: 15_000 });
 
       await vi.advanceTimersByTimeAsync(14_900);
       worker.emit("message", {
@@ -246,7 +237,7 @@ describe("worker runner death surfacing", () => {
       });
       await vi.advanceTimersByTimeAsync(100);
 
-      await expect(initialized).rejects.toThrow(
+      await expect(opened).rejects.toThrow(
         'request "init" timed out after 15000ms without progress',
       );
       expect(worker.terminated).toBe(true);
@@ -259,13 +250,13 @@ describe("worker runner death surfacing", () => {
     vi.useFakeTimers();
     try {
       const worker = fakeWorker();
-      const { runner } = runnerOver(worker, { initTimeoutMs: 1_000, requestTimeoutMs: 50 });
+      const { opened, runner } = runnerOver(worker, { initTimeoutMs: 1_000, requestTimeoutMs: 50 });
       await vi.advanceTimersByTimeAsync(0);
       expect(worker.requests).toHaveLength(1);
       worker.emit("message", {
         data: { id: worker.requests[0]?.id, op: "result" },
       });
-      await runner.initialized();
+      await opened;
 
       const read = runner.identity.read();
       const rejected = expect(read).rejects.toThrow(

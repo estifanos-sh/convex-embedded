@@ -1,4 +1,4 @@
-import type { EmbeddedConnectionState } from "../../runtime/client";
+import type { EmbeddedConnectionState } from "../../runtime/connection";
 import type {
   RunnerDevtoolsFunction,
   RunnerDevtoolsSchemaTable,

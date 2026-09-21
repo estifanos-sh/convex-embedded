@@ -31,7 +31,7 @@ describe("embedded auth partitions", () => {
         await switched.promise;
       },
     });
-    const client = prebuiltClient({ runner }, { authState: auth });
+    const client = prebuiltClient(runner, { authState: auth });
 
     client.auth.clear();
     const result = client.query(read, {});
@@ -59,7 +59,7 @@ describe("embedded auth partitions", () => {
         return "ready";
       },
     });
-    const client = prebuiltClient({ runner }, { authState: auth });
+    const client = prebuiltClient(runner, { authState: auth });
 
     client.auth.set(async () => "token");
     await expect(client.query(read, {})).resolves.toBe("ready");
@@ -86,7 +86,7 @@ describe("embedded auth partitions", () => {
         return "ready";
       },
     });
-    const client = prebuiltClient({ runner });
+    const client = prebuiltClient(runner);
     const changed = deferred<void>();
 
     client.auth.set(

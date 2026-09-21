@@ -6,7 +6,6 @@ import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteScope, RemoteSubscription, StoredDoc } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
-import { callSafely } from "./call";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, InvalidationKey, Stop } from "./core";
 import type { Queries, RunOptions } from "./execute";
@@ -484,4 +483,10 @@ function visibleDocIds(value: unknown): Set<string> {
   };
   walk(value);
   return out;
+}
+
+function callSafely(call: () => void): void {
+  try {
+    call();
+  } catch {}
 }

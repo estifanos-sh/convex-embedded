@@ -4,7 +4,7 @@ import { join } from "node:path";
 import {
   EmbeddedClient,
   type EmbeddedClientOptions,
-  type EmbeddedRuntimeStart,
+  type EmbeddedRunner,
 } from "../../src/runtime/client";
 import { Worker, type WorkerPage } from "../../src/browser/runtime";
 import type { PthreadRegistry } from "../../src/browser/artifact";
@@ -34,10 +34,10 @@ export function temporaryPath(prefix = "embedded-test"): string {
  * runtime: construction starts the open, so the connection state is `starting` synchronously.
  */
 export function prebuiltClient(
-  start: EmbeddedRuntimeStart | Promise<EmbeddedRuntimeStart>,
-  options: Omit<EmbeddedClientOptions, "start"> = {},
+  runner: EmbeddedRunner,
+  options: Omit<EmbeddedClientOptions, "runner"> = {},
 ): EmbeddedClient {
-  const client = new EmbeddedClient({ ...options, start: async () => await start });
+  const client = new EmbeddedClient({ ...options, runner });
   client.open().catch(() => undefined);
   return client;
 }

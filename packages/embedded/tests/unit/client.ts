@@ -5,13 +5,10 @@ import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
 import { EMBEDDED_ERROR_CODES, embeddedError } from "../../src/lib/error";
-import { EmbeddedClient, type EmbeddedRuntimeStart } from "../../src/runtime/client";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
+import { EmbeddedClient } from "../../src/runtime/client";
 import { BrowserClient } from "../../src/browser/client";
-import { Ownership, type OwnershipState } from "../../src/browser/ownership";
-import { WorkerRunner, type BrowserGlobal } from "../../src/browser/proxy";
-import type { RuntimeIdentity, WorkerRequest, WorkerResponse } from "../../src/browser/protocol";
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
+import type { WorkerRequest, WorkerResponse } from "../../src/browser/protocol";
 import type { Runner } from "../../src/runtime/runner";
 import { BundleIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
@@ -36,23 +33,12 @@ test("mutation replica identity requires cryptographic entropy", () => {
   ]) {
     vi.stubGlobal("crypto", crypto);
     try {
-      expect(() => prebuiltClient({ runner: new FrameRunner() })).toThrow();
+      expect(() => prebuiltClient(new FrameRunner())).toThrow();
     } finally {
       vi.unstubAllGlobals();
     }
   }
 });
-
-function identity(storageId: string): RuntimeIdentity {
-  return {
-    moduleGraphHash: "modules",
-    packageVersion: "0.0.0",
-    contractId: CURRENT_WIRE_CONTRACT_ID,
-    schemaHash: "schema",
-    storageId,
-    storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
-  };
-}
 
 const bundle = new BundleIdentity("modules", "schema");
 
@@ -67,24 +53,23 @@ const grantedLocks = pageLocks({
 /** A page runner over fake worker generations, each answering as `answer` says. */
 function pageRunner(
   answer: (request: WorkerRequest) => WorkerResponse | undefined = answered,
-  options: { global?: BrowserGlobal; hosted?: boolean } = {},
+  options: { global?: BrowserGlobal; hosted?: boolean; locks?: PageLockManager } = {},
 ): { runtime: WorkerRunner; workers: FakeWorker[] } {
   const workers: FakeWorker[] = [];
+  const global = options.global ?? {};
+  global.navigator ??= {};
+  global.navigator.locks = options.locks ?? grantedLocks;
   const runtime = new WorkerRunner(
+    { bundle, remote: options.hosted ? { url: "https://fixture.convex.cloud" } : undefined },
+    undefined,
+    global,
     () => {
       const worker = new FakeWorker(answer);
       workers.push(worker);
       return worker;
     },
-    {
-      identity: identity("page-lifecycle"),
-      remote: options.hosted ? { url: "https://fixture.convex.cloud" } : undefined,
-      storagePath: "documents.db",
-    },
-    undefined,
-    grantedLocks,
-    options.global ?? {},
   );
+  runtime.open(undefined).catch(() => undefined);
   return { runtime, workers };
 }
 
@@ -207,7 +192,7 @@ describe("browser page lifecycle", () => {
 });
 
 describe("browser storage ownership", () => {
-  test("holds initial ownership in the page until close", async () => {
+  test("holds the storage lock in the page until the runner is disposed", async () => {
     let held = false;
     const locks = pageLocks({
       request: async <T>(
@@ -223,17 +208,17 @@ describe("browser storage ownership", () => {
         }
       },
     });
-    const ownership = new Ownership(identity("page-owner-test"), locks);
-
-    await expect(ownership.initial).resolves.toBe(true);
+    const { runtime, workers } = pageRunner(answered, { locks });
+    await settled();
+    expect(workers[0]?.of("init").map((request) => request.storageOwner)).toEqual([true]);
     expect(held).toBe(true);
 
-    ownership.close();
+    await runtime.close();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(held).toBe(false);
   });
 
-  test("starts as a follower and reports a later page-level handoff", async () => {
+  test("starts as a follower and tells the worker when the lock arrives", async () => {
     let queued: ((lock: object | null) => unknown) | undefined;
     let queuedSignal: AbortSignal | undefined;
     const locks = pageLocks({
@@ -252,82 +237,39 @@ describe("browser storage ownership", () => {
         });
       },
     });
-    const ownership = new Ownership(identity("page-follower-test"), locks);
+    const { runtime, workers } = pageRunner(answered, { locks });
+    await settled();
+    expect(workers[0]?.of("init").map((request) => request.storageOwner)).toEqual([false]);
+    expect(workers[0]?.of("owner")).toHaveLength(0);
 
-    await expect(ownership.initial).resolves.toBe(false);
-    await Promise.resolve();
-    const states: OwnershipState[] = [];
-    ownership.state.subscribe((state) => states.push(state));
     void queued?.({});
-    await Promise.resolve();
-    expect(states).toEqual(["held"]);
+    await settled();
+    expect(workers[0]?.of("owner")).toHaveLength(1);
 
-    ownership.close();
+    await runtime.close();
     expect(queuedSignal?.aborted).toBe(true);
   });
 
-  test("releases ownership when close races the queued lock callback", async () => {
-    let queued: ((lock: object | null) => unknown) | undefined;
-    let queuedResult: Promise<unknown> | undefined;
-    const locks = pageLocks({
-      request: <T>(
-        _name: string,
-        options: { ifAvailable: true } | { signal: AbortSignal },
-        callback: (lock: object | null) => T | Promise<T>,
-      ): Promise<T> => {
-        if ("ifAvailable" in options) return Promise.resolve(callback(null));
-        let granted = false;
-        queued = callback;
-        const result = new Promise<T>((resolve, reject) => {
-          options.signal.addEventListener(
-            "abort",
-            () => {
-              if (!granted) reject(options.signal.reason);
-            },
-            { once: true },
-          );
-          queued = (lock) => {
-            granted = true;
-            const result = Promise.resolve(callback(lock));
-            result.then(resolve, reject);
-            return result;
-          };
-        });
-        queuedResult = result;
-        return result;
-      },
-    });
-    const ownership = new Ownership(identity("page-owner-race-test"), locks);
-
-    await expect(ownership.initial).resolves.toBe(false);
-    await Promise.resolve();
-    ownership.state.subscribe((state) => {
-      if (state === "held") ownership.close();
-    });
-    void queued?.({});
-
-    await expect(queuedResult).resolves.toBeUndefined();
+  test("fails the open when Web Locks are unavailable", async () => {
+    const { workers } = pageRunner(answered, { locks: forged(null) });
+    const runtime = new WorkerRunner({ bundle }, undefined, {}, () => new FakeWorker(answered));
+    await expect(runtime.open(undefined)).rejects.toThrow("requires Web Locks support");
+    expect(workers).toHaveLength(1);
   });
 
-  test("fails before worker startup when Web Locks are unavailable", async () => {
-    const ownership = new Ownership(identity("page-owner-unsupported-test"), forged(null));
-
-    await expect(ownership.initial).rejects.toThrow("requires Web Locks support");
-  });
-
-  test("closing before the initial lock callback settles ownership", async () => {
+  test("a runner disposed before the lock answers rejects its open", async () => {
     const locks = pageLocks({
-      request: <T>(
-        _name: string,
-        _options: { ifAvailable: true } | { signal: AbortSignal },
-        _callback: (lock: object | null) => T | Promise<T>,
-      ): Promise<T> => new Promise<T>(() => undefined),
+      request: <T>(): Promise<T> => new Promise<T>(() => undefined),
     });
-    const ownership = new Ownership(identity("page-owner-close-test"), locks);
-
-    ownership.close();
-
-    await expect(ownership.initial).rejects.toThrow("storage ownership closed");
+    const runtime = new WorkerRunner(
+      { bundle },
+      undefined,
+      { navigator: { locks } },
+      () => new FakeWorker(answered),
+    );
+    const opening = runtime.open(undefined);
+    runtime.terminate();
+    await expect(opening).rejects.toThrow("terminated during page teardown");
   });
 });
 
@@ -635,7 +577,7 @@ function browserGlobal(navigator?: { onLine?: boolean }): {
 }
 
 describe("connection invariants", () => {
-  test("releases runner ownership when adoption rejects", async () => {
+  test("stops observing a runner whose adoption rejects and closes it with the client", async () => {
     const cleanup: string[] = [];
     const runner = new FakeRunner({
       local: { configured: false },
@@ -648,14 +590,16 @@ describe("connection invariants", () => {
       connection: { subscribe: () => () => cleanup.push("connection") },
     });
     const client = prebuiltClient(
-      { close: async () => void cleanup.push("owner"), runner },
+      { ...runner, close: () => void cleanup.push("owner") },
       { hosted: HOSTED },
     );
     try {
       await expect(client.open()).rejects.toThrow("identity partition unavailable");
-      expect(cleanup).toEqual(["trace", "connection", "owner"]);
+      expect(cleanup).toEqual(["trace", "connection"]);
       expect(client.connection.get().local.status).toBe("failed");
 
+      await client.close();
+      expect(cleanup).toEqual(["trace", "connection", "owner"]);
       await client.close();
       expect(cleanup).toEqual(["trace", "connection", "owner"]);
     } finally {
@@ -663,10 +607,10 @@ describe("connection invariants", () => {
     }
   });
 
-  test("closes a pending prebuilt runner after it resolves", async () => {
-    let resolveStart: (start: EmbeddedRuntimeStart) => void = () => undefined;
-    const pendingStart = new Promise<EmbeddedRuntimeStart>((resolve) => {
-      resolveStart = resolve;
+  test("closes a pending prebuilt runner after it opens", async () => {
+    let resolveOpen: () => void = () => undefined;
+    const pendingOpen = new Promise<void>((resolve) => {
+      resolveOpen = resolve;
     });
     const cleanup: string[] = [];
     const runner = new FakeRunner({
@@ -674,8 +618,9 @@ describe("connection invariants", () => {
       identity: { read: async () => undefined, write: async () => undefined },
       trace: new FakeTrace({ subscribe: () => () => cleanup.push("trace") }),
       connection: { subscribe: () => () => cleanup.push("connection") },
+      close: () => void cleanup.push("owner"),
     });
-    const client = prebuiltClient(pendingStart);
+    const client = prebuiltClient({ ...runner, open: () => pendingOpen });
     await Promise.resolve();
     const closing = client.close();
     let closed = false;
@@ -685,7 +630,7 @@ describe("connection invariants", () => {
     await Promise.resolve();
     expect(closed).toBe(false);
 
-    resolveStart({ close: () => void cleanup.push("owner"), runner });
+    resolveOpen();
     await closing;
     expect(cleanup).toEqual(["trace", "connection", "owner"]);
   });
@@ -702,7 +647,7 @@ describe("connection invariants", () => {
       },
       trace: new FakeTrace({ subscribe: () => () => undefined }),
     });
-    const client = prebuiltClient({ runner });
+    const client = prebuiltClient(runner);
     try {
       const mutation = makeFunctionReference<"mutation", Record<string, never>, string>(
         "preferences:save",
@@ -732,7 +677,7 @@ describe("connection invariants", () => {
         return super.upload(url, blob);
       }
     }
-    const client = new TestClient({ start: async () => ({ runner }) });
+    const client = new TestClient({ runner });
     void client.open();
     const blob = new Blob(["upload"], { type: "text/plain" });
     try {
@@ -755,21 +700,61 @@ describe("connection invariants", () => {
     }
   });
 
-  test("disposing the client closes it", async () => {
+  test("disposing the client closes it, once", async () => {
     const runner = new FrameRunner();
-    const client = prebuiltClient({ runner });
+    const close = vi.spyOn(runner, "close");
+    const client = prebuiltClient(runner);
     await client.open();
+    await Promise.all([client[Symbol.asyncDispose](), client[Symbol.asyncDispose]()]);
     await client[Symbol.asyncDispose]();
+    expect(close).toHaveBeenCalledOnce();
     expect(client.connection.get()).toEqual({
       local: { status: "closed" },
       replication: { status: "closed" },
     });
   });
 
+  test("a runner whose open failed is still closed with the client", async () => {
+    const runner = Object.assign(new FrameRunner(), {
+      open: async () => {
+        throw new Error("no store");
+      },
+    });
+    const close = vi.spyOn(runner, "close");
+    const client = prebuiltClient(runner);
+    await expect(client.open()).rejects.toThrow("no store");
+    expect(close).not.toHaveBeenCalled();
+    await client.close();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  test("an auth change during a failing open leaves no rejection unhandled", async () => {
+    const runner = Object.assign(new FrameRunner(), {
+      open: async () => {
+        throw new Error("no store");
+      },
+    });
+    const rejections: unknown[] = [];
+    const listeners = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
+    process.on("unhandledRejection", (reason) => void rejections.push(reason));
+    try {
+      const client = prebuiltClient(runner);
+      client.auth.set(async () => "token");
+      await expect(client.open()).rejects.toThrow("no store");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await client.close();
+      expect(rejections).toEqual([]);
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      for (const listener of listeners) process.on("unhandledRejection", listener);
+    }
+  });
+
   test("publishes only changed nested connection snapshots and closes terminally", async () => {
     const runner = new FrameRunner();
     const frame = (frame: ConnectionFrame) => runner.frame(frame);
-    const client = prebuiltClient({ runner }, { hosted: HOSTED });
+    const client = prebuiltClient(runner, { hosted: HOSTED });
     const states: unknown[] = [];
     const reported: unknown[] = [];
     const reportError = globalThis.reportError;
