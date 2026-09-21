@@ -16,7 +16,7 @@ use crate::{
     RemoteError, RemoteResult, RemoteTick,
 };
 
-/// Pending uploads through `embedded:upload` and the host uploader.
+/// The upload lane, over the driver it drives.
 pub(super) struct Uploads<'a, T: RemoteTransport, S, C, U> {
     pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
 }

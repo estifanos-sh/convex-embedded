@@ -27,7 +27,7 @@ use crate::{
     pull,
     store::{NativeStore, RemoteStore as _, SystemRemoteClock},
     transport::{
-        host_ingress, ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent,
+        ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
     },
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
@@ -1382,7 +1382,7 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
         SystemRemoteClock::default(),
     );
     driver.connected = true;
-    let (handle, commands) = super::remote_command_channel();
+    let (handle, commands) = super::RemoteCommands::new();
     let actor = tokio::spawn(driver.run(commands, |_| {}));
 
     handle
@@ -3256,7 +3256,7 @@ async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
 async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
     const FRAMES: usize = 16;
 
-    let (host, signals) = host_ingress(FRAMES, 1 << 20);
+    let (host, signals) = HostIngress::new(FRAMES, 1 << 20);
     for _ in 0..FRAMES {
         assert!(
             host.frame(r#"{"type":"Ping"}"#.to_owned()),

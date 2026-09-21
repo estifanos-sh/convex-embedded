@@ -34,17 +34,16 @@ use napi_derive::napi;
 use remote::RemoteClient;
 #[cfg(target_arch = "wasm32")]
 use remote::{
-    host_ingress,
     transport::{ConnectRequest, TransportEvent},
     upload::{RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadRequest, RemoteUploader},
     HostIngress, HostIngressReceiver, RemoteClock, RemoteResult, RemoteTransport,
 };
-#[cfg(target_arch = "wasm32")]
-use remote::{remote_command_channel, RemoteCommands, RemoteDriver, RemoteHandle};
 use remote::{
     DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteScope,
     RemoteSubscription, RemoteTiming,
 };
+#[cfg(target_arch = "wasm32")]
+use remote::{RemoteCommands, RemoteDriver, RemoteHandle};
 use remote::{RemoteStore, StoreJob, StoreJobs};
 use storage::{
     Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, DeleteIn, DeleteResult,
@@ -691,8 +690,7 @@ pub struct JsRemoteDocPush {
     pub tick: JsRemoteTick,
 }
 
-/// A job posted to the dedicated storage thread.
-#[cfg(not(target_arch = "wasm32"))]
+/// A job posted to the lane that owns the store: the storage thread, or the browser lane.
 type Job = Box<dyn FnOnce(&EmbeddedStore) + Send>;
 
 struct Inner {
@@ -764,11 +762,7 @@ impl WasmRemoteStore {
     /// status-check, and error-formatting code is emitted once instead of once per result type —
     /// the wasm artifact holds dozens of instantiations of each caller.
     #[inline(never)]
-    fn post(
-        &self,
-        mode: ThreadsafeFunctionCallMode,
-        work: Box<dyn FnOnce(&EmbeddedStore) + Send>,
-    ) -> Result<(), StorageError> {
+    fn post(&self, mode: ThreadsafeFunctionCallMode, work: Job) -> Result<(), StorageError> {
         let status = self.dispatch.call(WasmStoreJob { work }, mode);
         if status != Status::Ok {
             return Err(StorageError::Unsatisfiable(format!(
@@ -1987,7 +1981,7 @@ impl Store {
                     Ok(Vec::<()>::new())
                 },
             )?;
-        let (ingress, signals) = host_ingress(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
+        let (ingress, signals) = HostIngress::new(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
         let socket = NapiBrowserTransport::new(arm_wake, close, connect, send, signals, sleep);
         let clock = NapiRemoteClock::new();
         let uploader = NapiBrowserUploader::new(upload);
@@ -2596,7 +2590,7 @@ fn start_wasm_remote_actor(
     ingress: HostIngress,
     notify: Option<ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>>,
 ) -> WasmRemoteHandle {
-    let (handle, commands) = remote_command_channel();
+    let (handle, commands) = RemoteCommands::new();
     WasmRemoteHandle {
         ingress: Arc::new(ingress),
         state: Arc::new(Mutex::new(WasmRemoteState {

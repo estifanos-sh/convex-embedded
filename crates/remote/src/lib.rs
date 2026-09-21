@@ -28,8 +28,7 @@ pub use client::RemoteClient;
 pub use codec::Number;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
 pub use driver::{
-    remote_command_channel, RemoteCommands, RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope,
-    RemoteSubscription,
+    RemoteCommands, RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope, RemoteSubscription,
 };
 pub use error::RemoteError;
 #[cfg(not(target_arch = "wasm32"))]
@@ -39,7 +38,7 @@ pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };
 pub use transport::{
-    host_ingress, ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
+    ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
 };
 
 pub(crate) type ConvexArgs = BTreeMap<String, convex::Value>;

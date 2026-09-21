@@ -205,13 +205,12 @@ pub struct RemoteCommands {
     receiver: mpsc::Receiver<RemoteCommand>,
 }
 
-#[must_use]
-pub fn remote_command_channel() -> (RemoteHandle, RemoteCommands) {
-    let (sender, receiver) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
-    (
-        RemoteHandle { commands: sender },
-        RemoteCommands { receiver },
-    )
+impl RemoteCommands {
+    #[must_use]
+    pub fn new() -> (RemoteHandle, Self) {
+        let (sender, receiver) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
+        (RemoteHandle { commands: sender }, Self { receiver })
+    }
 }
 
 pub struct RemoteDriver<T: RemoteTransport, S, C, U> {

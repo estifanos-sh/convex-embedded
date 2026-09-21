@@ -118,6 +118,25 @@ pub struct HostIngress {
 }
 
 impl HostIngress {
+    /// An ingress channel admitting `frames` queued frames holding at most `limit_bytes`.
+    #[must_use]
+    pub fn new(frames: usize, limit_bytes: usize) -> (Self, HostIngressReceiver) {
+        let (tx, rx) = mpsc::channel(frames + INGRESS_RESERVE);
+        let bytes = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                bytes: Arc::clone(&bytes),
+                limit_bytes,
+                signals: tx,
+            },
+            HostIngressReceiver {
+                bytes,
+                decoder: TransitionChunkDecoder::new(),
+                signals: rx,
+            },
+        )
+    }
+
     /// Offers one frame, reporting whether the channel took it.
     ///
     /// `false` means the frame exceeded the count or byte budget and was not queued. The host owns
@@ -203,25 +222,6 @@ impl HostIngressReceiver {
             }
         }
     }
-}
-
-/// Build an ingress channel admitting `frames` queued frames holding at most `limit_bytes`.
-#[must_use]
-pub fn host_ingress(frames: usize, limit_bytes: usize) -> (HostIngress, HostIngressReceiver) {
-    let (tx, rx) = mpsc::channel(frames + INGRESS_RESERVE);
-    let bytes = Arc::new(AtomicUsize::new(0));
-    (
-        HostIngress {
-            bytes: Arc::clone(&bytes),
-            limit_bytes,
-            signals: tx,
-        },
-        HostIngressReceiver {
-            bytes,
-            decoder: TransitionChunkDecoder::new(),
-            signals: rx,
-        },
-    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -477,7 +477,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, tungstenite::protocol::Message};
 
     use super::{
-        host_ingress, ConnectRequest, RemoteTransport, ServerMessage, TransportEvent,
+        ConnectRequest, HostIngress, RemoteTransport, ServerMessage, TransportEvent,
         WebSocketTransport,
     };
     use crate::config::ConvexClientHeader;
@@ -555,7 +555,7 @@ mod tests {
     /// already produced has to still be there for the turn that follows.
     #[tokio::test]
     async fn a_wait_abandoned_after_the_host_produced_leaves_the_frame_on_the_channel() {
-        let (host, mut signals) = host_ingress(4, 1024);
+        let (host, mut signals) = HostIngress::new(4, 1024);
 
         {
             let mut wait = std::pin::pin!(signals.next_event());
@@ -571,7 +571,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_frame_over_the_byte_budget_is_refused_without_displacing_the_queue() {
-        let (host, mut signals) = host_ingress(8, 32);
+        let (host, mut signals) = HostIngress::new(8, 32);
 
         assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
         assert!(!host.frame("x".repeat(64)));
@@ -585,7 +585,7 @@ mod tests {
     #[tokio::test]
     async fn consuming_a_frame_returns_its_bytes_to_the_budget() {
         let frame = r#"{"type":"Ping"}"#;
-        let (host, mut signals) = host_ingress(8, frame.len());
+        let (host, mut signals) = HostIngress::new(8, frame.len());
 
         assert!(host.frame(frame.to_owned()));
         assert!(!host.frame(frame.to_owned()));
@@ -598,7 +598,7 @@ mod tests {
     /// closing. A close the channel dropped would leave the actor waiting on a dead socket.
     #[tokio::test]
     async fn a_full_channel_still_admits_the_close_that_reports_it() {
-        let (host, mut signals) = host_ingress(2, 1024);
+        let (host, mut signals) = HostIngress::new(2, 1024);
 
         assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
         assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
@@ -616,7 +616,7 @@ mod tests {
     /// A connection that drops mid-sequence leaves nothing for the connection that replaces it.
     #[tokio::test]
     async fn a_reset_drops_what_the_superseded_connection_queued() {
-        let (host, mut signals) = host_ingress(4, 1024);
+        let (host, mut signals) = HostIngress::new(4, 1024);
 
         assert!(host.frame(r#"{"type":"Ping"}"#.to_owned()));
         signals.reset();

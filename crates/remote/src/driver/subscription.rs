@@ -35,7 +35,7 @@ enum CursorResolution {
     Missing,
 }
 
-/// The pull lane: the published scope as live subscriptions, their results as queued page writes.
+/// The pull lane, over the driver it drives.
 pub(super) struct Subscriptions<'a, T: RemoteTransport, S, C, U> {
     pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
 }

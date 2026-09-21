@@ -31,7 +31,7 @@ enum PushDispatch {
     Send(Vec<PushEnvelope>),
 }
 
-/// The push lane: queued envelopes to the hosted window, hosted verdicts to settlements, and the consumed-progress report.
+/// The push lane, over the driver it drives.
 pub(super) struct Pushes<'a, T: RemoteTransport, S, C, U> {
     pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
 }

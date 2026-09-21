@@ -43,7 +43,7 @@ pub(super) struct MergeFetch {
     pub(super) effects: Vec<storage::RemoteMergeEffect>,
 }
 
-/// Merge history for a page: the prefetch window of hosted history requests.
+/// The merge history lane, over the driver it drives.
 pub(super) struct History<'a, T: RemoteTransport, S, C, U> {
     pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
 }

@@ -83,7 +83,7 @@ pub(crate) fn parse_identity_response(
     })
 }
 
-/// The hosted session: transport, auth, identity, and the receive loop.
+/// The hosted session, over the driver it drives.
 pub(super) struct Session<'a, T: RemoteTransport, S, C, U> {
     pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
 }
