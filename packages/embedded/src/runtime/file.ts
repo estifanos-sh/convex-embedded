@@ -58,7 +58,7 @@ export class FileReader {
     if (!this.service.file) throw new Error(NO_FILES);
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const storageId = localStorageId();
-    const now = getTimerTime();
+    const now = Math.trunc(getTimerTime());
     const sha256 = await sha256Hex(bytes);
     const metadata: FileMetadata = {
       storageId,

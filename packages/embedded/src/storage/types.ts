@@ -9,11 +9,12 @@ export interface PendingCommitTs {
 
 export const PENDING_COMMIT_TS: PendingCommitTs = Object.freeze({ kind: "commitTs" });
 
-/** The column's pending commit timestamp marker, or `undefined` for a settled value. */
+/**
+ * The column's pending commit timestamp marker, or `undefined` for a settled value. The marker is
+ * the one instance: a document spelled like it is a document.
+ */
 export function pendingColumn(value: unknown): PendingCommitTs | undefined {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "commitTs"
-    ? PENDING_COMMIT_TS
-    : undefined;
+  return value === PENDING_COMMIT_TS ? PENDING_COMMIT_TS : undefined;
 }
 
 export type ColValue = string | number | bigint | boolean | null | undefined | PendingCommitTs;
@@ -646,9 +647,7 @@ export interface RemoteIdentity {
 }
 
 export interface RemoteDocPushWire {
-  actorQueueDepth?: number;
-  actorQueueMs?: number;
-  state: "blocked" | "settled" | "stale";
+  state: "blocked" | "settled";
   tick: RemoteTick;
 }
 

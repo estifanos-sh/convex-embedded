@@ -451,7 +451,7 @@ export class Writer<DM extends GenericDataModel> {
         ? { mapping: "local" as const }
         : { mapping: "mapped" as const, convexId }),
       createdTime: existingMapping?.createdTime ?? Math.trunc(creationTime),
-      updatedTime: this.store.clock.read(),
+      updatedTime: Math.trunc(this.store.clock.read()),
     });
   }
 
@@ -894,8 +894,8 @@ export class Writer<DM extends GenericDataModel> {
         localId: id,
         ...(convexId === undefined ? {} : { convexId }),
         mapping: "deleted",
-        createdTime: existingMapping?.createdTime ?? current._creationTime,
-        updatedTime: this.store.clock.read(),
+        createdTime: existingMapping?.createdTime ?? Math.trunc(current._creationTime),
+        updatedTime: Math.trunc(this.store.clock.read()),
       });
     }
     if (staged.revisionRestores.get(restoreKey)?.deleted)
@@ -961,8 +961,8 @@ export class Writer<DM extends GenericDataModel> {
             table: def.name,
             localId: id,
             mapping: "local",
-            createdTime: creationTime,
-            updatedTime: creationTime,
+            createdTime: Math.trunc(creationTime),
+            updatedTime: Math.trunc(creationTime),
           });
         }
         this.stage(def, id, data(fields), creationTime);

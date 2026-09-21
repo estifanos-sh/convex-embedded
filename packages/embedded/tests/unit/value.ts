@@ -1,4 +1,6 @@
-import { Value } from "../../src/runtime/value";
+import { commitTsPlaceholder, Value } from "../../src/runtime/value";
+
+const MAX_INT64 = (1n << 63n) - 1n;
 import { describe, expect, test } from "vitest";
 
 describe("frozen tree sharing", () => {
@@ -98,8 +100,73 @@ describe("value equality", () => {
     expect(Value.equal([row, other], [row])).toBe(false);
   });
 
+  test("a document spelled like the pending commit marker compares by its content", () => {
+    expect(Value.equal({ kind: "commitTs", x: 1 }, { kind: "commitTs", x: 2 })).toBe(false);
+    expect(Value.equal({ kind: "commitTs" }, { kind: "commitTs" })).toBe(true);
+    expect(Value.compare({ kind: "commitTs" }, MAX_INT64)).toBe(1);
+  });
+
   test("a bigint is not equal to the number with the same value", () => {
     expect(Value.equal(1n, 1)).toBe(false);
     expect(Value.equal([1n], [1])).toBe(false);
+  });
+});
+
+describe("codec round-trips", () => {
+  /** A Convex value holding every kind and marker the codec knows. */
+  const maximal = () => ({
+    negativeZero: -0,
+    nan: Number.NaN,
+    infinity: Number.POSITIVE_INFINITY,
+    negativeInfinity: Number.NEGATIVE_INFINITY,
+    seventeenDigits: 1758400000000.5159,
+    subnormal: 5e-324,
+    max: Number.MAX_VALUE,
+    large: 1e21,
+    tiny: 1e-7,
+    integer: 42,
+    unsafe: 2 ** 53 + 2,
+    bigint: 9007199254740993n,
+    minInt: -(1n << 63n),
+    maxInt: (1n << 63n) - 1n,
+    zeroBigint: 0n,
+    bytes: new Uint8Array([0, 1, 2, 255]).buffer,
+    emptyBytes: new ArrayBuffer(0),
+    emptyString: "",
+    astral: "e\u0301 \u{1F600} \u{10FFFF}",
+    escapes: 'quote " backslash \\ newline \n tab \t nul \u0000 del \u007f',
+    dollarValue: "$integer",
+    truthy: true,
+    falsy: false,
+    nothing: null,
+    emptyArray: [],
+    emptyObject: {},
+    nested: { list: [{ deep: [1n, -0, null, "x", { key: "$float" }] }] },
+  });
+
+  test("encode then decode is the identity over every value kind", () => {
+    const value = maximal();
+    expect(Value.decode(Value.encode(value))).toEqual(value);
+    expect(Value.equal(Value.decode(Value.encode(value)), value)).toBe(true);
+  });
+
+  test("a stored document revives to the value it was encoded from", () => {
+    const value = maximal();
+    const doc: Record<string, unknown> = JSON.parse(Value.encode(value));
+    Value.revive(doc);
+    expect(doc).toEqual(value);
+  });
+
+  test("a clone is equal to and independent of its source, views becoming buffers", () => {
+    const value = { ...maximal(), view: new Uint8Array([9, 8, 7]) };
+    const clone = Value.clone(value);
+    expect(clone).toEqual({ ...maximal(), view: new Uint8Array([9, 8, 7]).buffer });
+    expect(clone.bytes).not.toBe(value.bytes);
+    expect(clone.nested).not.toBe(value.nested);
+  });
+
+  test("a resolved tree keeps every value that was not the pending timestamp", () => {
+    const value = { ...maximal(), stamp: commitTsPlaceholder, list: [commitTsPlaceholder, 1n] };
+    expect(Value.resolve(value, 7n)).toEqual({ ...maximal(), stamp: 7n, list: [7n, 1n] });
   });
 });

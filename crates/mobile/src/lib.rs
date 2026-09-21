@@ -260,7 +260,7 @@ fn migration_prepare(host: &host::StoreHost, request: &Request) -> BridgeResult<
     let (schema,): (storage::StoreSchema,) = wire::payload(request)?;
     let schema = model::schema(schema)?;
     let candidate = host.run(move |store| store.migration().prepare(&schema))?;
-    Response::value(&serde_json::to_string(&serde_json::json!({
+    Response::value(&serde_json::to_string(&present(serde_json::json!({
         "activeGeneration": candidate.active_generation,
         "candidateGeneration": candidate.candidate_generation,
         "cleanupGeneration": candidate.cleanup_generation,
@@ -271,7 +271,7 @@ fn migration_prepare(host: &host::StoreHost, request: &Request) -> BridgeResult<
         "deletedGenerations": candidate.deleted_generations,
         "required": candidate.required,
         "resumed": candidate.resumed,
-    }))?)
+    })))?)
 }
 
 fn migration_copy(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -1315,6 +1315,36 @@ mod tests {
             .ok
         );
         close_handle(handle).expect("store should close");
+    }
+
+    #[test]
+    fn a_prepared_candidate_without_a_stale_generation_omits_the_member() {
+        let path = storage::testkit::tmp_path("mobile-prepare-candidate.db");
+        let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
+        let host = host::read(handle).unwrap();
+        let schema = serde_json::json!([{
+            "hash": "0".repeat(64),
+            "setupHash": "",
+            "tables": [],
+        }]);
+        assert!(decode_response(&request_bytes(handle, &request("setup", &schema, vec![]))).ok);
+        let prepared = dispatch(
+            handle,
+            &host,
+            &wire::Request {
+                operation: "migration.prepare".to_owned(),
+                json: schema.to_string(),
+                buffers: vec![],
+            },
+        )
+        .unwrap();
+        let text: String = serde_json::from_str(&prepared.json).unwrap();
+        let candidate: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(!candidate
+            .as_object()
+            .unwrap()
+            .contains_key("cleanupGeneration"));
+        close_handle(handle).unwrap();
     }
 
     #[test]
