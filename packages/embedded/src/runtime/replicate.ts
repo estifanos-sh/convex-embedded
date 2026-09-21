@@ -33,8 +33,9 @@ export class Replication {
   private progress = true;
   private notBefore = 0;
   private immediate = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
   private queued = false;
+  private turn: Promise<void> | undefined;
   private attempt = 0;
   private errors = 0;
   private refusal: EmbeddedReplicationConnectionState | undefined;
@@ -89,12 +90,14 @@ export class Replication {
     describe(this.runner.trace, tick, () => this.settle(tick));
   }
 
-  stop(): void {
+  /** Stops the loop; resolves once the turn in flight, if any, has settled. */
+  stop(): Promise<void> {
     this.state = "stopped";
     if (this.timer !== undefined) clearTimeout(this.timer);
     if (this.remote.scope.write === this.hookedWrite) this.remote.scope.write = this.scopeWrite;
     for (const stop of this.stops) stop?.();
     this.frame({ status: "closed" });
+    return this.turn ?? Promise.resolve();
   }
 
   private readonly paused = () => this.options.paused?.() === true;
@@ -159,6 +162,7 @@ export class Replication {
       return;
     }
     this.timer = setTimeout(() => this.run(), delay);
+    this.timer.unref?.();
   }
 
   private backoff(): number {
@@ -187,7 +191,7 @@ export class Replication {
       attempt: this.attempt,
       wake_count: requestedWakes,
     });
-    void this.identity()
+    this.turn = this.identity()
       .then(() => this.remote.pull(progress))
       .then((tick) => {
         if (this.stale()) return;

@@ -1,10 +1,6 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import {
-  EmbeddedClient,
-  type ConvexModules,
-  type OpenTelemetry,
-  validateLoadedSetupIdentity,
-} from "../runtime/client";
+import { EmbeddedClient, stamp, type ConvexModules, type OpenTelemetry } from "../runtime/client";
+import { validateLocalSetup } from "../local/internal";
 import { LocalModules } from "../runtime/local-modules";
 import type { EmbeddedSchema } from "../schema/define";
 import { Artifact } from "../storage/artifact";
@@ -100,12 +96,11 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
           options.local === undefined
             ? undefined
             : await LocalModules.open(options.local, "local/");
-        validateLoadedSetupIdentity(setup, local?.setupIdentities);
+        if (setup !== undefined) await validateLocalSetup(stamp(setup), local?.modules, "local");
         return {
           schema: options.schema,
           modules: options.modules,
           localModules: local?.modules,
-          localSetupIdentities: local?.setupIdentities,
           store: NativeStore.open(
             artifact.module.Store,
             options.path,

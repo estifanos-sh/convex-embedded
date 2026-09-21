@@ -34,7 +34,7 @@ import { remoteDeploymentMismatch } from "../lib/error";
 import type { EmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
 import { Setup } from "../storage/setup";
-import type { RemoteStartOptions, RemoteSurface, StoreSchema } from "../storage/types";
+import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import {
   EmbeddedClosedError,
@@ -43,16 +43,11 @@ import {
   EmbeddedHostedDependencyError,
   EmbeddedHostedWriteIndeterminateError,
   EmbeddedOfflineError,
-  errorMessage,
   reportListenerError,
 } from "../lib/error";
 import { mutationReplicaId, randomId } from "../lib/random";
 import { Signal } from "../lib/signal";
-import {
-  REMOTE_REPLICATE_ERROR_DELAY_MS,
-  REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-  Replication,
-} from "./replicate";
+import { Replication } from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
   connectionError,
@@ -186,7 +181,6 @@ export interface ConvexEmbeddedRemoteOptions {
 export type EmbeddedStoreStart = {
   modules: ConvexModules;
   localModules?: ConvexLocalModules;
-  localSetupIdentities?: Readonly<Record<string, string>>;
   store: StorageBackend | Promise<StorageBackend>;
 } & (
   | { schema: EmbeddedSchema; manifest?: never; moduleGraphHash?: never; storeSchema?: never }
@@ -216,7 +210,6 @@ export interface EmbeddedClientOptions {
 
 interface ClientState {
   close: () => Promise<void> | void;
-  remote?: RemoteSurface;
   runner: Runner;
 }
 
@@ -248,6 +241,8 @@ export class EmbeddedClient {
   private closePromise: Promise<void> | undefined;
   private nextMutationId = 1;
   private readonly localRoutes = new Map<string, LocalRoute>();
+  private readonly localKeys = new WeakMap<object, string>();
+  private nextLocalKey = 0;
   private readonly queries = new Map<string, QueryState>();
   private started!: Promise<ClientState>;
   private readonly options: EmbeddedClientOptions;
@@ -269,7 +264,6 @@ export class EmbeddedClient {
     }),
     true,
   );
-  private remoteStart: Promise<void> | undefined;
   private resetStorePromise: Promise<void> | undefined;
   /** The client's own spans and every runtime span published through it. */
   protected readonly tracer: Trace = new Trace("client");
@@ -620,7 +614,7 @@ export class EmbeddedClient {
   ): Watch<unknown> {
     this.ensureOpen();
     const checked = frozen(args[0]);
-    const name = referenceKey(query);
+    const name = this.referenceKey(query);
     const key = JSON.stringify({ name, args: convexToJson(checked) });
     return {
       onUpdate: (callback) => this.listen(query, key, name, checked, callback),
@@ -779,7 +773,6 @@ export class EmbeddedClient {
     const schema =
       setup === undefined ? baseSchema : { ...baseSchema, setupHash: this.openIdentity ?? "" };
     const moduleGraphHash = options.moduleGraphHash ?? "direct-runtime";
-    validateLoadedSetupIdentity(setup, options.localSetupIdentities, options.moduleGraphHash);
     const store = await options.store;
     const hosted = this.hosted;
     const opening = this.tracer.open("runtime.open", { runner: "local", persistence: "durable" });
@@ -818,83 +811,49 @@ export class EmbeddedClient {
       throw error;
     }
     let loop: Replication | undefined;
-    let attached = false;
-    let remoteRetryTimer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
-    let remoteStartAttempt = 0;
     try {
       await this.readCachedIdentity(runner, this.authGeneration);
       if (hosted !== undefined) {
         const remote = store.remote;
         opening.event("remote-attach");
-        // The loop exists before the surface starts so a tick the surface delivers while
-        // attaching is consumed; it stays paused until the attach succeeds.
+        let attached = false;
+        // The loop attaches the surface on its first turn: an attach that fails backs off and
+        // retries as a failed pull does, and a tick delivered while attaching is consumed.
         loop = new Replication(
           remote,
           runner,
           async () => {
+            if (!attached) {
+              try {
+                await remote.start({
+                  auth: async (request) =>
+                    (await this.authState.fetchToken?.({
+                      forceRefreshToken: request?.forceRefreshToken ?? false,
+                    })) ?? null,
+                  contractId: CURRENT_WIRE_CONTRACT_ID,
+                  convexClientHeader: hosted.convexClientHeader,
+                  moduleGraphHash,
+                  notify: (tick) => loop?.tick(tick),
+                  operationTimeoutMs: hosted.operationTimeoutMs,
+                  receiveTimeoutMs: hosted.receiveTimeoutMs,
+                  schemaHash: schema.hash ?? "local",
+                  url: hosted.url,
+                });
+                await this.refreshRunnerIdentity(runner, this.authGeneration);
+                await runner.remote?.scope.write();
+              } catch (error) {
+                await remote.close().catch(() => undefined);
+                throw error;
+              }
+              attached = true;
+            }
             if (!(await this.refreshIdentity(this.authGeneration))) {
               throw new Error("Remote replication is waiting for identity negotiation.");
             }
           },
           (frame) => this.apply(frame),
-          { paused: () => !attached, terminal: remoteDeploymentMismatch },
+          { terminal: remoteDeploymentMismatch },
         );
-        const attach = async (): Promise<void> => {
-          if (this.closed) return;
-          const attempt = remoteStartAttempt + 1;
-          const attaching = this.tracer.open("remote.attach", { attempt });
-          try {
-            await remote.start({
-              ...remoteOptions(hosted, this.authState, {
-                schemaHash: schema.hash ?? "local",
-                moduleGraphHash,
-                contractId: CURRENT_WIRE_CONTRACT_ID,
-              }),
-              notify: (tick) => loop?.tick(tick),
-            });
-            await this.refreshRunnerIdentity(runner, this.authGeneration);
-            await runner.remote?.scope.write();
-          } catch (error) {
-            if (this.closed) return;
-            this.apply({
-              replication: {
-                error: connectionError(
-                  error,
-                  "EMBEDDED_REPLICATION",
-                  "Embedded remote replication failed to start",
-                ),
-                status: "error",
-              },
-            });
-            await remote.close().catch(() => undefined);
-            if (this.closed || remoteRetryTimer !== undefined || remoteDeploymentMismatch(error)) {
-              this.tracer.close(attaching, error);
-              return;
-            }
-            const delay = Math.min(
-              REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-              REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** remoteStartAttempt++,
-            );
-            attaching.set({ next_run_at: getTimerTime() + delay });
-            this.tracer.close(attaching, error);
-            remoteRetryTimer = setTimeout(() => {
-              remoteRetryTimer = undefined;
-              if (this.closed) return;
-              this.apply({ replication: { status: "starting" } });
-              this.remoteStart = attach();
-              void this.remoteStart.catch(() => undefined);
-            }, delay);
-            remoteRetryTimer.unref?.();
-            return;
-          }
-          this.tracer.close(attaching);
-          if (this.closed) return;
-          remoteStartAttempt = 0;
-          attached = true;
-          loop?.wake();
-        };
-        this.remoteStart = attach();
-        void this.remoteStart.catch(() => undefined);
       }
     } catch (error) {
       this.tracer.close(opening, error);
@@ -907,17 +866,10 @@ export class EmbeddedClient {
     this.tracer.close(opening);
     return {
       close: async () => {
-        if (remoteRetryTimer !== undefined) {
-          clearTimeout(remoteRetryTimer);
-          remoteRetryTimer = undefined;
-        }
-        loop?.stop();
         runner.close?.();
-        await store.remote.close().catch(() => undefined);
-        await this.remoteStart?.catch(() => undefined);
+        await Promise.all([loop?.stop(), store.remote.close().catch(() => undefined)]);
         await store.close();
       },
-      remote: store.remote,
       runner,
     };
   }
@@ -1069,6 +1021,19 @@ export class EmbeddedClient {
     return runner;
   }
 
+  // An unstamped local function has no name yet; its watch is keyed by identity until it fails.
+  private referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {
+    if (!localFunction(ref)) return functionName(ref);
+    const name = localReferenceName(ref);
+    if (name !== undefined) return name;
+    let key = this.localKeys.get(ref);
+    if (key === undefined) {
+      key = `local#${++this.nextLocalKey}`;
+      this.localKeys.set(ref, key);
+    }
+    return key;
+  }
+
   private ensureOpen(): void {
     this.ensureNotClosed();
     if (!this.opened) throw new EmbeddedNotOpenError();
@@ -1126,14 +1091,23 @@ export class EmbeddedClient {
     write?: "mutation" | "action",
   ): Promise<unknown> {
     const client = this.requireHostedClient();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const message = "Hosted transport failed: Hosted operation timed out.";
+        reject(
+          write === undefined
+            ? new Error(message)
+            : new EmbeddedHostedWriteIndeterminateError(
+                `Hosted ${write} did not return a definitive result: ${message}`,
+              ),
+        );
+      }, this.hosted?.operationTimeoutMs ?? 30_000);
+    });
     try {
-      return await hostedOperation(run(client), this.hosted?.operationTimeoutMs);
-    } catch (error) {
-      if (write === undefined || !(error instanceof HostedTransportError)) throw error;
-      throw new EmbeddedHostedWriteIndeterminateError(
-        `Hosted ${write} did not return a definitive result: ${errorMessage(error)}`,
-        { cause: error },
-      );
+      return await Promise.race([run(client), timeout]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1197,69 +1171,11 @@ export class EmbeddedClient {
   }
 }
 
-function remoteOptions(
-  options: ConvexEmbeddedRemoteOptions,
-  auth: EmbeddedAuthState,
-  runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
-): RemoteStartOptions {
-  return {
-    auth: async (request) =>
-      (await auth.fetchToken?.({ forceRefreshToken: request?.forceRefreshToken ?? false })) ?? null,
-    convexClientHeader: options.convexClientHeader,
-    moduleGraphHash: runtime.moduleGraphHash,
-    operationTimeoutMs: options.operationTimeoutMs,
-    contractId: runtime.contractId,
-    receiveTimeoutMs: options.receiveTimeoutMs,
-    schemaHash: runtime.schemaHash,
-    url: options.url,
-  };
-}
-
-async function hostedOperation<T>(operation: Promise<T>, timeoutMs = 30_000): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      operation,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new HostedTransportError(new Error("Hosted operation timed out."))),
-          timeoutMs,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-class HostedTransportError extends Error {
-  constructor(cause: unknown) {
-    super(`Hosted transport failed: ${errorMessage(cause)}`, { cause });
-    this.name = "ConvexEmbeddedHostedTransportError";
-  }
-}
-
 function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
   const checked = checkObject(args ?? {});
   freezeChecked(checked);
   return checked;
 }
-
-function referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {
-  if (!localFunction(ref)) return functionName(ref);
-  const name = localReferenceName(ref);
-  if (name !== undefined) return name;
-  let key = localWatchKeys.get(ref);
-  if (key === undefined) {
-    nextLocalWatchKey += 1;
-    key = `local#${nextLocalWatchKey}`;
-    localWatchKeys.set(ref, key);
-  }
-  return key;
-}
-
-const localWatchKeys = new WeakMap<object, string>();
-let nextLocalWatchKey = 0;
 
 function reference(
   ref: FunctionReference<FunctionKind> | LocalFunction,
@@ -1279,24 +1195,6 @@ function reference(
 
 function setupIdentity(setup: LocalSetupAction | undefined): string {
   if (setup === undefined) return "none";
-  if (!localFunction(setup) || setup.kind !== "action" || setup.visibility !== "internal") {
-    throw new TypeError("client.open() accepts only a stamped internal local action.");
-  }
-  const definition: Record<string, unknown> = setup;
-  const args = definition.args;
-  const empty =
-    typeof args === "object" &&
-    args !== null &&
-    !Array.isArray(args) &&
-    Object.keys(args).length === 0;
-  const returns = definition.returns;
-  const returnsNull =
-    typeof returns === "object" && returns !== null && "kind" in returns && returns.kind === "null";
-  if (!empty || !returnsNull) {
-    throw new TypeError(
-      "client.open() setup must declare empty arguments and a null return validator.",
-    );
-  }
   const { reference, graphHash } = stamp(setup);
   return `${reference}\u0000${graphHash}`;
 }
@@ -1311,24 +1209,6 @@ export function stamp(setup: LocalSetupAction): { reference: string; graphHash: 
     );
   }
   return { reference, graphHash };
-}
-
-/** @internal */
-export function validateLoadedSetupIdentity(
-  setup: LocalSetupAction | undefined,
-  loaded: Readonly<Record<string, string>> | undefined,
-  moduleGraphHash?: string,
-): void {
-  if (setup === undefined) return;
-  const { reference, graphHash } = stamp(setup);
-  if (loaded?.[reference] !== graphHash) {
-    throw new Error(
-      `Candidate setup ${reference} does not match the loaded local module graph. Import the setup action from this application build.`,
-    );
-  }
-  if (moduleGraphHash !== undefined && graphHash !== moduleGraphHash) {
-    throw new Error("Candidate setup graph identity does not match the native runtime.");
-  }
 }
 
 function debugValue(value: unknown): unknown {

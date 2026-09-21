@@ -3,7 +3,8 @@ import * as Crypto from "expo-crypto";
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { EmbeddedClient, validateLoadedSetupIdentity, type OpenTelemetry } from "../runtime/client";
+import { EmbeddedClient, stamp, type OpenTelemetry } from "../runtime/client";
+import { validateLocalSetup } from "../local/internal";
 import { LocalModules } from "../runtime/local-modules";
 import { ExpoCrypto } from "./crypto";
 import { ExpoRuntime, type NativeModule } from "./runtime";
@@ -82,14 +83,18 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
             },
       otel: options.otel,
       start: async (setup) => {
-        const local = await LocalModules.open(localModules);
-        validateLoadedSetupIdentity(setup, local.setupIdentities, embeddedIdentity.moduleGraphHash);
+        if (setup !== undefined) {
+          const stamped = stamp(setup);
+          if (stamped.graphHash !== embeddedIdentity.moduleGraphHash) {
+            throw new Error("Candidate setup graph identity does not match the native runtime.");
+          }
+          await validateLocalSetup(stamped, localModules, "local");
+        }
         const runtime = ExpoRuntime.open(
           requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative"),
         );
         return {
-          localModules: local.modules,
-          localSetupIdentities: local.setupIdentities,
+          localModules: (await LocalModules.open(localModules)).modules,
           manifest: embeddedManifest,
           moduleGraphHash: embeddedIdentity.moduleGraphHash,
           modules,
