@@ -1027,3 +1027,64 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     );
     assert!(wrong_parent.is_err());
 }
+
+#[test]
+fn a_mark_spans_a_visible_run_whose_middle_was_deleted() {
+    storage::testkit::set_merge_actor_draws(vec![[0x3a; 16]]);
+    let store = store(
+        "merge-author-plan-mark-across-deletion.db",
+        MergeFieldKind::Text,
+    );
+    let inserted = execute(
+        &store,
+        MergeFieldKind::Text,
+        json!({"commands": [
+            {"type": "textInsert", "slot": 0, "target": {"type": "root"}, "anchor": {"type": "start"}, "text": "abcd"}
+        ], "result": {"type": "array", "items": [
+            {"type": "slot", "slot": 0, "output": "scalar", "scalarOffset": 0},
+            {"type": "slot", "slot": 0, "output": "scalar", "scalarOffset": 1},
+            {"type": "slot", "slot": 0, "output": "scalar", "scalarOffset": 2},
+            {"type": "slot", "slot": 0, "output": "scalar", "scalarOffset": 3}
+        ]}}),
+    );
+    let scalars = inserted
+        .result
+        .as_array()
+        .expect("scalar selectors")
+        .clone();
+    commit_update(&store, inserted.update, "insert-abcd");
+    let deleted = execute(
+        &store,
+        MergeFieldKind::Text,
+        json!({"commands": [
+            {"type": "textRetract", "slot": 0, "target": {"type": "root"}, "scalars": [
+                {"type": "externalScalar", "selector": scalars[1]},
+                {"type": "externalScalar", "selector": scalars[2]}
+            ]}
+        ]}),
+    );
+    commit_update(&store, deleted.update, "delete-bc");
+    // The visible run is "ad": a mark over it names the scalars a reader lists, which are
+    // consecutive in the document even though a deleted span lies between them in its history.
+    let marked = execute(
+        &store,
+        MergeFieldKind::Text,
+        json!({"commands": [
+            {"type": "textMarkAssign", "slot": 0, "target": {"type": "root"}, "scalars": [
+                {"type": "externalScalar", "selector": scalars[0]},
+                {"type": "externalScalar", "selector": scalars[3]}
+            ], "key": "bold", "value": {"type": "boolean", "value": true}, "affinity": {"start": "fixed", "end": "fixed"}}
+        ]}),
+    );
+    commit_update(&store, marked.update, "mark-ad");
+    let page = materialized(
+        &store,
+        json!({
+            "address": {"kind": "text", "ref": null},
+            "method": "list",
+            "args": {"paginationOpts": {"numItems": 64, "cursor": null}},
+        }),
+    );
+    assert_eq!(page["page"][0]["text"], "ad");
+    assert_eq!(page["page"][0]["marks"][0]["key"], "bold");
+}

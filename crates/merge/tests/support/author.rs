@@ -15,7 +15,7 @@ impl AuthorSource for Observed {
         self.kinds.get(container).copied()
     }
 
-    fn scalars(&self, _: &str) -> Option<Vec<RawScalar>> {
+    fn scalars(&self, _: &str) -> Option<Vec<(RawScalar, bool)>> {
         None
     }
 

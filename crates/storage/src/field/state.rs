@@ -674,6 +674,7 @@ pub(crate) struct AuthorHistory {
     kinds: BTreeMap<String, ContainerKind>,
     sequences: BTreeMap<String, Vec<String>>,
     scalars: BTreeMap<String, Vec<merge::RawScalar>>,
+    retracted: BTreeSet<merge::RawScalar>,
     tree_nodes: BTreeMap<String, BTreeSet<String>>,
     tree_orders: BTreeMap<(String, Option<String>), Vec<String>>,
     /// The element or node each sequence and tree placement stands for.
@@ -686,6 +687,7 @@ impl AuthorHistory {
             kinds: BTreeMap::new(),
             sequences: BTreeMap::new(),
             scalars: BTreeMap::new(),
+            retracted: BTreeSet::new(),
             tree_nodes: BTreeMap::new(),
             tree_orders: BTreeMap::new(),
             placements: BTreeMap::new(),
@@ -743,6 +745,13 @@ impl AuthorHistory {
                     .filter_map(|(offset, _)| merge::raw_scalar_at(&operation, offset));
                 entry.splice(index..index, inserted);
             }
+            ProtocolOperation::TextRetract { scalar_ids, .. } => {
+                self.retracted.extend(
+                    scalar_ids
+                        .iter()
+                        .filter_map(|scalar| merge::raw_scalar(scalar)),
+                );
+            }
             ProtocolOperation::TreeInsert {
                 id,
                 container_id,
@@ -787,8 +796,14 @@ impl merge::AuthorSource for AuthorHistory {
         self.kinds.get(container).copied()
     }
 
-    fn scalars(&self, container: &str) -> Option<Vec<merge::RawScalar>> {
-        self.scalars.get(container).cloned()
+    fn scalars(&self, container: &str) -> Option<Vec<(merge::RawScalar, bool)>> {
+        Some(
+            self.scalars
+                .get(container)?
+                .iter()
+                .map(|scalar| (*scalar, !self.retracted.contains(scalar)))
+                .collect(),
+        )
     }
 
     fn sequence(&self, container: &str) -> Option<Vec<(merge::RawPosition, merge::RawPosition)>> {

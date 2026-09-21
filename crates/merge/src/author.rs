@@ -59,7 +59,9 @@ pub struct AuthoredGroup {
 /// container lets an edit to one paragraph cost that paragraph, not the document.
 pub trait AuthorSource: Send + Sync {
     fn container_kind(&self, container: &str) -> Option<ContainerKind>;
-    fn scalars(&self, container: &str) -> Option<Vec<RawScalar>>;
+    /// Every scalar in order, each with whether it is still visible: a mark or retraction names
+    /// a run of what a reader lists, and a deleted span between two of them is not a gap.
+    fn scalars(&self, container: &str) -> Option<Vec<(RawScalar, bool)>>;
     /// Every placement in order, each with the element it places: a moved element is anchored
     /// by the placement its move authored, which is what a reader names it by.
     fn sequence(&self, container: &str) -> Option<Vec<(RawPosition, RawPosition)>>;
@@ -85,6 +87,7 @@ enum Container {
     },
     Text {
         scalars: Vec<RawScalar>,
+        retracted: HashSet<RawScalar>,
     },
     Tree {
         tree: AuthorTree,
@@ -101,6 +104,7 @@ impl Container {
             },
             ContainerKind::Text => Self::Text {
                 scalars: Vec::new(),
+                retracted: HashSet::new(),
             },
             ContainerKind::Tree => Self::Tree {
                 tree: AuthorTree::default(),
@@ -119,9 +123,17 @@ impl Container {
                     placements: placed.into_iter().collect(),
                 }
             }
-            ContainerKind::Text => Self::Text {
-                scalars: source.scalars(id).unwrap_or_default(),
-            },
+            ContainerKind::Text => {
+                let scalars = source.scalars(id).unwrap_or_default();
+                Self::Text {
+                    retracted: scalars
+                        .iter()
+                        .filter(|(_, visible)| !visible)
+                        .map(|(scalar, _)| *scalar)
+                        .collect(),
+                    scalars: scalars.into_iter().map(|(scalar, _)| scalar).collect(),
+                }
+            }
             ContainerKind::Tree => {
                 let mut tree = source.tree(id).unwrap_or_default();
                 Self::Tree {
@@ -144,7 +156,7 @@ impl Container {
 
     fn scalars(&self) -> Result<&[RawScalar], EncodeError> {
         match self {
-            Self::Text { scalars } => Ok(scalars),
+            Self::Text { scalars, .. } => Ok(scalars),
             _ => Err(EncodeError::InvalidReference),
         }
     }
@@ -178,13 +190,28 @@ impl Container {
             .position(|candidate| candidate == &scalar)
     }
 
+    /// A nonempty run of scalars in order with no visible scalar between two of them.
     fn validate_scalar_range(&self, scalars: &[ScalarId]) -> Result<(), EncodeError> {
+        let Self::Text {
+            scalars: held,
+            retracted,
+        } = self
+        else {
+            return Err(EncodeError::InvalidReference);
+        };
         let positions = scalars
             .iter()
             .map(|scalar| self.scalar_position(scalar))
             .collect::<Option<Vec<_>>>()
             .ok_or(EncodeError::InvalidReference)?;
-        if positions.is_empty() || positions.windows(2).any(|pair| pair[1] != pair[0] + 1) {
+        if positions.is_empty()
+            || positions.windows(2).any(|pair| {
+                pair[1] <= pair[0]
+                    || held[pair[0] + 1..pair[1]]
+                        .iter()
+                        .any(|between| !retracted.contains(between))
+            })
+        {
             return Err(EncodeError::InvalidReference);
         }
         Ok(())
@@ -607,7 +634,8 @@ impl Author {
                 scalar_offset,
             })
             .collect::<Vec<_>>();
-        let Some(Container::Text { scalars: held }) = self.containers.get_mut(&scope(container))
+        let Some(Container::Text { scalars: held, .. }) =
+            self.containers.get_mut(&scope(container))
         else {
             unreachable!("the container kind was checked")
         };
@@ -781,11 +809,16 @@ impl Author {
         container: Option<&ContainerId>,
         scalars: &[ScalarId],
     ) -> Result<OperationId, EncodeError> {
-        self.require(container, ContainerKind::Text)?
-            .validate_scalar_range(scalars)?;
+        let held = self.require(container, ContainerKind::Text)?;
+        held.validate_scalar_range(scalars)?;
+        let Container::Text { retracted, .. } = held else {
+            unreachable!("the container kind was checked")
+        };
+        let scalars = sorted_scalars(scalars)?;
+        retracted.extend(scalars.iter().copied());
         self.push(AuthoredOperation::TextRetract {
             container: container.map(operation_bytes),
-            scalars: sorted_scalars(scalars)?,
+            scalars,
         })
     }
 
