@@ -146,6 +146,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       bytes += effect.bytes.byteLength;
       window.push(effect);
     }
+    // A window the newest commit's own run overflows carries nothing; the replica fetches it.
+    if (window.length === 0) return { latestCursor };
     window.reverse();
     return { latestCursor, recent: { after, effects: window.map(Effects.wire) } };
   }

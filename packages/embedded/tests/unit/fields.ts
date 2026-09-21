@@ -1684,6 +1684,80 @@ describe("merge maintenance", () => {
     expect(store.queries("checkpoints")).toBe(1);
   });
 
+  test("carries no recent window when the newest commit's run overflows it", async () => {
+    const effect = (index: number, appendCursor: bigint, ordinal: number, bytes = 1) => ({
+      _id: `payload:${index}`,
+      state: "applied",
+      fieldId: "field:1",
+      epoch: 1,
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      effectId: `effect:${index}`,
+      actorId: SEED_ACTOR,
+      hash: `hash:${index}`,
+      appendCursor,
+      ordinal,
+      _creationTime: Date.now(),
+      bytes: new Uint8Array(bytes).buffer,
+    });
+    const request = {
+      runtime: {
+        schemaHash: "schema",
+        moduleGraphHash: "modules",
+        contractId: CURRENT_WIRE_CONTRACT_ID,
+      },
+      rows: [
+        {
+          table: "documents",
+          rowId: "documents:1",
+          fields: { _id: "documents:1" },
+          mergeFields: ["body"],
+        },
+      ],
+    };
+    const field = {
+      _id: "field:1",
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      epoch: 1,
+      detached: false,
+    };
+    const manifest = async (effects: Row[]) =>
+      at(
+        await fn.invoke(pull, { db: database({ fields: [field], effects }).db }, request),
+        "merge",
+        0,
+      );
+    const run = Array.from({ length: 9 }, (_, index) => effect(index, 2n, index));
+    expect(await manifest([effect(9, 1n, 0), ...run])).toEqual({
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      epoch: 1,
+      latestCursor: "00000000000000000002",
+    });
+    const oversized = [effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1, 16 * 1024)];
+    expect(await manifest(oversized)).toEqual({
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      epoch: 1,
+      latestCursor: "00000000000000000002",
+    });
+    expect(await manifest([effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1)])).toMatchObject({
+      recent: {
+        after: null,
+        effects: [{ effectId: "effect:0" }, { effectId: "effect:1" }, { effectId: "effect:2" }],
+      },
+    });
+  });
+
   test("imports a checkpoint spanning several chunks as one source, not one import per chunk", async () => {
     const payloads = Array.from({ length: 3 }, (_, index) => ({
       _id: `payload:${index}`,
