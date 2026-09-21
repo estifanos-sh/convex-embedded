@@ -1,5 +1,5 @@
 import { hex } from "../../../src/merge/identity.js";
-import { ByteReader } from "../../../src/merge/reader.js";
+import { ByteReader } from "../../../src/merge/bytes.js";
 import { Refusal, refuse, type ValueMeter } from "../../../src/merge/refusal.js";
 import { Value, type MergeValue } from "../../../src/merge/value.js";
 import { Authored, type OperationType } from "../../../src/merge/operation.js";

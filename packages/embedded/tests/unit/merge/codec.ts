@@ -4,9 +4,10 @@ import { bytesFromHex as bytes } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
-import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/prelude.js";
+import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/frame.js";
 import { decodeBundle } from "../../testkit/merge/bundle.js";
 import { Value } from "../../../src/merge/value.js";
+import { compareBytes } from "../../../src/merge/identity.js";
 
 /**
  * Drives the production prelude decoder against the corpus that specifies it.
@@ -66,7 +67,9 @@ describe("production value body codec", () => {
       // Compared structurally: the key is a diagnostic and the corpus carries a pair that proves
       // it can collapse two distinct structures onto one rendering.
       const equal =
-        left.status === "valid" && right.status === "valid" && Value.equal(left.value, right.value);
+        left.status === "valid" &&
+        right.status === "valid" &&
+        compareBytes(Value.encode(left.value), Value.encode(right.value)) === 0;
       expect(equal, vector.name).toBe(vector.equal);
     }
   });

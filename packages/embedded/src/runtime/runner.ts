@@ -8,13 +8,13 @@ import type {
   StoreSchema,
   TableDef,
 } from "../storage/types";
-import type { FieldBackend } from "../merge/binding";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Queries, type RunOptions } from "./execute";
-import { NativeField, type MergeFieldAddress } from "./field";
+import { Field, type MergeFieldAddress } from "./field";
+import type { ContainerKind } from "../merge/operation";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionReference } from "./functions";
 import { Ledger } from "./ledger";
@@ -102,10 +102,11 @@ export interface Runner {
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
   };
   readonly field?: {
-    open<S>(
+    open<S, K extends ContainerKind, Member>(
       address: MergeFieldAddress,
       apply: (update: ArrayBuffer) => Promise<void>,
-    ): Promise<FieldBackend<S>>;
+      released?: () => void,
+    ): Promise<Field<S, K, Member>>;
     settled(rejected: boolean): void;
   };
   /** The store's merge port; `field.open` composes it with the store's changes. */
@@ -256,14 +257,12 @@ export class LocalRunner implements Runner {
     const port = field && change ? { manifest, field, change } : undefined;
     this.merge = port;
     this.field = port && {
-      open: (address, apply) =>
-        NativeField.open(
-          port,
-          address,
-          apply,
-          (listener) => this.changes.subscribe(listener),
-          (listener) => this.settlements.subscribe(listener),
-        ),
+      open: (address, apply, released) =>
+        Field.open(port, address, apply, {
+          committed: (listener) => this.changes.subscribe(listener),
+          settlements: (listener) => this.settlements.subscribe(listener),
+          released,
+        }),
       settled: (rejected) => this.settlements.write(rejected),
     };
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Frame } from "../../../src/merge/frame.js";
-import { ClockTrie } from "../../../src/merge/trie.js";
+import { ClockTrie } from "../../../src/merge/clock.js";
 import { concat, unhex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
 import type { MergeValue } from "../../../src/merge/value.js";

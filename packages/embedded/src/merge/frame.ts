@@ -1,10 +1,8 @@
-import { u16be, u32be, u64be } from "./bytes.js";
-import { Context, type ContextLeaf } from "./context.js";
+import { ByteReader, u16be, u32be, u64be } from "./bytes.js";
+import { Context, type ContextLeaf } from "./clock.js";
 import { concat, hex, unhex } from "./identity.js";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
 import { Authored, CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
-import { GROUP_PRELUDE_BYTES, Prelude } from "./prelude.js";
-import { ByteReader } from "./reader.js";
 import { refuse } from "./refusal.js";
 import type { MergeValue } from "./value.js";
 import { base64 } from "../lib/base64";
@@ -15,12 +13,90 @@ const ACTOR_BYTES = 16;
 const GROUP_ID_BYTES = 24;
 const OPERATION_ID_BYTES = 25;
 const SCALAR_ID_BYTES = 27;
+/** declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || count 2 */
+export const GROUP_PRELUDE_BYTES = 70;
 const GROUP_ID_AT = 4;
-const EPOCH_AT = 28;
-const ROOT_AT = 36;
+const EPOCH_AT = GROUP_ID_AT + GROUP_ID_BYTES;
+const ROOT_AT = EPOCH_AT + 8;
+const COUNT_AT = ROOT_AT + 32;
+/** An operation ordinal is a `u8`, so a group carries 1..256 of them. */
+const MAX_OPERATIONS = 256;
 
 /** The address the readable model gives a field's one reserved root container. */
 export const ROOT = "";
+
+/**
+ * The group prelude: the first 70 bytes of an authored group.
+ *
+ * Reading it is how a group is classified before its body is allocated, which is why
+ * `declaredBytes` keeps its whole structural `u32` domain here. The 262,144-byte ceiling is
+ * admission's, not this decoder's — a group declaring more is structurally valid and refused later,
+ * outer-only, before identity publication (the rule).
+ */
+
+export type PreludeRejection =
+  | "truncated"
+  | "declaredLengthMismatch"
+  | "zeroActor"
+  | "emptyGroup"
+  | "limitExceeded";
+
+export type Prelude = {
+  readonly declaredBytes: number;
+  readonly groupIdHex: string;
+  readonly epoch: string;
+  readonly authorContextRootHex: string;
+  readonly operationCount: number;
+};
+
+export type PreludeResult =
+  | ({ readonly status: "valid" } & Prelude)
+  | { readonly status: "rejected"; readonly code: PreludeRejection };
+
+const rejected = (code: PreludeRejection): PreludeResult => ({ status: "rejected", code });
+
+export const Prelude = {
+  /**
+   * The order of the checks is itself the contract, not an implementation detail: the corpus pins
+   * a zero actor ahead of both a truncated epoch and a declared-length mismatch, and that mismatch
+   * ahead of an out-of-range operation count. Reordering them reports a different fault for the
+   * same bytes.
+   *
+   * `enclosingFrameBytes` is what the carrier says this group occupies. It is compared rather than
+   * trusted, so a group cannot declare one length and be framed at another.
+   */
+  decode(bytes: Uint8Array, enclosingFrameBytes: number): PreludeResult {
+    if (bytes.length < EPOCH_AT) return rejected("truncated");
+
+    // The actor is judged as soon as its bytes are complete, ahead of the rest of the prelude: the
+    // corpus puts a zero actor before both a truncated epoch and a declared-length mismatch.
+    const groupId = bytes.subarray(GROUP_ID_AT, EPOCH_AT);
+    if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) return rejected("zeroActor");
+
+    if (bytes.length < GROUP_PRELUDE_BYTES) return rejected("truncated");
+
+    // Length is judged only once the whole prelude is present, so incomplete bytes are reported as
+    // the truncation they are rather than as a length the sender never finished stating.
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const declaredBytes = view.getUint32(0);
+    if (declaredBytes < GROUP_PRELUDE_BYTES || declaredBytes !== enclosingFrameBytes) {
+      return rejected("declaredLengthMismatch");
+    }
+
+    const operationCount = view.getUint16(COUNT_AT);
+    if (operationCount === 0) return rejected("emptyGroup");
+    if (operationCount > MAX_OPERATIONS) return rejected("limitExceeded");
+
+    return {
+      status: "valid",
+      declaredBytes,
+      groupIdHex: hex(groupId),
+      epoch: view.getBigUint64(EPOCH_AT).toString(10),
+      authorContextRootHex: hex(bytes.subarray(ROOT_AT, COUNT_AT)),
+      operationCount,
+    };
+  },
+};
 
 const u64 = (bytes: Uint8Array): bigint => {
   let value = 0n;
@@ -501,3 +577,83 @@ export class Frame {
     );
   }
 }
+
+const length = (bytes: Uint8Array, at: number): number =>
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, false);
+
+/**
+ * A checkpoint is exactly the frames it folds, each behind its own `u32` length, rather than a
+ * second encoding that could disagree with them.
+ */
+export class Checkpoint {
+  readonly frames: readonly Frame[];
+
+  constructor(frames: readonly Frame[]) {
+    this.frames = frames;
+  }
+
+  static decode(bytes: Uint8Array): Checkpoint {
+    const frames: Frame[] = [];
+    let at = 0;
+    while (at < bytes.length) {
+      if (at + 4 > bytes.length) throw new Error("merge checkpoint is truncated.");
+      const size = length(bytes, at);
+      at += 4;
+      if (at + size > bytes.length) throw new Error("merge checkpoint frame runs past its end.");
+      frames.push(Frame.decode(bytes.subarray(at, at + size)));
+      at += size;
+    }
+    return new Checkpoint(frames);
+  }
+
+  encode(): Uint8Array<ArrayBuffer> {
+    const total = this.frames.reduce((sum, frame) => sum + frame.bytes.length + 4, 0);
+    const out = new Uint8Array(new ArrayBuffer(total));
+    const view = new DataView(out.buffer);
+    let at = 0;
+    for (const { bytes } of this.frames) {
+      view.setUint32(at, bytes.length, false);
+      out.set(bytes, at + 4);
+      at += bytes.length + 4;
+    }
+    return out;
+  }
+
+  rekey(epoch: bigint): Checkpoint {
+    return new Checkpoint(this.frames.map((frame) => frame.rekey(epoch)));
+  }
+}
+
+/**
+ * One update: a lone group frame, or a checkpoint of them.
+ *
+ * The component feeds both through one door — a push carries one authored group, or, when a
+ * re-offer carries everything durable state is missing, a container of them. Two groups cannot
+ * become one without changing their identities, so the alternative to accepting a container is
+ * losing one of them.
+ */
+export const Update = {
+  decode(bytes: Uint8Array): Frame | Checkpoint {
+    try {
+      return Frame.decode(bytes);
+    } catch {
+      // The checkpoint path owns its own length-delimited validation.
+    }
+    return Checkpoint.decode(bytes);
+  },
+
+  frames(update: Frame | Checkpoint): readonly Frame[] {
+    return update instanceof Frame ? [update] : update.frames;
+  },
+
+  /** The same update in another epoch, framed as it arrived. */
+  rekey(bytes: Uint8Array, epoch: bigint): Uint8Array<ArrayBuffer> {
+    const update = Update.decode(bytes);
+    if (update instanceof Frame) {
+      const out = new Uint8Array(new ArrayBuffer(bytes.length));
+      out.set(update.rekey(epoch).bytes);
+      return out;
+    }
+    return update.rekey(epoch).encode();
+  },
+};

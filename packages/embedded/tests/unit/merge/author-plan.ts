@@ -1,7 +1,9 @@
 import { expect, test, vi } from "vitest";
 
-import { Field, type FieldBackend } from "../../../src/merge/binding";
-import { Plan, type PlanCommands, type PlanExecution } from "../../../src/merge/plan";
+import { Plan, type PlanCommands } from "../../../src/merge/plan";
+import { Field } from "../../../src/runtime/field";
+import type { BindingFieldExecution, NativeMerge } from "../../../src/storage/native";
+import { surface } from "../../testkit/native";
 
 declare const planSymbol: unique symbol;
 
@@ -100,44 +102,51 @@ interface PlannedField {
   ): Promise<{ readonly id: Token; readonly result: Resolve<Result> }>;
 }
 
-type Execute = (plan: PlanCommands) => Promise<PlanExecution>;
-
 const token = (byte: number): Token => ({
   bytes: Uint8Array.of(byte).buffer,
   key: `token-${byte}`,
 });
 
-function fixture() {
-  const execute = vi.fn<Execute>();
-  const loadMainAuthorWasm = vi.fn();
-  const backend = {
-    read: () => Promise.reject(new Error("read is unavailable in author-plan tests")),
-    changes: () => Promise.reject(new Error("changes are unavailable in author-plan tests")),
-    cursor: () => Promise.reject(new Error("the cursor is unavailable in author-plan tests")),
-    visibility: () => Promise.reject(new Error("visibility is unavailable in author-plan tests")),
-    status: () => ({ lifecycle: "ready" as const, draft: false, error: null }),
-    subscribe: () => () => undefined,
-    flush: async () => undefined,
-    close: async () => undefined,
-    execute,
-    loadMainAuthorWasm,
-  } satisfies FieldBackend & { execute: Execute; loadMainAuthorWasm: () => unknown };
-  return {
-    execute,
-    loadMainAuthorWasm,
-    field: new Field(backend, "map") as unknown as PlannedField,
+/** The receipt the store answers a plan with, spelled as the binding carries it. */
+const receipt = (id: Token, result: Record<string, Token>): BindingFieldExecution => ({
+  groupId: { bytes: new Uint8Array(id.bytes), key: id.key },
+  result: JSON.stringify(
+    Object.fromEntries(
+      Object.entries(result).map(([key, value]) => [
+        key,
+        { bytes: [...new Uint8Array(value.bytes)], key: value.key },
+      ]),
+    ),
+  ),
+  update: Uint8Array.of(0),
+});
+
+async function fixture() {
+  const author = vi.fn<NativeMerge["fieldAuthor"]>();
+  const field = await Field.open<unknown, "map">(
+    surface({
+      fieldAuthor: author,
+      fieldRead: async () => "null",
+      manifestRead: async () => ({ epoch: 1, version: 1 }),
+    }),
+    { table: "documents", rowId: "documents:1", field: "body", kind: "doc" },
+    async () => undefined,
+  );
+  const execute = {
+    calls: (): PlanCommands[] => author.mock.calls.map(([, plan]) => JSON.parse(plan)),
+    resolve: (id: Token, result: Record<string, Token>) =>
+      author.mockResolvedValue(receipt(id, result)),
+    reject: (error: Error) => author.mockRejectedValue(error),
   };
+  return { author, execute, field: field as unknown as PlannedField };
 }
 
 test("planned group builder is synchronous, scoped, and executes exactly once after it returns", async () => {
-  const f = fixture();
+  const f = await fixture();
   let returned = false;
-  f.execute.mockImplementation(async () => {
+  f.author.mockImplementation(async () => {
     expect(returned).toBe(true);
-    return {
-      id: token(1),
-      result: { body: token(2), write: token(3) },
-    };
+    return receipt(token(1), { body: token(2), write: token(3) });
   });
 
   const result = await f.field.author((group) => {
@@ -148,18 +157,17 @@ test("planned group builder is synchronous, scoped, and executes exactly once af
     return { body, write: write.id };
   });
 
-  expect(f.execute).toHaveBeenCalledOnce();
-  expect(f.loadMainAuthorWasm).not.toHaveBeenCalled();
+  expect(f.author).toHaveBeenCalledOnce();
   expect(result).toEqual({ id: token(1), result: { body: token(2), write: token(3) } });
-  const [plan] = f.execute.mock.calls[0]!;
+  const [plan] = f.execute.calls();
   expect(JSON.stringify(plan)).not.toContain('"group"');
   expect(plan).toHaveProperty("commands");
   expect(plan).not.toHaveProperty("operations");
 });
 
 test("plan symbols are private until execute resolves the returned result", async () => {
-  const f = fixture();
-  f.execute.mockResolvedValue({ id: token(4), result: { id: token(5) } });
+  const f = await fixture();
+  f.execute.resolve(token(4), { id: token(5) });
   let symbol!: Symbol<"operation">;
 
   const result = await f.field.author((group) => {
@@ -174,7 +182,7 @@ test("plan symbols are private until execute resolves the returned result", asyn
 });
 
 test("a callback throw issues no execute or author lifecycle call", async () => {
-  const f = fixture();
+  const f = await fixture();
 
   await expect(
     f.field.author(() => {
@@ -182,13 +190,12 @@ test("a callback throw issues no execute or author lifecycle call", async () => 
     }),
   ).rejects.toThrow("cancel plan");
 
-  expect(f.execute).not.toHaveBeenCalled();
-  expect(f.loadMainAuthorWasm).not.toHaveBeenCalled();
+  expect(f.author).not.toHaveBeenCalled();
 });
 
 test("an execute rejection returns no receipt and does not retry native authoring", async () => {
-  const f = fixture();
-  f.execute.mockRejectedValue(new Error("storage rejected plan"));
+  const f = await fixture();
+  f.execute.reject(new Error("storage rejected plan"));
 
   await expect(
     f.field.author((group) => {
@@ -197,19 +204,18 @@ test("an execute rejection returns no receipt and does not retry native authorin
     }),
   ).rejects.toThrow("storage rejected plan");
 
-  expect(f.execute).toHaveBeenCalledOnce();
-  expect(f.loadMainAuthorWasm).not.toHaveBeenCalled();
+  expect(f.author).toHaveBeenCalledOnce();
 });
 
 test("symbols cannot cross plan callbacks and Unicode text uses scalar offsets", () => {
-  const first = new Plan("map");
+  const first = new Plan<"map">("map");
   const text = first.group.text();
-  const second = new Plan("map");
+  const second = new Plan<"map">("map");
 
   expect(() =>
     second.group.map.assign({ target: second.group.root, key: "body", value: text }),
   ).toThrow("Plan value is not a symbol");
-  const unicode = new Plan("text");
+  const unicode = new Plan<"text">("text");
   expect(
     unicode.group.text.insert({ target: unicode.group.root, at: { type: "start" }, text: "A🧪" })
       .scalarCount,
@@ -217,14 +223,11 @@ test("symbols cannot cross plan callbacks and Unicode text uses scalar offsets",
 });
 
 test("text and tree writes use exact relative anchors, never numeric capture", async () => {
-  const f = fixture();
+  const f = await fixture();
   const scalar = { operationId: token(6), scalarOffset: 1 } as const;
   const parent = token(7);
   const siblingPlacement = token(8);
-  f.execute.mockResolvedValue({
-    id: token(9),
-    result: { text: token(10), node: token(11), placement: token(12) },
-  });
+  f.execute.resolve(token(9), { text: token(10), node: token(11), placement: token(12) });
 
   await f.field.author((group) => {
     const text = group.text();
@@ -256,9 +259,9 @@ test("text and tree writes use exact relative anchors, never numeric capture", a
     return { text, node: node.id, placement: node.positionId };
   });
 
-  expect(f.execute).toHaveBeenCalledOnce();
-  const [plan] = f.execute.mock.calls[0]!;
-  expect(plan.commands.map((command) => command.type)).toEqual([
+  expect(f.author).toHaveBeenCalledOnce();
+  const [plan] = f.execute.calls();
+  expect(plan!.commands.map((command) => command.type)).toEqual([
     "containerCreate",
     "containerCreate",
     "containerCreate",
@@ -286,7 +289,7 @@ test("text and tree writes use exact relative anchors, never numeric capture", a
 });
 
 test("uses a moved placement as a later sequence and tree anchor", () => {
-  const planner = new Plan("map");
+  const planner = new Plan<"map">("map");
   const sequence = planner.group.sequence();
   const first = planner.group.sequence.insert({
     target: sequence,
@@ -346,7 +349,7 @@ test("uses a moved placement as a later sequence and tree anchor", () => {
 });
 
 test("emits the Rust command-plan fixture with dense slots and tagged values", () => {
-  const planner = new Plan("map");
+  const planner = new Plan<"map">("map");
   const register = planner.group.register();
   const count = planner.group.count();
   const set = planner.group.set();

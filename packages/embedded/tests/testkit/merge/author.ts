@@ -6,7 +6,7 @@ import {
   type AuthoredOperation,
   type ContainerKind,
 } from "../../../src/merge/operation.js";
-import { ByteReader } from "../../../src/merge/reader.js";
+import { ByteReader } from "../../../src/merge/bytes.js";
 import { refuse } from "../../../src/merge/refusal.js";
 import type { MergeValue } from "../../../src/merge/value.js";
 

@@ -8,9 +8,8 @@ import { describe, expect, test, vi } from "vitest";
 import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
-import { NativeField } from "../../src/runtime/field";
+import { Field } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { Field } from "../../src/merge/binding";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
@@ -220,13 +219,10 @@ describe("native storage details", () => {
       store.merge.manifest.read({ table: "roots", rowId, field: "doc" }),
     ).resolves.toBeUndefined();
 
-    const field = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        async () => undefined,
-      ),
-      "map",
+    const field = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async () => undefined,
     );
     await expect(field.root.get({ key: "title" })).resolves.toBeNull();
     await expect(
@@ -245,10 +241,13 @@ describe("native storage details", () => {
     const rowId = "roots|00000000000040008000000000000001";
     await commitRoot(store, rowId, "roots:server");
 
-    const openField = async (kind: "doc" | "text" | "count" | "set", field: string) => {
+    const openField = async <K extends "map" | "text" | "count" | "set">(
+      kind: "doc" | "text" | "count" | "set",
+      field: string,
+    ) => {
       const published: ArrayBuffer[] = [];
       const committed: Array<{ kind: string; payload: string }> = [];
-      const backend = await NativeField.open(
+      const handle = await Field.open<unknown, K>(
         native(store),
         { table: "roots", rowId, field, kind },
         async (update) => {
@@ -265,32 +264,32 @@ describe("native storage details", () => {
           );
         },
       );
-      return { backend, committed, published };
+      return { handle, committed, published };
     };
 
-    const doc = await openField("doc", "doc");
-    const docHandle = new Field(doc.backend, "map");
+    const doc = await openField<"map">("doc", "doc");
+    const docHandle = doc.handle;
     const docGroup = await docHandle.author((group) => {
       group.map.assign({ target: group.root, key: "title", value: "native" });
       return null;
     });
 
-    const text = await openField("text", "text");
-    const textHandle = new Field(text.backend, "text");
+    const text = await openField<"text">("text", "text");
+    const textHandle = text.handle;
     const textGroup = await textHandle.author((group) => {
       group.text.insert({ target: group.root, at: { type: "start" }, text: "native" });
       return null;
     });
 
-    const count = await openField("count", "count");
-    const countHandle = new Field(count.backend, "count");
+    const count = await openField<"count">("count", "count");
+    const countHandle = count.handle;
     const countGroup = await countHandle.author((group) => {
       group.count.add({ target: group.root, delta: 7n });
       return null;
     });
 
-    const set = await openField("set", "set");
-    const setHandle = new Field(set.backend, "set");
+    const set = await openField<"set">("set", "set");
+    const setHandle = set.handle;
     const setGroup = await setHandle.author((group) => {
       group.set.add({ target: group.root, value: "native" });
       return null;
@@ -340,13 +339,10 @@ describe("native storage details", () => {
       await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(staged.batch());
     };
-    const doc = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        apply,
-      ),
-      "map",
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      apply,
     );
     const changes: number[] = [];
     const statuses: Array<{ lifecycle: string; draft: boolean }> = [];
@@ -376,13 +372,10 @@ describe("native storage details", () => {
     stopChanges();
     stopStatuses();
 
-    const reopened = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        apply,
-      ),
-      "map",
+    const reopened = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      apply,
     );
     await expect(reopened.root.get({ key: "title" })).resolves.toMatchObject({ value: "observed" });
     await reopened.close();
@@ -408,7 +401,7 @@ describe("native storage details", () => {
 
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
-    const backend = await NativeField.open(
+    const doc = await Field.open<unknown, "map">(
       native(store),
       { table: "roots", rowId, field: "doc", kind: "doc" },
       async (update) => {
@@ -420,7 +413,6 @@ describe("native storage details", () => {
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
     );
-    const doc = new Field(backend, "map");
     const authored = await doc.author((group) => {
       const dynamic = group.text();
       group.map.assign({ target: group.root, key: "body", value: dynamic });
@@ -507,13 +499,10 @@ describe("native storage details", () => {
       const result = await store.commit(staged.batch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
-    const doc = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        apply,
-      ),
-      "map",
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      apply,
     );
 
     await doc.author((group) => {
@@ -636,13 +625,10 @@ describe("native storage details", () => {
 
     store = await open(path);
     await store.setup(rootSchema);
-    const reopened = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        async () => undefined,
-      ),
-      "map",
+    const reopened = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async () => undefined,
     );
     const active = async <
       Kind extends "register" | "count" | "set" | "map" | "sequence" | "text" | "tree",

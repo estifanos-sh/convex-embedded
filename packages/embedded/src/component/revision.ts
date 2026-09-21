@@ -4,7 +4,7 @@ import { paginator } from "convex-helpers/server/pagination";
 import { bytesHash, hashValue } from "../lib/hash";
 import { Blobs } from "./blob";
 import { Effects } from "./merge/effect";
-import { ClockSnapshot, FieldEngine, Update, type MergeKind } from "./merge/engine";
+import { FieldEngine, Update, type MergeKind } from "./merge/engine";
 import { Fields } from "./merge/field";
 import schema from "./schema";
 import { MAX_MERGE_FIELDS_PER_ROW, type Doc, type MutationCtx, type QueryCtx } from "./server";
@@ -158,7 +158,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         blobId,
         bytes: bytes.byteLength,
         hash,
-        clock: ClockSnapshot.encode(engine.exportClock()),
+        clock: engine.exportClock(),
       });
       await new Effects(this.ctx).append(field, `restore:${revId}`, engine.groupHeights());
     }

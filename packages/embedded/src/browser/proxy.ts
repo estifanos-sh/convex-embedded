@@ -25,7 +25,7 @@ import type {
   MergeFieldPort,
   MergeToken,
 } from "../storage/types";
-import { NativeField } from "../runtime/field";
+import { Field } from "../runtime/field";
 import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
@@ -304,18 +304,16 @@ export class WorkerRunner implements EmbeddedRunner {
   };
 
   readonly field: NonNullable<Runner["field"]> = {
-    open: (address, apply) =>
-      NativeField.open(
-        this.merge,
-        address,
-        apply,
-        (listener) => this.changes.subscribe(listener),
-        (listener) => this.settlements.subscribe(listener),
-        (listener) =>
+    open: (address, apply, released) =>
+      Field.open(this.merge, address, apply, {
+        committed: (listener) => this.changes.subscribe(listener),
+        settlements: (listener) => this.settlements.subscribe(listener),
+        refused: (listener) =>
           this.connection.subscribe((frame) => {
             if (frame.replication?.status === "error") listener(frame.replication.error.message);
           }),
-      ),
+        released,
+      }),
     settled: (rejected: boolean) => {
       if (this.state === "active" && this.link) this.settlements.write(rejected);
     },

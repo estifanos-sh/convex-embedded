@@ -4,12 +4,11 @@ import { bytesFromHex } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
-import { Frame } from "../../../src/merge/frame.js";
+import { Frame, Prelude } from "../../../src/merge/frame.js";
 import { GroupAuthor } from "../../testkit/merge/author.js";
-import { Prelude } from "../../../src/merge/prelude.js";
 import { hex } from "../../../src/merge/identity.js";
 import { Authored, OPERATION_TYPES, type AuthoredOperation } from "../../../src/merge/operation.js";
-import { ByteReader } from "../../../src/merge/reader.js";
+import { ByteReader } from "../../../src/merge/bytes.js";
 import { Value } from "../../../src/merge/value.js";
 
 const operations = readMergeFixture<{

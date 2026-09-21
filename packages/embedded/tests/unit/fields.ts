@@ -1,5 +1,5 @@
 import { commitTsPlaceholder } from "../../src/runtime/value";
-import { Update } from "../../src/merge/checkpoint";
+import { Update } from "../../src/merge/frame";
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { convexToJson, type Value } from "convex/values";
@@ -30,7 +30,7 @@ const engines = vi.hoisted(() => {
         sources += 1;
         bytes += source.byteLength;
       },
-      exportClock: () => ({ epoch: "0", usable: true, root: "", leaves: [], heights: [] }),
+      exportClock: () => EMPTY_CLOCK,
       verify: async () => "admitted",
       placed: () => ({ groupId: `mock:${created.length}:${sources}`, height: 1n }),
       groupHeights: () => [],
@@ -72,7 +72,7 @@ import { GroupAuthor } from "../testkit/merge/author";
 import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
 import { at, bytes as buffer, first, forged, pluck, rows as listed, text } from "../testkit/value";
-import { Context } from "../../src/merge/context";
+import { Context } from "../../src/merge/clock";
 import { unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
@@ -2710,9 +2710,12 @@ describe("merge fold", () => {
     const seeded = engines.clocks.length;
     const store = await fold();
     const [folded] = store.table("checkpoints");
-    expect(engines.clocks.slice(seeded), "the seeded checkpoint's clock was restored").toEqual([
-      { epoch: "0", usable: true, root: "", leaves: [], heights: [] },
-    ]);
+    expect(
+      engines.clocks
+        .slice(seeded)
+        .map((clock) => JSON.parse(new TextDecoder().decode(buffer(clock)))),
+      "the seeded checkpoint's clock was restored",
+    ).toEqual([{ epoch: "0", usable: true, root: "", leaves: [], heights: [] }]);
     const stored = folded?.clock;
     expect(stored).toBeInstanceOf(ArrayBuffer);
     expect(JSON.parse(new TextDecoder().decode(buffer(stored)))).toEqual({

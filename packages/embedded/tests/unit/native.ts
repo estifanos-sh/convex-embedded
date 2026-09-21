@@ -1,9 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { Actor, FieldEngine, type Request } from "../../src/component/merge/engine";
+import { FieldEngine, type Request } from "../../src/component/merge/engine";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
-import { ClockTrie, type ClockEntry } from "../../src/merge/trie";
+import { ClockTrie, type ContextLeaf as ClockEntry } from "../../src/merge/clock";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { bytesHash } from "../../src/lib/hash";
 import { compareBytes, hex, unhex } from "../../src/merge/identity";
@@ -107,21 +107,6 @@ const textInsert = (after: Uint8Array | null, text: string): AuthoredOperation =
   address: null,
   after,
   text: encoder.encode(text),
-});
-
-describe("native merge actor identity", () => {
-  test("accepts one canonical nonzero actor id", () => {
-    expect(Actor.decode(ACTOR)).toEqual(unhex(ACTOR));
-  });
-
-  test.each([
-    "42",
-    "AABBCCDDEEFF00112233445566778899",
-    "00000000000000000000000000000000",
-    "not-an-actor",
-  ])("rejects noncanonical actor id %s", (actorId) => {
-    expect(Actor.decode(actorId)).toBeUndefined();
-  });
 });
 
 describe("native merge verification", () => {

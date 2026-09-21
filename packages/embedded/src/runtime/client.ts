@@ -61,12 +61,13 @@ import {
 } from "./connection";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
-import { Field, type FieldBackend, type FieldValue } from "../merge/binding";
+import type { FieldValue } from "../merge/binding";
 import type {
   CountHandle,
   CountOptions,
   DocHandle,
   DocOptions,
+  Field,
   FieldOptions,
   MergeCountScope,
   MergeDocScope,
@@ -730,23 +731,18 @@ export class EmbeddedClient {
     // lists the row replicates the field as a manifest only, so the field's history flows while
     // the handle holds this watch and stops with it — and the open below waits for it to land.
     const release = this.watch(query, args).onUpdate(() => undefined);
-    let backend: FieldBackend<S>;
     try {
-      backend = await runner.field.open<S>(address, async (update) => {
-        await this.mutation(apply, { ...args, update: update.slice(0) });
-      });
+      return await runner.field.open<S, K, Member>(
+        address,
+        async (update) => {
+          await this.mutation(apply, { ...args, update: update.slice(0) });
+        },
+        release,
+      );
     } catch (error) {
       release();
       throw error;
     }
-    // The backend is a class instance; its methods live on the prototype, so the release is
-    // hooked onto the instance's close rather than spread into a copy.
-    const close = backend.close.bind(backend);
-    backend.close = async () => {
-      release();
-      await close();
-    };
-    return new Field<S, K, Member>(backend, root);
   }
 
   private reset(): Promise<void> {

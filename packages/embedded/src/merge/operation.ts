@@ -7,9 +7,8 @@
  * for the typed ref the engine derives itself.
  */
 
-import { framed, optional, u8, vu32 } from "./bytes.js";
+import { framed, optional, u8, vu32, type ByteReader } from "./bytes.js";
 import { compareBytes, concat } from "./identity.js";
-import type { ByteReader } from "./reader.js";
 import { refuse } from "./refusal.js";
 import { Magnitude, Value, type MergeValue } from "./value.js";
 

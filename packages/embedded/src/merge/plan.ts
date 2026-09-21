@@ -376,7 +376,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
   readonly group: PlanGroup<RootKind, RootSetMember>;
   readonly #commands: Wire[] = [];
 
-  constructor(rootKind: RootKind) {
+  constructor(rootKind: ContainerKind) {
     // Plan symbols carry their kind only as a phantom type; the casts on the root and the group
     // are where the builder's runtime table becomes those types.
     const root = new PlanSymbol(this, `container:${rootKind}`, ROOT) as RootContainer<

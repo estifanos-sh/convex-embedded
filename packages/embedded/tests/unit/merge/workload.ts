@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { Authored } from "../../../src/merge/operation.js";
 import { Frame } from "../../../src/merge/frame.js";
-import { ByteReader } from "../../../src/merge/reader.js";
+import { ByteReader } from "../../../src/merge/bytes.js";
 import { Refusal } from "../../../src/merge/refusal.js";
 
 const corpus = JSON.parse(

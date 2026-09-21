@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { ClockTrie, type ClockEntry } from "../../../src/merge/trie.js";
+import { ClockTrie, type ContextLeaf as ClockEntry } from "../../../src/merge/clock.js";
 import { concat, unhex } from "../../../src/merge/identity.js";
 
 const corpus = JSON.parse(

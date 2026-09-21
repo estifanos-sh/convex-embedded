@@ -24,13 +24,13 @@
   "packages/embedded/src/local/types.ts": {
     "any": 1
   },
-  "packages/embedded/src/merge/binding.ts": {
-    "as": 1
-  },
   "packages/embedded/src/merge/plan.ts": {
     "as": 2
   },
   "packages/embedded/src/runtime/doc.ts": {
+    "as": 1
+  },
+  "packages/embedded/src/runtime/field.ts": {
     "as": 1
   },
   "packages/embedded/src/runtime/functions.ts": {
@@ -406,14 +406,14 @@
     "as": 1
   },
   "packages/embedded/tests/unit/field-backend.ts": {
-    "nonNull": 7
+    "nonNull": 6
   },
   "packages/embedded/tests/unit/memory.ts": {
     "nonNull": 2,
     "as": 1
   },
   "packages/embedded/tests/unit/merge/author-plan.ts": {
-    "nonNull": 2,
+    "nonNull": 1,
     "asUnknown": 1,
     "as": 2
   },

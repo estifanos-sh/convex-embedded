@@ -8,9 +8,9 @@
  */
 
 import * as domain from "./domain.js";
-import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/prelude.js";
+import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/frame.js";
 import { Authored } from "../../../src/merge/operation.js";
-import { ByteReader } from "../../../src/merge/reader.js";
+import { ByteReader } from "../../../src/merge/bytes.js";
 import { Refusal, refuse } from "../../../src/merge/refusal.js";
 import { hex, Lineage } from "../../../src/merge/identity.js";
 

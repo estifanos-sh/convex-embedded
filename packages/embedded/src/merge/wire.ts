@@ -86,8 +86,6 @@ export interface Request<S, K extends ContainerKind, M extends Method<K>> {
 }
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type Token = binding.Identity<unknown, unknown>;
-type Encoder<A> = (args: A) => Json;
 type Decoder<T> = (value: unknown) => T;
 
 const invalid = (what: string): never => {
@@ -155,35 +153,31 @@ export const Identity = {
     return { bytes: [...new Uint8Array(value.bytes)], key: value.key };
   },
 };
-const optionalToken = (value: Token | null | undefined): Json =>
-  value === null || value === undefined ? null : Identity.encode(value);
 
 export const Pagination = {
-  encode(value: binding.PaginationOpts): { numItems: number; cursor: string | null } {
+  encode(value: unknown): { numItems: number; cursor: string | null } {
+    const { numItems, cursor } = fields(value, "paginationOpts");
     if (
-      !value ||
-      !Number.isSafeInteger(value.numItems) ||
-      value.numItems < 1 ||
-      value.numItems > 64 ||
-      (value.cursor !== null &&
-        (typeof value.cursor !== "string" || new TextEncoder().encode(value.cursor).length > 256))
+      typeof numItems !== "number" ||
+      !Number.isSafeInteger(numItems) ||
+      numItems < 1 ||
+      numItems > 64 ||
+      (cursor !== null &&
+        (typeof cursor !== "string" || new TextEncoder().encode(cursor).length > 256))
     )
-      invalid("paginationOpts");
-    return { numItems: value.numItems, cursor: value.cursor };
+      return invalid("paginationOpts");
+    return { numItems, cursor };
   },
 };
 
 const selector = (
-  value: binding.ScalarSelector<unknown>,
+  value: unknown,
 ): { operationId: { bytes: number[]; key: string }; scalarOffset: number } => {
-  if (
-    !value ||
-    !Number.isSafeInteger(value.scalarOffset) ||
-    value.scalarOffset < 0 ||
-    value.scalarOffset > 32767
-  )
-    invalid("scalar offset");
-  return { operationId: Identity.encode(value.operationId), scalarOffset: value.scalarOffset };
+  const object = fields(value, "scalar selector");
+  const offset = object.scalarOffset;
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > 32767)
+    return invalid("scalar offset");
+  return { operationId: Identity.encode(object.operationId), scalarOffset: offset };
 };
 
 export const ScalarId = {
@@ -200,29 +194,7 @@ export const ScalarId = {
           : invalid("scalar offset"),
     });
   },
-  encode(value: binding.ScalarId<unknown>): Json {
-    return { ...Identity.encode(value), ...selector(value) };
-  },
 };
-
-const capture = (value: Capture): { index: string; affinity: "left" | "right" } => {
-  if (
-    typeof value.index !== "bigint" ||
-    value.index < 0n ||
-    value.index > 0xffff_ffff_ffff_ffffn ||
-    (value.affinity !== "left" && value.affinity !== "right")
-  )
-    throw new Error("Position requires a bigint gap and explicit affinity");
-  return { index: value.index.toString(), affinity: value.affinity };
-};
-const key = (value: string): string => (typeof value === "string" ? value : invalid("key"));
-const paged = (args: Paged): Json => ({ paginationOpts: Pagination.encode(args.paginationOpts) });
-const placed = (args: Paged & Placed<unknown, "sequence" | "text" | "tree">): Json => ({
-  paginationOpts: Pagination.encode(args.paginationOpts),
-  position: optionalToken(args.position),
-});
-const empty = (): Json => ({});
-const identified = (args: { id: Token }): Json => ({ id: Identity.encode(args.id) });
 
 /** The container reference an object field value is, or `undefined` for a plain object. */
 const containerRef = (input: {
@@ -369,18 +341,6 @@ const textRun = <S>(input: unknown): TextRun<S> =>
 const activity = (input: unknown): Activity =>
   input === null || input === "active" || input === "dormant" ? input : invalid("activity");
 
-/** A failure cause as a listener may keep it: a bounded message and an optional code. */
-export const Cause = {
-  decode(input: unknown): { code?: string; message: string } {
-    const object = fields(input, "cause");
-    const message = string(object.message, "cause message");
-    return Object.freeze({
-      message: Array.from(message).slice(0, 512).join(""),
-      ...(object.code === undefined ? {} : { code: string(object.code, "cause code") }),
-    });
-  },
-};
-
 const changedContainer = <S>(input: unknown): binding.ChangedContainer<S> => {
   const object = fields(input, "changed container");
   const containerKind = kind(object.kind);
@@ -521,45 +481,6 @@ export const Changes = {
   },
 };
 
-const requests = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Encoder<Args<S, K, M>> } } => {
-  const common = { activity: empty };
-  return {
-    register: { get: empty, ...common },
-    count: { get: empty, ...common },
-    set: { has: (args) => ({ value: FieldValue.encode(args.value) }), list: paged, ...common },
-    map: { get: (args) => ({ key: key(args.key) }), list: paged, ...common },
-    sequence: {
-      get: identified,
-      list: placed,
-      "position.capture": capture,
-      ...common,
-    },
-    tree: {
-      get: identified,
-      list: (args) => ({
-        parentNodeId: optionalToken(args.parentNodeId),
-        paginationOpts: Pagination.encode(args.paginationOpts),
-        position: optionalToken(args.position),
-      }),
-      "position.capture": (args) => ({
-        ...capture(args),
-        parentNodeId: optionalToken(args.parentNodeId),
-      }),
-      ...common,
-    },
-    text: {
-      get: (args) => ({ id: ScalarId.encode(args.id) }),
-      list: placed,
-      "position.capture": capture,
-      "mark.list": (args) => ({
-        scalarId: selector(args.scalarId),
-        paginationOpts: Pagination.encode(args.paginationOpts),
-      }),
-      ...common,
-    },
-  };
-};
-
 const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
   const shared = { activity };
   const position = { "position.capture": Identity.decode<S, never> };
@@ -594,6 +515,40 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
   };
 };
 
+/**
+ * One read argument toward the reader, encoded by what the argument is: each is the runtime check
+ * behind its TypeScript brand, so a value from another field, epoch, or kind is refused here.
+ */
+const argument = (name: string, value: unknown): Json => {
+  switch (name) {
+    case "paginationOpts":
+      return Pagination.encode(value);
+    case "value":
+      return FieldValue.encode(value);
+    case "key":
+      return string(value, "key");
+    case "index":
+      if (typeof value !== "bigint" || value < 0n || value > 0xffff_ffff_ffff_ffffn)
+        throw new Error("Position requires a bigint gap and explicit affinity");
+      return value.toString();
+    case "affinity":
+      if (value !== "left" && value !== "right")
+        throw new Error("Position requires a bigint gap and explicit affinity");
+      return value;
+    case "scalarId":
+      return selector(value);
+    case "id":
+      return record(value)?.scalarOffset === undefined
+        ? Identity.encode(value)
+        : { ...Identity.encode(value), ...selector(value) };
+    case "position":
+    case "parentNodeId":
+      return value === null ? null : Identity.encode(value);
+    default:
+      return invalid("read argument");
+  }
+};
+
 /** One read as the native reader takes it: the address, the method, and its encoded arguments. */
 export const Request = {
   encode<S, K extends ContainerKind, M extends Method<K>>(request: Request<S, K, M>): Json {
@@ -607,7 +562,11 @@ export const Request = {
             : { id: Identity.encode(address.ref.id), kind: address.ref.kind },
       },
       method,
-      args: requests<S>()[address.kind][method](args),
+      args: Object.fromEntries(
+        Object.entries(fields(args, "read arguments")).flatMap(([name, value]) =>
+          value === undefined ? [] : [[name, argument(name, value)]],
+        ),
+      ),
     };
   },
 };

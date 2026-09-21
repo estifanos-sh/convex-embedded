@@ -1,5 +1,4 @@
 import { Blobs } from "./blob";
-import { ClockSnapshot } from "./merge/engine";
 import { Fields } from "./merge/field";
 import type { Id, MutationCtx, QueryCtx } from "./server";
 
@@ -37,7 +36,7 @@ export class Fold<Ctx extends QueryCtx = QueryCtx> {
       return null;
     return {
       bytes: bytes.buffer,
-      clock: ClockSnapshot.encode(folded.engine.exportClock()),
+      clock: folded.engine.exportClock(),
       through: folded.through,
       supersedes: folded.checkpoint?._id ?? null,
     };

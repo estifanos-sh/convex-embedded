@@ -1,10 +1,9 @@
 import { expect, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
-import { Context } from "../../../src/merge/context";
-import { Frame } from "../../../src/merge/frame";
+import { Context } from "../../../src/merge/clock";
+import { Frame, Update } from "../../../src/merge/frame";
 import { unhex } from "../../../src/merge/identity";
-import { Update } from "../../../src/merge/checkpoint";
 import { GroupAuthor } from "../../testkit/merge/author";
 
 const actor = (byte: number) => new Uint8Array(16).fill(byte);
@@ -59,8 +58,12 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   restored.import(carried.buffer);
 
   expect(restored.groupHeights()).toEqual(origin.groupHeights());
-  expect(restored.exportClock().epoch).toBe("7");
-  expect(restored.exportClock().root).not.toBe(origin.exportClock().root);
+  const clock = (engine: FieldEngine): { epoch: string; root: string } => {
+    const { epoch, root } = JSON.parse(new TextDecoder().decode(engine.exportClock()));
+    return { epoch, root };
+  };
+  expect(clock(restored).epoch).toBe("7");
+  expect(clock(restored).root).not.toBe(clock(origin).root);
   expect(restored.materialize("doc")).toEqual(origin.materialize("doc"));
 
   const lone = Update.rekey(first, 7n);

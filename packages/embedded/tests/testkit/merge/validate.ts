@@ -1,6 +1,5 @@
 import type { Group, MergeScalar, Operation, Scenario } from "../../../src/merge/model.js";
 import { State } from "../../../src/merge/state.js";
-import { Text } from "../../../src/merge/text.js";
 
 export type SemanticCode =
   | "emptyGroup"
@@ -487,7 +486,7 @@ function requireContiguousMarkRanges(
         item.operation.type === "textRetract" ? item.operation.scalarIds : [],
       ),
     );
-    const visible = Text.topology(view)
+    const visible = State.topology(view)
       .filter((scalar) => !retracted.has(scalar.id))
       .map((scalar) => scalar.id);
     const indexes = scalarIds.map((id) => visible.indexOf(id));

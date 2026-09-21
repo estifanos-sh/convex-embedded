@@ -1,6 +1,5 @@
-import { framed, u64be, u8, vu32 } from "./bytes.js";
+import { framed, u64be, u8, vu32, type ByteReader } from "./bytes.js";
 import { compareBytes, concat } from "./identity.js";
-import type { ByteReader } from "./reader.js";
 import { refuse } from "./refusal.js";
 
 /**
@@ -198,55 +197,4 @@ export const Value = {
         );
     }
   },
-
-  /**
-   * Structural equality.
-   *
-   * The canonical key is a diagnostic rendering and must never be used for this (the rule). It
-   * genuinely collapses: one string `"a,string:b"` renders exactly as two strings `"a"` and `"b"`,
-   * and the corpus carries that pair to prove the point. Equality walks the decoded values instead.
-   */
-  equal(left: MergeValue, right: MergeValue): boolean {
-    switch (left.kind) {
-      case "null":
-        return right.kind === "null";
-      case "boolean":
-        return right.kind === "boolean" && left.value === right.value;
-      case "string":
-        return right.kind === "string" && left.value === right.value;
-      case "bigint":
-        return right.kind === "bigint" && left.value === right.value;
-      case "number":
-        // Raw bits, so +0 and -0 stay distinct and the one canonical NaN equals itself.
-        return right.kind === "number" && left.bits === right.bits;
-      case "bytes":
-        return right.kind === "bytes" && compareBytes(left.value, right.value) === 0;
-      case "container":
-        return (
-          right.kind === "container" && compareBytes(left.operationId, right.operationId) === 0
-        );
-      case "array":
-        return right.kind === "array" && sameList(left.items, right.items, Value.equal);
-      case "object":
-        return (
-          right.kind === "object" &&
-          sameList(
-            left.entries,
-            right.entries,
-            (mine, theirs) => mine.key === theirs.key && Value.equal(mine.value, theirs.value),
-          )
-        );
-    }
-  },
 };
-
-const sameList = <T>(
-  left: readonly T[],
-  right: readonly T[],
-  same: (left: T, right: T) => boolean,
-): boolean =>
-  left.length === right.length &&
-  left.every((item, index) => {
-    const other = right[index];
-    return other !== undefined && same(item, other);
-  });

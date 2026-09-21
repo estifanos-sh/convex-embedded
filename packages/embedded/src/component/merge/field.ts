@@ -12,7 +12,7 @@ import {
 } from "../server";
 import { read as readTime } from "../time";
 import { Effects } from "./effect";
-import { ClockSnapshot, FieldEngine, type MergeKind } from "./engine";
+import { FieldEngine, type MergeKind } from "./engine";
 
 type Field = Doc<"fields">;
 type Checkpoint = Doc<"checkpoints">;
@@ -118,7 +118,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const imported = due({ checkpointBytes, tail: tail.length, tailBytes });
     if (imported) {
       if (checkpoint !== undefined) {
-        engine.importCheckpoint(Blobs.join(chunks), ClockSnapshot.decode(checkpoint.clock));
+        engine.importCheckpoint(Blobs.join(chunks), checkpoint.clock);
       }
       for (const effect of tail) engine.import(effect.bytes);
     }

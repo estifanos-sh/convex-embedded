@@ -4,8 +4,7 @@ import { describe, expect, test } from "vitest";
 import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
-import { NativeField } from "../../src/runtime/field";
-import { Field } from "../../src/merge/binding";
+import { Field } from "../../src/runtime/field";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { native, nativeModule, openNativeStore } from "../testkit/native";
@@ -53,13 +52,10 @@ describe("native change journal", () => {
       await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(staged.batch());
     };
-    const doc = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        apply,
-      ),
-      "map",
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      apply,
     );
     const { result: text } = await doc.author((author) => {
       const tree = author.tree();
@@ -128,13 +124,10 @@ describe("native change journal", () => {
       await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(staged.batch());
     };
-    const doc = new Field(
-      await NativeField.open(
-        native(store),
-        { table: "roots", rowId, field: "doc", kind: "doc" },
-        apply,
-      ),
-      "map",
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      apply,
     );
     const { result: text } = await doc.author((author) => {
       const text = author.text();

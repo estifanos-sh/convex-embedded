@@ -1,4 +1,6 @@
+import { reportListenerError } from "../lib/error";
 import { record } from "../lib/record";
+import { Signal } from "../lib/signal";
 import type {
   FieldRef,
   MergeChangePageRequest,
@@ -11,19 +13,20 @@ import type { Value } from "convex/values";
 import type { Commit } from "./change";
 
 import type {
-  Field,
   ContainerHandle,
-  FieldBackend,
-  MaterializedChange,
+  ContainerRef,
   FieldStatus,
-  PaginationOpts,
-  Page,
+  FieldValue,
   GroupId,
-  OperationId,
+  Identity,
+  MaterializedChange,
+  Page,
+  PaginationOpts,
+  SetHandle as SetRootHandle,
 } from "../merge/binding";
 import * as wire from "../merge/wire";
-import type { ContainerKind } from "../merge/operation";
-import type { PlanCommands, PlanExecution } from "../merge/plan";
+import { CONTAINER_KINDS, type ContainerKind } from "../merge/operation";
+import { Plan, type PlanGroup, type PlanResult, type ResolvePlanResult } from "../merge/plan";
 import type {
   CountFieldCapability,
   DocFieldCapability,
@@ -178,8 +181,17 @@ export interface MergeFieldAddress {
 
 type Apply = (update: ArrayBuffer) => Promise<void>;
 type Subscribe<T> = (listener: (value: T) => void) => () => void;
-type Event = { type: "change" } | { type: "status"; value: FieldStatus };
+/** What a field listens to while open: the store's commits, hosted settlements, and refusals. */
+export type FieldSignals = {
+  readonly committed?: Subscribe<Commit>;
+  readonly settlements?: Subscribe<boolean>;
+  readonly refused?: Subscribe<string>;
+  /** Runs once, when the handle closes, for whatever the opener held on the field's behalf. */
+  readonly released?: () => void;
+};
 type RefreshScope = "queued" | "committed";
+
+const ROOT_KINDS = { doc: "map", text: "text", count: "count", set: "set" } as const;
 
 function nativeAuthorResult(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(nativeAuthorResult);
@@ -207,44 +219,66 @@ function manifestEpoch(value: MergeManifest | undefined): bigint {
   return BigInt(epoch);
 }
 
+/** An application-supplied identity, checked and copied before it names anything. */
+const copied = <S, K>(value: unknown): Identity<S, K> =>
+  wire.Identity.decode<S, K>(wire.Identity.encode(value));
+
 /**
- * One collaborative field over a store's merge port: what a `Field` handle authors against and
- * reads from. A committed change on the field's row and a settlement of its authored work each
- * refresh the manifest stamp and the draft flag.
+ * One authorized collaborative field over a store's merge port: read handles over its root and
+ * dynamic containers, an atomic planned-authoring surface, and the field's local lifecycle.
+ *
+ * `author` invokes its callback synchronously, records no external effects until it returns, and
+ * sends exactly one plan to the store. A committed change on the field's row and a settlement of
+ * its authored work each refresh the manifest stamp and the draft flag.
+ *
+ * @typeParam S The field scope.
+ * @typeParam K The root container family.
+ * @typeParam RootSetMember The member type a set root admits.
+ * @internal
  */
-export class NativeField<S> implements FieldBackend<S> {
-  private closed = false;
-  private current: FieldStatus = { lifecycle: "ready", draft: false, error: null };
-  private stamp: { epoch: bigint; version: bigint | undefined };
-  private requested: RefreshScope | undefined;
-  private refreshing = false;
-  private readonly listeners = new Set<(event: Event) => void>();
-  private readonly publications = new Set<Promise<unknown>>();
-  private readonly field: MergeField;
-  private readonly at: FieldRef;
-  private readonly stops: Array<(() => void) | undefined>;
+export class Field<
+  S = unknown,
+  K extends ContainerKind = ContainerKind,
+  RootSetMember = FieldValue<S>,
+> {
+  /** The declared root; a set root admits only the field's declared member type. */
+  readonly root: K extends "set" ? SetRootHandle<S, RootSetMember> : ContainerHandle<S, K>;
+  readonly #status = new Signal<FieldStatus>(
+    Object.freeze({ lifecycle: "ready", draft: false, error: null }),
+  );
+  readonly #changes = new Signal<undefined>(undefined);
+  #pending: Promise<unknown> | undefined;
+  #closing: Promise<void> | undefined;
+  #closed = false;
+  #stamp: { epoch: bigint; version: bigint | undefined };
+  #requested: RefreshScope | undefined;
+  #refreshing = false;
+  readonly #field: MergeField;
+  readonly #at: FieldRef;
+  readonly #stops: Array<(() => void) | undefined>;
 
   private constructor(
     private readonly port: MergeFieldPort,
     private readonly address: MergeFieldAddress,
     private readonly apply: Apply,
     manifest: MergeManifest | undefined,
-    committed: Subscribe<Commit> | undefined,
-    settlements: Subscribe<boolean> | undefined,
+    private readonly signals: FieldSignals,
   ) {
-    this.at = { table: address.table, rowId: address.rowId, field: address.field };
-    this.field = port.field(this.at);
-    this.stamp = {
+    this.#at = { table: address.table, rowId: address.rowId, field: address.field };
+    this.#field = port.field(this.#at);
+    this.#stamp = {
       epoch: manifestEpoch(manifest),
       version: manifest === undefined ? undefined : manifestVersion(manifest),
     };
-    this.stops = [
-      committed?.(({ change }) => {
+    // The set member type is a phantom the wire never checks; this is where the root takes it.
+    this.root = this.#handle(ROOT_KINDS[address.kind], null) as Field<S, K, RootSetMember>["root"];
+    this.#stops = [
+      signals.committed?.(({ change }) => {
         if (change.tables.has(address.table) || change.rows.get(address.table)?.has(address.rowId))
-          this.request("committed");
+          this.#request("committed");
       }),
-      settlements?.((rejected) => {
-        if (this.current.draft) this.request(rejected ? "committed" : "queued");
+      signals.settlements?.((rejected) => {
+        if (this.#status.get().draft) this.#request(rejected ? "committed" : "queued");
       }),
     ];
   }
@@ -255,15 +289,14 @@ export class NativeField<S> implements FieldBackend<S> {
    * against the empty field. The capability query the handle holds is what brings the history,
    * so the open waits for the commit that delivers it.
    */
-  static async open<S>(
+  static async open<S, K extends ContainerKind = ContainerKind, RootSetMember = FieldValue<S>>(
     port: MergeFieldPort,
     address: MergeFieldAddress,
     apply: Apply,
-    committed?: Subscribe<Commit>,
-    settlements?: Subscribe<boolean>,
-    refused?: Subscribe<string>,
-  ): Promise<NativeField<S>> {
+    signals: FieldSignals = {},
+  ): Promise<Field<S, K, RootSetMember>> {
     const at = { table: address.table, rowId: address.rowId, field: address.field };
+    const { committed, refused } = signals;
     let manifest = await port.manifest.read(at);
     while (manifest !== undefined && !manifest.held) {
       if (committed === undefined) {
@@ -291,185 +324,295 @@ export class NativeField<S> implements FieldBackend<S> {
         throw new Error(`Authorized merge field's history was refused by this device: ${refusal}`);
       }
     }
-    const field = new NativeField<S>(port, address, apply, manifest, committed, settlements);
-    if (await field.field.has()) field.update({ draft: true });
+    const field = new Field<S, K, RootSetMember>(port, address, apply, manifest, signals);
+    if (await field.#field.has()) field.#update({ draft: true });
     return field;
   }
 
-  execute(plan: PlanCommands): Promise<PlanExecution> {
-    return this.publish(async () => {
-      const executed = await this.field.author(this.address.kind, JSON.stringify(plan));
+  /**
+   * Stages one atomic authored group and sends it as one plan.
+   *
+   * @returns The group's receipt, `{ id, result }`, with every returned plan symbol resolved to a
+   * copied causal identity.
+   * @throws If the field is closed, another group is in progress, the callback is asynchronous,
+   * the projected result is unsupported, or the store rejects the atomic plan.
+   */
+  readonly author = <Result extends PlanResult>(
+    operations: (
+      group: PlanGroup<K, RootSetMember>,
+    ) => Result extends PromiseLike<unknown> ? never : Result,
+  ): Promise<{ readonly id: GroupId<S>; readonly result: ResolvePlanResult<Result> }> =>
+    this.#publish(async () => {
+      const plan = new Plan<K, RootSetMember>(ROOT_KINDS[this.address.kind]);
+      const result = operations(plan.group);
+      const returned: unknown = result;
+      if (
+        returned !== null &&
+        (typeof returned === "object" || typeof returned === "function") &&
+        "then" in returned &&
+        typeof returned.then === "function"
+      )
+        throw new Error("Group callback must be synchronous");
+      const executed = await this.#field.author(
+        this.address.kind,
+        JSON.stringify(plan.commands(result)),
+      );
       await this.apply(executed.update.buffer);
-      return {
-        id: wire.Identity.decode(executed.groupId),
-        result: nativeAuthorResult(
-          typeof executed.result === "string" ? JSON.parse(executed.result) : executed.result,
-        ),
-      };
+      return Object.freeze({
+        id: wire.Identity.decode<S, "group">(executed.groupId),
+        result: plan.resolve(result, {
+          id: wire.Identity.decode(executed.groupId),
+          result: nativeAuthorResult(
+            typeof executed.result === "string" ? JSON.parse(executed.result) : executed.result,
+          ),
+        }),
+      });
     });
+
+  readonly group = Object.freeze({
+    visibility: Object.freeze({
+      assign: ({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) =>
+        this.#publish(async () => {
+          if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
+          const id = wire.Identity.encode(targetGroupId);
+          const encoded = await this.#field.visibility(
+            this.address.kind,
+            { bytes: Uint8Array.from(id.bytes), key: id.key },
+            visible,
+          );
+          await this.apply(encoded.update.buffer);
+          return {
+            id: wire.Identity.decode<S, "group">(encoded.groupId),
+            operationId: wire.Identity.decode<S, "operation">(encoded.operationId),
+          };
+        }),
+    }),
+  });
+
+  readonly container = Object.freeze({
+    get: async <Kind extends ContainerKind>({
+      ref,
+    }: {
+      ref: ContainerRef<S, Kind>;
+    }): Promise<
+      { state: "active"; handle: ContainerHandle<S, Kind> } | { state: "dormant" } | null
+    > => {
+      if (!ref || !CONTAINER_KINDS.includes(ref.kind))
+        throw new Error("container.get requires a dynamic ref");
+      const captured = { id: copied<S, `container:${Kind}`>(ref.id), kind: ref.kind };
+      const address: wire.Address<S> = { kind: ref.kind, ref: captured };
+      const state = await this.read({ address, method: "activity", args: {} });
+      return state === null
+        ? null
+        : state === "dormant"
+          ? { state }
+          : { state, handle: this.#handle(captured.kind, captured) };
+    },
+  });
+
+  readonly change = Object.freeze({
+    // The journal opens on a baseline of everything the field holds; a reader that already
+    // reads the field whole wants only what changes from here on, and this is where that starts.
+    capture: async (): Promise<string> => {
+      this.#ready();
+      return await this.port.change.cursor(this.#at);
+    },
+    list: async ({
+      paginationOpts,
+    }: {
+      paginationOpts: PaginationOpts;
+    }): Promise<Page<MaterializedChange<S>>> => {
+      this.#ready();
+      const page = wire.Pagination.encode(paginationOpts);
+      const request: MergeChangePageRequest = {
+        limit: page.numItems,
+        ...(page.cursor === null ? {} : { cursor: page.cursor }),
+      };
+      return wire.Changes.decode<S>(await this.port.change.list(this.#at, request));
+    },
+    subscribe: ({ listener }: { listener: () => void }) => {
+      this.#ready();
+      return this.#changes.subscribe(listener);
+    },
+  });
+
+  readonly status = Object.freeze({
+    get: (): FieldStatus => this.#status.get(),
+    subscribe: ({ listener }: { listener: (value: FieldStatus) => void }) => {
+      this.#ready();
+      const stop = this.#status.subscribe(listener);
+      try {
+        listener(this.#status.get());
+      } catch (error) {
+        reportListenerError(error);
+      }
+      return stop;
+    },
+  });
+
+  readonly flush = async (): Promise<void> => {
+    this.#ready();
+    await this.#pending;
+  };
+
+  readonly close = (): Promise<void> => {
+    this.#closing ??= (async () => {
+      this.#closed = true;
+      this.#stops[1]?.();
+      try {
+        await this.#pending;
+      } finally {
+        this.#update({ lifecycle: "closed" });
+        this.#stops[0]?.();
+        this.signals.released?.();
+      }
+    })();
+    return this.#closing;
+  };
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
   }
 
-  async read<K extends ContainerKind, M extends wire.Method<K>>(
-    request: wire.Request<S, K, M>,
-  ): Promise<wire.Result<S, K, M>> {
-    this.ready();
-    const encoded = await this.field.read(JSON.stringify(wire.Request.encode(request)));
+  /** One materialized read, as the store's reader answers it. @internal */
+  async read<Kind extends ContainerKind, M extends wire.Method<Kind>>(
+    request: wire.Request<S, Kind, M>,
+  ): Promise<wire.Result<S, Kind, M>> {
+    this.#ready();
+    const encoded = await this.#field.read(JSON.stringify(wire.Request.encode(request)));
     if (encoded === undefined) throw new Error("Authorized merge field has no materialized state");
     return wire.Result.decode(request, JSON.parse(encoded));
   }
 
-  async changes(paginationOpts: PaginationOpts): Promise<Page<MaterializedChange<S>>> {
-    this.ready();
-    const page = wire.Pagination.encode(paginationOpts);
-    const request: MergeChangePageRequest = {
-      limit: page.numItems,
-      ...(page.cursor === null ? {} : { cursor: page.cursor }),
-    };
-    return wire.Changes.decode<S>(await this.port.change.list(this.at, request));
+  #ready(): void {
+    if (this.#closed) throw new Error("Field is closed");
   }
 
-  async cursor(): Promise<string> {
-    this.ready();
-    return await this.port.change.cursor(this.at);
+  #update(patch: Partial<FieldStatus>): void {
+    this.#status.write(Object.freeze({ ...this.#status.get(), ...patch }));
   }
 
-  status(): FieldStatus {
-    return structuredClone(this.current);
-  }
-
-  subscribe(listener: (event: Event) => void): () => void {
-    this.ready();
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  async flush(): Promise<void> {
-    this.ready();
-    await Promise.all(this.publications);
-  }
-
-  async close(): Promise<void> {
-    if (this.current.lifecycle === "closed") return;
-    this.closed = true;
-    this.stops[1]?.();
-    await Promise.all(this.publications);
-    this.update({ lifecycle: "closed" });
-    this.stops[0]?.();
-    this.listeners.clear();
-  }
-
-  visibility(args: {
-    targetGroupId: GroupId<S>;
-    visible: boolean;
-  }): Promise<{ id: GroupId<S>; operationId: OperationId<S> }> {
-    return this.publish(async () => {
-      const id = wire.Identity.encode(args.targetGroupId);
-      const encoded = await this.field.visibility(
-        this.address.kind,
-        { bytes: Uint8Array.from(id.bytes), key: id.key },
-        args.visible,
-      );
-      await this.apply(encoded.update.buffer);
-      return {
-        id: wire.Identity.decode<S, "group">(encoded.groupId),
-        operationId: wire.Identity.decode<S, "operation">(encoded.operationId),
-      };
-    });
-  }
-
-  private ready(): void {
-    if (this.closed || this.current.lifecycle === "closed") {
-      throw new Error("Native field backend is closed");
-    }
-  }
-
-  private emit(event: Event): void {
-    for (const listener of Array.from(this.listeners)) {
-      try {
-        listener(structuredClone(event));
-      } catch {}
-    }
-  }
-
-  private update(patch: Partial<FieldStatus>): void {
-    this.current = { ...this.current, ...patch };
-    this.emit({ type: "status", value: this.current });
-  }
-
-  private changed(): void {
-    void Promise.all(this.publications).then(
-      () => {
+  // Announced once the group in flight settles either way: a commit that landed during a group
+  // the store then refused is still a change the reader has not seen.
+  #changed(): void {
+    void Promise.resolve(this.#pending)
+      .catch(() => undefined)
+      .then(() => {
         queueMicrotask(() => {
-          if (!this.closed && this.current.lifecycle !== "closed") this.emit({ type: "change" });
+          if (!this.#closed) this.#changes.write(undefined);
         });
-      },
-      () => undefined,
-    );
+      });
   }
 
-  private async publish<T>(run: () => Promise<T>): Promise<T> {
-    this.ready();
-    this.update({ draft: true, error: null });
-    const publication = run();
-    this.publications.add(publication);
-    let published = false;
+  /** One group or control at a time; the field is draft while it runs and until it settles. */
+  #publish<T>(run: () => Promise<T>): Promise<T> {
     try {
-      const result = await publication;
-      published = true;
-      return result;
+      this.#ready();
+      if (this.#pending) throw new Error("A group is already in progress");
     } catch (error) {
-      this.update({ error: { message: error instanceof Error ? error.message : String(error) } });
-      throw error;
-    } finally {
-      this.publications.delete(publication);
-      if (!this.closed) {
-        this.update({ draft: this.publications.size > 0 || (await this.field.has()) });
-      }
-      if (published && this.stops[0] === undefined) this.changed();
+      return Promise.reject(error);
     }
+    this.#update({ draft: true, error: null });
+    const publication = (async () => {
+      let published = false;
+      try {
+        const result = await run();
+        published = true;
+        return result;
+      } catch (error) {
+        this.#update({
+          error: { message: error instanceof Error ? error.message : String(error) },
+        });
+        throw error;
+      } finally {
+        this.#pending = undefined;
+        if (!this.#closed) this.#update({ draft: await this.#field.has() });
+        if (published && this.#stops[0] === undefined) this.#changed();
+      }
+    })();
+    this.#pending = publication;
+    return publication;
   }
 
-  private async refresh(scope: RefreshScope): Promise<void> {
+  async #refresh(scope: RefreshScope): Promise<void> {
     if (scope === "committed") {
-      const latest = await this.port.manifest.read(this.at);
-      if (!this.closed && latest !== undefined) {
+      const latest = await this.port.manifest.read(this.#at);
+      if (!this.#closed && latest !== undefined) {
         const epoch = manifestEpoch(latest);
         const version = manifestVersion(latest);
         if (
-          epoch !== this.stamp.epoch ||
-          this.stamp.version === undefined ||
-          version > this.stamp.version
+          epoch !== this.#stamp.epoch ||
+          this.#stamp.version === undefined ||
+          version > this.#stamp.version
         ) {
-          this.stamp = { epoch, version };
-          this.changed();
+          this.#stamp = { epoch, version };
+          this.#changed();
         }
       }
     }
-    const durablePending = await this.field.has();
-    if (!this.closed) this.update({ draft: this.publications.size > 0 || durablePending });
+    const durablePending = await this.#field.has();
+    if (!this.#closed) this.#update({ draft: this.#pending !== undefined || durablePending });
   }
 
   // A committed refresh subsumes a queued one; a wider request supersedes the one waiting.
-  private request(scope: RefreshScope): void {
-    if (this.closed) return;
-    if (this.requested !== undefined && (scope === "queued" || this.requested === "committed"))
+  #request(scope: RefreshScope): void {
+    if (this.#closed) return;
+    if (this.#requested !== undefined && (scope === "queued" || this.#requested === "committed"))
       return;
-    this.requested = scope;
-    if (this.refreshing) return;
-    this.refreshing = true;
+    this.#requested = scope;
+    if (this.#refreshing) return;
+    this.#refreshing = true;
     void (async () => {
-      while (!this.closed && this.requested !== undefined) {
-        const next = this.requested;
-        this.requested = undefined;
-        await this.refresh(next);
+      while (!this.#closed && this.#requested !== undefined) {
+        const next = this.#requested;
+        this.#requested = undefined;
+        await this.#refresh(next);
       }
     })()
       .catch(() => undefined)
       .finally(() => {
-        this.refreshing = false;
-        const next = this.requested;
-        this.requested = undefined;
-        if (!this.closed && next !== undefined) this.request(next);
+        this.#refreshing = false;
+        const next = this.#requested;
+        this.#requested = undefined;
+        if (!this.#closed && next !== undefined) this.#request(next);
       });
   }
+
+  #handle<Kind extends ContainerKind>(
+    kind: Kind,
+    ref: ContainerRef<S, Kind> | null,
+  ): ContainerHandle<S, Kind> {
+    const read = <M extends wire.Method<Kind>>(method: M, args: wire.Args<S, Kind, M>) =>
+      this.read({ address: { kind, ref }, method, args });
+    const handles: {
+      [Kind in ContainerKind]: (read: Reader<S, Kind>) => ContainerHandle<S, Kind>;
+    } = {
+      register: (read) => ({ get: () => read("get", {}) }),
+      count: (read) => ({ get: () => read("get", {}) }),
+      set: (read) => ({ has: (args) => read("has", args), list: (args) => read("list", args) }),
+      map: (read) => ({ get: (args) => read("get", args), list: (args) => read("list", args) }),
+      sequence: (read) => ({
+        get: (args) => read("get", args),
+        list: (args) => read("list", args),
+        position: { capture: (args) => read("position.capture", args) },
+      }),
+      tree: (read) => ({
+        get: (args) => read("get", args),
+        list: (args) => read("list", args),
+        position: { capture: (args) => read("position.capture", args) },
+      }),
+      text: (read) => ({
+        get: (args) => read("get", args),
+        list: (args) => read("list", args),
+        position: { capture: (args) => read("position.capture", args) },
+        mark: { list: (args) => read("mark.list", args) },
+      }),
+    };
+    return handles[kind](read);
+  }
 }
+
+type Reader<S, Kind extends ContainerKind> = <M extends wire.Method<Kind>>(
+  method: M,
+  args: wire.Args<S, Kind, M>,
+) => Promise<wire.Result<S, Kind, M>>;
