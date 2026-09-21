@@ -33,7 +33,6 @@ import {
   kindMismatch,
   manifestFunction,
   mapHostedArguments,
-  resolveFunctionAddress,
   validateArgs,
   validateReturn,
   type ModuleMap,
@@ -378,7 +377,7 @@ export class LocalRunner implements Runner {
     const { core, store } = this;
     const detached = checkObject(args);
     if (kind !== "action") {
-      const resolved = resolveFunctionAddress(ref, core.scope);
+      const resolved = core.registry.address(ref, core.scope);
       const local = resolved.name.startsWith(LOCAL_FUNCTION_PREFIX);
       const declared =
         !local && resolved.scope.instancePath === ROOT_INSTANCE
@@ -465,7 +464,7 @@ export class LocalRunner implements Runner {
   }
 
   private async kind(ref: FunctionReference): Promise<ScheduledFunctionKind> {
-    const resolved = resolveFunctionAddress(ref, this.core.scope);
+    const resolved = this.core.registry.address(ref, this.core.scope);
     const fn = await this.core.registry.resolve(resolved.scope, resolved.name);
     if (fn.placement === "local") {
       throw new Error(`${describeRef(ref)} is a local function and cannot be scheduled.`);
@@ -483,7 +482,7 @@ export class LocalRunner implements Runner {
     options: RunOptions,
   ): Promise<unknown> {
     const { core, store, queries, mutations } = this;
-    const resolved = resolveFunctionAddress(ref, scope);
+    const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "action") throw new Error(`${describeRef(ref)} is not an action`);
     ensureVisible(fn, ref, options);

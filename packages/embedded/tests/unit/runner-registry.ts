@@ -4,7 +4,7 @@ import { Registry, type RuntimeScope } from "../../src/runtime/registry";
 describe("runner function registry", () => {
   it("retries a module load after a transient rejection", async () => {
     let attempts = 0;
-    const registry = new Registry(undefined);
+    const registry = new Registry({}, { hash: "", tables: [] }, undefined);
     const scope = {
       instancePath: "root",
       modules: {

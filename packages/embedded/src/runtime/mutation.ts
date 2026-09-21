@@ -28,7 +28,6 @@ import {
   idPathsForArgs,
   kindMismatch,
   resolveBatchCommitTs,
-  resolveFunctionAddress,
   resolveMutationArgs,
   validateReturn,
   type RuntimeScope,
@@ -125,7 +124,7 @@ export class Mutations {
       live.set({ [name]: now - phaseAt });
       phaseAt = now;
     };
-    const resolved = resolveFunctionAddress(ref, scope);
+    const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "mutation") throw kindMismatch(fn, ref, "mutation");
     ensureVisible(fn, ref, options);

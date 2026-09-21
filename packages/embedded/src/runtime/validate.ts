@@ -1,12 +1,7 @@
-import { convexToJson, jsonToConvex } from "convex/values";
-import type {
-  GenericValidator,
-  ObjectFieldType,
-  PropertyValidators,
-  RecordKeyValidatorJSON,
-  ValidatorJSON,
-} from "convex/values";
+import { jsonToConvex } from "convex/values";
+import type { GenericValidator, ValidatorJSON } from "convex/values";
 import { errorMessage } from "../lib/error";
+import { validatorJson } from "../schema/meta";
 import { assertValueWalk, equals, checked, plain } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 import { owner } from "./doc";
@@ -21,45 +16,6 @@ export function validateJson(value: unknown, validator: ValidatorJSON, path: str
 
 function raise(message: string | undefined): void {
   if (message !== undefined) throw new Error(message);
-}
-
-/** The wire form of a `v.*` validator, as Convex's own `exportArgs` would print it. */
-export function validatorJson(validator: GenericValidator): ValidatorJSON {
-  switch (validator.kind) {
-    case "id":
-      return { type: "id", tableName: validator.tableName };
-    case "float64":
-      return { type: "number" };
-    case "int64":
-      return { type: "bigint" };
-    case "literal":
-      return { type: "literal", value: convexToJson(validator.value) };
-    case "array":
-      return { type: "array", value: validatorJson(validator.element) };
-    case "object":
-      return { type: "object", value: fieldsJson(validator.fields) };
-    case "record":
-      // Convex's JSON type names string, id, and union keys, but `v.record` also prints the
-      // literal keys its validators accept; the checker reads keys as any validator.
-      return {
-        type: "record",
-        keys: validatorJson(validator.key) as RecordKeyValidatorJSON,
-        values: { fieldType: validatorJson(validator.value), optional: false },
-      };
-    case "union":
-      return { type: "union", value: validator.members.map(validatorJson) };
-    default:
-      return { type: validator.kind };
-  }
-}
-
-export function fieldsJson(fields: PropertyValidators): Record<string, ObjectFieldType> {
-  return Object.fromEntries(
-    Object.entries(fields).map(([name, field]) => [
-      name,
-      { fieldType: validatorJson(field), optional: field.isOptional === "optional" },
-    ]),
-  );
 }
 
 function checkJson<Type extends ValidatorJSON["type"]>(

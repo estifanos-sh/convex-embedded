@@ -10,7 +10,6 @@ import {
   ensureSamePlacement,
   ensureVisible,
   kindMismatch,
-  resolveFunctionAddress,
   validateReturn,
   type RuntimeScope,
 } from "./registry";
@@ -43,7 +42,7 @@ export class Queries {
     const { core } = this;
     const { scope = core.scope, tracker, db, tx } = options;
     if (tx === undefined) await core.settle();
-    const resolved = resolveFunctionAddress(ref, scope);
+    const resolved = core.registry.address(ref, scope);
     const scopeStore = namespaceStore(core.store, resolved.scope.instancePath);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "query") throw kindMismatch(fn, ref, "query");

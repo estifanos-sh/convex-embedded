@@ -59,8 +59,7 @@
     "as": 1
   },
   "packages/embedded/src/runtime/validate.ts": {
-    "any": 1,
-    "as": 1
+    "any": 1
   },
   "packages/embedded/src/schema/define.ts": {
     "as": 1

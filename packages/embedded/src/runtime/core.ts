@@ -8,7 +8,6 @@ import { invalidationKey } from "./components";
 import type { UploadUrl } from "./file";
 import {
   Registry,
-  rootScope,
   type LocalModuleMap,
   type ModuleMap,
   type RuntimeFunctionManifest,
@@ -67,8 +66,8 @@ export class Core {
     readonly schema: StoreSchema,
     options: CoreOptions,
   ) {
-    this.scope = rootScope(modules, schema);
-    this.registry = new Registry(options.localModules);
+    this.registry = new Registry(modules, schema, options.localModules);
+    this.scope = this.registry.root;
     this.mode = options.mode ?? "active";
     this.remoteEnabled = options.remote === true;
     this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";

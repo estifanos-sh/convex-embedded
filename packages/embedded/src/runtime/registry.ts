@@ -13,7 +13,8 @@ import { ROOT_INSTANCE, type ComponentInstancePath } from "./components";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
 import { functionName } from "./service";
 import { jsonPointerSlot } from "./subscription";
-import { fieldsJson, validateJson, validatorJson } from "./validate";
+import { fieldsJson, validatorJson } from "../schema/meta";
+import { validateJson } from "./validate";
 
 export type ModuleMap = Record<string, ModuleEntry>;
 export type ModuleExports = Record<string, unknown>;
@@ -53,17 +54,68 @@ export interface RunnableFunction {
   mergeDisclosure?: Readonly<Record<string, readonly string[]>>;
 }
 
-/** Loads and caches the functions a scope's modules register; device-only modules load once. */
+/**
+ * Owns the scopes a runtime can execute in — the application's root and the embedded component's —
+ * and loads and caches the functions each scope's modules register; device-only modules load once.
+ */
 export class Registry {
+  readonly root: RuntimeScope;
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
+  private readonly scopes = new Map<ComponentInstancePath, RuntimeScope>();
   private readonly modules = new Map<string, Promise<ModuleExports>>();
   private readonly functions = new Map<string, Promise<RunnableFunction>>();
   private readonly device = new Map<string, RunnableFunction>();
 
-  constructor(localModules: LocalModuleMap | undefined) {
+  constructor(
+    modules: ModuleMap,
+    storeSchema: StoreSchema,
+    localModules: LocalModuleMap | undefined,
+  ) {
+    this.root = {
+      instancePath: ROOT_INSTANCE,
+      modules,
+      schema: tables({
+        ...storeSchema,
+        tables: storeSchema.tables.filter((table) => !table.name.startsWith("__e_")),
+      }),
+    };
+    this.scopes.set(ROOT_INSTANCE, this.root);
     const ready = localModules ? ingestLocalModules(localModules, this.device) : undefined;
     if (ready) void ready.catch(() => undefined);
     this.local = { configured: Object.keys(localModules ?? {}).length > 0, ready };
+  }
+
+  /** The scope at `path`: the root, or the embedded component's, built once. */
+  scope(path: ComponentInstancePath): RuntimeScope {
+    const known = this.scopes.get(path);
+    if (known) return known;
+    if (path !== "embedded") throw new Error(`Unsupported component instance: ${path}`);
+    const scope: RuntimeScope = {
+      instancePath: path,
+      modules: embeddedComponentModules,
+      schema: tables(embeddedComponentStoreSchema()),
+    };
+    this.scopes.set(path, scope);
+    return scope;
+  }
+
+  /** Where a reference executes: the current scope by name, or the child component it names. */
+  address(ref: FunctionReference, current: RuntimeScope): { name: string; scope: RuntimeScope } {
+    const referencePath = extractReferencePath(ref);
+    if (!referencePath) return { name: functionName(ref), scope: current };
+    const prefix = "_reference/childComponent/";
+    if (!referencePath.startsWith(prefix)) {
+      throw new Error(`Unsupported component function reference: ${referencePath}`);
+    }
+    if (current.instancePath !== ROOT_INSTANCE) {
+      throw new Error("Nested component calls are not supported by the local runtime.");
+    }
+    const [instance, ...modulePath] = referencePath.slice(prefix.length).split("/");
+    const name = modulePath.pop();
+    if (instance !== "embedded" || name === undefined || modulePath.length === 0) {
+      throw new Error(`Unsupported component function reference: ${referencePath}`);
+    }
+    return { name: `${modulePath.join("/")}:${name}`, scope: this.scope(instance) };
   }
 
   async resolve(scope: RuntimeScope, name: string): Promise<RunnableFunction> {
@@ -117,45 +169,6 @@ export class Registry {
     if (!registered) throw new Error(`not a registered function: ${fullName}`);
     return registered;
   }
-}
-
-export function rootScope(modules: ModuleMap, storeSchema: StoreSchema): RuntimeScope {
-  return {
-    instancePath: ROOT_INSTANCE,
-    modules,
-    schema: tables({
-      ...storeSchema,
-      tables: storeSchema.tables.filter((table) => !table.name.startsWith("__e_")),
-    }),
-  };
-}
-
-export function resolveFunctionAddress(
-  ref: FunctionReference,
-  currentScope: RuntimeScope,
-): { name: string; scope: RuntimeScope } {
-  const referencePath = extractReferencePath(ref);
-  if (!referencePath) return { name: functionName(ref), scope: currentScope };
-  const prefix = "_reference/childComponent/";
-  if (!referencePath.startsWith(prefix)) {
-    throw new Error(`Unsupported component function reference: ${referencePath}`);
-  }
-  if (currentScope.instancePath !== ROOT_INSTANCE) {
-    throw new Error("Nested component calls are not supported by the local runtime.");
-  }
-  const [instance, ...modulePath] = referencePath.slice(prefix.length).split("/");
-  const name = modulePath.pop();
-  if (instance !== "embedded" || name === undefined || modulePath.length === 0) {
-    throw new Error(`Unsupported component function reference: ${referencePath}`);
-  }
-  return {
-    name: `${modulePath.join("/")}:${name}`,
-    scope: {
-      instancePath: instance,
-      modules: embeddedComponentModules,
-      schema: tables(embeddedComponentStoreSchema()),
-    },
-  };
 }
 
 export function describeRef(ref: FunctionReference): string {

@@ -23,7 +23,7 @@ import type { RawDoc } from "./doc";
 import type { Queries } from "./execute";
 import type { FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
-import { idPathsForArgs, resolveFunctionAddress, type RuntimeScope } from "./registry";
+import { idPathsForArgs, type RuntimeScope } from "./registry";
 import { functionName } from "./service";
 import { compareSubscription, hostedPullArgs } from "./subscription";
 
@@ -333,7 +333,7 @@ export class Watch {
     identity: string,
   ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> {
     const { core } = this;
-    const resolved = resolveFunctionAddress(watcher.ref, core.scope);
+    const resolved = core.registry.address(watcher.ref, core.scope);
     const watched = await core.registry.resolve(resolved.scope, resolved.name);
     if (watched.placement === "local") return undefined;
     const subscription = await hostedPullArgs(
@@ -438,7 +438,7 @@ export class Watch {
     core.cache.entries.add(entry.key);
     core.cache.serves += 1;
     try {
-      const resolved = resolveFunctionAddress(watcher.ref, core.scope);
+      const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
       const reconstructed = await reconstruct(entry, store, {
         tables: core.replicated,
