@@ -1,4 +1,5 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, CANDIDATE_CONTRACT_KEY,
     CANDIDATE_DELETE_STATE_KEY, CANDIDATE_FINALIZE_STATE_KEY, CANDIDATE_GENERATION_KEY,
@@ -19,37 +20,17 @@ use crate::store::{
     StorageError, StoreContract, StoreSchema, Value,
 };
 
-#[derive(Clone, Copy)]
-pub struct Migration<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Migration, CopyPhase, MaterializePhase, DeletePhase, RecordDisposition, Policy }
 
-impl<'a> Migration<'a> {
-    #[must_use]
-    pub fn copy(&self) -> CopyPhase<'a> {
-        CopyPhase { scope: self.scope }
-    }
+subviews!(Migration {
+    copy: CopyPhase,
+    materialize: MaterializePhase,
+    delete: DeletePhase,
+    disposition: RecordDisposition,
+    policy: Policy,
+});
 
-    #[must_use]
-    pub fn materialize(&self) -> MaterializePhase<'a> {
-        MaterializePhase { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn delete(&self) -> DeletePhase<'a> {
-        DeletePhase { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn disposition(&self) -> RecordDisposition<'a> {
-        RecordDisposition { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn policy(&self) -> Policy<'a> {
-        Policy { scope: self.scope }
-    }
-
+impl Migration<'_> {
     pub fn prepare(&self, schema: &StoreSchema) -> Result<MigrationCandidate, StorageError> {
         self.scope.run(|txn| {
         StoreSchema::decode(schema)?;
@@ -319,11 +300,6 @@ impl<'a> Migration<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct CopyPhase<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl CopyPhase<'_> {
     pub fn step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         self.scope.run(|txn| {
@@ -354,11 +330,6 @@ impl CopyPhase<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct MaterializePhase<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl MaterializePhase<'_> {
     pub fn step(&self, generation: i64) -> Result<MigrationStep, StorageError> {
         self.scope.run(|txn| {
@@ -371,11 +342,6 @@ impl MaterializePhase<'_> {
             txn.materialize_candidate_step(generation)
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct DeletePhase<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl DeletePhase<'_> {
@@ -476,11 +442,6 @@ impl DeletePhase<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct RecordDisposition<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl RecordDisposition<'_> {
     #[allow(clippy::too_many_arguments)]
     pub fn write(
@@ -511,11 +472,6 @@ impl RecordDisposition<'_> {
             })
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Policy<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Policy<'_> {

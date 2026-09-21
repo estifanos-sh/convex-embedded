@@ -1,46 +1,31 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
     millis, text_value, CountSpec, Ident, Page, Projection, ReadSpec, StorageError,
 };
 
-#[derive(Clone, Copy)]
-pub struct Doc<'a> {
-    pub(super) scope: Scope<'a>,
+scoped! {
+    Doc,
+    #[cfg(any(test, feature = "testkit"))] Data,
+    Version,
+    DocPage,
+    Keys,
+    Count,
+    LocalFields,
 }
 
-impl<'a> Doc<'a> {
+subviews!(Doc {
     #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn data(&self) -> Data<'a> {
-        Data { scope: self.scope }
-    }
+    data: Data,
+    version: Version,
+    page: DocPage,
+    keys: Keys,
+    count: Count,
+    local_fields: LocalFields,
+});
 
-    #[must_use]
-    pub fn version(&self) -> Version<'a> {
-        Version { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn page(&self) -> DocPage<'a> {
-        DocPage { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn keys(&self) -> Keys<'a> {
-        Keys { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn count(&self) -> Count<'a> {
-        Count { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn local_fields(&self) -> LocalFields<'a> {
-        LocalFields { scope: self.scope }
-    }
-
+impl Doc<'_> {
     pub fn read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         self.scope.run(|txn| txn.doc_read_fields(table, id, None))
     }
@@ -58,22 +43,11 @@ impl<'a> Doc<'a> {
 }
 
 #[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct Data<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
-#[cfg(any(test, feature = "testkit"))]
 impl Data<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         self.scope.run(|txn| txn.doc_data_read(table, id))
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Version<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Version<'_> {
@@ -90,31 +64,16 @@ impl Version<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct DocPage<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl DocPage<'_> {
     pub fn read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         self.scope.run(|txn| txn.read_page(spec, Projection::Docs))
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Keys<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Keys<'_> {
     pub fn read(&self, spec: &ReadSpec) -> Result<Page, StorageError> {
         self.scope.run(|txn| txn.read_page(spec, Projection::Keys))
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Count<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Count<'_> {
@@ -130,11 +89,6 @@ impl Count<'_> {
             Ok(Some(n.unwrap_or(0)))
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct LocalFields<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl LocalFields<'_> {

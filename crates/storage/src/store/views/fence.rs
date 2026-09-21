@@ -1,13 +1,11 @@
+use super::scoped;
 use super::Scope;
 use crate::store::{contract_matches_current_layout, sql, StorageError};
 
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::text_value;
 
-#[derive(Clone, Copy)]
-pub struct Fence<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Fence }
 
 impl Fence<'_> {
     pub fn write(&self) -> Result<String, StorageError> {

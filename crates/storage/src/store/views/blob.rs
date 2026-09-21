@@ -1,11 +1,9 @@
+use super::scoped;
 use super::Scope;
 use crate::sql;
 use crate::store::{text_value, StorageError, Value};
 
-#[derive(Clone, Copy)]
-pub struct Blob<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Blob }
 
 impl Blob<'_> {
     pub fn read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {

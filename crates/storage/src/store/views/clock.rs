@@ -1,10 +1,8 @@
+use super::scoped;
 use super::Scope;
 use crate::store::{wall_ms, StorageError};
 
-#[derive(Clone, Copy)]
-pub struct Clock<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Clock }
 
 impl Clock<'_> {
     pub fn read(&self) -> Result<f64, StorageError> {

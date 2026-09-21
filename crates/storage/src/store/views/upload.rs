@@ -1,21 +1,16 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
     text_value, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLease,
     UploadLeaseWrite,
 };
 
-#[derive(Clone, Copy)]
-pub struct Upload<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Upload, Lease }
 
-impl<'a> Upload<'a> {
-    #[must_use]
-    pub fn lease(&self) -> Lease<'a> {
-        Lease { scope: self.scope }
-    }
+subviews!(Upload { lease: Lease });
 
+impl Upload<'_> {
     pub fn write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             txn.atomic(|| {
@@ -119,11 +114,6 @@ impl<'a> Upload<'a> {
             })
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Lease<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Lease<'_> {

@@ -1,4 +1,5 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::store::{
     origin_hash, sql, text_value, OriginCursor, OriginPage, OriginRecord, StorageError, Value,
     READ_CAP,
@@ -9,28 +10,17 @@ use crate::store::origin_payload_references;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::FxHashSet;
 
-#[derive(Clone, Copy)]
-pub struct Origin<'a> {
-    pub(super) scope: Scope<'a>,
+scoped! {
+    Origin,
+    Pages,
+    #[cfg(any(test, feature = "testkit"))] Payload,
 }
 
-impl<'a> Origin<'a> {
-    #[must_use]
-    pub fn page(&self) -> Pages<'a> {
-        Pages { scope: self.scope }
-    }
-
+subviews!(Origin {
+    page: Pages,
     #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn payload(&self) -> Payload<'a> {
-        Payload { scope: self.scope }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Pages<'a> {
-    pub(super) scope: Scope<'a>,
-}
+    payload: Payload,
+});
 
 impl Pages<'_> {
     pub fn read(
@@ -91,12 +81,6 @@ impl Pages<'_> {
             Ok(OriginPage { records, cursor })
         })
     }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct Payload<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 #[cfg(any(test, feature = "testkit"))]

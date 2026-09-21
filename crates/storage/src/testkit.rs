@@ -507,22 +507,9 @@ pub fn fail_next_merge_publish() {
     crate::store::fail_next_merge_publish();
 }
 
-pub struct MergeGroupRequest {
-    pub effect_id: String,
-    pub actor_id: String,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: MergeFieldKind,
-    pub created_time: i64,
-}
+pub use crate::store::{MergeGroupRequest, MergePublishedGroup};
 
 pub struct MergeGroupDraft(crate::store::MergeGroupDraft);
-
-pub struct MergePublishedGroup {
-    pub group_id: merge::GroupId,
-    pub operation_ids: Vec<merge::OperationId>,
-}
 
 impl MergeGroupDraft {
     pub const fn group_id(&self) -> &merge::GroupId {
@@ -538,33 +525,14 @@ pub fn merge_group_begin(
     store: &EmbeddedStore,
     request: MergeGroupRequest,
 ) -> Result<MergeGroupDraft, StorageError> {
-    store
-        .merge()
-        .group()
-        .begin(crate::store::MergeGroupRequest {
-            effect_id: request.effect_id,
-            actor_id: request.actor_id,
-            table: request.table,
-            row_id: request.row_id,
-            field: request.field,
-            kind: request.kind,
-            created_time: request.created_time,
-        })
-        .map(MergeGroupDraft)
+    store.merge().group().begin(request).map(MergeGroupDraft)
 }
 
 pub fn merge_group_publish(
     store: &EmbeddedStore,
     draft: MergeGroupDraft,
 ) -> Result<MergePublishedGroup, StorageError> {
-    store
-        .merge()
-        .group()
-        .publish(draft.0)
-        .map(|published| MergePublishedGroup {
-            group_id: published.group_id,
-            operation_ids: published.operation_ids,
-        })
+    store.merge().group().publish(draft.0)
 }
 
 pub fn merge_encoded_group(

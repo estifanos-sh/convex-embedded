@@ -1,20 +1,15 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
     text_value, MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError, Value,
 };
 
-#[derive(Clone, Copy)]
-pub struct Mutation<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Mutation, Cache }
 
-impl<'a> Mutation<'a> {
-    #[must_use]
-    pub fn cache(&self) -> Cache<'a> {
-        Cache { scope: self.scope }
-    }
+subviews!(Mutation { cache: Cache });
 
+impl Mutation<'_> {
     pub fn write(&self, call: &MutationCall) -> Result<MutationRecord, StorageError> {
         self.scope.run(|txn| {
             if let Some(record) = txn.mutation_record(&call.mutation_id)? {
@@ -83,11 +78,6 @@ impl<'a> Mutation<'a> {
             })
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Cache<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Cache<'_> {

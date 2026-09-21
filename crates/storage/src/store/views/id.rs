@@ -1,18 +1,13 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{origin_key, text_value, IdMapping, Ident, OriginKind, StorageError};
 
-#[derive(Clone, Copy)]
-pub struct Id<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Id, Local }
 
-impl<'a> Id<'a> {
-    #[must_use]
-    pub fn local(&self) -> Local<'a> {
-        Local { scope: self.scope }
-    }
+subviews!(Id { local: Local });
 
+impl Id<'_> {
     pub fn write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             Ident::decode(&mapping.table)?;
@@ -69,11 +64,6 @@ impl<'a> Id<'a> {
             })
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Local<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Local<'_> {

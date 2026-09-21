@@ -1,10 +1,8 @@
+use super::scoped;
 use super::Scope;
 use crate::store::{commit_seq_key, sql, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
 
-#[derive(Clone, Copy)]
-pub struct Identity<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Identity }
 
 impl Identity<'_> {
     pub fn read(&self) -> Result<(String, Option<String>), StorageError> {

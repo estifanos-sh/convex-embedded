@@ -1,11 +1,9 @@
+use super::scoped;
 use super::Scope;
 use crate::sql;
 use crate::store::{text_value, RevKey, RevState, RowKey, StorageError};
 
-#[derive(Clone, Copy)]
-pub struct Rev<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Rev }
 
 impl Rev<'_> {
     pub fn write(&self, state: &RevState) -> Result<(), StorageError> {

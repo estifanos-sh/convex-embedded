@@ -1,11 +1,9 @@
+use super::scoped;
 use super::Scope;
 use crate::sql;
 use crate::store::{text_value, DeleteResult, StorageError, Value};
 
-#[derive(Clone, Copy)]
-pub struct Ledger<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Ledger }
 
 impl Ledger<'_> {
     pub fn delete(&self, up_to_seq: i64) -> Result<DeleteResult, StorageError> {

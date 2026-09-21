@@ -1,21 +1,16 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
     millis, text_value, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
     PendingUpload, StorageError, UploadLease, Value,
 };
 
-#[derive(Clone, Copy)]
-pub struct File<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { File, Meta }
 
-impl<'a> File<'a> {
-    #[must_use]
-    pub fn meta(&self) -> Meta<'a> {
-        Meta { scope: self.scope }
-    }
+subviews!(File { meta: Meta });
 
+impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.scope.run(|txn| {
             txn.driver.run_row(
@@ -110,11 +105,6 @@ impl<'a> File<'a> {
             })
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Meta<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Meta<'_> {

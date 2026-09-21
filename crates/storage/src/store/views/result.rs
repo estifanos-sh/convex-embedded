@@ -1,11 +1,9 @@
+use super::scoped;
 use super::Scope;
 use crate::sql;
 use crate::store::{text_value, FxHashSet, ResultEntry, StorageError};
 
-#[derive(Clone, Copy)]
-pub struct Results<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Results }
 
 impl Results<'_> {
     pub fn read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {

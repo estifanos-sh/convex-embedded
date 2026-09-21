@@ -111,3 +111,33 @@ receivers! {
     replica: replica::Replica,
     probe: probe::Probe,
 }
+
+/// Views over one scope, each a borrowing handle with no state of its own.
+macro_rules! scoped {
+    ($($(#[$attr:meta])* $view:ident),* $(,)?) => {
+        $(
+            $(#[$attr])*
+            #[derive(Clone, Copy)]
+            pub struct $view<'a> {
+                pub(super) scope: Scope<'a>,
+            }
+        )*
+    };
+}
+
+/// The views one view composes, reached by name: `store.merge().manifest()`.
+macro_rules! subviews {
+    ($parent:ident { $($(#[$attr:meta])* $name:ident: $view:ident),* $(,)? }) => {
+        impl<'a> $parent<'a> {
+            $(
+                $(#[$attr])*
+                #[must_use]
+                pub fn $name(&self) -> $view<'a> {
+                    $view { scope: self.scope }
+                }
+            )*
+        }
+    };
+}
+
+pub(super) use {scoped, subviews};

@@ -1,80 +1,33 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     count, remote_cursor_key_encode, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
     MembershipRange, OriginKind, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    RowHead, StorageError, Value, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
+    RowHead, StorageError, Txn, Value, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
     REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
 
-#[derive(Clone, Copy)]
-pub struct Remote<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Remote, Cursor, Progress, Subscription, Member, Membership, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage }
 
-impl<'a> Remote<'a> {
-    #[must_use]
-    pub fn cursor(&self) -> Cursor<'a> {
-        Cursor { scope: self.scope }
-    }
+subviews!(Remote {
+    cursor: Cursor,
+    progress: Progress,
+    subscription: Subscription,
+    member: Member,
+    membership: Membership,
+    envelope: Envelope,
+    replay: Replay,
+    pending: Pending,
+    settlement: Settlement,
+    doc: RemoteDoc,
+    projection: ProjectionHead,
+    page: RemotePage,
+});
 
-    #[must_use]
-    pub fn progress(&self) -> Progress<'a> {
-        Progress { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn subscription(&self) -> Subscription<'a> {
-        Subscription { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn member(&self) -> Member<'a> {
-        Member { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn membership(&self) -> Membership<'a> {
-        Membership { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn envelope(&self) -> Envelope<'a> {
-        Envelope { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn replay(&self) -> Replay<'a> {
-        Replay { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn pending(&self) -> Pending<'a> {
-        Pending { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn settlement(&self) -> Settlement<'a> {
-        Settlement { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn doc(&self) -> RemoteDoc<'a> {
-        RemoteDoc { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn projection(&self) -> ProjectionHead<'a> {
-        ProjectionHead { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn page(&self) -> RemotePage<'a> {
-        RemotePage { scope: self.scope }
-    }
-
+impl Remote<'_> {
     #[doc(hidden)]
     pub fn consumed_seq(&self) -> Result<i64, StorageError> {
         self.scope.run(|txn| {
@@ -104,11 +57,6 @@ impl<'a> Remote<'a> {
             }
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Cursor<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Cursor<'_> {
@@ -152,11 +100,6 @@ impl Cursor<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Progress<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Progress<'_> {
     pub fn has(&self) -> Result<bool, StorageError> {
         self.scope.run(|txn| {
@@ -173,11 +116,6 @@ impl Progress<'_> {
                 .is_some())
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Subscription<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Subscription<'_> {
@@ -238,11 +176,6 @@ impl Subscription<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Member<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Member<'_> {
     pub fn list(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
         self.scope.run(|txn| {
@@ -267,11 +200,6 @@ impl Member<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Membership<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Membership<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub fn read(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
@@ -294,11 +222,6 @@ impl Membership<'_> {
             )
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Envelope<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Envelope<'_> {
@@ -334,63 +257,47 @@ impl Envelope<'_> {
     }
 
     pub fn list(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.scope.run(|txn| {
-            if num_items == 0 {
-                return Ok(Vec::new());
-            }
-            let mut envelopes = Vec::with_capacity(num_items);
-            txn.driver.run_rows_until(
-                sql::replication::READ_REMOTE_PUSH_ENVELOPES,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                    text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-                ],
-                |row| {
-                    envelopes.push(txn.hydrate_push_envelope(&row.text(1)?)?);
-                    Ok(if envelopes.len() == num_items {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    })
-                },
-            )?;
-            Ok(envelopes)
-        })
+        self.scope
+            .run(|txn| txn.push_envelopes(num_items, Txn::hydrate_push_envelope))
     }
 
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn list_raw(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.scope.run(|txn| {
-            if num_items == 0 {
-                return Ok(Vec::new());
-            }
-            let mut envelopes = Vec::with_capacity(num_items);
-            txn.driver.run_rows_until(
-                sql::replication::READ_REMOTE_PUSH_ENVELOPES,
-                vec![
-                    text_value(txn.identity_key),
-                    text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                    text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-                ],
-                |row| {
-                    envelopes.push(row.text(1)?);
-                    Ok(if envelopes.len() == num_items {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    })
-                },
-            )?;
-            Ok(envelopes)
-        })
+        self.scope
+            .run(|txn| txn.push_envelopes(num_items, |_, stored| Ok(stored.to_owned())))
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Replay<'a> {
-    pub(super) scope: Scope<'a>,
+impl Txn<'_> {
+    /// The oldest `num_items` queued push envelopes, each passed through `read` as stored.
+    fn push_envelopes(
+        &self,
+        num_items: usize,
+        read: impl Fn(&Self, &str) -> Result<String, StorageError>,
+    ) -> Result<Vec<String>, StorageError> {
+        if num_items == 0 {
+            return Ok(Vec::new());
+        }
+        let mut envelopes = Vec::with_capacity(num_items);
+        self.driver.run_rows_until(
+            sql::replication::READ_REMOTE_PUSH_ENVELOPES,
+            vec![
+                text_value(self.identity_key),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
+            ],
+            |row| {
+                envelopes.push(read(self, &row.text(1)?)?);
+                Ok(if envelopes.len() == num_items {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            },
+        )?;
+        Ok(envelopes)
+    }
 }
 
 impl Replay<'_> {
@@ -496,11 +403,6 @@ impl Replay<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Pending<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Pending<'_> {
     pub fn read(&self) -> Result<RemotePending, StorageError> {
         self.scope.run(|txn| {
@@ -535,11 +437,6 @@ impl Pending<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Settlement<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Settlement<'_> {
     pub fn write(
         &self,
@@ -560,11 +457,6 @@ impl Settlement<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct RemoteDoc<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl RemoteDoc<'_> {
     pub fn read(
         &self,
@@ -578,11 +470,6 @@ impl RemoteDoc<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct ProjectionHead<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl ProjectionHead<'_> {
     pub fn read(
         &self,
@@ -594,11 +481,6 @@ impl ProjectionHead<'_> {
             txn.remote_projection_read(table, server_document_id)
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct RemotePage<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl RemotePage<'_> {

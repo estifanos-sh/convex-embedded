@@ -1,20 +1,15 @@
 use super::Scope;
+use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
     text_value, ScheduledJob, ScheduledState, StorageError, Value, SCHEDULE_LEASE_MS,
 };
 
-#[derive(Clone, Copy)]
-pub struct Schedule<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Schedule, Lease }
 
-impl<'a> Schedule<'a> {
-    #[must_use]
-    pub fn lease(&self) -> Lease<'a> {
-        Lease { scope: self.scope }
-    }
+subviews!(Schedule { lease: Lease });
 
+impl Schedule<'_> {
     pub fn write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             txn.atomic(|| {
@@ -125,11 +120,6 @@ impl<'a> Schedule<'a> {
             Ok(None)
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Lease<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Lease<'_> {

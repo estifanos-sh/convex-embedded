@@ -1,3 +1,4 @@
+use super::scoped;
 use super::Scope;
 use crate::sql;
 use crate::store::{StorageError, Txn};
@@ -7,10 +8,7 @@ use crate::store::text_value;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::Value;
 
-#[derive(Clone, Copy)]
-pub struct Replica<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Replica }
 
 impl Replica<'_> {
     #[doc(hidden)]

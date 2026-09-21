@@ -94,7 +94,7 @@ struct MergeWriterReservation {
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) struct MergeGroupRequest {
+pub struct MergeGroupRequest {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
@@ -146,9 +146,8 @@ struct MergeDraftAuthority {
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) struct MergePublishedGroup {
+pub struct MergePublishedGroup {
     pub group_id: merge::GroupId,
-    #[cfg(any(test, feature = "testkit"))]
     pub operation_ids: Vec<merge::OperationId>,
 }
 

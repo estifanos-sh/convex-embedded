@@ -63,6 +63,32 @@ fn merge_manifest_from_row(
 }
 
 impl Txn<'_> {
+    /// The checkpoint a manifest references, verified to be the one it describes.
+    pub(super) fn merge_manifest_checkpoint(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+    ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
+        let Some(reference) = &manifest.checkpoint else {
+            return Ok(None);
+        };
+        let checkpoint = self
+            .merge_checkpoint_read(&manifest.at(), manifest.epoch)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(
+                    "merge manifest references a missing checkpoint".to_owned(),
+                )
+            })?;
+        if checkpoint.kind != manifest.kind
+            || checkpoint.hash != reference.hash
+            || checkpoint.through_cursor != reference.through_cursor
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge checkpoint no longer matches its manifest reference".to_owned(),
+            ));
+        }
+        Ok(Some(checkpoint))
+    }
+
     pub(super) fn merge_manifest_write(
         &self,
         manifest: &crate::types::MergeFieldManifest,
@@ -78,24 +104,7 @@ impl Txn<'_> {
                 ));
             }
         }
-        if let Some(reference) = &manifest.checkpoint {
-            let checkpoint = self
-                .merge_checkpoint_read(&manifest.at(), manifest.epoch)?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge manifest references a missing checkpoint".to_owned(),
-                    )
-                })?;
-            if checkpoint.kind != manifest.kind
-                || checkpoint.hash != reference.hash
-                || checkpoint.through_cursor != reference.through_cursor
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "merge manifest checkpoint reference does not match its epoch and kind"
-                        .to_owned(),
-                ));
-            }
-        }
+        self.merge_manifest_checkpoint(manifest)?;
         self.driver.execute(
             sql::merge_state::WRITE_MANIFEST,
             vec![
@@ -593,27 +602,7 @@ impl Txn<'_> {
         self.store()
             .hydrations
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let checkpoint = match &manifest.checkpoint {
-            Some(reference) => {
-                let checkpoint = self
-                    .merge_checkpoint_read(&manifest.at(), manifest.epoch)?
-                    .ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "merge manifest references a missing checkpoint".to_owned(),
-                        )
-                    })?;
-                if checkpoint.kind != manifest.kind
-                    || checkpoint.hash != reference.hash
-                    || checkpoint.through_cursor != reference.through_cursor
-                {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge checkpoint no longer matches its manifest reference".to_owned(),
-                    ));
-                }
-                Some(checkpoint)
-            }
-            None => None,
-        };
+        let checkpoint = self.merge_manifest_checkpoint(manifest)?;
         let mut effects = self.merge_effects_for_manifest(manifest)?;
         if !include_pending {
             effects.retain(|effect| {

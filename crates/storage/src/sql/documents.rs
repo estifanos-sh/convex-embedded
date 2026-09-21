@@ -25,10 +25,10 @@ fn quoted(name: &str) -> String {
     format!("\"{name}\"")
 }
 
-fn quoted_list(names: &[String]) -> String {
+fn quoted_list<S: AsRef<str>>(names: &[S]) -> String {
     names
         .iter()
-        .map(|name| quoted(name))
+        .map(|name| quoted(name.as_ref()))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -73,14 +73,17 @@ fn push_value_hex(out: &mut String, value: &ColValue) {
     out.push('.');
 }
 
-fn plan_columns(index: Option<&str>, table: &TableDef) -> Result<Vec<String>, StorageError> {
+fn plan_columns<'t>(
+    index: Option<&str>,
+    table: &'t TableDef,
+) -> Result<&'t [String], StorageError> {
     match index {
-        None => Ok(Vec::new()),
+        None => Ok(&[]),
         Some(name) => table
             .indexes
             .iter()
             .find(|i| i.name == name)
-            .map(|def| def.columns.clone().unwrap_or_else(|| def.fields.clone()))
+            .map(|def| def.columns.as_deref().unwrap_or(&def.fields))
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!("unknown index {name} on {}", table.name))
             }),
@@ -154,10 +157,10 @@ fn bounds_condition(bounds: &[Bound], cols: &[String]) -> Result<String, Storage
             }
         }
     }
-    Ok(match conditions.as_slice() {
-        [] => "TRUE".to_owned(),
-        [one] => one.clone(),
-        many => format!("({})", many.join(" AND ")),
+    Ok(match conditions.len() {
+        0 => "TRUE".to_owned(),
+        1 => conditions.remove(0),
+        _ => format!("({})", conditions.join(" AND ")),
     })
 }
 
@@ -337,10 +340,10 @@ pub(crate) fn create_doc_index(
     Ident::decode(&name)?;
     Ident::decode(&table)?;
     let mut indexed_columns = Vec::with_capacity(columns.len() + 1);
-    indexed_columns.push(IDENTITY_KEY.to_owned());
+    indexed_columns.push(IDENTITY_KEY);
     for column in columns {
         Ident::decode(column)?;
-        indexed_columns.push(column.clone());
+        indexed_columns.push(column);
     }
     Ok(format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
@@ -447,11 +450,11 @@ pub(crate) fn compile_page_read(
     resume: bool,
 ) -> Result<ReadPlan, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
-    let order_cols = order_columns(&cols);
+    let order_cols = order_columns(cols);
     let mut condition = format!(
         "{} AND {}",
         compare(IDENTITY_KEY, "="),
-        bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?
+        bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), cols)?
     );
     if resume {
         condition.push_str(" AND ");
@@ -483,7 +486,7 @@ pub(crate) fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPl
             "SELECT COUNT(*) AS \"n\" FROM {} WHERE {} AND {}",
             from_clause(spec.index.as_deref(), table)?,
             compare(IDENTITY_KEY, "="),
-            bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?
+            bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), cols)?
         ),
         columns: Vec::new(),
     })
@@ -496,9 +499,9 @@ pub(crate) fn read_page_params(
     page_size: usize,
 ) -> Result<Vec<Value>, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
-    let mut params = bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols);
+    let mut params = bounds_params(spec.bounds.as_deref().unwrap_or(&[]), cols);
     if let Some(values) = cursor_values {
-        params.extend(cursor_params(values, &order_columns(&cols)));
+        params.extend(cursor_params(values, &order_columns(cols)));
     }
     params.push(Value::from_i64(super::page_limit(page_size)? + 1));
     Ok(params)
@@ -509,7 +512,7 @@ pub(crate) fn read_count_params(
     table: &TableDef,
 ) -> Result<Vec<Value>, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
-    Ok(bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols))
+    Ok(bounds_params(spec.bounds.as_deref().unwrap_or(&[]), cols))
 }
 
 #[must_use]

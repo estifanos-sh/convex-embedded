@@ -1,3 +1,4 @@
+use super::{scoped, subviews};
 use super::{FieldAt, Scope};
 use crate::sql;
 use crate::store::{
@@ -25,103 +26,57 @@ use crate::store::MergeWriterState;
 #[cfg(any(test, feature = "testkit"))]
 use merge::checkpoint::CausalScope;
 
-#[derive(Clone, Copy)]
-pub struct Merge<'a> {
-    pub(super) scope: Scope<'a>,
+scoped! {
+    Merge,
+    Manifest,
+    Checkpoint,
+    Effect,
+    Change,
+    Intent,
+    Author,
+    Visibility,
+    Materialization,
+    ProjectedValue,
+    Observation,
+    Materialized,
+    #[cfg(any(test, feature = "testkit"))] Lineage,
+    #[cfg(any(test, feature = "testkit"))] Writer,
+    #[cfg(any(test, feature = "testkit"))] Cache,
+    #[cfg(any(test, feature = "testkit"))] MergeProbe,
+    #[cfg(any(test, feature = "testkit"))] Group,
 }
 
+subviews!(Merge {
+    manifest: Manifest,
+    checkpoint: Checkpoint,
+    effect: Effect,
+    change: Change,
+    intent: Intent,
+    author: Author,
+    visibility: Visibility,
+    materialization: Materialization,
+    value: ProjectedValue,
+    observation: Observation,
+    materialized: Materialized,
+    #[cfg(any(test, feature = "testkit"))]
+    lineage: Lineage,
+    #[cfg(any(test, feature = "testkit"))]
+    writer: Writer,
+    #[cfg(any(test, feature = "testkit"))]
+    cache: Cache,
+    #[cfg(any(test, feature = "testkit"))]
+    probe: MergeProbe,
+    #[cfg(any(test, feature = "testkit"))]
+    group: Group,
+});
+
 impl<'a> Merge<'a> {
-    #[must_use]
-    pub fn manifest(&self) -> Manifest<'a> {
-        Manifest { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn checkpoint(&self) -> Checkpoint<'a> {
-        Checkpoint { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn effect(&self) -> Effect<'a> {
-        Effect { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn change(&self) -> Change<'a> {
-        Change { scope: self.scope }
-    }
-
     #[must_use]
     pub fn field(&self, at: FieldAt<'a>) -> Field<'a> {
         Field {
             scope: self.scope,
             at,
         }
-    }
-
-    #[must_use]
-    pub fn intent(&self) -> Intent<'a> {
-        Intent { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn author(&self) -> Author<'a> {
-        Author { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn visibility(&self) -> Visibility<'a> {
-        Visibility { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn materialization(&self) -> Materialization<'a> {
-        Materialization { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn value(&self) -> ProjectedValue<'a> {
-        ProjectedValue { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn observation(&self) -> Observation<'a> {
-        Observation { scope: self.scope }
-    }
-
-    #[must_use]
-    pub fn materialized(&self) -> Materialized<'a> {
-        Materialized { scope: self.scope }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn lineage(&self) -> Lineage<'a> {
-        Lineage { scope: self.scope }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn writer(&self) -> Writer<'a> {
-        Writer { scope: self.scope }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn cache(&self) -> Cache<'a> {
-        Cache { scope: self.scope }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn probe(&self) -> MergeProbe<'a> {
-        MergeProbe { scope: self.scope }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn group(&self) -> Group<'a> {
-        Group { scope: self.scope }
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -132,11 +87,6 @@ impl<'a> Merge<'a> {
                 .load(std::sync::atomic::Ordering::Relaxed)
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Manifest<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Manifest<'_> {
@@ -161,11 +111,6 @@ impl Manifest<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Checkpoint<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Checkpoint<'_> {
     pub fn read(
         &self,
@@ -187,11 +132,6 @@ impl Checkpoint<'_> {
             Ok(())
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Effect<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Effect<'_> {
@@ -332,11 +272,6 @@ impl Effect<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Change<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Change<'_> {
     pub fn list(
         &self,
@@ -412,27 +347,7 @@ impl Field<'_> {
             if let Some(doc) = txn.store().hydrated_field_cache.lock().get_mut(&cache_key) {
                 return Ok(Some(doc.fork()));
             }
-            let checkpoint = match &manifest.checkpoint {
-                Some(reference) => {
-                    let checkpoint = txn
-                        .merge_checkpoint_read(&self.at, manifest.epoch)?
-                        .ok_or_else(|| {
-                            StorageError::Unsatisfiable(
-                                "merge manifest references a missing checkpoint".to_owned(),
-                            )
-                        })?;
-                    if checkpoint.kind != manifest.kind
-                        || checkpoint.hash != reference.hash
-                        || checkpoint.through_cursor != reference.through_cursor
-                    {
-                        return Err(StorageError::Unsatisfiable(
-                            "merge checkpoint no longer matches its manifest reference".to_owned(),
-                        ));
-                    }
-                    Some(checkpoint)
-                }
-                None => None,
-            };
+            let checkpoint = txn.merge_manifest_checkpoint(&manifest)?;
             let effects = txn.merge().effect().list_after(
                 &FieldAt::new(self.at.table, self.at.row_id, self.at.field),
                 manifest.epoch,
@@ -494,11 +409,6 @@ impl Field<'_> {
             })
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Intent<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Intent<'_> {
@@ -576,11 +486,6 @@ impl Intent<'_> {
             Ok(effect)
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Author<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Author<'_> {
@@ -695,11 +600,6 @@ impl Author<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Visibility<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Visibility<'_> {
     pub fn encode(
         &self,
@@ -776,11 +676,6 @@ impl Visibility<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Materialization<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl Materialization<'_> {
     pub fn read(
         &self,
@@ -810,11 +705,6 @@ impl Materialization<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct ProjectedValue<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
 impl ProjectedValue<'_> {
     pub fn read(
         &self,
@@ -842,11 +732,6 @@ impl ProjectedValue<'_> {
                 .transpose()
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Observation<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Observation<'_> {
@@ -880,11 +765,6 @@ impl Observation<'_> {
                 .transpose()
         })
     }
-}
-
-#[derive(Clone, Copy)]
-pub struct Materialized<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 impl Materialized<'_> {
@@ -978,12 +858,6 @@ impl Materialized<'_> {
 }
 
 #[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct Lineage<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
-#[cfg(any(test, feature = "testkit"))]
 impl Lineage<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn read(&self, at: &FieldAt<'_>) -> Result<Option<CausalScope>, StorageError> {
@@ -1040,12 +914,6 @@ impl Lineage<'_> {
             })
         })
     }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct Writer<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -1129,12 +997,6 @@ impl Writer<'_> {
 }
 
 #[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct Cache<'a> {
-    pub(super) scope: Scope<'a>,
-}
-
-#[cfg(any(test, feature = "testkit"))]
 impl Cache<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn clear(&self) {
@@ -1148,12 +1010,6 @@ impl Cache<'_> {
         self.scope
             .run(|txn| txn.store().hydrated_field_cache.lock().len())
     }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct MergeProbe<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -1173,12 +1029,6 @@ impl MergeProbe<'_> {
             })
         })
     }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-#[derive(Clone, Copy)]
-pub struct Group<'a> {
-    pub(super) scope: Scope<'a>,
 }
 
 #[cfg(any(test, feature = "testkit"))]

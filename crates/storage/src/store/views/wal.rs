@@ -1,10 +1,8 @@
+use super::scoped;
 use super::Scope;
 use crate::store::{Ordering, StorageError};
 
-#[derive(Clone, Copy)]
-pub struct Wal<'a> {
-    pub(super) scope: Scope<'a>,
-}
+scoped! { Wal }
 
 impl Wal<'_> {
     pub fn write(&self) -> Result<(), StorageError> {

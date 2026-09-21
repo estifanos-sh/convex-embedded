@@ -189,11 +189,15 @@
     "clone": 1,
     "cast": 3
   },
+  "crates/storage/src/row.rs": {
+    "cast": 2,
+    "unwrap": 2
+  },
   "crates/storage/src/sql/bootstrap.rs": {
     "unwrap": 1
   },
   "crates/storage/src/sql/documents.rs": {
-    "clone": 4,
+    "clone": 2,
     "unwrap": 1
   },
   "crates/storage/src/store/author.rs": {
@@ -221,11 +225,6 @@
   },
   "crates/storage/src/store/file.rs": {
     "clone": 2
-  },
-  "crates/storage/src/store/helpers.rs": {
-    "clone": 10,
-    "cast": 2,
-    "unwrap": 2
   },
   "crates/storage/src/store/lineage.rs": {
     "clone": 1
@@ -291,13 +290,16 @@
   "crates/storage/src/store/writer.rs": {
     "clone": 3
   },
+  "crates/storage/src/types/doc.rs": {
+    "clone": 8
+  },
   "crates/storage/src/types/migration.rs": {
     "clone": 1,
     "cast": 1,
     "unwrap": 1
   },
   "crates/storage/src/types/mutation.rs": {
-    "clone": 1,
+    "clone": 3,
     "waiver": 1
   }
 }
