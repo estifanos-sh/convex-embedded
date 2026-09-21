@@ -721,17 +721,14 @@ export class EmbeddedClient {
       release();
       throw error;
     }
-    const close = backend.close;
-    return new Field<S, K, Member>(
-      {
-        ...backend,
-        close: async () => {
-          release();
-          await close();
-        },
-      },
-      root,
-    );
+    // The backend is a class instance; its methods live on the prototype, so the release is
+    // hooked onto the instance's close rather than spread into a copy.
+    const close = backend.close.bind(backend);
+    backend.close = async () => {
+      release();
+      await close();
+    };
+    return new Field<S, K, Member>(backend, root);
   }
 
   private reset(): Promise<void> {

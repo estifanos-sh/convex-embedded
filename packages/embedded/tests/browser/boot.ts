@@ -18,7 +18,7 @@ import { makeFunctionReference } from "convex/server";
 import type { Span } from "../../src/runtime/trace";
 import { Opfs } from "../../src/browser/opfs";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
+import { WasmArtifact } from "../../src/browser/artifact";
 import { WasmStore } from "../../src/browser/store";
 import { Store } from "../../src/storage/store";
 import { Worker } from "../../src/browser/runtime";
@@ -369,25 +369,25 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
   const announce = () => {
     self.postMessage({ ok: true, result: { stage: request.stage, wounding: true } });
   };
-  // The `open` stage dies between the WASM load and the store open: the first pthread spawn is
-  // the last hook before `WasmStore.open` runs.
-  const source = typeof wasm === "object" && "worker" in wasm ? wasm : undefined;
-  const spawn = source?.worker;
-  if (source === undefined || spawn === undefined) {
-    throw new Error("wound stage requires a pthread source");
-  }
-  const wounding: WasmSource = {
-    ...source,
-    worker: () => {
-      if (request.stage === "open") announce();
-      return spawn();
-    },
-  };
+  // The `open` stage dies between the WASM load and the store open. The runtime reports each
+  // open milestone as a `starting` frame; the third — after `opfs-register` and `wasm-load` — is
+  // `store-open`, posted just before `WasmStore.open` runs.
+  let milestones = 0;
   const state = await Worker.open({
     modules,
+    page: {
+      frame: (frame) => {
+        if (frame.local?.status !== "starting") return;
+        milestones += 1;
+        if (request.stage === "open" && milestones === 3) announce();
+      },
+      observed: () => false,
+      settled: () => undefined,
+      span: () => undefined,
+    },
     storagePath: path,
     storeSchema,
-    wasm: wounding,
+    wasm,
   });
   if (request.stage === "commit") {
     const commit = writeSeedRow(state, 900_000);

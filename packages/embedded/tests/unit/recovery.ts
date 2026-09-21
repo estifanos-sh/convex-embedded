@@ -6,9 +6,9 @@ import {
   WAL_WRITE_IDLE_MS,
   Recovery,
   RECOVERY_IDLE_MS,
-  remoteTickChangesStore,
   type RecoveryOptions,
 } from "../../src/browser/recovery";
+import { remoteTickChangesStore } from "../../src/runtime/rev";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { Leader } from "../../src/browser/coordinator/leader";

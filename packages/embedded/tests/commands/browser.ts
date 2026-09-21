@@ -4,11 +4,19 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { laneShortfall, laneSkipCounts, laneTestCounts, readLaneTally } from "../testkit/lanes.ts";
+import {
+  laneHostedCounts,
+  laneShortfall,
+  laneSkipCounts,
+  laneTestCounts,
+  readLaneTally,
+} from "../testkit/lanes.ts";
+import { at } from "../testkit/value.ts";
 import { workspaceVp } from "../../../../config/workspace.ts";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import { ConvexError } from "convex/values";
 
 import { deploymentUrl } from "../../../../config/deployment.ts";
 import { convexDeployment } from "../config/environment.ts";
@@ -25,18 +33,30 @@ const testConfig = ["--config", "tests/vite.config.ts"];
 const reportDir = mkdtempSync(join(tmpdir(), "embedded-browser-"));
 const failures: string[] = [];
 
-await verifyDeployment();
+/**
+ * Without a deployment on this contract the lanes run their device-only tests and skip the
+ * hosted ones; the skip count is then exactly the hosted count, so a device-only test that is
+ * held back still fails the lane.
+ */
+const unhosted = await verifyDeployment();
+if (unhosted !== undefined) {
+  console.warn(`\nHosted browser tests are skipped: ${unhosted}`);
+}
 build(workspaceVp(), ["pack"]);
 build("node", ["scripts/wasm.ts"]);
 
-runLane("browser", laneTestCounts.browser, laneSkipCounts.browser, ["--project", "browser"]);
-runLane("webkit", laneTestCounts.webkit, laneSkipCounts.webkit, ["--project", "webkit"]);
-runLane("replication", laneTestCounts.replication, laneSkipCounts.replication, [
-  "--project",
-  "replication",
-]);
+for (const lane of ["browser", "webkit", "replication"] as const) {
+  const hosted = unhosted === undefined ? 0 : laneHostedCounts[lane];
+  runLane(lane, laneTestCounts[lane] - hosted, laneSkipCounts[lane] + hosted, ["--project", lane]);
+}
 
 rmSync(reportDir, { force: true, recursive: true });
+if (unhosted !== undefined) {
+  const hosted = Object.values(laneHostedCounts).reduce((sum, count) => sum + count, 0);
+  console.warn(
+    `\n${hosted} hosted browser tests did not run: ${unhosted} Set VITE_CONVEX_URL to a deployment at contract ${CURRENT_WIRE_CONTRACT_ID} to run them.`,
+  );
+}
 if (failures.length > 0) {
   console.error(`\nThe browser gate lanes reported ${failures.length} failures:`);
   for (const failure of failures) console.error(`  - ${failure}`);
@@ -62,7 +82,14 @@ function runLane(lane: string, held: number, skips: number, project: string[]): 
         "--reporter=json",
         `--outputFile.json=${report}`,
       ],
-      { cwd: packageDir, env: cleanTaskEnv(), stdio: "inherit" },
+      {
+        cwd: packageDir,
+        env: {
+          ...cleanTaskEnv(),
+          ...(unhosted === undefined ? {} : { CONVEX_EMBEDDED_HOSTED: "off" }),
+        },
+        stdio: "inherit",
+      },
     );
   } catch {
     exited = true;
@@ -92,32 +119,44 @@ function cleanTaskEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function verifyDeployment(): Promise<void> {
+/** Why the hosted tests cannot run against the configured deployment, or `undefined`. */
+async function verifyDeployment(): Promise<string | undefined> {
   const remoteUrl = deploymentUrl();
-  if (!remoteUrl) {
-    throw new Error("VITE_CONVEX_URL must select the deployment used by hosted browser tests.");
-  }
+  if (!remoteUrl) return "VITE_CONVEX_URL names no deployment.";
 
   const url = new URL(remoteUrl);
   if (url.protocol !== "https:") {
-    throw new Error(`Hosted browser tests require an HTTPS Convex URL, received ${remoteUrl}.`);
+    return `hosted browser tests need an HTTPS Convex URL, received ${remoteUrl}.`;
   }
   const deployment = convexDeployment();
   if (deployment) verifyDeploymentUrl(deployment, url);
 
-  const identity = await new ConvexHttpClient(url.origin).query(pull, {
-    request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
-  });
-  if (identity.contractId !== CURRENT_WIRE_CONTRACT_ID) {
-    const received = identity.contractId ?? "missing";
-    throw new Error(
-      `Embedded deployment mismatch at ${url.origin}: client contract ${CURRENT_WIRE_CONTRACT_ID}, deployment contract ${received}. Deploy this revision before running hosted browser tests.`,
-    );
+  let contractId: string | undefined;
+  try {
+    const identity = await new ConvexHttpClient(url.origin).query(pull, {
+      request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
+    });
+    contractId = identity.contractId;
+  } catch (error) {
+    contractId = mismatchedContract(error);
+    if (contractId === undefined) throw error;
+  }
+  if (contractId !== CURRENT_WIRE_CONTRACT_ID) {
+    return `the deployment at ${url.origin} is at contract ${contractId ?? "missing"}, this revision at ${CURRENT_WIRE_CONTRACT_ID}.`;
   }
 
   console.log(
     `Verified Embedded deployment ${url.origin} at contract ${CURRENT_WIRE_CONTRACT_ID}.`,
   );
+  return undefined;
+}
+
+/** The contract a deployment refusing this build's identity request reported holding. */
+function mismatchedContract(error: unknown): string | undefined {
+  if (!(error instanceof ConvexError)) return undefined;
+  if (at(error, "data", "code") !== "EMBEDDED_PROTOCOL_MISMATCH") return undefined;
+  const contract = at(error, "data", "expected", 0);
+  return typeof contract === "string" ? contract : "unknown";
 }
 
 function verifyDeploymentUrl(deployment: string, url: URL): void {

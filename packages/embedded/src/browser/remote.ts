@@ -9,6 +9,7 @@ import {
   remotePendingIsEmpty,
   remotePendingOwesPull,
   REMOTE_PULL_DIAGNOSTIC_ERROR,
+  remoteTickChangesStore,
   remoteTickHasLiveness,
 } from "../runtime/rev";
 import type {
@@ -20,7 +21,6 @@ import type {
 } from "../storage/types";
 import { getTimerTime, getWallTime } from "../lib/time";
 import { UploadToken } from "../runtime/upload-token";
-import { remoteTickChangesStore } from "./recovery";
 import {
   deserializeError,
   type RemoteInit,

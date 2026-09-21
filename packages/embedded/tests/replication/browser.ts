@@ -7,24 +7,29 @@ import type {
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
 
-const remoteUrl = hostedRemoteUrl();
+/** A test that replicates through the configured deployment; without one it is skipped. */
+const hosted = test.skipIf(!__CONVEX_EMBEDDED_HOSTED_URL__?.trim());
 
 describe("browser replication", () => {
-  test("converges document edits, conflicts, and snapshots across five browser devices", async () => {
-    const response = await replicationCommands().embeddedHostedDocumentsSync({
-      remoteUrl,
-      timeoutMs: 60_000,
-    });
-    if (!response.ok) throw new Error(JSON.stringify(response.error));
-    const result = response.result;
+  hosted(
+    "converges document edits, conflicts, and snapshots across five browser devices",
+    async () => {
+      const response = await replicationCommands().embeddedHostedDocumentsSync({
+        remoteUrl: hostedRemoteUrl(),
+        timeoutMs: 60_000,
+      });
+      if (!response.ok) throw new Error(JSON.stringify(response.error));
+      const result = response.result;
 
-    expect(result.createIdStable).toBe(true);
-    expect(result.conflictObserved).toBe(true);
-    expect(result.deviceCount).toBe(5);
-    expect(result.finalTitle.startsWith(`${result.runId}: offline edit from `)).toBe(true);
-    expect(result.snapshotTitle).toBe(`${result.runId}: snapshot base`);
-    expect(result.restoredTitle).toBe(result.snapshotTitle);
-  }, 120_000);
+      expect(result.createIdStable).toBe(true);
+      expect(result.conflictObserved).toBe(true);
+      expect(result.deviceCount).toBe(5);
+      expect(result.finalTitle.startsWith(`${result.runId}: offline edit from `)).toBe(true);
+      expect(result.snapshotTitle).toBe(`${result.runId}: snapshot base`);
+      expect(result.restoredTitle).toBe(result.snapshotTitle);
+    },
+    120_000,
+  );
 });
 
 function hostedRemoteUrl(): string {

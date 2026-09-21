@@ -1,6 +1,5 @@
 import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
-import type { RemoteTick } from "../storage/types";
 import type { Worker } from "./runtime";
 
 export const RECOVERY_IDLE_MS = 20_000;
@@ -32,19 +31,6 @@ type RecoveryState =
   | { kind: "closed" };
 
 const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
-
-export function remoteTickChangesStore(tick: RemoteTick): boolean {
-  return (
-    tick.pullSnapshots > 0 ||
-    tick.pullChangesApplied > 0 ||
-    tick.rowsApplied > 0 ||
-    tick.pushAccepted > 0 ||
-    tick.pushed > 0 ||
-    tick.settlements.length > 0 ||
-    tick.changedResults.length > 0 ||
-    tick.retainedRevisions.length > 0
-  );
-}
 
 /**
  * One store instance's supervisor. `idle` holds no lane; `armed` polls while any lane is held;

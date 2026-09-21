@@ -138,7 +138,7 @@ export class Scheduler {
 export class Pump {
   state: "idle" | "run" | "stopped" = "idle";
   private dirty = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
   private timerAt = Number.POSITIVE_INFINITY;
   private readonly surface: ServiceStore["schedule"];
 
@@ -176,7 +176,7 @@ export class Pump {
       this.timerAt = Number.POSITIVE_INFINITY;
       void this.drain();
     }, delay);
-    this.timer.unref();
+    this.timer.unref?.();
   }
 
   private async drain(): Promise<void> {

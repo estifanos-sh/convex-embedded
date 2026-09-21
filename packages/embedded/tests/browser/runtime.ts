@@ -17,6 +17,9 @@ import { timestamp } from "./local/timestamp";
 
 declare const __CONVEX_EMBEDDED_HOSTED_URL__: string | null;
 
+/** A test that replicates through the configured deployment; without one it is skipped. */
+const hosted = test.skipIf(!__CONVEX_EMBEDDED_HOSTED_URL__?.trim());
+
 const createDocument = makeFunctionReference<
   "mutation",
   { slug?: string; title?: string; updatedAt?: number },
@@ -785,7 +788,7 @@ describe("browser runtime", () => {
     }
   }, 45_000);
 
-  test("routes actions to the configured Convex deployment", async () => {
+  hosted("routes actions to the configured Convex deployment", async () => {
     const remoteUrl = hostedRemoteUrl();
     useIsolatedBrowserStorage("action");
     const { ConvexEmbeddedClient } = await withTimeout(
@@ -797,310 +800,256 @@ describe("browser runtime", () => {
     expect(await convex.action(hostedEcho, { value: "hosted" })).toBe("hosted");
   });
 
-  test("pushes root documents to the configured Convex deployment from browser remote", async () => {
-    const remoteUrl = hostedRemoteUrl();
-    useIsolatedBrowserStorage("remote");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const text = `browser-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    hostedFixtures.set(text, remoteUrl);
-    const convex = await openClient(
-      new ConvexEmbeddedClient({
-        url: remoteUrl,
-      }),
-    );
-    const events: RemoteRecord[] = [];
-    remote(convex, events);
-
-    const created = await convex.mutation(createDocument, {
-      slug: text,
-      title: "a🙂b",
-      updatedAt: readTime(),
-    });
-    const edited = await convex.mutation(spliceDocumentTitle, {
-      id: created._id,
-      splices: [{ index: 3, delete: 1, insert: "c" }],
-    });
-    expect(edited.title).toBe("a🙂c");
-    await waitForWithin(async () => {
-      const rows = await convex.query(listDocuments, {});
-      expect(rows.some((row) => row.slug === text)).toBe(true);
-    }, 5_000);
-    try {
-      await waitForWithin(() => {
-        const failed = events.find((event) => event.status === "error");
-        if (failed) throw new Error(`browser remote failed: ${failed.error ?? "unknown error"}`);
-        expect(events.some((event) => (event.tick?.pushAttempted ?? 0) > 0)).toBe(true);
-      }, 15_000);
-    } catch (error) {
-      const snapshot = (await readDevtoolsSnapshot(convex)) as { storage?: unknown };
-      throw new Error(
-        `browser remote never attempted its queued push: ${JSON.stringify({
-          cause: error instanceof Error ? error.message : String(error),
-          events: events.slice(-12),
-          storage: snapshot.storage,
-        })}`,
+  hosted(
+    "pushes root documents to the configured Convex deployment from browser remote",
+    async () => {
+      const remoteUrl = hostedRemoteUrl();
+      useIsolatedBrowserStorage("remote");
+      const { ConvexEmbeddedClient } = await withTimeout(
+        import("@estifanos-sh/convex-embedded/browser"),
+        "browser package import",
       );
-    }
+      const text = `browser-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+      hostedFixtures.set(text, remoteUrl);
+      const convex = await openClient(
+        new ConvexEmbeddedClient({
+          url: remoteUrl,
+        }),
+      );
+      const events: RemoteRecord[] = [];
+      remote(convex, events);
 
-    try {
+      const created = await convex.mutation(createDocument, {
+        slug: text,
+        title: "a🙂b",
+        updatedAt: readTime(),
+      });
+      const edited = await convex.mutation(spliceDocumentTitle, {
+        id: created._id,
+        splices: [{ index: 3, delete: 1, insert: "c" }],
+      });
+      expect(edited.title).toBe("a🙂c");
       await waitForWithin(async () => {
-        await expect(
-          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "a🙂c"),
-        ).resolves.toBe(true);
-      }, 15_000);
-    } catch (error) {
-      throw new Error(
-        `browser push was not visible on the hosted deployment: ${JSON.stringify({
-          cause: error instanceof Error ? error.message : String(error),
-          events: events.filter(
-            (event) =>
-              event.status === "error" ||
-              (event.tick?.pushAttempted ?? 0) > 0 ||
-              (event.tick?.pushAccepted ?? 0) > 0 ||
-              (event.tick?.pushFailed ?? 0) > 0 ||
-              (event.tick?.pushConflicts ?? 0) > 0 ||
-              (event.tick?.pushRebases ?? 0) > 0,
-          ),
-        })}`,
-      );
-    }
-  }, 45_000);
+        const rows = await convex.query(listDocuments, {});
+        expect(rows.some((row) => row.slug === text)).toBe(true);
+      }, 5_000);
+      try {
+        await waitForWithin(() => {
+          const failed = events.find((event) => event.status === "error");
+          if (failed) throw new Error(`browser remote failed: ${failed.error ?? "unknown error"}`);
+          expect(events.some((event) => (event.tick?.pushAttempted ?? 0) > 0)).toBe(true);
+        }, 15_000);
+      } catch (error) {
+        const snapshot = (await readDevtoolsSnapshot(convex)) as { storage?: unknown };
+        throw new Error(
+          `browser remote never attempted its queued push: ${JSON.stringify({
+            cause: error instanceof Error ? error.message : String(error),
+            events: events.slice(-12),
+            storage: snapshot.storage,
+          })}`,
+        );
+      }
+
+      try {
+        await waitForWithin(async () => {
+          await expect(
+            browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "a🙂c"),
+          ).resolves.toBe(true);
+        }, 15_000);
+      } catch (error) {
+        throw new Error(
+          `browser push was not visible on the hosted deployment: ${JSON.stringify({
+            cause: error instanceof Error ? error.message : String(error),
+            events: events.filter(
+              (event) =>
+                event.status === "error" ||
+                (event.tick?.pushAttempted ?? 0) > 0 ||
+                (event.tick?.pushAccepted ?? 0) > 0 ||
+                (event.tick?.pushFailed ?? 0) > 0 ||
+                (event.tick?.pushConflicts ?? 0) > 0 ||
+                (event.tick?.pushRebases ?? 0) > 0,
+            ),
+          })}`,
+        );
+      }
+    },
+    45_000,
+  );
 
   // The seed is a replicated mutation from a separate Embedded client, not a hosted insert: only
   // an Embedded client can author the initial causal state of `documents.body`, so a hosted
   // `documents:write` raises `EMBEDDED_UNSUPPORTED` before this reaches the edit it measures.
-  test("pushes the first merge edit of a document created by another client", async () => {
-    const remoteUrl = hostedRemoteUrl();
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const text = `browser-remote-first-edit-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    hostedFixtures.set(text, remoteUrl);
-    useIsolatedBrowserStorage("remote-first-edit-author");
-    const author = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
-    await author.mutation(createDocument, { slug: text, title: "abc", updatedAt: readTime() });
-    await waitForWithin(async () => {
-      await expect(
-        browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "abc"),
-      ).resolves.toBe(true);
-    }, 15_000);
-    await author.close();
-    clients.delete(author);
-
-    useIsolatedBrowserStorage("remote-first-edit");
-    const convex = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
-    const remoteEvents: RemoteRecord[] = [];
-    remote(convex, remoteEvents);
-    const stop = convex.watch(listDocuments, { prefix: text }).onUpdate(() => undefined);
-
-    try {
-      let remote = await convex.query(listDocuments, { prefix: text });
-      await waitForWithin(async () => {
-        remote = await convex.query(listDocuments, { prefix: text });
-        expect(remote.some((row) => row.slug === text && row.title === "abc")).toBe(true);
-      }, 15_000);
-      const document = remote.find((row) => row.slug === text);
-      if (!document) throw new Error("Seeded document was not available to the browser replica.");
-
-      await convex.mutation(spliceDocumentTitle, {
-        id: document._id,
-        splices: [{ delete: 0, index: 1, insert: "X" }],
-      });
+  hosted(
+    "pushes the first merge edit of a document created by another client",
+    async () => {
+      const remoteUrl = hostedRemoteUrl();
+      const { ConvexEmbeddedClient } = await withTimeout(
+        import("@estifanos-sh/convex-embedded/browser"),
+        "browser package import",
+      );
+      const text = `browser-remote-first-edit-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+      hostedFixtures.set(text, remoteUrl);
+      useIsolatedBrowserStorage("remote-first-edit-author");
+      const author = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
+      await author.mutation(createDocument, { slug: text, title: "abc", updatedAt: readTime() });
       await waitForWithin(async () => {
         await expect(
-          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "aXbc"),
+          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "abc"),
         ).resolves.toBe(true);
       }, 15_000);
-    } catch (error) {
-      throw new Error(
-        `first merge edit failed: ${JSON.stringify({
-          cause: error instanceof Error ? error.message : String(error),
-          remoteEvents: remoteEvents.slice(-20),
-        })}`,
-      );
-    } finally {
-      stop();
-    }
-  }, 70_000);
+      await author.close();
+      clients.delete(author);
 
-  test("converges alternating merge edits across independent browser stores and reopen", async () => {
-    const remoteUrl = hostedRemoteUrl();
-    const runId = `browser-merge-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    const storageIds = [`${runId}-a`, `${runId}-b`];
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const open = async (storageId: string) => {
-      localStorage.setItem("convex-embedded.storageId", storageId);
-      return (await openClient(new ConvexEmbeddedClient({ url: remoteUrl }))) as DocumentClient;
-    };
-    let first = await open(storageIds[0]!);
-    let second = await open(storageIds[1]!);
-    let firstId: string | undefined;
-    let secondId: string | undefined;
-    const firstRemoteEvents: RemoteRecord[] = [];
-    const secondRemoteEvents: RemoteRecord[] = [];
-    const observeRemoteEvents = (client: DocumentClient, events: RemoteRecord[]) => {
-      remote(client, events);
-    };
-    const watchDocuments = (client: DocumentClient) =>
-      client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined);
-    observeRemoteEvents(first, firstRemoteEvents);
-    observeRemoteEvents(second, secondRemoteEvents);
-    // Scoped to this run's slug, which both reads below already filter to. Unscoped,
-    // `documents:read` returns the newest 40 rows of a deployment every browser run adds to, and a
-    // fresh replica's first page costs one hosted round trip per merge field per row before it can
-    // report anything — 12.9s against the workspace deployment on 2026-09-03, measured from a node
-    // replica, against the 15s budget each wait below gets.
-    const watches = [first, second].map(watchDocuments);
-    const read = async (client: DocumentClient) =>
-      (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
-    const waitForTitle = async (client: DocumentClient, title: string) => {
-      await waitForWithin(async () => expect((await read(client))?.title).toBe(title), 15_000);
-    };
+      useIsolatedBrowserStorage("remote-first-edit");
+      const convex = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
+      const remoteEvents: RemoteRecord[] = [];
+      remote(convex, remoteEvents);
+      const stop = convex.watch(listDocuments, { prefix: text }).onUpdate(() => undefined);
 
-    try {
-      const created = await first.mutation(createDocument, {
-        slug: runId,
-        title: "abc",
-        updatedAt: readTime(),
-      });
-      firstId = created._id;
-      await waitForTitle(second, "abc");
-      secondId = (await read(second))!._id;
-      watches.push(
-        first.watch(getDocument, { id: created._id }).onUpdate(() => undefined),
-        second.watch(getDocument, { id: secondId }).onUpdate(() => undefined),
-      );
+      try {
+        let remote = await convex.query(listDocuments, { prefix: text });
+        await waitForWithin(async () => {
+          remote = await convex.query(listDocuments, { prefix: text });
+          expect(remote.some((row) => row.slug === text && row.title === "abc")).toBe(true);
+        }, 15_000);
+        const document = remote.find((row) => row.slug === text);
+        if (!document) throw new Error("Seeded document was not available to the browser replica.");
 
-      await first.mutation(spliceDocumentTitle, {
-        id: created._id,
-        splices: [{ index: 3, delete: 0, insert: "A" }],
-      });
-      await waitForTitle(second, "abcA");
-
-      await second.mutation(spliceDocumentTitle, {
-        id: secondId,
-        splices: [{ index: 4, delete: 0, insert: "B" }],
-      });
-      await Promise.all([waitForTitle(first, "abcAB"), waitForTitle(second, "abcAB")]);
-      expect((await read(first))?._id).toBe(created._id);
-      let burstTitle = "abcAB";
-      for (let index = 0; index < 8; index += 1) {
-        await first.mutation(spliceDocumentTitle, {
-          id: created._id,
-          splices: [{ index: burstTitle.length, delete: 0, insert: String(index) }],
+        await convex.mutation(spliceDocumentTitle, {
+          id: document._id,
+          splices: [{ delete: 0, index: 1, insert: "X" }],
         });
-        burstTitle += String(index);
+        await waitForWithin(async () => {
+          await expect(
+            browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "aXbc"),
+          ).resolves.toBe(true);
+        }, 15_000);
+      } catch (error) {
+        throw new Error(
+          `first merge edit failed: ${JSON.stringify({
+            cause: error instanceof Error ? error.message : String(error),
+            remoteEvents: remoteEvents.slice(-20),
+          })}`,
+        );
+      } finally {
+        stop();
       }
-      await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
-      await waitForWithin(async () => {
-        await expect(
-          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, runId, burstTitle),
-        ).resolves.toBe(true);
-      }, 15_000);
-      const accepted = (events: RemoteRecord[]) =>
-        events.reduce((total, event) => total + (event.tick?.pushAccepted ?? 0), 0);
-      const rebases = (events: RemoteRecord[]) =>
-        events.reduce((total, event) => total + (event.tick?.pushRebases ?? 0), 0);
-      await waitForWithin(async () => {
-        // Nine merge edits originate on the first client (A plus the eight-edit
-        // burst) and one originates on the second (B). Creation is proved by
-        // the peer import above and by the close/reopen/delete lifecycle below.
-        expect(accepted(firstRemoteEvents)).toBeGreaterThanOrEqual(9);
-        expect(accepted(secondRemoteEvents)).toBeGreaterThanOrEqual(1);
-      }, 15_000);
-      expect(
-        rebases(firstRemoteEvents) + rebases(secondRemoteEvents),
-        JSON.stringify({ firstRemoteEvents, secondRemoteEvents }),
-      ).toBe(0);
+    },
+    70_000,
+  );
 
-      watches.splice(0).forEach((stop) => stop());
-      await Promise.all([first.close(), second.close()]);
-      clients.delete(first);
-      clients.delete(second);
-      first = await open(storageIds[0]!);
-      second = await open(storageIds[1]!);
-      // The reopened clients are different instances, so the subscriptions above stop feeding the
-      // arrays this test's failure dump reads. Without these the delete stage below has no
-      // diagnostic at all.
+  hosted(
+    "converges alternating merge edits across independent browser stores and reopen",
+    async () => {
+      const remoteUrl = hostedRemoteUrl();
+      const runId = `browser-merge-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+      const storageIds = [`${runId}-a`, `${runId}-b`];
+      const { ConvexEmbeddedClient } = await withTimeout(
+        import("@estifanos-sh/convex-embedded/browser"),
+        "browser package import",
+      );
+      const open = async (storageId: string) => {
+        localStorage.setItem("convex-embedded.storageId", storageId);
+        return (await openClient(new ConvexEmbeddedClient({ url: remoteUrl }))) as DocumentClient;
+      };
+      let first = await open(storageIds[0]!);
+      let second = await open(storageIds[1]!);
+      let firstId: string | undefined;
+      let secondId: string | undefined;
+      const firstRemoteEvents: RemoteRecord[] = [];
+      const secondRemoteEvents: RemoteRecord[] = [];
+      const observeRemoteEvents = (client: DocumentClient, events: RemoteRecord[]) => {
+        remote(client, events);
+      };
+      const watchDocuments = (client: DocumentClient) =>
+        client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined);
       observeRemoteEvents(first, firstRemoteEvents);
       observeRemoteEvents(second, secondRemoteEvents);
-      watches.push(...[first, second].map(watchDocuments));
-      await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
+      // Scoped to this run's slug, which both reads below already filter to. Unscoped,
+      // `documents:read` returns the newest 40 rows of a deployment every browser run adds to, and a
+      // fresh replica's first page costs one hosted round trip per merge field per row before it can
+      // report anything — 12.9s against the workspace deployment on 2026-09-03, measured from a node
+      // replica, against the 15s budget each wait below gets.
+      const watches = [first, second].map(watchDocuments);
+      const read = async (client: DocumentClient) =>
+        (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
+      const waitForTitle = async (client: DocumentClient, title: string) => {
+        await waitForWithin(async () => expect((await read(client))?.title).toBe(title), 15_000);
+      };
 
-      const reopened = await read(first);
-      if (!reopened) throw new Error("Reopened merge document was not readable before deletion.");
-      await first.mutation(removeDocument, { id: reopened._id });
-      await waitForWithin(async () => {
-        await expect(read(first)).resolves.toBeUndefined();
-        await expect(read(second)).resolves.toBeUndefined();
-        await expect(
-          browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
-        ).resolves.toBe(false);
-      }, 15_000);
-    } catch (error) {
-      const snapshot = await readDevtoolsSnapshot(first);
-      const secondSnapshot = await readDevtoolsSnapshot(second);
-      throw new Error(
-        `hosted merge convergence failed: ${JSON.stringify({
-          cause: error instanceof Error ? error.message : String(error),
-          first: await read(first),
-          firstRemoteEvents,
-          firstStorage: mergeStorageDiagnostic(snapshot, firstId),
-          second: await read(second),
-          secondRemoteEvents,
-          secondStorage: mergeStorageDiagnostic(secondSnapshot, secondId),
-        })}`,
-      );
-    } finally {
-      watches.forEach((stop) => stop());
-    }
-  }, 60_000);
-
-  test("propagates a hosted delete across independent browser stores", async () => {
-    const remoteUrl = hostedRemoteUrl();
-    const runId = `browser-delete-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const open = async (suffix: string) => {
-      localStorage.setItem("convex-embedded.storageId", `${runId}-${suffix}`);
-      return (await openClient(new ConvexEmbeddedClient({ url: remoteUrl }))) as DocumentClient;
-    };
-    const first = await open("a");
-    const second = await open("b");
-    const firstRemoteEvents: RemoteRecord[] = [];
-    const remoteEvents: RemoteRecord[] = [];
-    remote(first, firstRemoteEvents);
-    remote(second, remoteEvents);
-    const watches = [first, second].map((client) =>
-      client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined),
-    );
-    const read = async (client: DocumentClient) =>
-      (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
-
-    try {
-      const created = await first.mutation(createDocument, {
-        slug: runId,
-        title: "delete-me",
-        updatedAt: readTime(),
-      });
-      await waitForWithin(async () => {
-        await expect(read(second)).resolves.toMatchObject({ title: "delete-me" });
-        await expect(
-          browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
-        ).resolves.toBe(true);
-      }, 15_000);
-
-      await first.mutation(removeDocument, { id: created._id });
       try {
+        const created = await first.mutation(createDocument, {
+          slug: runId,
+          title: "abc",
+          updatedAt: readTime(),
+        });
+        firstId = created._id;
+        await waitForTitle(second, "abc");
+        secondId = (await read(second))!._id;
+        watches.push(
+          first.watch(getDocument, { id: created._id }).onUpdate(() => undefined),
+          second.watch(getDocument, { id: secondId }).onUpdate(() => undefined),
+        );
+
+        await first.mutation(spliceDocumentTitle, {
+          id: created._id,
+          splices: [{ index: 3, delete: 0, insert: "A" }],
+        });
+        await waitForTitle(second, "abcA");
+
+        await second.mutation(spliceDocumentTitle, {
+          id: secondId,
+          splices: [{ index: 4, delete: 0, insert: "B" }],
+        });
+        await Promise.all([waitForTitle(first, "abcAB"), waitForTitle(second, "abcAB")]);
+        expect((await read(first))?._id).toBe(created._id);
+        let burstTitle = "abcAB";
+        for (let index = 0; index < 8; index += 1) {
+          await first.mutation(spliceDocumentTitle, {
+            id: created._id,
+            splices: [{ index: burstTitle.length, delete: 0, insert: String(index) }],
+          });
+          burstTitle += String(index);
+        }
+        await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
+        await waitForWithin(async () => {
+          await expect(
+            browserCommands().embeddedRemoteDocumentMatches(remoteUrl, runId, burstTitle),
+          ).resolves.toBe(true);
+        }, 15_000);
+        const accepted = (events: RemoteRecord[]) =>
+          events.reduce((total, event) => total + (event.tick?.pushAccepted ?? 0), 0);
+        const rebases = (events: RemoteRecord[]) =>
+          events.reduce((total, event) => total + (event.tick?.pushRebases ?? 0), 0);
+        await waitForWithin(async () => {
+          // Nine merge edits originate on the first client (A plus the eight-edit
+          // burst) and one originates on the second (B). Creation is proved by
+          // the peer import above and by the close/reopen/delete lifecycle below.
+          expect(accepted(firstRemoteEvents)).toBeGreaterThanOrEqual(9);
+          expect(accepted(secondRemoteEvents)).toBeGreaterThanOrEqual(1);
+        }, 15_000);
+        expect(
+          rebases(firstRemoteEvents) + rebases(secondRemoteEvents),
+          JSON.stringify({ firstRemoteEvents, secondRemoteEvents }),
+        ).toBe(0);
+
+        watches.splice(0).forEach((stop) => stop());
+        await Promise.all([first.close(), second.close()]);
+        clients.delete(first);
+        clients.delete(second);
+        first = await open(storageIds[0]!);
+        second = await open(storageIds[1]!);
+        // The reopened clients are different instances, so the subscriptions above stop feeding the
+        // arrays this test's failure dump reads. Without these the delete stage below has no
+        // diagnostic at all.
+        observeRemoteEvents(first, firstRemoteEvents);
+        observeRemoteEvents(second, secondRemoteEvents);
+        watches.push(...[first, second].map(watchDocuments));
+        await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
+
+        const reopened = await read(first);
+        if (!reopened) throw new Error("Reopened merge document was not readable before deletion.");
+        await first.mutation(removeDocument, { id: reopened._id });
         await waitForWithin(async () => {
           await expect(read(first)).resolves.toBeUndefined();
           await expect(read(second)).resolves.toBeUndefined();
@@ -1109,30 +1058,100 @@ describe("browser runtime", () => {
           ).resolves.toBe(false);
         }, 15_000);
       } catch (error) {
-        const snapshot = await readDevtoolsSnapshot(second);
-        const firstSnapshot = await readDevtoolsSnapshot(first);
+        const snapshot = await readDevtoolsSnapshot(first);
+        const secondSnapshot = await readDevtoolsSnapshot(second);
         throw new Error(
-          `hosted delete did not converge: ${JSON.stringify({
+          `hosted merge convergence failed: ${JSON.stringify({
             cause: error instanceof Error ? error.message : String(error),
-            firstRemoteEvents: firstRemoteEvents.filter(
-              (event) =>
-                event.status === "error" ||
-                (event.tick?.pushAttempted ?? 0) > 0 ||
-                (event.tick?.pushAccepted ?? 0) > 0 ||
-                (event.tick?.pushFailed ?? 0) > 0 ||
-                (event.tick?.pushRebases ?? 0) > 0,
-            ),
-            firstSnapshot,
-            remoteEvents: remoteEvents.slice(-20),
+            first: await read(first),
+            firstRemoteEvents,
+            firstStorage: mergeStorageDiagnostic(snapshot, firstId),
             second: await read(second),
-            snapshot,
+            secondRemoteEvents,
+            secondStorage: mergeStorageDiagnostic(secondSnapshot, secondId),
           })}`,
         );
+      } finally {
+        watches.forEach((stop) => stop());
       }
-    } finally {
-      watches.forEach((stop) => stop());
-    }
-  }, 45_000);
+    },
+    60_000,
+  );
+
+  hosted(
+    "propagates a hosted delete across independent browser stores",
+    async () => {
+      const remoteUrl = hostedRemoteUrl();
+      const runId = `browser-delete-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+      const { ConvexEmbeddedClient } = await withTimeout(
+        import("@estifanos-sh/convex-embedded/browser"),
+        "browser package import",
+      );
+      const open = async (suffix: string) => {
+        localStorage.setItem("convex-embedded.storageId", `${runId}-${suffix}`);
+        return (await openClient(new ConvexEmbeddedClient({ url: remoteUrl }))) as DocumentClient;
+      };
+      const first = await open("a");
+      const second = await open("b");
+      const firstRemoteEvents: RemoteRecord[] = [];
+      const remoteEvents: RemoteRecord[] = [];
+      remote(first, firstRemoteEvents);
+      remote(second, remoteEvents);
+      const watches = [first, second].map((client) =>
+        client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined),
+      );
+      const read = async (client: DocumentClient) =>
+        (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
+
+      try {
+        const created = await first.mutation(createDocument, {
+          slug: runId,
+          title: "delete-me",
+          updatedAt: readTime(),
+        });
+        await waitForWithin(async () => {
+          await expect(read(second)).resolves.toMatchObject({ title: "delete-me" });
+          await expect(
+            browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
+          ).resolves.toBe(true);
+        }, 15_000);
+
+        await first.mutation(removeDocument, { id: created._id });
+        try {
+          await waitForWithin(async () => {
+            await expect(read(first)).resolves.toBeUndefined();
+            await expect(read(second)).resolves.toBeUndefined();
+            await expect(
+              browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
+            ).resolves.toBe(false);
+          }, 15_000);
+        } catch (error) {
+          const snapshot = await readDevtoolsSnapshot(second);
+          const firstSnapshot = await readDevtoolsSnapshot(first);
+          throw new Error(
+            `hosted delete did not converge: ${JSON.stringify({
+              cause: error instanceof Error ? error.message : String(error),
+              firstRemoteEvents: firstRemoteEvents.filter(
+                (event) =>
+                  event.status === "error" ||
+                  (event.tick?.pushAttempted ?? 0) > 0 ||
+                  (event.tick?.pushAccepted ?? 0) > 0 ||
+                  (event.tick?.pushFailed ?? 0) > 0 ||
+                  (event.tick?.pushRebases ?? 0) > 0,
+              ),
+              firstSnapshot,
+              remoteEvents: remoteEvents.slice(-20),
+              second: await read(second),
+              snapshot,
+            })}`,
+          );
+        }
+      } finally {
+        watches.forEach((stop) => stop());
+      }
+    },
+    45_000,
+  );
 
   test("coordinates two browser pages through one embedded runtime owner", async () => {
     const channel = `multipage-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;

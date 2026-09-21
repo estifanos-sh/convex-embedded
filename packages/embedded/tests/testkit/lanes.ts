@@ -11,6 +11,13 @@ export const laneTestCounts = {
   webkit: 7,
 } as const;
 
+/** The tests of each browser lane that replicate through a hosted deployment. */
+export const laneHostedCounts = {
+  browser: 7,
+  replication: 1,
+  webkit: 2,
+} as const;
+
 export const laneSkipCounts = {
   browser: 0,
   demo: 0,

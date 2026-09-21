@@ -22,6 +22,19 @@ export function remoteTickTables(tick: RemoteTick): string[] {
   ];
 }
 
+export function remoteTickChangesStore(tick: RemoteTick): boolean {
+  return (
+    tick.pullSnapshots > 0 ||
+    tick.pullChangesApplied > 0 ||
+    tick.rowsApplied > 0 ||
+    tick.pushAccepted > 0 ||
+    tick.pushed > 0 ||
+    tick.settlements.length > 0 ||
+    tick.changedResults.length > 0 ||
+    tick.retainedRevisions.length > 0
+  );
+}
+
 export function remoteTickHasLiveness(tick: RemoteTick): boolean {
   return (
     tick.received > 0 ||

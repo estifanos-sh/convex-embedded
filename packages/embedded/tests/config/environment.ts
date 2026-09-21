@@ -17,7 +17,13 @@ export function fixtureAdminKey(): string {
   return key;
 }
 
+/**
+ * The HTTPS deployment the hosted browser tests replicate through, or `undefined` when there is
+ * none — or when `CONVEX_EMBEDDED_HOSTED=off` holds the configured one back, which the browser
+ * lane sets after finding the deployment on another contract.
+ */
 export function hostedRemoteUrl(): string | undefined {
+  if (environmentValue("CONVEX_EMBEDDED_HOSTED") === "off") return undefined;
   const explicit = deploymentUrl() || undefined;
   if (!explicit) return undefined;
   try {

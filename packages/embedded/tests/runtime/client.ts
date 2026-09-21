@@ -27,6 +27,7 @@ import type { RemoteSurface, StoreSchema } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
+import { textField, type TextFieldCapability } from "../../src/schema/document";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
@@ -276,7 +277,26 @@ const mergeModules = {
     args: {},
     handler: (ctx) => ctx.db.query("documents").collect(),
   }),
+  body: mergeFunctions.query({
+    merge: { documents: [] },
+    args: { id: v.id("documents") },
+    handler: (_ctx, { id }) => textField("documents", id, "body"),
+  }),
+  bodyApply: mergeFunctions.mutation({
+    merge: { documents: [] },
+    args: { id: v.id("documents"), update: v.bytes() },
+    handler: async (ctx, { id, update }) => {
+      await ctx.db.field.merge("documents", id, "body", { update });
+      return null;
+    },
+  }),
 };
+const mergeBody = makeFunctionReference<"query", { id: string }, TextFieldCapability>(
+  "documents:body",
+);
+const mergeBodyApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
+  "documents:bodyApply",
+);
 const createMergeDocument = makeFunctionReference<
   "mutation",
   { body: string; title: string },
@@ -499,6 +519,33 @@ describe("current embedded client", () => {
       }
     } finally {
       await first.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("opens a text field handle over the store's own field backend", async () => {
+    const path = join(tmpdir(), `convex-embedded-text-field-${crypto.randomUUID()}.sqlite3`);
+    const client = new ConvexEmbeddedClient({
+      schema: mergeSchema,
+      modules: { documents: mergeModules },
+      path,
+      native: nativeModule(),
+    });
+    try {
+      await client.open();
+      const id = await client.mutation(createMergeDocument, { body: "abc", title: "one" });
+      const field = await client.text({
+        apply: mergeBodyApply,
+        args: { id },
+        capability: mergeBody,
+      });
+      expect(field.status.get()).toMatchObject({ lifecycle: "ready", error: null });
+      const statuses: string[] = [];
+      field.status.subscribe({ listener: (status) => statuses.push(status.lifecycle) });
+      await field.close();
+      expect(statuses).toEqual(["ready", "closed"]);
+    } finally {
+      await client.close();
       rmSync(path, { force: true });
     }
   });
