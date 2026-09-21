@@ -689,7 +689,7 @@ function assertStoredIndex(
   validators: Record<string, GenericValidator>,
 ): void {
   for (const field of fields) {
-    const root = field.split(".")[0]!;
+    const [root = field] = field.split(".");
     const meta = embeddedFieldMeta(validators[root]);
     if (meta?.placement === "local") {
       throw new Error(`index ${table}.${index} cannot contain local field ${field}`);
@@ -745,7 +745,7 @@ function analyzePlacement(
       if (placement === "local") indexes.local.push(name);
       else if (placement === "remote") indexes.remote.push(name);
       else {
-        const roots = paths.map((field) => field.split(".")[0]!);
+        const roots = paths.map((field) => field.split(".")[0] ?? field);
         const indexPlacement: EmbeddedFieldPlacement = roots.some((field) =>
           fieldMeta.remote.includes(field),
         )
@@ -965,10 +965,10 @@ function storeTable(
       ? {
           ...(fieldPlacements(placements, table.tableName).local.length
             ? {
-                localFields: fieldPlacements(placements, table.tableName).local.map((field) => ({
-                  field,
-                  validator: placements.validators[table.tableName]![field]!,
-                })),
+                localFields: fieldPlacements(placements, table.tableName).local.flatMap((field) => {
+                  const validator = placements.validators[table.tableName]?.[field];
+                  return validator === undefined ? [] : [{ field, validator }];
+                }),
               }
             : {}),
           placement: "replicated" as const,
@@ -993,7 +993,8 @@ function assertPhysicalIdentifiers(table: StoreSchema["tables"][number]): void {
 }
 
 function exportSchema(schema: AnalyzableSchema): ExportedSchema {
-  return JSON.parse((schema as unknown as { export(): string }).export()) as ExportedSchema;
+  const exported: ExportedSchema = JSON.parse((schema as unknown as { export(): string }).export());
+  return exported;
 }
 
 type StorageIdPathKind = "storage" | "string";

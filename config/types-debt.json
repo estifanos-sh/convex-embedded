@@ -84,9 +84,8 @@
     "as": 1
   },
   "packages/embedded/src/schema/define.ts": {
-    "nonNull": 4,
     "asUnknown": 2,
-    "as": 7
+    "as": 6
   },
   "packages/embedded/src/schema/disclosure.ts": {
     "as": 1
@@ -101,7 +100,6 @@
     "as": 2
   },
   "packages/embedded/src/schema/meta.ts": {
-    "any": 3,
     "asUnknown": 2,
     "as": 6
   },

@@ -1,4 +1,4 @@
-import type { GenericValidator, Validator, ValidatorJSON, VOptional } from "convex/values";
+import type { GenericValidator, ValidatorJSON, VOptional } from "convex/values";
 
 const EMBEDDED_FIELD: unique symbol = Symbol.for("convex-embedded:field");
 declare const EMBEDDED_FIELD_TYPE: unique symbol;
@@ -13,7 +13,7 @@ export interface EmbeddedMergeValidator {
 }
 
 export type EmbeddedAnnotatedValidator<
-  Value extends Validator<any, any, any>,
+  Value extends GenericValidator,
   Placement extends EmbeddedFieldPlacement,
   Annotation = unknown,
 > = Value &
