@@ -267,7 +267,7 @@ impl std::fmt::Debug for MergeProjectedValue {
 
 impl MergeProjectedValue {
     #[must_use]
-    pub fn from_json(value: JsonValue) -> Self {
+    pub fn decode(value: JsonValue) -> Self {
         Self { value }
     }
 
@@ -394,7 +394,7 @@ impl MergeEffectStatus {
     }
 
     #[must_use]
-    pub fn parse_wire(value: &str) -> Option<Self> {
+    pub fn decode(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
             "accepted" => Some(Self::Accepted),
@@ -490,7 +490,7 @@ impl MergeFieldKind {
     }
 
     #[must_use]
-    pub fn parse_wire(value: &str) -> Option<MergeFieldKind> {
+    pub fn decode(value: &str) -> Option<MergeFieldKind> {
         match value {
             "text" => Some(MergeFieldKind::Text),
             "count" => Some(MergeFieldKind::Count),
@@ -570,7 +570,7 @@ impl PushOutcome {
     }
 
     #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
+    pub fn decode(value: &str) -> Option<Self> {
         match value {
             "applied" => Some(Self::Applied),
             "conflict" => Some(Self::Conflict),
@@ -601,7 +601,7 @@ impl RejectionCode {
     }
 
     #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
+    pub fn decode(value: &str) -> Option<Self> {
         match value {
             "EMBEDDED_REJECTED" => Some(Self::Rejected),
             "EMBEDDED_DIVERGENCE" => Some(Self::Divergence),
@@ -935,6 +935,18 @@ impl CommitOptions {
         }
     }
 
+    pub(crate) fn terminal_call_required(
+        &self,
+        mutation_id: &str,
+    ) -> Result<(String, String), StorageError> {
+        let call = self.terminal_call().ok_or_else(|| {
+            StorageError::Unsatisfiable(format!(
+                "mutation id {mutation_id} was committed before mutation_write"
+            ))
+        })?;
+        Ok((call.name.clone(), call.args.clone()))
+    }
+
     #[must_use]
     pub fn push(&self) -> Option<&CommitPush> {
         self.push.as_ref()
@@ -982,7 +994,7 @@ pub struct MutationRecord {
 impl MutationRecord {
     pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
         let status_text = row.text(1)?;
-        let status = MutationStatus::parse(&status_text).ok_or(StorageError::Decode {
+        let status = MutationStatus::decode(&status_text).ok_or(StorageError::Decode {
             expected: "mutation status",
             index: 1,
             got: status_text,
@@ -1016,7 +1028,7 @@ impl MutationStatus {
     }
 
     #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
+    pub fn decode(value: &str) -> Option<Self> {
         match value {
             "accepted" => Some(Self::Accepted),
             "committed" => Some(Self::Committed),

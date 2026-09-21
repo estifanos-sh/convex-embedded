@@ -92,7 +92,6 @@ fn builds_scan_and_count_shapes() {
         bounds: spec.bounds.clone(),
     };
     let count = count_plan(&count_spec, &sql_table()).expect("count compiles");
-    assert!(count.exact);
     assert!(count.sql.contains("COUNT(*)"));
     assert_eq!(count.sql.matches('?').count(), 3);
 }

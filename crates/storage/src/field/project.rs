@@ -724,7 +724,7 @@ mod tests {
                                     match encoding {
                                         ProjectionEncoding::Plain | ProjectionEncoding::ConvexJson => {}
                                     }
-                                    let encoded = crate::types::MergeProjectedValue::from_json(actual)
+                                    let encoded = crate::types::MergeProjectedValue::decode(actual)
                                         .into_json();
                                     assert_eq!(
                                         encoded,
@@ -762,8 +762,7 @@ mod tests {
                             ),
                             "{name}"
                         );
-                        let encoded =
-                            crate::types::MergeProjectedValue::from_json(actual).into_json();
+                        let encoded = crate::types::MergeProjectedValue::decode(actual).into_json();
                         assert_eq!(encoded.matches("\"id\":").count(), depth);
                         drop_json_iteratively(table);
                     }

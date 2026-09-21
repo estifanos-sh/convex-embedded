@@ -1,6 +1,5 @@
 pub(crate) mod assets;
 pub(crate) mod bootstrap;
-pub(crate) mod core;
 pub(crate) mod documents;
 pub(crate) mod ledger;
 pub(crate) mod merge_state;

@@ -7,7 +7,7 @@ use crate::sql::bootstrap::{
     DELETE_ORIGIN_GENERATION_PAGE, HAS_ORIGIN_GENERATION, PAYLOAD_CLEANUP_CURSOR_KEY,
     PAYLOAD_CLEANUP_GENERATION_KEY, PAYLOAD_CLEANUP_STATE_KEY,
 };
-use crate::sql::core::drop_table;
+use crate::sql::documents::drop_table;
 use crate::store::documents::TableRuntime;
 use crate::store::migration::phases::{ActiveStore, MigrationSource};
 use crate::store::migration::policy::{

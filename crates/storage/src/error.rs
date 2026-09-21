@@ -106,6 +106,18 @@ fn is_transient_turso(error: &turso_core::LimboError) -> bool {
     )
 }
 
+impl StorageError {
+    /// This error after the rollback it forced, which either succeeded or compounds it.
+    pub(crate) fn with_rollback(self, rollback: Result<(), Self>) -> Self {
+        match rollback {
+            Ok(()) => self,
+            Err(rb) => Self::Unsatisfiable(format!(
+                "operation failed ({self}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
+            )),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::StorageError;

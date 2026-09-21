@@ -376,7 +376,7 @@ impl Txn<'_> {
                     row_id: row.text(1)?,
                     field: row.text(2)?,
                     epoch: row.int(3)?,
-                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(4)?)
+                    kind: crate::types::MergeFieldKind::decode(&row.text(4)?)
                         .ok_or_else(|| json_decode("merge checkpoint kind"))?,
                     hash: row.text(5)?,
                     through_cursor: row.optional_text(6)?,
@@ -423,7 +423,7 @@ impl Txn<'_> {
                     table: row.text(0)?,
                     row_id: row.text(1)?,
                     field: row.text(2)?,
-                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(3)?)
+                    kind: crate::types::MergeFieldKind::decode(&row.text(3)?)
                         .ok_or_else(|| json_decode("merge manifest kind"))?,
                     epoch: row.int(4)?,
                     version: row.int(5)?,
@@ -470,7 +470,7 @@ impl Txn<'_> {
                     epoch: row.int(3)?,
                     effect_id: row.text(4)?,
                     actor_id: row.optional_text(5)?,
-                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(6)?)
+                    kind: crate::types::MergeFieldKind::decode(&row.text(6)?)
                         .ok_or_else(|| json_decode("merge effect kind"))?,
                     hash: row.text(7)?,
                     intent: row
@@ -483,7 +483,7 @@ impl Txn<'_> {
                             })
                         })
                         .transpose()?,
-                    status: crate::types::MergeEffectStatus::parse_wire(&row.text(9)?)
+                    status: crate::types::MergeEffectStatus::decode(&row.text(9)?)
                         .ok_or_else(|| json_decode("merge effect status"))?,
                     append_cursor: row.optional_text(10)?,
                     payload: row.blob(11)?.to_vec(),
@@ -507,7 +507,7 @@ impl Txn<'_> {
             sql::replication::READ_REPLICAS_AFTER,
             vec![text_value(identity_key), Value::from_i64(256)],
             |row| {
-                let replica_id = replica_id_from_bytes(row.blob(1)?)?;
+                let replica_id = replica_id_decode(row.blob(1)?)?;
                 page.push(CandidateReplica {
                     identity_key: row.text(0)?,
                     replica_id,

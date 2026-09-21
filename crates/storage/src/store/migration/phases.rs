@@ -204,7 +204,7 @@ impl Txn<'_> {
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
-        let written = (|| {
+        let written = (|| -> Result<(), StorageError> {
             self.driver.generation_write(candidate_generation);
             self.create_system_schema()?;
             self.create_doc_schema(schema)?;
@@ -255,7 +255,7 @@ impl Txn<'_> {
             Ok(()) => self.commit_transaction()?,
             Err(error) => {
                 let rolled = self.driver.execute(ROLLBACK, Vec::new());
-                return Err(combine_rollback(error, rolled));
+                return Err(error.with_rollback(rolled));
             }
         }
         Ok(candidate_generation)

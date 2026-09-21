@@ -32,10 +32,8 @@ pub enum OriginKind {
     RemoteCursor = 17,
 }
 
-impl TryFrom<i64> for OriginKind {
-    type Error = i64;
-
-    fn try_from(value: i64) -> Result<Self, Self::Error> {
+impl OriginKind {
+    pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
             1 => Ok(Self::Identity),
             2 => Ok(Self::DeviceDocument),
@@ -53,7 +51,9 @@ impl TryFrom<i64> for OriginKind {
             15 => Ok(Self::RemoteMembership),
             16 => Ok(Self::RemoteResult),
             17 => Ok(Self::RemoteCursor),
-            _ => Err(value),
+            _ => Err(StorageError::IncompatibleStore(format!(
+                "unknown originated record kind {value}"
+            ))),
         }
     }
 }
@@ -162,68 +162,20 @@ pub struct MigrationStep {
     pub records: usize,
 }
 
-fn json_decode(payload: &[u8]) -> Result<serde_json::Value, StorageError> {
-    serde_json::from_slice(payload).map_err(|error| StorageError::Decode {
-        expected: "originated record JSON",
-        index: 0,
-        got: error.to_string(),
-    })
-}
-
-fn json_encode(value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
-    serde_json::to_vec(value).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
-}
-
 pub(crate) fn origin_decode(
     kind: i64,
     payload: &[u8],
 ) -> Result<(OriginKind, serde_json::Value), StorageError> {
-    let kind = OriginKind::try_from(kind).map_err(|unknown| {
-        StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
+    let value = serde_json::from_slice(payload).map_err(|error| StorageError::Decode {
+        expected: "originated record JSON",
+        index: 0,
+        got: error.to_string(),
     })?;
-    let value = match kind {
-        OriginKind::Identity
-        | OriginKind::DeviceDocument
-        | OriginKind::LocalField
-        | OriginKind::Mutation
-        | OriginKind::PushEnvelope
-        | OriginKind::Schedule
-        | OriginKind::Upload
-        | OriginKind::Blob
-        | OriginKind::Revision
-        | OriginKind::MergeEffect
-        | OriginKind::IdMapping
-        | OriginKind::CandidatePolicy
-        | OriginKind::RemoteProjection
-        | OriginKind::RemoteMembership
-        | OriginKind::RemoteResult
-        | OriginKind::RemoteCursor => json_decode(payload)?,
-    };
-    Ok((kind, value))
+    Ok((OriginKind::decode(kind)?, value))
 }
 
-pub(crate) fn origin_encode(
-    kind: OriginKind,
-    value: &serde_json::Value,
-) -> Result<Vec<u8>, StorageError> {
-    match kind {
-        OriginKind::Identity
-        | OriginKind::DeviceDocument
-        | OriginKind::LocalField
-        | OriginKind::Mutation
-        | OriginKind::PushEnvelope
-        | OriginKind::Schedule
-        | OriginKind::Upload
-        | OriginKind::Blob
-        | OriginKind::Revision
-        | OriginKind::MergeEffect
-        | OriginKind::IdMapping
-        | OriginKind::CandidatePolicy
-        | OriginKind::RemoteProjection
-        | OriginKind::RemoteMembership
-        | OriginKind::RemoteResult
-        | OriginKind::RemoteCursor => json_encode(value),
-    }
+pub(crate) fn origin_encode(value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
+    serde_json::to_vec(value).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
 }
 
 fn origin_structural_encoding(kind: OriginKind) -> &'static str {

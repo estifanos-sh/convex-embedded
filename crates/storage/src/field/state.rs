@@ -585,9 +585,9 @@ impl MergeField {
     /// other observation: there is no stored snapshot that could answer differently.
     pub fn deep_value(&self) -> crate::types::MergeProjectedValue {
         if self.groups.is_empty() {
-            return crate::types::MergeProjectedValue::from_json(JsonValue::Null);
+            return crate::types::MergeProjectedValue::decode(JsonValue::Null);
         }
-        crate::types::MergeProjectedValue::from_json(
+        crate::types::MergeProjectedValue::decode(
             self.observation(MergeFieldKind::Doc)
                 .unwrap_or(JsonValue::Null),
         )
@@ -629,7 +629,7 @@ impl MergeField {
         kind: MergeFieldKind,
     ) -> Result<crate::types::MergeProjectedValue, StorageError> {
         self.value_json(kind)
-            .map(crate::types::MergeProjectedValue::from_json)
+            .map(crate::types::MergeProjectedValue::decode)
     }
 
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {

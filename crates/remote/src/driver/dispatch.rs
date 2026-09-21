@@ -641,7 +641,7 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
     let Value::String(outcome) = fields.get("priorOutcome")? else {
         return None;
     };
-    PushOutcome::parse(outcome)
+    PushOutcome::decode(outcome)
 }
 
 pub(super) fn mutation_push_response(

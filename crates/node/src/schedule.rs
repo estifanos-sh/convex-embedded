@@ -129,7 +129,7 @@ impl JsScheduledJob {
 }
 
 fn scheduled_kind(value: &str) -> napi::Result<ScheduledFunctionKind> {
-    ScheduledFunctionKind::parse(value).ok_or_else(|| {
+    ScheduledFunctionKind::decode(value).ok_or_else(|| {
         napi::Error::from_reason(format!("invalid scheduled function kind: {value}"))
     })
 }

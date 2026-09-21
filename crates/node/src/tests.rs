@@ -39,7 +39,7 @@ fn deep_tree(depth: usize) -> serde_json::Value {
 
 #[test]
 fn node_serializes_a_deep_projected_tree_without_recursive_serde() {
-    let encoded = storage::MergeProjectedValue::from_json(deep_tree(2048)).into_json();
+    let encoded = storage::MergeProjectedValue::decode(deep_tree(2048)).into_json();
     assert_eq!(encoded.matches("\"id\":").count(), 2048);
     assert!(encoded.contains("generated:0"));
     assert!(encoded.contains("generated:2047"));

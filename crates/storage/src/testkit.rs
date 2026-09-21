@@ -658,7 +658,6 @@ pub fn encode_cursor(shape: &str, values: &[ColValue]) -> String {
 /// A read-only view of a compiled plan: the SQL text and whether its bounds are exact.
 pub struct ReadPlanView {
     pub sql: String,
-    pub exact: bool,
 }
 
 pub fn create_commits() -> &'static str {
@@ -738,19 +737,13 @@ pub fn page_plan(
         crate::sql::documents::Projection::Docs,
         resume,
     )?;
-    Ok(ReadPlanView {
-        sql: plan.sql,
-        exact: plan.exact,
-    })
+    Ok(ReadPlanView { sql: plan.sql })
 }
 
 /// Compile a count read and return its SQL view.
 pub fn count_plan(spec: &CountSpec, table: &TableDef) -> Result<ReadPlanView, StorageError> {
     let plan = sql::documents::compile_count(spec, table)?;
-    Ok(ReadPlanView {
-        sql: plan.sql,
-        exact: plan.exact,
-    })
+    Ok(ReadPlanView { sql: plan.sql })
 }
 
 /// Open-path watermark SQL, exposed so the `explain` regression test can assert these reads never

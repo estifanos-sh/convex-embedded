@@ -1,8 +1,7 @@
 use super::Scope;
 use crate::sql;
 use crate::store::{
-    schedule_lease_params, text_value, ScheduledJob, ScheduledState, StorageError, Value,
-    SCHEDULE_LEASE_MS,
+    text_value, ScheduledJob, ScheduledState, StorageError, Value, SCHEDULE_LEASE_MS,
 };
 
 #[derive(Clone, Copy)]
@@ -192,4 +191,14 @@ impl Lease<'_> {
             })
         })
     }
+}
+
+fn schedule_lease_params(identity_key: &str, now_ms: i64) -> Vec<Value> {
+    vec![
+        text_value(identity_key),
+        text_value(ScheduledState::PENDING.to_owned()),
+        Value::from_i64(now_ms),
+        text_value(ScheduledState::RUNNING.to_owned()),
+        Value::from_i64(now_ms),
+    ]
 }

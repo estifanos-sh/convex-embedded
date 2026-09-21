@@ -333,14 +333,9 @@ pub(super) fn origin_record_reencode(record: &OriginRecord) -> Result<OriginReco
             "originated record checksum mismatch; candidate copy stopped".to_owned(),
         ));
     }
-    OriginKind::try_from(record.kind).map_err(|unknown| {
-        StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
-    })?;
+    OriginKind::decode(record.kind)?;
     let payload = match record.flags {
-        ORIGIN_FLAGS_NONE => {
-            let (kind, value) = origin_decode(record.kind, &record.payload)?;
-            origin_encode(kind, &value)?
-        }
+        ORIGIN_FLAGS_NONE => origin_encode(&origin_decode(record.kind, &record.payload)?.1)?,
         ORIGIN_FLAG_QUARANTINED => {
             let (mut disposition, prior) = origin_disposition_decode(record)?;
             let prior_payload = prior.ok_or_else(|| {
@@ -349,8 +344,7 @@ pub(super) fn origin_record_reencode(record: &OriginRecord) -> Result<OriginReco
                         .to_owned(),
                 )
             })?;
-            let (kind, value) = origin_decode(record.kind, &prior_payload)?;
-            let prior_payload = origin_encode(kind, &value)?;
+            let prior_payload = origin_encode(&origin_decode(record.kind, &prior_payload)?.1)?;
             let prior_hash = origin_hash(
                 &record.identity_key,
                 record.kind,

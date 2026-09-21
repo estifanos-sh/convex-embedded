@@ -17,7 +17,7 @@ impl Txn<'_> {
         let effect_id = json_map_str(effect, "effectId", "effectId")?;
         let hash = json_map_str(effect, "hash", "hash")?;
         let actor_id = json_map_str(effect, "actorId", "actorId")?;
-        let kind = crate::types::MergeFieldKind::parse_wire(json_map_str(effect, "kind", "kind")?)
+        let kind = crate::types::MergeFieldKind::decode(json_map_str(effect, "kind", "kind")?)
             .ok_or_else(|| json_decode("kind"))?;
         let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
         let record = self
@@ -142,9 +142,9 @@ impl Txn<'_> {
                 text_value(effect_id),
             ],
             |row| {
-                let kind = crate::types::MergeFieldKind::parse_wire(&row.text(2)?)
+                let kind = crate::types::MergeFieldKind::decode(&row.text(2)?)
                     .ok_or_else(|| json_decode("merge effect kind"))?;
-                let status = crate::types::MergeEffectStatus::parse_wire(&row.text(5)?)
+                let status = crate::types::MergeEffectStatus::decode(&row.text(5)?)
                     .ok_or_else(|| json_decode("merge effect status"))?;
                 let effect = crate::types::MergeEffectRecord {
                     effect_id: row.text(0)?,

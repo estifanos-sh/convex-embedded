@@ -1,6 +1,6 @@
 use super::{
-    require_terminal_mutation_call, sql, text_value, CommitOptions, CommitResult, CommitSource,
-    MutationStatus, RowChange, StorageError, Txn, Value,
+    sql, text_value, CommitOptions, CommitResult, CommitSource, MutationStatus, RowChange,
+    StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
@@ -17,8 +17,7 @@ impl Txn<'_> {
             if let Some(call) = self.store().take_absent_mutation_call(mutation_id, options) {
                 terminal_mutation_call = Some(call);
             } else if options.mutation_is_fresh() {
-                terminal_mutation_call =
-                    Some(require_terminal_mutation_call(options, mutation_id)?);
+                terminal_mutation_call = Some(options.terminal_call_required(mutation_id)?);
             } else {
                 match self.mutation_record(mutation_id)? {
                     Some(record) if record.status == MutationStatus::Accepted => {
@@ -31,8 +30,7 @@ impl Txn<'_> {
                         )));
                     }
                     None => {
-                        terminal_mutation_call =
-                            Some(require_terminal_mutation_call(options, mutation_id)?);
+                        terminal_mutation_call = Some(options.terminal_call_required(mutation_id)?);
                     }
                 }
             }

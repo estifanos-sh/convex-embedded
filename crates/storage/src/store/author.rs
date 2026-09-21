@@ -337,6 +337,36 @@ impl Txn<'_> {
         Ok(draft)
     }
 
+    /// The authority a draft was opened with, still valid: this store generation, and a manifest
+    /// whose kind and epoch are the ones the draft saw.
+    pub(super) fn merge_draft_authority(
+        &self,
+        authority: Option<MergeDraftAuthority>,
+        step: &str,
+    ) -> Result<MergeDraftAuthority, StorageError> {
+        let authority = authority.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
+        })?;
+        if authority.store_instance != self.store().instance
+            || authority.generation != self.driver.generation()
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge group draft belongs to another store generation".to_owned(),
+            ));
+        }
+        let manifest = self
+            .merge_manifest_read(&authority.field.at())?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(format!("merge group {step} has no manifest"))
+            })?;
+        if manifest.kind != authority.field.kind || manifest.epoch != authority.epoch {
+            return Err(StorageError::Unsatisfiable(format!(
+                "merge group {step} no longer matches its field epoch"
+            )));
+        }
+        Ok(authority)
+    }
+
     pub(super) fn merge_field_author_open(
         &self,
         field: MergeAuthorField,

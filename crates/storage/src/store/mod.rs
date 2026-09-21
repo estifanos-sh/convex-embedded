@@ -242,7 +242,7 @@ struct DirtyHead {
 impl DirtyHead {
     pub(super) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
         let op_text = row.text(2)?;
-        let Some(op) = RowChangeOp::parse(&op_text) else {
+        let Some(op) = RowChangeOp::decode(&op_text) else {
             return Err(StorageError::Decode {
                 expected: "dirty head operation",
                 index: 2,
@@ -454,7 +454,6 @@ fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {
 }
 
 mod codec;
-mod helpers;
 pub(super) mod lineage;
 mod migration;
 
@@ -470,14 +469,12 @@ use codec::{
 };
 use writer_state::MergeWriterState;
 
-pub(crate) use helpers::Ident;
-pub(crate) use helpers::{append_f64, append_json_string, changed_tables, row_changes};
-use helpers::{
-    cols_are_in_table_order, combine_rollback, commit_seq_key, count, create_replica_id, hex,
-    key_positions, lock_key, materialized_row, max_commit_seq_params, path_lock, remote_doc_encode,
-    remote_doc_id_encode, replica_id_from_bytes, require_terminal_mutation_call,
-    schedule_lease_params, text_value,
-};
+pub(crate) use crate::driver::text_value;
+use crate::row::count;
+use crate::types::Ident;
+use core::commit_seq_key;
+use merge::bytes::hex;
+use writer::{replica_id_create, replica_id_decode};
 
 fn bootstrap_i64_read(driver: &Driver, key: &str) -> Result<Option<i64>, StorageError> {
     driver.run_row(

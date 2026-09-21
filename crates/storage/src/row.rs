@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use turso_core::{Numeric, Value};
 
 use crate::error::StorageError;
@@ -116,24 +118,67 @@ impl<'a> Row<'a> {
     /// Appends the row's document — id, creation time, then the stored data body — as one JSON
     /// object.
     pub(crate) fn append_doc(self, buf: &mut String) -> Result<(), StorageError> {
-        let id = self.text_ref(0)?;
-        let creation_time = self.real(1)?;
-        let data = self.text_ref(2)?;
-        let body = data.strip_prefix('{').ok_or_else(|| StorageError::Decode {
-            expected: "json object data",
-            index: 2,
-            got: data.chars().take(16).collect(),
-        })?;
-        buf.push_str("{\"_id\":");
-        crate::store::append_json_string(buf, id);
-        buf.push_str(",\"_creationTime\":");
-        crate::store::append_f64(buf, creation_time)?;
-        if body == "}" {
-            buf.push('}');
-        } else {
-            buf.push(',');
-            buf.push_str(body);
-        }
-        Ok(())
+        append_doc(buf, self.text_ref(0)?, self.real(1)?, self.text_ref(2)?)
     }
+}
+
+/// One document — id, creation time, then the stored data body — as one JSON object.
+pub(crate) fn append_doc(
+    buf: &mut String,
+    id: &str,
+    creation_time: f64,
+    data: &str,
+) -> Result<(), StorageError> {
+    let body = data.strip_prefix('{').ok_or_else(|| StorageError::Decode {
+        expected: "json object data",
+        index: 2,
+        got: data.chars().take(16).collect(),
+    })?;
+    buf.push_str("{\"_id\":");
+    append_json_string(buf, id);
+    buf.push_str(",\"_creationTime\":");
+    append_f64(buf, creation_time)?;
+    if body == "}" {
+        buf.push('}');
+    } else {
+        buf.push(',');
+        buf.push_str(body);
+    }
+    Ok(())
+}
+
+pub(crate) fn append_json_string(buf: &mut String, value: &str) {
+    buf.push('"');
+    if value.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20) {
+        for c in value.chars() {
+            match c {
+                '"' => buf.push_str("\\\""),
+                '\\' => buf.push_str("\\\\"),
+                c if (c as u32) < 0x20 => {
+                    write!(buf, "\\u{:04x}", c as u32).expect("writing to a String cannot fail");
+                }
+                c => buf.push(c),
+            }
+        }
+    } else {
+        buf.push_str(value);
+    }
+    buf.push('"');
+}
+
+pub(crate) fn append_f64(buf: &mut String, value: f64) -> Result<(), StorageError> {
+    if !value.is_finite() {
+        return Err(StorageError::Decode {
+            expected: "finite creation time",
+            index: 1,
+            got: value.to_string(),
+        });
+    }
+    write!(buf, "{value}").expect("writing to a String cannot fail");
+    Ok(())
+}
+
+/// A `COUNT(*)` row as a count; a missing or negative value counts as nothing.
+pub(crate) fn count(value: Option<i64>) -> usize {
+    usize::try_from(value.unwrap_or(0)).unwrap_or(0)
 }

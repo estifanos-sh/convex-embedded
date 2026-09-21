@@ -21,7 +21,7 @@ pub struct ScheduledJob {
 impl ScheduledJob {
     pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
         let kind_text = row.text(1)?;
-        let kind = ScheduledFunctionKind::parse(&kind_text).ok_or(StorageError::Decode {
+        let kind = ScheduledFunctionKind::decode(&kind_text).ok_or(StorageError::Decode {
             expected: "scheduled function kind",
             index: 1,
             got: kind_text,
@@ -69,7 +69,7 @@ impl<'de> Deserialize<'de> for ScheduledJob {
         let wire = Wire::deserialize(deserializer)?;
         let state = ScheduledState::decode(&wire.state, wire.lease_until)
             .ok_or_else(|| de::Error::custom(format!("invalid schedule state {}", wire.state)))?;
-        let kind = ScheduledFunctionKind::parse(&wire.kind)
+        let kind = ScheduledFunctionKind::decode(&wire.kind)
             .ok_or_else(|| de::Error::custom(format!("invalid schedule kind {}", wire.kind)))?;
         Ok(ScheduledJob {
             job_id: wire.job_id,
@@ -101,7 +101,7 @@ impl ScheduledFunctionKind {
     }
 
     #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
+    pub fn decode(value: &str) -> Option<Self> {
         match value {
             "mutation" => Some(Self::Mutation),
             "action" => Some(Self::Action),

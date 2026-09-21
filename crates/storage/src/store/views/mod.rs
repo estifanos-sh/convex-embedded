@@ -67,266 +67,47 @@ impl<'a> FieldAt<'a> {
     }
 }
 
-impl EmbeddedStore {
-    pub fn merge(&self) -> merge::Merge<'_> {
-        merge::Merge {
-            scope: Scope::Store(self),
+/// Every view, reachable from the store (locking per call) and from a transaction (already
+/// locked) alike.
+macro_rules! views {
+    ($receiver:ty, $scope:expr, $($name:ident: $module:ident::$view:ident),* $(,)?) => {
+        impl $receiver {
+            $(
+                #[must_use]
+                pub fn $name(&self) -> $module::$view<'_> {
+                    $module::$view { scope: $scope(self) }
+                }
+            )*
         }
-    }
-
-    pub fn remote(&self) -> remote::Remote<'_> {
-        remote::Remote {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn origin(&self) -> origin::Origin<'_> {
-        origin::Origin {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn schedule(&self) -> schedule::Schedule<'_> {
-        schedule::Schedule {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn upload(&self) -> upload::Upload<'_> {
-        upload::Upload {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn doc(&self) -> doc::Doc<'_> {
-        doc::Doc {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn id(&self) -> id::Id<'_> {
-        id::Id {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn file(&self) -> file::File<'_> {
-        file::File {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn blob(&self) -> blob::Blob<'_> {
-        blob::Blob {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn mutation(&self) -> mutation::Mutation<'_> {
-        mutation::Mutation {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn result(&self) -> result::Results<'_> {
-        result::Results {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn rev(&self) -> rev::Rev<'_> {
-        rev::Rev {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn ledger(&self) -> ledger::Ledger<'_> {
-        ledger::Ledger {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn migration(&self) -> migration::Migration<'_> {
-        migration::Migration {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn identity(&self) -> identity::Identity<'_> {
-        identity::Identity {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn clock(&self) -> clock::Clock<'_> {
-        clock::Clock {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn fence(&self) -> fence::Fence<'_> {
-        fence::Fence {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn wal(&self) -> wal::Wal<'_> {
-        wal::Wal {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn replica(&self) -> replica::Replica<'_> {
-        replica::Replica {
-            scope: Scope::Store(self),
-        }
-    }
-
-    pub fn probe(&self) -> probe::Probe<'_> {
-        probe::Probe {
-            scope: Scope::Store(self),
-        }
-    }
+    };
 }
 
-impl Txn<'_> {
-    #[must_use]
-    pub fn merge(&self) -> merge::Merge<'_> {
-        merge::Merge {
-            scope: Scope::Txn(self),
-        }
-    }
+macro_rules! receivers {
+    ($($name:ident: $module:ident::$view:ident),* $(,)?) => {
+        views!(EmbeddedStore, Scope::Store, $($name: $module::$view),*);
+        views!(Txn<'_>, Scope::Txn, $($name: $module::$view),*);
+    };
+}
 
-    #[must_use]
-    pub fn remote(&self) -> remote::Remote<'_> {
-        remote::Remote {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn origin(&self) -> origin::Origin<'_> {
-        origin::Origin {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn schedule(&self) -> schedule::Schedule<'_> {
-        schedule::Schedule {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn upload(&self) -> upload::Upload<'_> {
-        upload::Upload {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn doc(&self) -> doc::Doc<'_> {
-        doc::Doc {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn id(&self) -> id::Id<'_> {
-        id::Id {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn file(&self) -> file::File<'_> {
-        file::File {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn blob(&self) -> blob::Blob<'_> {
-        blob::Blob {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn mutation(&self) -> mutation::Mutation<'_> {
-        mutation::Mutation {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn result(&self) -> result::Results<'_> {
-        result::Results {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn rev(&self) -> rev::Rev<'_> {
-        rev::Rev {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn ledger(&self) -> ledger::Ledger<'_> {
-        ledger::Ledger {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn migration(&self) -> migration::Migration<'_> {
-        migration::Migration {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn identity(&self) -> identity::Identity<'_> {
-        identity::Identity {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn clock(&self) -> clock::Clock<'_> {
-        clock::Clock {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn fence(&self) -> fence::Fence<'_> {
-        fence::Fence {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn wal(&self) -> wal::Wal<'_> {
-        wal::Wal {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn replica(&self) -> replica::Replica<'_> {
-        replica::Replica {
-            scope: Scope::Txn(self),
-        }
-    }
-
-    #[must_use]
-    pub fn probe(&self) -> probe::Probe<'_> {
-        probe::Probe {
-            scope: Scope::Txn(self),
-        }
-    }
+receivers! {
+    merge: merge::Merge,
+    remote: remote::Remote,
+    origin: origin::Origin,
+    schedule: schedule::Schedule,
+    upload: upload::Upload,
+    doc: doc::Doc,
+    id: id::Id,
+    file: file::File,
+    blob: blob::Blob,
+    mutation: mutation::Mutation,
+    result: result::Results,
+    rev: rev::Rev,
+    ledger: ledger::Ledger,
+    migration: migration::Migration,
+    identity: identity::Identity,
+    clock: clock::Clock,
+    fence: fence::Fence,
+    wal: wal::Wal,
+    replica: replica::Replica,
+    probe: probe::Probe,
 }

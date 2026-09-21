@@ -1184,13 +1184,11 @@ impl Txn<'_> {
                     }
                 };
                 versions.push(StoredMergeChangeVersion {
-                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(0)?).ok_or_else(
-                        || {
-                            StorageError::Unsatisfiable(
-                                "invalid merge change container kind".to_owned(),
-                            )
-                        },
-                    )?,
+                    kind: crate::types::MergeFieldKind::decode(&row.text(0)?).ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "invalid merge change container kind".to_owned(),
+                        )
+                    })?,
                     epoch: row.int(1)?,
                     version: row.int(2)?,
                     after_image,

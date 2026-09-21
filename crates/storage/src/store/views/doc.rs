@@ -124,9 +124,6 @@ impl Count<'_> {
             let plan = txn.store().plan(sql::documents::read_count_key(spec), || {
                 sql::documents::compile_count(spec, &table)
             })?;
-            if !plan.exact {
-                return Ok(None);
-            }
             let mut params = vec![text_value(txn.identity_key)];
             params.extend(sql::documents::read_count_params(spec, &table)?);
             let n = txn.driver.run_row(&plan.sql, params, |row| row.int(0))?;

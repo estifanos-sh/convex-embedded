@@ -1,6 +1,6 @@
 use super::{
-    create_replica_id, hex, replica_id_from_bytes, sql, text_value, FieldAt,
-    MergeWriterReservation, MergeWriterState, StorageError, Txn, Value,
+    hex, sql, text_value, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn,
+    Value,
 };
 
 impl Txn<'_> {
@@ -13,7 +13,7 @@ impl Txn<'_> {
                 "durable replica identity is missing; the store was preserved".to_owned(),
             )
         })?;
-        Ok(hex(&replica_id_from_bytes(&bytes)?))
+        Ok(hex(&replica_id_decode(&bytes)?))
     }
 
     pub(super) fn merge_writer_state_read(
@@ -161,10 +161,10 @@ impl Txn<'_> {
         identity_key: &str,
     ) -> Result<[u8; 16], StorageError> {
         if let Some(bytes) = self.read_replica_for_identity(identity_key)? {
-            let replica_id = replica_id_from_bytes(&bytes)?;
+            let replica_id = replica_id_decode(&bytes)?;
             return Ok(replica_id);
         }
-        let replica_id = create_replica_id()?;
+        let replica_id = replica_id_create()?;
         self.write_replica_for_identity(identity_key, replica_id)?;
         Ok(replica_id)
     }
@@ -177,4 +177,31 @@ impl Txn<'_> {
         *self.store().replica_id.lock() = Some(replica_id);
         Ok(replica_id)
     }
+}
+
+pub(super) fn replica_id_decode(bytes: &[u8]) -> Result<[u8; 16], StorageError> {
+    let replica: [u8; 16] = bytes.try_into().map_err(|_| {
+        StorageError::IncompatibleStore(format!(
+            "durable replica identity has invalid width {}; the store was preserved",
+            bytes.len()
+        ))
+    })?;
+    if replica == [0; 16] {
+        return Err(StorageError::IncompatibleStore(
+            "durable replica identity is all zero; the store was preserved".to_owned(),
+        ));
+    }
+    Ok(replica)
+}
+
+pub(super) fn replica_id_create() -> Result<[u8; 16], StorageError> {
+    for _ in 0..16 {
+        let replica = *uuid::Uuid::new_v4().as_bytes();
+        if replica != [0; 16] {
+            return Ok(replica);
+        }
+    }
+    Err(StorageError::Unsatisfiable(
+        "durable replica identity entropy exhausted".to_owned(),
+    ))
 }

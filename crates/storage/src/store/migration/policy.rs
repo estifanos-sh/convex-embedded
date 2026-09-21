@@ -48,9 +48,7 @@ impl Txn<'_> {
         } else {
             ORIGIN_FLAG_QUARANTINED
         };
-        OriginKind::try_from(kind).map_err(|unknown| {
-            StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
-        })?;
+        OriginKind::decode(kind)?;
         let payload = serde_json::to_vec(&serde_json::json!({
             "migrationId": migration_id,
             "reason": reason,
@@ -341,11 +339,7 @@ impl Txn<'_> {
                 else {
                     continue;
                 };
-                let kind = OriginKind::try_from(record.kind).map_err(|unknown| {
-                    StorageError::IncompatibleStore(format!(
-                        "unknown originated record kind {unknown}"
-                    ))
-                })?;
+                let kind = OriginKind::decode(record.kind)?;
                 let value = || -> Result<serde_json::Value, StorageError> {
                     serde_json::from_slice(&record.payload)
                         .map_err(|error| json_decode(&error.to_string()))

@@ -77,7 +77,7 @@ impl Txn<'_> {
         record_key: &[u8],
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
-        let payload = origin_encode(kind, value)?;
+        let payload = origin_encode(value)?;
         self.origin_write(kind, record_key, &payload)
     }
 
@@ -91,7 +91,7 @@ impl Txn<'_> {
         for chunk in records.chunks(CHUNK_SIZE) {
             let mut params = Vec::with_capacity(chunk.len() * 7);
             for (kind, record_key, value) in chunk {
-                let payload = origin_encode(*kind, value)?;
+                let payload = origin_encode(value)?;
                 let payload_hash = origin_hash(
                     &identity_key,
                     *kind as i64,
@@ -163,7 +163,7 @@ impl Txn<'_> {
                     "rangeUpper": null,
                     "rangeOrder": null,
                 });
-                let payload = origin_encode(kind, &value)?;
+                let payload = origin_encode(&value)?;
                 let payload_hash = origin_hash(
                     &identity_key,
                     kind as i64,

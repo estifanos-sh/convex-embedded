@@ -1,16 +1,9 @@
-use super::core::{
-    alias, all, any, blob_col, delete_where, eq, expr, gt, gte, is_bare_ident, json_col, lt, lte,
-    merge, pin_index, placeholder_limit_sql, quote_ident, real_col, select_where, strict, text_col,
-    validate_bare_ident, IDENTITY_KEY,
-};
 use crate::error::StorageError;
-use crate::types::{Bound, ColValue, CountSpec, Order, ReadSpec, TableDef};
-use sea_query::{
-    Asterisk, Cond, Expr, Func, Index, Order as SqlOrder, Query, SqliteQueryBuilder, Table,
-};
+use crate::types::{Bound, ColValue, CountSpec, Ident, Order, ReadSpec, TableDef};
 use turso_core::Value;
 
 const ID: &str = "id";
+const IDENTITY_KEY: &str = "identity_key";
 const CREATION_TIME: &str = "creation_time_ms";
 const DATA: &str = "data";
 
@@ -20,13 +13,29 @@ pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 pub(crate) struct ReadPlan {
     pub sql: String,
     pub columns: Vec<String>,
-    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Projection {
     Docs,
     Keys,
+}
+
+fn quoted(name: &str) -> String {
+    format!("\"{name}\"")
+}
+
+fn quoted_list(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| quoted(name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `column op ?`, with the column quoted.
+fn compare(column: &str, op: &str) -> String {
+    format!("{} {op} ?", quoted(column))
 }
 
 fn bind_col(col: &str, value: &ColValue) -> Value {
@@ -88,21 +97,17 @@ fn order_columns(cols: &[String]) -> Vec<String> {
     out
 }
 
-fn select_list(projection: Projection, order_cols: &[String]) -> Vec<Expr> {
+fn select_list(projection: Projection, order_cols: &[String]) -> String {
     let mut out = match projection {
-        Projection::Docs => vec![
-            Expr::col(alias(ID)),
-            Expr::col(alias(CREATION_TIME)),
-            Expr::col(alias(DATA)),
-        ],
-        Projection::Keys => vec![Expr::col(alias(ID)), Expr::col(alias(CREATION_TIME))],
+        Projection::Docs => vec![quoted(ID), quoted(CREATION_TIME), quoted(DATA)],
+        Projection::Keys => vec![quoted(ID), quoted(CREATION_TIME)],
     };
     for col in order_cols {
         if col != ID && col != CREATION_TIME {
-            out.push(Expr::col(alias(col)));
+            out.push(quoted(col));
         }
     }
-    out
+    out.join(", ")
 }
 
 fn order_tag(order: Order) -> &'static str {
@@ -112,12 +117,9 @@ fn order_tag(order: Order) -> &'static str {
     }
 }
 
-struct BoundsCondition {
-    condition: Cond,
-    exact: bool,
-}
-
-fn bounds_condition(bounds: &[Bound], cols: &[String]) -> Result<BoundsCondition, StorageError> {
+/// The bounds as one conjunction: `TRUE` for none, a bare comparison for one, and a
+/// parenthesised `AND` chain otherwise.
+fn bounds_condition(bounds: &[Bound], cols: &[String]) -> Result<String, StorageError> {
     let pk = [ID.to_owned()];
     let target: &[String] = if cols.is_empty() { &pk } else { cols };
     if bounds.len() > target.len() {
@@ -125,7 +127,7 @@ fn bounds_condition(bounds: &[Bound], cols: &[String]) -> Result<BoundsCondition
             "more bounds than indexed columns".to_owned(),
         ));
     }
-    let mut condition = Cond::all();
+    let mut conditions = Vec::new();
     let mut seen_range = false;
     for (i, b) in bounds.iter().enumerate() {
         if seen_range {
@@ -135,9 +137,7 @@ fn bounds_condition(bounds: &[Bound], cols: &[String]) -> Result<BoundsCondition
         }
         let col = &target[i];
         match b {
-            Bound::Eq { .. } => {
-                condition = condition.add(eq(col));
-            }
+            Bound::Eq { .. } => conditions.push(compare(col, "=")),
             Bound::Range {
                 lower,
                 lower_inclusive,
@@ -146,17 +146,18 @@ fn bounds_condition(bounds: &[Bound], cols: &[String]) -> Result<BoundsCondition
             } => {
                 seen_range = true;
                 if lower.is_some() {
-                    condition = condition.add(if *lower_inclusive { gte(col) } else { gt(col) });
+                    conditions.push(compare(col, if *lower_inclusive { ">=" } else { ">" }));
                 }
                 if upper.is_some() {
-                    condition = condition.add(if *upper_inclusive { lte(col) } else { lt(col) });
+                    conditions.push(compare(col, if *upper_inclusive { "<=" } else { "<" }));
                 }
             }
         }
     }
-    Ok(BoundsCondition {
-        condition,
-        exact: true,
+    Ok(match conditions.as_slice() {
+        [] => "TRUE".to_owned(),
+        [one] => one.clone(),
+        many => format!("({})", many.join(" AND ")),
     })
 }
 
@@ -220,23 +221,23 @@ fn bounds_shape(bounds: Option<&[Bound]>) -> String {
         .join(",")
 }
 
-fn cursor_condition(cols: &[String], order: Order) -> Cond {
-    let after = |col: &str| -> Cond {
-        match order {
-            Order::Asc => expr(gt(col)),
-            Order::Desc => expr(lt(col)),
-        }
+/// Strictly after the cursor's key tuple in scan order, with the leading column bounded so the
+/// index seeks instead of scanning.
+fn cursor_condition(cols: &[String], order: Order) -> String {
+    let (after, from) = match order {
+        Order::Asc => (">", ">="),
+        Order::Desc => ("<", "<="),
     };
     let last = cols.len() - 1;
-    let mut chain = after(&cols[last]);
+    let mut chain = compare(&cols[last], after);
     for i in (0..last).rev() {
-        chain = any([after(&cols[i]), all([expr(eq(&cols[i])), chain])]);
+        chain = format!(
+            "({} OR ({} AND {chain}))",
+            compare(&cols[i], after),
+            compare(&cols[i], "=")
+        );
     }
-    let leading = match order {
-        Order::Asc => expr(gte(&cols[0])),
-        Order::Desc => expr(lte(&cols[0])),
-    };
-    all([leading, chain])
+    format!("({} AND {chain})", compare(&cols[0], from))
 }
 
 fn cursor_params(values: &[ColValue], cols: &[String]) -> Vec<Value> {
@@ -266,47 +267,62 @@ fn doc_table(table: &str) -> String {
     format!("doc__{table}")
 }
 
+fn index_name(table: &str, index: &str) -> String {
+    format!("ix__{table}__{index}")
+}
+
+pub(crate) fn drop_table(table: &str) -> String {
+    format!("DROP TABLE IF EXISTS {}", quoted(table))
+}
+
 pub(crate) fn create_doc_table(def: &TableDef) -> String {
-    let mut table = Table::create();
-    table
-        .table(alias(doc_table(&def.name)))
-        .if_not_exists()
-        .col(text_col(ID))
-        .col(text_col(IDENTITY_KEY))
-        .col(real_col(CREATION_TIME))
-        .col(json_col(DATA))
-        .primary_key(Index::create().col(alias(IDENTITY_KEY)).col(alias(ID)));
-    for c in &def.columns {
-        table.col(blob_col(&c.name));
-    }
-    strict(&table.to_string(SqliteQueryBuilder))
+    let mut columns = vec![
+        format!("{} TEXT NOT NULL", quoted(ID)),
+        format!("{} TEXT NOT NULL", quoted(IDENTITY_KEY)),
+        format!("{} REAL NOT NULL", quoted(CREATION_TIME)),
+        format!("{} json NOT NULL", quoted(DATA)),
+    ];
+    columns.extend(
+        def.columns
+            .iter()
+            .map(|c| format!("{} BLOB NOT NULL", quoted(&c.name))),
+    );
+    format!(
+        "CREATE TABLE IF NOT EXISTS {} ( {}, PRIMARY KEY ({}, {}) ) STRICT",
+        quoted(&doc_table(&def.name)),
+        columns.join(", "),
+        quoted(IDENTITY_KEY),
+        quoted(ID)
+    )
 }
 
 pub(crate) fn doc_table_name(table: &str) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
+    Ident::decode(table)?;
     let name = doc_table(table);
-    validate_bare_ident(&name)?;
+    Ident::decode(&name)?;
     Ok(name)
 }
 
 pub(crate) fn read_doc_columns(table: &str) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    let table = doc_table(table);
-    validate_bare_ident(&table)?;
-    Ok(format!("PRAGMA table_info({})", quote_ident(&table)))
+    Ok(format!(
+        "PRAGMA table_info({})",
+        quoted(&doc_table_name(table)?)
+    ))
 }
 
 pub(crate) fn read_doc_indexes(table: &str) -> Result<String, StorageError> {
-    let table = doc_table_name(table)?;
-    Ok(format!("PRAGMA index_list({})", quote_ident(&table)))
+    Ok(format!(
+        "PRAGMA index_list({})",
+        quoted(&doc_table_name(table)?)
+    ))
 }
 
 pub(crate) fn read_doc_index_columns(table: &str, index: &str) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    validate_bare_ident(index)?;
-    let name = format!("ix__{table}__{index}");
-    validate_bare_ident(&name)?;
-    Ok(format!("PRAGMA index_info({})", quote_ident(&name)))
+    Ident::decode(table)?;
+    Ident::decode(index)?;
+    let name = index_name(table, index);
+    Ident::decode(&name)?;
+    Ok(format!("PRAGMA index_info({})", quoted(&name)))
 }
 
 pub(crate) fn create_doc_index(
@@ -314,56 +330,42 @@ pub(crate) fn create_doc_index(
     index: &str,
     columns: &[String],
 ) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    validate_bare_ident(index)?;
-    let name = format!("ix__{table}__{index}");
+    Ident::decode(table)?;
+    Ident::decode(index)?;
+    let name = index_name(table, index);
     let table = doc_table(table);
-    validate_bare_ident(&name)?;
-    validate_bare_ident(&table)?;
-
+    Ident::decode(&name)?;
+    Ident::decode(&table)?;
     let mut indexed_columns = Vec::with_capacity(columns.len() + 1);
-    indexed_columns.push(IDENTITY_KEY);
+    indexed_columns.push(IDENTITY_KEY.to_owned());
     for column in columns {
-        validate_bare_ident(column)?;
-        indexed_columns.push(column);
+        Ident::decode(column)?;
+        indexed_columns.push(column.clone());
     }
-
     Ok(format!(
         "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
-        quote_ident(&name),
-        quote_ident(&table),
-        indexed_columns
-            .iter()
-            .map(|column| quote_ident(column))
-            .collect::<Vec<_>>()
-            .join(", ")
+        quoted(&name),
+        quoted(&table),
+        quoted_list(&indexed_columns)
     ))
 }
 
 pub(crate) fn read_doc(table: &str) -> String {
-    let sql = select_where(
-        doc_table(table),
-        [
-            Expr::col(alias(ID)),
-            Expr::col(alias(CREATION_TIME)),
-            Expr::col(alias(DATA)),
-        ],
-        [eq(IDENTITY_KEY), eq(ID)],
-    );
-    let doc = doc_table(table);
-    pin_index(&sql, &doc, &format!("ix__{table}__by_id"))
+    format!(
+        "SELECT {}, {}, {} FROM {} INDEXED BY {} WHERE {} AND {}",
+        quoted(ID),
+        quoted(CREATION_TIME),
+        quoted(DATA),
+        quoted(&doc_table(table)),
+        index_name(table, "by_id"),
+        compare(IDENTITY_KEY, "="),
+        compare(ID, "=")
+    )
 }
 
 pub(crate) fn write_doc(def: &TableDef) -> String {
     let columns = doc_write_columns(def);
-    for column in &columns {
-        debug_assert!(is_bare_ident(column));
-    }
-    let table = doc_table(&def.name);
-    debug_assert!(is_bare_ident(&table));
-    let placeholders = std::iter::repeat_n("?", columns.len())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let placeholders = super::values("?", columns.len());
     let assignments = columns
         .iter()
         .filter(|column| column.as_str() != ID && column.as_str() != IDENTITY_KEY)
@@ -371,51 +373,71 @@ pub(crate) fn write_doc(def: &TableDef) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "INSERT INTO {table} ({}) VALUES ({placeholders}) \
+        "INSERT INTO {} ({}) VALUES ({placeholders}) \
          ON CONFLICT({IDENTITY_KEY}, {ID}) DO UPDATE SET {assignments}",
+        doc_table(&def.name),
         columns.join(", ")
     )
 }
 
 pub(crate) fn write_docs(def: &TableDef, count: usize) -> String {
     let columns = doc_write_columns(def);
-    let row = format!(
-        "({})",
-        std::iter::repeat_n("?", columns.len())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let values = std::iter::repeat_n(row, count)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let row = format!("({})", super::values("?", columns.len()));
     format!(
-        "INSERT INTO {} ({}) VALUES {values}",
+        "INSERT INTO {} ({}) VALUES {}",
         doc_table(&def.name),
-        columns.join(", ")
+        columns.join(", "),
+        super::values(&row, count)
     )
 }
 
 pub(crate) fn update_doc_data(table: &str) -> String {
     format!(
-        "UPDATE {} INDEXED BY ix__{table}__by_id SET {DATA} = ? WHERE {IDENTITY_KEY} = ? AND {ID} = ?",
-        doc_table(table)
+        "UPDATE {} INDEXED BY {} SET {DATA} = ? WHERE {IDENTITY_KEY} = ? AND {ID} = ?",
+        doc_table(table),
+        index_name(table, "by_id")
     )
 }
 
 pub(crate) fn delete_doc(table: &str) -> String {
-    delete_where(doc_table(table), [eq(IDENTITY_KEY), eq(ID)])
+    format!(
+        "DELETE FROM {} WHERE {} AND {}",
+        quoted(&doc_table(table)),
+        compare(IDENTITY_KEY, "="),
+        compare(ID, "=")
+    )
 }
 
 pub(crate) fn clear_docs(table: &str) -> String {
-    delete_where(doc_table(table), [eq(IDENTITY_KEY)])
+    format!(
+        "DELETE FROM {} WHERE {}",
+        quoted(&doc_table(table)),
+        compare(IDENTITY_KEY, "=")
+    )
 }
 
 pub(crate) fn doc_watermark(table: &str) -> String {
-    select_where(
-        doc_table(table),
-        [Expr::expr(Func::max(Expr::col(alias(CREATION_TIME))))],
-        [eq(IDENTITY_KEY)],
+    format!(
+        "SELECT MAX({}) FROM {} WHERE {}",
+        quoted(CREATION_TIME),
+        quoted(&doc_table(table)),
+        compare(IDENTITY_KEY, "=")
     )
+}
+
+/// `FROM <table>` pinned to the scan's index when one is named.
+fn from_clause(spec_index: Option<&str>, table: &TableDef) -> Result<String, StorageError> {
+    let doc = quoted(&doc_table(&table.name));
+    match spec_index {
+        None => Ok(doc),
+        Some(index) => {
+            Ident::decode(index)?;
+            Ok(format!(
+                "{doc} INDEXED BY {}",
+                index_name(&table.name, index)
+            ))
+        }
+    }
 }
 
 pub(crate) fn compile_page_read(
@@ -426,60 +448,44 @@ pub(crate) fn compile_page_read(
 ) -> Result<ReadPlan, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
     let order_cols = order_columns(&cols);
-    let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
-
-    let mut condition = all([eq(IDENTITY_KEY)]);
-    condition = merge(condition, bounds.condition);
+    let mut condition = format!(
+        "{} AND {}",
+        compare(IDENTITY_KEY, "="),
+        bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?
+    );
     if resume {
-        condition = merge(condition, cursor_condition(&order_cols, spec.order));
+        condition.push_str(" AND ");
+        condition.push_str(&cursor_condition(&order_cols, spec.order));
     }
-
-    let doc = doc_table(&table.name);
-    let mut query = Query::select();
-    for expr in select_list(projection, &order_cols) {
-        query.expr(expr);
-    }
-    query.from(alias(&doc)).cond_where(condition);
-    for column in &order_cols {
-        query.order_by(
-            alias(column),
-            match spec.order {
-                Order::Asc => SqlOrder::Asc,
-                Order::Desc => SqlOrder::Desc,
-            },
-        );
-    }
-    query.limit(0);
-    let mut sql = placeholder_limit_sql(&query.build(SqliteQueryBuilder).0);
-    if let Some(index) = spec.index.as_deref() {
-        validate_bare_ident(index)?;
-        sql = pin_index(&sql, &doc, &format!("ix__{}__{index}", table.name));
-    }
+    let direction = match spec.order {
+        Order::Asc => "ASC",
+        Order::Desc => "DESC",
+    };
+    let order = order_cols
+        .iter()
+        .map(|column| format!("{} {direction}", quoted(column)))
+        .collect::<Vec<_>>()
+        .join(", ");
     Ok(ReadPlan {
-        sql,
+        sql: format!(
+            "SELECT {} FROM {} WHERE {condition} ORDER BY {order} LIMIT ?",
+            select_list(projection, &order_cols),
+            from_clause(spec.index.as_deref(), table)?
+        ),
         columns: order_cols,
-        exact: bounds.exact,
     })
 }
 
 pub(crate) fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPlan, StorageError> {
     let cols = plan_columns(spec.index.as_deref(), table)?;
-    let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
-    let doc = doc_table(&table.name);
-    let mut query = Query::select();
-    query
-        .expr_as(Func::count(Expr::col(Asterisk)), alias("n"))
-        .from(alias(&doc))
-        .cond_where(merge(all([eq(IDENTITY_KEY)]), bounds.condition));
-    let mut sql = query.build(SqliteQueryBuilder).0;
-    if let Some(index) = spec.index.as_deref() {
-        validate_bare_ident(index)?;
-        sql = pin_index(&sql, &doc, &format!("ix__{}__{index}", table.name));
-    }
     Ok(ReadPlan {
-        sql,
+        sql: format!(
+            "SELECT COUNT(*) AS \"n\" FROM {} WHERE {} AND {}",
+            from_clause(spec.index.as_deref(), table)?,
+            compare(IDENTITY_KEY, "="),
+            bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?
+        ),
         columns: Vec::new(),
-        exact: bounds.exact,
     })
 }
 

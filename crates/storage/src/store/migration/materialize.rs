@@ -393,7 +393,7 @@ impl Txn<'_> {
     fn materialize_schedule(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let job = ScheduledJob {
             job_id: json_str(value, "jobId")?.to_owned(),
-            kind: crate::types::ScheduledFunctionKind::parse(json_str(value, "kind")?)
+            kind: crate::types::ScheduledFunctionKind::decode(json_str(value, "kind")?)
                 .ok_or_else(|| json_decode("scheduled function kind"))?,
             name: json_str(value, "name")?.to_owned(),
             args: json_str(value, "args")?.to_owned(),
@@ -461,7 +461,7 @@ impl Txn<'_> {
         };
         if self.read_dirty_head(table_name, local_id)?.is_none() {
             if let Some(row) = head.server_row.as_deref() {
-                let write = remote_doc_encode(&definition, local_id, row, head.updated_time)?;
+                let write = DocWrite::decode(&definition, local_id, row, head.updated_time)?;
                 self.doc_write(&write, &table, false)?;
             }
         }

@@ -415,7 +415,7 @@ impl JsMergeOp {
 
 impl JsMergeRestore {
     pub(crate) fn decode(self) -> napi::Result<MergeRestore> {
-        let kind = MergeFieldKind::parse_wire(&self.kind).ok_or_else(|| {
+        let kind = MergeFieldKind::decode(&self.kind).ok_or_else(|| {
             napi::Error::from_reason(format!("invalid merge restore kind: {}", self.kind))
         })?;
         let clear = self.clear.unwrap_or(false);

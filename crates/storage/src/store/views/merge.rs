@@ -270,9 +270,9 @@ impl Effect<'_> {
                     Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
                 ],
                 |row| {
-                    let kind = crate::types::MergeFieldKind::parse_wire(&row.text(2)?)
+                    let kind = crate::types::MergeFieldKind::decode(&row.text(2)?)
                         .ok_or_else(|| json_decode("merge effect kind"))?;
-                    let status = crate::types::MergeEffectStatus::parse_wire(&row.text(5)?)
+                    let status = crate::types::MergeEffectStatus::decode(&row.text(5)?)
                         .ok_or_else(|| json_decode("merge effect status"))?;
                     let intent = row
                         .optional_text(4)?
@@ -383,7 +383,7 @@ impl Field<'_> {
     ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
         self.scope.run(|txn| {
             txn.merge_repository_value(&self.at, kind)
-                .map(|value| value.map(crate::types::MergeProjectedValue::from_json))
+                .map(|value| value.map(crate::types::MergeProjectedValue::decode))
         })
     }
 
@@ -625,33 +625,8 @@ impl Author<'_> {
                 let mut draft = crate::field::MergeFieldDraft::for_execution(scope, inner);
                 let result = draft.execute_plan(plan)?;
                 let (scope, inner) = draft.into_parts();
-                let MergeGroupDraft {
-                    authority, author, ..
-                } = inner;
-                let MergeDraftAuthority {
-                    field,
-                    epoch,
-                    store_instance,
-                    generation,
-                    ..
-                } = authority.ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge draft capsule has no store authority".to_owned(),
-                    )
-                })?;
-                if store_instance != txn.store().instance || generation != txn.driver.generation() {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge group draft belongs to another store generation".to_owned(),
-                    ));
-                }
-                let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
-                    StorageError::Unsatisfiable("merge group encoding has no manifest".to_owned())
-                })?;
-                if manifest.kind != field.kind || manifest.epoch != epoch {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge group encoding no longer matches its field epoch".to_owned(),
-                    ));
-                }
+                let MergeGroupDraft { authority, author } = inner;
+                txn.merge_draft_authority(authority, "encoding")?;
                 let authored = author.finish().map_err(StorageError::from)?;
                 let encoded = crate::field::MergeEncodedGroup::new(
                     crate::field::group_token(scope, &authored.group_id)?,
@@ -676,29 +651,8 @@ impl Author<'_> {
         self.scope.run(|txn| {
             let (scope, inner) = draft.into_parts();
             let MergeGroupDraft { authority, author } = inner;
-            let MergeDraftAuthority {
-                field,
-                epoch,
-                store_instance,
-                generation,
-                ..
-            } = authority.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
-            })?;
             let authored = author.finish().map_err(StorageError::from)?;
-            if store_instance != txn.store().instance || generation != txn.driver.generation() {
-                return Err(StorageError::Unsatisfiable(
-                    "merge group draft belongs to another store generation".to_owned(),
-                ));
-            }
-            let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge group encoding has no manifest".to_owned())
-            })?;
-            if manifest.kind != field.kind || manifest.epoch != epoch {
-                return Err(StorageError::Unsatisfiable(
-                    "merge group encoding no longer matches its field epoch".to_owned(),
-                ));
-            }
+            txn.merge_draft_authority(authority, "encoding")?;
             Ok(crate::field::MergeEncodedGroup::new(
                 crate::field::group_token(scope, &authored.group_id)?,
                 authored.frame().to_vec(),
@@ -714,15 +668,6 @@ impl Author<'_> {
         self.scope.run(|txn| {
             let (scope, inner) = draft.into_parts();
             let MergeGroupDraft { authority, author } = inner;
-            let MergeDraftAuthority {
-                field,
-                epoch,
-                store_instance,
-                generation,
-                ..
-            } = authority.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
-            })?;
             let (group_token, frame) = encoded.into_parts();
             if merge::token::GroupTokenValue::key(&group_token.bytes) != group_token.key {
                 return Err(StorageError::Unsatisfiable(
@@ -741,19 +686,7 @@ impl Author<'_> {
                 ));
             }
             let authored = author.replay(&frame).map_err(StorageError::from)?;
-            if store_instance != txn.store().instance || generation != txn.driver.generation() {
-                return Err(StorageError::Unsatisfiable(
-                    "merge group draft belongs to another store generation".to_owned(),
-                ));
-            }
-            let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge group validation has no manifest".to_owned())
-            })?;
-            if manifest.kind != field.kind || manifest.epoch != epoch {
-                return Err(StorageError::Unsatisfiable(
-                    "merge group validation no longer matches its field epoch".to_owned(),
-                ));
-            }
+            txn.merge_draft_authority(authority, "validation")?;
             Ok(crate::field::MergeEncodedGroup::new(
                 crate::field::group_token(scope, &authored.group_id)?,
                 authored.frame().to_vec(),
@@ -904,7 +837,7 @@ impl ProjectedValue<'_> {
             txn.merge_forked_field(at.table, at.row_id, definition, ops, &replica_id)?
                 .map(|doc| {
                     crate::field::merge_doc_value(&doc, definition.kind)
-                        .map(crate::types::MergeProjectedValue::from_json)
+                        .map(crate::types::MergeProjectedValue::decode)
                 })
                 .transpose()
         })

@@ -1,16 +1,16 @@
 use super::{
-    cols_are_in_table_order, count, durable_doc_data, hex, json_array_values_mut, json_bytes,
-    json_decode, json_map_str, json_str, merge_effect_reference_encode, merge_hydrated_field_key,
-    origin_key, remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
-    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
-    result_paths_encode, revision_checkpoint_blob_keys, sql, text_value, ArchivedRev,
-    AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue, CommitOptions, CommitResult,
-    CommitSource, DeleteIn, Digest, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
-    Ident, LocalEditBase, MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemoteSeedRecord, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
-    RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef, Txn, Value, WriteBatch,
-    REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
+    count, durable_doc_data, hex, json_array_values_mut, json_bytes, json_decode, json_map_str,
+    json_str, merge_effect_reference_encode, merge_hydrated_field_key, origin_key,
+    remote_cursor_key_encode, remote_member_projection_hash, result_disclosed_rows,
+    result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys, sql,
+    text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue,
+    CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt,
+    FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
+    ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
+    RemoteSeedRecord, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
+    ResultEntry, RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest,
+    TableDef, Txn, Value, WriteBatch, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_SEED_MIN_BATCH,
+    REMOTE_SEED_PARAMETER_BUDGET,
 };
 use crate::types::RecordOrder;
 use crate::types::Sha256Hex;
@@ -189,7 +189,7 @@ fn adopt_batch(
     };
     Ok(match &record.row {
         Some(row) => WriteBatch {
-            doc_writes: vec![remote_doc_encode(
+            doc_writes: vec![DocWrite::decode(
                 table,
                 local_id,
                 row,
@@ -1080,7 +1080,7 @@ impl Txn<'_> {
         };
         let batch = match accepted_row.as_ref() {
             Some(row) => WriteBatch {
-                doc_writes: vec![remote_doc_encode(
+                doc_writes: vec![DocWrite::decode(
                     self.store().def(table)?.as_ref(),
                     local_id,
                     row,
@@ -1378,7 +1378,7 @@ impl Txn<'_> {
             let row = record.row.as_deref().ok_or_else(|| {
                 StorageError::Unsatisfiable("cold remote seed row is missing".to_owned())
             })?;
-            let doc = remote_doc_encode(&table.def, &local_id, row, record.received_time)?;
+            let doc = DocWrite::decode(&table.def, &local_id, row, record.received_time)?;
             let mapping = IdMapping {
                 created_time: record.received_time,
                 local_id: local_id.clone(),
@@ -1428,7 +1428,7 @@ impl Txn<'_> {
                         Value::from_f64(doc.creation_time),
                         text_value(data),
                     ]);
-                    if cols_are_in_table_order(doc, &table) {
+                    if table.cols_in_order(doc) {
                         for (_, value) in &doc.cols {
                             params.push(Value::Blob(value.encode_key()));
                         }
@@ -2635,4 +2635,15 @@ impl Txn<'_> {
         )?;
         Ok(local_id)
     }
+}
+
+fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"embedded:projection-local-id");
+    hash.update([0]);
+    hash.update(table.as_bytes());
+    hash.update([0]);
+    hash.update(server_document_id.as_bytes());
+    let digest = hash.finalize();
+    format!("{table}|{}", hex(&digest[..16]))
 }

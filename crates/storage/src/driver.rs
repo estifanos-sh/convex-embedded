@@ -24,6 +24,7 @@ use turso_core::{
 };
 
 use crate::row::Row;
+use turso_core::types::Text;
 
 #[cfg(any(test, feature = "testkit"))]
 thread_local! {
@@ -279,6 +280,10 @@ impl Driver {
             source: Box::new(source),
         })
     }
+}
+
+pub(crate) fn text_value(value: impl Into<String>) -> Value {
+    Value::Text(Text::new(value.into()))
 }
 
 #[cfg(test)]

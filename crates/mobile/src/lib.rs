@@ -1170,10 +1170,9 @@ mod tests {
 
     #[test]
     fn mobile_serializes_a_deep_projected_tree_without_recursive_serde() {
-        let encoded = super::merge_value_json(Some(storage::MergeProjectedValue::from_json(
-            deep_tree(2048),
-        )))
-        .expect("value exists");
+        let encoded =
+            super::merge_value_json(Some(storage::MergeProjectedValue::decode(deep_tree(2048))))
+                .expect("value exists");
         assert_eq!(encoded.matches("\"id\":").count(), 2048);
         assert!(encoded.contains("generated:0"));
         assert!(encoded.contains("generated:2047"));

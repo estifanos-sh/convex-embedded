@@ -548,9 +548,10 @@ fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<Revisio
                     &[],
                     "revision merge snapshot",
                 )?;
-                let kind = MergeFieldKind::parse_wire(&json_string(snapshot, "kind")?).ok_or_else(
-                    || RemoteError::Protocol("invalid revision merge snapshot kind".to_owned()),
-                )?;
+                let kind =
+                    MergeFieldKind::decode(&json_string(snapshot, "kind")?).ok_or_else(|| {
+                        RemoteError::Protocol("invalid revision merge snapshot kind".to_owned())
+                    })?;
                 Ok(storage::MergeMaterialization {
                     field: json_string(snapshot, "field")?,
                     kind,
@@ -805,7 +806,7 @@ fn optional_true(
 
 fn decode_merge_effect(value: &serde_json::Value) -> RemoteResult<MergeEffect> {
     let fields = json_object(value, "merge effect")?;
-    let kind = MergeFieldKind::parse_wire(&json_string(fields, "kind")?)
+    let kind = MergeFieldKind::decode(&json_string(fields, "kind")?)
         .ok_or_else(|| RemoteError::Protocol("invalid merge effect kind".to_owned()))?;
     let payload = json_bytes(fields.get("payload"), "payload")?;
     let hash = json_string(fields, "hash")?;
@@ -860,7 +861,7 @@ fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
             .ok_or_else(|| RemoteError::Protocol(format!("embedded:push result missing {name}")))
     };
     let outcome_raw = codec::expect_string(field("outcome")?, "outcome")?;
-    let outcome = PushOutcome::parse(&outcome_raw).ok_or_else(|| {
+    let outcome = PushOutcome::decode(&outcome_raw).ok_or_else(|| {
         RemoteError::Protocol(format!(
             "embedded:push returned invalid outcome {outcome_raw}"
         ))
@@ -953,7 +954,7 @@ fn decode_push_failure(
         .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
     match outcome {
         PushOutcome::Conflict if code == "EMBEDDED_CONFLICT" => Ok((PushVerdict::Conflict, reason)),
-        PushOutcome::Rejected => RejectionCode::parse(&code)
+        PushOutcome::Rejected => RejectionCode::decode(&code)
             .map(|code| (PushVerdict::Rejected(code), reason))
             .ok_or_else(|| {
                 RemoteError::Protocol(
@@ -1013,7 +1014,7 @@ fn decode_settled_merge(value: &Value) -> RemoteResult<storage::SettledMerge> {
         table: codec::expect_string(field("table")?, "table")?,
         row_id: codec::expect_string(field("rowId")?, "rowId")?,
         field: codec::expect_string(field("field")?, "field")?,
-        kind: storage::MergeFieldKind::parse_wire(&kind).ok_or_else(|| {
+        kind: storage::MergeFieldKind::decode(&kind).ok_or_else(|| {
             RemoteError::Protocol(format!(
                 "embedded:push merge settlement has invalid kind {kind}"
             ))

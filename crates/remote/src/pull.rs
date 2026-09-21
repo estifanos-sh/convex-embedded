@@ -447,7 +447,7 @@ fn decode_change(value: &Value) -> RemoteResult<PullChange> {
     let table = codec::expect_string(field("table")?, "table")?;
     let id = codec::expect_string(field("rowId")?, "rowId")?;
     let plain_hash = codec::expect_string(field("plainHash")?, "plainHash")?;
-    let op = RowChangeOp::parse(match op_raw.as_str() {
+    let op = RowChangeOp::decode(match op_raw.as_str() {
         "put" => "write",
         "del" => "delete",
         other => other,
@@ -484,7 +484,7 @@ fn decode_merge(value: &Value) -> RemoteResult<Vec<PullMerge>> {
     let id = string("rowId")?;
     let field = string("field")?;
     let kind_raw = string("kind")?;
-    let kind = MergeFieldKind::parse_wire(&kind_raw).ok_or_else(|| {
+    let kind = MergeFieldKind::decode(&kind_raw).ok_or_else(|| {
         RemoteError::Protocol(format!("embedded:pull merge invalid kind {kind_raw}"))
     })?;
     let epoch = fields

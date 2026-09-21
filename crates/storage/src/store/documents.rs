@@ -1,12 +1,11 @@
 use std::collections::hash_map::Entry;
 
 use super::{
-    append_f64, append_json_string, changed_tables, cols_are_in_table_order, combine_rollback,
-    durable_doc_data, hex, key_positions, materialized_row, millis, origin_key,
-    resolve_pending_commit_ts, row_changes, sql, text_value, wall_ms, wall_ns, Arc, ColValue,
-    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident,
-    MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256,
-    StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    durable_doc_data, hex, millis, origin_key, resolve_pending_commit_ts, sql, text_value, wall_ms,
+    wall_ns, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore,
+    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp,
+    RowKey, Sha256, StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch,
+    DEFAULT_READ_PAGE, READ_CAP,
 };
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use super::{FxHashSet, RevKey, RevState};
@@ -42,6 +41,35 @@ impl TableRuntime {
             doc_write_sql,
         }
     }
+
+    pub(super) fn cols_in_order(&self, doc_write: &DocWrite) -> bool {
+        doc_write.cols.len() == self.def.columns.len()
+            && self
+                .def
+                .columns
+                .iter()
+                .zip(&doc_write.cols)
+                .all(|(column, (name, _))| column.name == *name)
+    }
+}
+
+fn key_positions(order_cols: &[String], projection: Projection) -> Vec<usize> {
+    let mut next = match projection {
+        Projection::Docs => 3,
+        Projection::Keys => 2,
+    };
+    order_cols
+        .iter()
+        .map(|col| match col.as_str() {
+            "id" => 0,
+            "creation_time_ms" => 1,
+            _ => {
+                let position = next;
+                next += 1;
+                position
+            }
+        })
+        .collect()
 }
 
 /// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
@@ -119,14 +147,14 @@ impl EmbeddedStore {
                     if txn.commit_has(result.commit_seq)? {
                         Ok(result)
                     } else {
-                        Err(combine_rollback(e, rolled))
+                        Err(e.with_rollback(rolled))
                     }
                 }
             },
             Err(e) => {
                 let rolled = txn.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 txn.rolled_back();
-                Err(combine_rollback(e, rolled))
+                Err(e.with_rollback(rolled))
             }
         }
     }
@@ -181,13 +209,13 @@ impl EmbeddedStore {
                     if txn.commit_has(result.commit_seq)? {
                         Ok(result)
                     } else {
-                        Err(combine_rollback(e, rolled))
+                        Err(e.with_rollback(rolled))
                     }
                 }
             },
             Err(e) => {
                 let rolled = txn.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                Err(combine_rollback(e, rolled))
+                Err(e.with_rollback(rolled))
             }
         }
     }
@@ -358,8 +386,8 @@ impl PageScan {
                         self.ids.push(',');
                         self.cts.push(',');
                     }
-                    append_json_string(&mut self.ids, row.text_ref(0)?);
-                    append_f64(&mut self.cts, row.real(1)?)?;
+                    crate::row::append_json_string(&mut self.ids, row.text_ref(0)?);
+                    crate::row::append_f64(&mut self.cts, row.real(1)?)?;
                 }
             }
         }
@@ -669,11 +697,13 @@ impl Txn<'_> {
         }
         self.doc_write_encoded(write, &table, data_only)?;
         let changes = if options.includes_changes() {
+            let mut row = String::new();
+            crate::row::append_doc(&mut row, id, creation_time, data)?;
             vec![RowChange {
                 op: RowChangeOp::Write,
                 table: table_name.to_owned(),
                 id: id.to_owned(),
-                row: Some(materialized_row(id, creation_time, data)?),
+                row: Some(row),
             }]
         } else {
             Vec::new()
@@ -968,9 +998,9 @@ impl Txn<'_> {
     ) -> Result<CommitResult, StorageError> {
         self.store().validate_batch_placement(batch, options)?;
         self.merge_capture_insert_provenance(batch, options)?;
-        let changed_tables = changed_tables(batch);
+        let changed_tables = batch.tables();
         let changes = if options.includes_changes() {
-            row_changes(batch)?
+            batch.changes()?
         } else {
             Vec::new()
         };
@@ -1076,7 +1106,7 @@ impl Txn<'_> {
         self.creation_time_note(doc_write.creation_time);
         params.push(Value::from_f64(doc_write.creation_time));
         params.push(text_value(data));
-        if cols_are_in_table_order(doc_write, table) {
+        if table.cols_in_order(doc_write) {
             for (_, value) in &doc_write.cols {
                 params.push(Value::Blob(value.encode_key()));
             }

@@ -3,7 +3,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use super::CommitOptions;
-use crate::store::Ident;
 use crate::StorageError;
 
 /// A value extracted for an indexed/queryable column or bound. User-extracted index columns are
@@ -474,6 +473,114 @@ impl<'de> Deserialize<'de> for WriteBatch {
     }
 }
 
+impl WriteBatch {
+    /// The tables this batch touches, each once, in first-touch order.
+    pub(crate) fn tables(&self) -> Vec<String> {
+        if self.local_field_writes.is_empty()
+            && self.local_field_deletes.is_empty()
+            && self.deletes.is_empty()
+            && self.doc_writes.len() == 1
+        {
+            return vec![self.doc_writes[0].table.clone()];
+        }
+        if self.local_field_writes.is_empty()
+            && self.local_field_deletes.is_empty()
+            && self.doc_writes.is_empty()
+            && self.deletes.len() == 1
+        {
+            return vec![self.deletes[0].table.clone()];
+        }
+        let mut seen = FxHashSet::default();
+        let mut tables = Vec::new();
+        for table in self
+            .doc_writes
+            .iter()
+            .map(|doc_write| &doc_write.table)
+            .chain(self.deletes.iter().map(|delete| &delete.table))
+            .chain(self.local_field_writes.iter().map(|write| &write.table))
+            .chain(self.local_field_deletes.iter().map(|delete| &delete.table))
+        {
+            if seen.insert(table.as_str()) {
+                tables.push(table.clone());
+            }
+        }
+        tables
+    }
+
+    pub(crate) fn changes(&self) -> Result<Vec<RowChange>, StorageError> {
+        let mut changes = Vec::with_capacity(self.doc_writes.len() + self.deletes.len());
+        for doc_write in &self.doc_writes {
+            changes.push(RowChange {
+                op: RowChangeOp::Write,
+                table: doc_write.table.clone(),
+                id: doc_write.id.clone(),
+                row: Some(doc_write.row()?),
+            });
+        }
+        for delete in &self.deletes {
+            changes.push(RowChange {
+                op: RowChangeOp::Delete,
+                table: delete.table.clone(),
+                id: delete.id.clone(),
+                row: None,
+            });
+        }
+        Ok(changes)
+    }
+}
+
+impl DocWrite {
+    /// The document as a page reader would materialize it.
+    pub(crate) fn row(&self) -> Result<String, StorageError> {
+        let mut row = String::new();
+        crate::row::append_doc(&mut row, &self.id, self.creation_time, &self.data)?;
+        Ok(row)
+    }
+
+    /// A server projection row as a local document write, keeping its creation time when the
+    /// projection carries one.
+    pub(crate) fn decode(
+        table: &TableDef,
+        local_id: &str,
+        row: &str,
+        now_ms: i64,
+    ) -> Result<Self, StorageError> {
+        let value: serde_json::Value =
+            serde_json::from_str(row).map_err(|e| StorageError::Decode {
+                expected: "remote projection json",
+                index: 0,
+                got: e.to_string(),
+            })?;
+        let serde_json::Value::Object(mut object) = value else {
+            return Err(StorageError::Decode {
+                expected: "remote projection object",
+                index: 0,
+                got: row.chars().take(16).collect(),
+            });
+        };
+        let creation_time = object
+            .remove("_creationTime")
+            .and_then(|value| value.as_f64())
+            .unwrap_or(crate::clock::float(now_ms));
+        object.remove("_id");
+        let cols = crate::field::extract_cols(table, &object)?;
+        let data = serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| {
+            StorageError::Decode {
+                expected: "remote projection data",
+                index: 0,
+                got: e.to_string(),
+            }
+        })?;
+        Ok(Self {
+            cols,
+            creation_time,
+            data,
+            id: local_id.to_owned(),
+            table: table.name.clone(),
+        })
+    }
+}
+
 /// The payload ordinals whose values a commit must resolve a timestamp for. `crates/node` derives
 /// the same two vectors out of its napi objects in `to_write_batch`.
 fn commit_ts_ordinals(flags: impl Iterator<Item = Option<bool>>) -> Vec<usize> {
@@ -714,7 +821,7 @@ impl RowChangeOp {
     }
 
     #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
+    pub fn decode(value: &str) -> Option<Self> {
         match value {
             "write" => Some(Self::Write),
             "delete" => Some(Self::Delete),
@@ -1173,3 +1280,39 @@ impl<'a> LocalDocumentId<'a> {
         .then_some(Self(document_id))
     }
 }
+
+/// A table, column, or index name the SQL layer can interpolate verbatim.
+#[derive(Clone, Copy)]
+pub(crate) struct Ident<'a>(&'a str);
+
+impl std::ops::Deref for Ident<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0
+    }
+}
+
+impl<'a> Ident<'a> {
+    /// A bare identifier: no quoting needed and never a keyword, so the SQL layer can spell it
+    /// verbatim whether quoted or not.
+    pub(crate) fn decode(name: &'a str) -> Result<Self, StorageError> {
+        let bytes = name.as_bytes();
+        let valid = !bytes.is_empty()
+            && bytes.len() <= 64
+            && !bytes[0].is_ascii_digit()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            && !SQL_KEYWORDS.contains(&name.to_ascii_lowercase().as_str());
+        valid
+            .then_some(Self(name))
+            .ok_or_else(|| StorageError::InvalidIdent(name.to_owned()))
+    }
+}
+
+const SQL_KEYWORDS: [&str; 30] = [
+    "all", "and", "as", "by", "create", "delete", "drop", "exists", "from", "group", "if", "in",
+    "index", "insert", "into", "is", "key", "limit", "not", "null", "on", "or", "order", "primary",
+    "select", "table", "unique", "update", "values", "where",
+];

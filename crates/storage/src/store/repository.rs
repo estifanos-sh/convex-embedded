@@ -25,7 +25,7 @@ fn merge_manifest_from_row(
     base: usize,
     row: Row<'_>,
 ) -> Result<crate::types::MergeFieldManifest, StorageError> {
-    let kind = crate::types::MergeFieldKind::parse_wire(&row.text(base)?)
+    let kind = crate::types::MergeFieldKind::decode(&row.text(base)?)
         .ok_or_else(|| json_decode("merge manifest kind"))?;
     let epoch = row.int(base + 1)?;
     let version = row.int(base + 2)?;
@@ -285,7 +285,7 @@ impl Txn<'_> {
                     table: at.table.to_owned(),
                     row_id: at.row_id.to_owned(),
                     field: at.field.to_owned(),
-                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(0)?)
+                    kind: crate::types::MergeFieldKind::decode(&row.text(0)?)
                         .ok_or_else(|| json_decode("merge checkpoint kind"))?,
                     epoch,
                     hash: row.text(1)?,
@@ -453,9 +453,9 @@ impl Txn<'_> {
                         "merge repository hydration exceeds its effect bound".to_owned(),
                     ));
                 }
-                let kind = crate::types::MergeFieldKind::parse_wire(&row.text(2)?)
+                let kind = crate::types::MergeFieldKind::decode(&row.text(2)?)
                     .ok_or_else(|| json_decode("merge effect kind"))?;
-                let status = crate::types::MergeEffectStatus::parse_wire(&row.text(5)?)
+                let status = crate::types::MergeEffectStatus::decode(&row.text(5)?)
                     .ok_or_else(|| json_decode("merge effect status"))?;
                 let effect = crate::types::MergeEffectRecord {
                     effect_id: row.text(0)?,

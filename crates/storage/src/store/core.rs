@@ -2,10 +2,9 @@ use super::documents::TableRuntime;
 #[cfg(not(target_arch = "wasm32"))]
 use super::owner_lease;
 use super::{
-    bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
-    create_replica_id, lock_key, max_commit_seq_params, path_lock, sql, text_value, Arc, Clock,
-    CommitResult, Driver, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan,
-    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value,
+    bootstrap_i64_read, contract_matches_current_layout, replica_id_create, sql, text_value, Arc,
+    Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering,
+    ReadPlan, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value, Weak,
     COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
     SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
@@ -84,6 +83,42 @@ fn validate_layout(driver: &Driver) -> Result<(), StorageError> {
         })?;
     driver.generation_write(generation);
     Ok(())
+}
+
+fn path_lock(path: &str) -> Arc<Guarded<()>> {
+    let key = lock_key(path);
+    let mut locks = super::PATH_LOCKS.lock();
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let new_lock = Arc::new(Guarded::new(()));
+    locks.insert(key, Arc::downgrade(&new_lock));
+    new_lock
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_key(path: &str) -> String {
+    use std::{fs, path::Path};
+    let path = Path::new(path);
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical.to_string_lossy().into_owned();
+    }
+    if let (Some(parent), Some(file_name)) = (path.parent(), path.file_name()) {
+        if let Ok(parent) = fs::canonicalize(parent) {
+            return parent.join(file_name).to_string_lossy().into_owned();
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn lock_key(path: &str) -> String {
+    path.to_owned()
+}
+
+pub(super) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
+    format!("{path_key}\0{identity_key}")
 }
 
 impl EmbeddedStore {
@@ -292,7 +327,7 @@ impl EmbeddedStore {
                 "cannot clear while a candidate generation is bound".to_owned(),
             ));
         }
-        let replica_id = create_replica_id()?;
+        let replica_id = replica_id_create()?;
         txn.driver
             .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         txn.atomic(|| {
@@ -420,10 +455,10 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
         self.transaction_begin()?;
-        let written = (|| {
+        let written = (|| -> Result<(), StorageError> {
             for table in existing_tables {
                 self.driver
-                    .execute(&sql::core::drop_table(table), Vec::new())?;
+                    .execute(&sql::documents::drop_table(table), Vec::new())?;
             }
             self.driver
                 .execute(sql::bootstrap::CREATE_BOOTSTRAP, Vec::new())?;
@@ -453,7 +488,7 @@ impl Txn<'_> {
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.driver.generation_write(previous_generation);
-                return Err(combine_rollback(error, rolled));
+                return Err(error.with_rollback(rolled));
             }
         }
         *self.store().replica_id.lock() = None;
@@ -575,7 +610,7 @@ impl Txn<'_> {
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.rolled_back();
-                Err(combine_rollback(error, rolled))
+                Err(error.with_rollback(rolled))
             }
         }
     }
@@ -599,13 +634,13 @@ impl Txn<'_> {
                 Err(error) => {
                     let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                     self.rolled_back();
-                    Err(combine_rollback(error, rolled))
+                    Err(error.with_rollback(rolled))
                 }
             },
             Err(error) => {
                 let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
                 self.rolled_back();
-                Err(combine_rollback(error, rolled))
+                Err(error.with_rollback(rolled))
             }
         }
     }
@@ -658,7 +693,7 @@ impl Txn<'_> {
         for table in self.store().read_tables()? {
             if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
                 self.driver
-                    .execute(&sql::core::drop_table(&table), Vec::new())?;
+                    .execute(&sql::documents::drop_table(&table), Vec::new())?;
             }
         }
         self.create_system_schema()?;
@@ -952,7 +987,7 @@ impl Txn<'_> {
             .driver
             .run_row(
                 sql::ledger::MAX_COMMIT_SEQ,
-                max_commit_seq_params(&self.identity_key.read()),
+                vec![text_value(self.identity_key.read()); 4],
                 |row| row.int(0),
             )?
             .unwrap_or(0))
