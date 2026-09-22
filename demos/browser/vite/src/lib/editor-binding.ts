@@ -100,7 +100,6 @@ export async function openEditorBinding(
   let generation = 0;
   let commits = 0;
   let localWrites = 0;
-  let localInvalidations = 0;
   let refreshRequested = false;
   let refreshQueued = false;
   let initialized = false;
@@ -192,6 +191,10 @@ export async function openEditorBinding(
     if (baseline) structuralDirty = true;
   };
   const noteChange = (item: DocChange<EditorProjection>) => {
+    // A group this device authored is already on the page; only what arrived from elsewhere is
+    // read back. The journal names the author, so an echo needs no counting to be told apart
+    // from a remote change that landed in the same window.
+    if (item.origin.type === "authoring" && item.origin.groupKind === "ordinary") return;
     const container = item.container.ref?.id.key;
     if (item.type === "container") return;
     if (container === undefined || state === undefined) {
@@ -387,8 +390,7 @@ export async function openEditorBinding(
   };
   const stopChanges = field.change.subscribe({
     listener: () => {
-      if (localWrites > 0) localInvalidations++;
-      else refreshRequested = true;
+      refreshRequested = true;
       trace({ kind: "invalidated", pendingWrites: localWrites });
       scheduleRefresh();
     },
@@ -421,10 +423,6 @@ export async function openEditorBinding(
     try {
       if (acceptedGeneration !== generation)
         throw new Error("Editor transaction was invalidated by a failed group");
-      if (localInvalidations > 0) {
-        refreshRequested = true;
-        localInvalidations = 0;
-      }
       const [before, after] = editorTransactionBlocks(transaction);
       if (!editorTransactionAuthors(before, after)) {
         trace({ kind: "commit-skipped" });
@@ -436,12 +434,22 @@ export async function openEditorBinding(
         if ((await field.root.get({ key: "blocks" })) !== null) {
           throw new Error("Editor transaction is based on a document another device started");
         }
+        // The document is written in the same bounded steps as any other change: the first one
+        // creates the tree, and each later one stands on the blocks the previous step wrote.
+        const [first, ...rest] = editorTransactionSteps(new Map(), after);
         await field.author((group) => {
-          initializeEditor(group, editorBlocksToDocument(after));
+          initializeEditor(group, editorBlocksToDocument(first?.[1] ?? after));
           return null;
         });
-        // The batches behind this one stand on the tree just written, closing or not.
         state = (await readEditor(field)).state;
+        for (const [from, to] of rest) {
+          await field.author((group) => {
+            authorEditorTransaction(group, state, transaction, from, to);
+            return null;
+          });
+          state = (await readEditor(field)).state;
+        }
+        // The batches behind this one stand on the tree just written, closing or not.
         refreshRequested = false;
         await refresh();
         error = null;
@@ -471,8 +479,7 @@ export async function openEditorBinding(
         });
       }
       trace({ kind: "phase", phase: "committed" });
-      if (localInvalidations > 1 || steps.length > 1) refreshRequested = true;
-      localInvalidations = 0;
+      if (steps.length > 1) refreshRequested = true;
       // The scalars this group wrote are what the next group anchors on, whether or not the
       // refresh that follows patches anything: a refresh that finds nothing else to do, or is
       // overtaken by more input, leaves the bindings as they are.
@@ -506,10 +513,6 @@ export async function openEditorBinding(
       await refresh(true);
       throw cause;
     } finally {
-      if (localInvalidations > 0) {
-        refreshRequested = true;
-        localInvalidations = 0;
-      }
       localWrites--;
       scheduleRefresh();
     }

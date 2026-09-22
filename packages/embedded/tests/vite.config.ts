@@ -8,6 +8,7 @@ import {
   causalProject,
   defaultProjects,
   demoProject,
+  gauntletProject,
   remoteProject,
   soakProject,
 } from "./config/projects.js";
@@ -21,6 +22,7 @@ export default defineConfig({
       causalProject,
       remoteProject,
       demoProject,
+      gauntletProject,
       soakProject,
       browserProject,
       webkitProject,

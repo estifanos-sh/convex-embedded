@@ -92,6 +92,19 @@ export const demoProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+export const gauntletProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    globalSetup: ["tests/browser/demo.setup.ts"],
+    hookTimeout: 180_000,
+    include: ["tests/browser/gauntlet.ts"],
+    name: "gauntlet",
+    setupFiles: ["tests/testkit/matchers.ts"],
+    testTimeout: 600_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
 export const soakProject = {
   test: {
     environment: "node",

@@ -108,6 +108,30 @@ test("opening a field with no blocks tree authors nothing; the first edit writes
   await binding.close();
 });
 
+test("a first edit that brings many blocks writes the tree-less document in bounded groups", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEmptyEditorBinding(await model.bind(), target, initial);
+  const pasted = Array.from({ length: 40 }, (_, index) => ({
+    id: `pasted-${index}`,
+    type: "paragraph" as const,
+    content: [{ type: "text" as const, text: `line ${index}`, styles: {} }],
+  }));
+  const editor = target.editor();
+  const before = editor.prosemirrorState;
+  editor.insertBlocks(pasted, editor.document[0].id, "after");
+  const after = editor.prosemirrorState.doc;
+  await binding.apply(before.tr.replaceWith(0, before.doc.content.size, after.content));
+  await binding.flush();
+  expect(model.publications()).toBe(3);
+  const snapshot = await readEditor(model.field);
+  expect(snapshot.document.map((block) => block.id)).toEqual([
+    initial[0].id,
+    ...pasted.map((block) => block.id),
+  ]);
+  await binding.close();
+});
+
 test("a burst typed into a tree-less document and closed at once is written whole", async () => {
   const model = createEditorField();
   const target = port();
@@ -759,5 +783,96 @@ test("status-listener edits join the pending transaction burst", async () => {
   await binding.flush();
   expect(target.editor().document[0].content[0].text).toBe("A12🧪");
   expect(model.publications()).toBe(2);
+  await binding.close();
+});
+
+test("joining a block that a remote edit is landing in keeps the other blocks", async () => {
+  const model = createEditorField();
+  const field = await model.bind();
+  let journal: any[] = [];
+  const journaled = {
+    ...field,
+    change: {
+      ...field.change,
+      capture: async () => "steady",
+      list: async () => {
+        const page = journal;
+        journal = [];
+        return { page, isDone: true, continueCursor: "steady" };
+      },
+    },
+  };
+  const three = ["one", "two", "three"].map((text) => ({
+    id: text,
+    type: "paragraph",
+    props: {},
+    content: [{ type: "text", text, styles: {} }],
+    children: [],
+  })) as any;
+  const target = port();
+  const binding = await openEditorBinding(journaled, target, three);
+  const two = (await readEditor(model.field)).state.texts.get("two");
+  if (two === undefined) throw new Error("block two has no text");
+
+  // A remote device appends to block two; its journal entry is read while local writes pend.
+  const positions = () => {
+    const found: Record<string, { start: number; end: number }> = {};
+    target.editor().prosemirrorState.doc.descendants((node: any, pos: number) => {
+      if (node.type.name === "blockContainer") {
+        const content = node.firstChild;
+        found[node.attrs.id] = { start: pos + 2, end: pos + 2 + content.content.size };
+      }
+      return true;
+    });
+    return found;
+  };
+  // The page applies its own transactions to the editor before handing them to the binding.
+  const applyLocal = (transaction: any) => {
+    target.editor().exec((_state: any, dispatch: any) => (dispatch(transaction), true));
+    return binding.apply(transaction);
+  };
+  const first = target
+    .editor()
+    .prosemirrorState.tr.delete(positions().two.start, positions().two.start + 1);
+  const pendingFirst = applyLocal(first);
+  await (
+    await model.bind()
+  ).author((group: any) => {
+    group.text.insert({ target: two.ref, at: { type: "end" }, text: " typed" });
+    return null;
+  });
+  journal = [
+    {
+      type: "text",
+      origin: { type: "import" },
+      container: { kind: "text", ref: { id: two.ref, kind: "text" } },
+    },
+  ];
+  model.invalidate();
+  await pendingFirst;
+  await binding.flush();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(target.editor().document.map((block: any) => block.content?.[0]?.text)).toEqual([
+    "one",
+    "wo typed",
+    "three",
+  ]);
+  // Then the local page joins block two into block one: delete across the block boundary.
+  const after = positions();
+  const join = target.editor().prosemirrorState.tr.delete(after.one.end, after.two.start);
+  await applyLocal(join);
+  await binding.flush();
+  expect(target.editor().document.map((block: any) => block.content?.[0]?.text)).toEqual([
+    "onewo typed",
+    "three",
+  ]);
+
+  const snapshot = await readEditor(model.field);
+  const blocks = new Map(
+    snapshot.document.map((block: any) => [block.id as string, block.content?.[0]?.text ?? ""]),
+  );
+  expect([...blocks.keys()]).toContain("three");
+  expect([...blocks.keys()]).not.toContain("two");
+  expect(blocks.get("one")).toContain("one");
   await binding.close();
 });

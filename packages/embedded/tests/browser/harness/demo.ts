@@ -549,7 +549,7 @@ async function collapseToEnd(page: Page): Promise<void> {
   await page.keyboard.press("ArrowRight");
 }
 
-async function pollFor<T>(
+export async function pollFor<T>(
   read: () => Promise<T>,
   done: (value: T) => boolean,
   timeoutMs: number,
