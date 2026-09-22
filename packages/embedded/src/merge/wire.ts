@@ -105,12 +105,16 @@ const integer = (input: unknown, what = "integer"): bigint =>
   typeof input === "string" && /^-?\d+$/.test(input) ? BigInt(input) : invalid(what);
 const array = (input: unknown, what: string): unknown[] =>
   Array.isArray(input) ? input : invalid(what);
+// Identity bytes travel as base64 text: a page of a document names thousands of identities, and
+// an array of numbers costs three characters a byte and a number parse each.
 const bytes = (input: unknown, what: string): ArrayBuffer =>
-  input instanceof Uint8Array
-    ? Uint8Array.from(input).buffer
-    : Uint8Array.from(array(input, what), (b) =>
-        typeof b === "number" && Number.isInteger(b) && b >= 0 && b <= 255 ? b : invalid(what),
-      ).buffer;
+  typeof input === "string"
+    ? unbase64(input).buffer
+    : input instanceof Uint8Array
+      ? Uint8Array.from(input).buffer
+      : Uint8Array.from(array(input, what), (b) =>
+          typeof b === "number" && Number.isInteger(b) && b >= 0 && b <= 255 ? b : invalid(what),
+        ).buffer;
 const nullable =
   <T>(decode: Decoder<T>): Decoder<T | null> =>
   (input) =>

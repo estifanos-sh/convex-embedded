@@ -862,8 +862,8 @@ class WorkerMergeField implements MergeField {
     return this.runner.invoke("merge.field.has", [this.at]);
   }
 
-  read(request: string): Promise<string | undefined> {
-    return this.runner.invoke("merge.field.read", [this.at, request]);
+  read(requests: readonly string[]) {
+    return this.runner.invoke("merge.field.read", [this.at, requests]);
   }
 
   author(kind: MergeFieldKind, plan: string) {

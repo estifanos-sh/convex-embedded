@@ -7,6 +7,7 @@ import type {
   MergeField,
   MergeFieldPort,
   MergeManifest,
+  MergeReadAnswer,
 } from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
@@ -198,11 +199,10 @@ function nativeAuthorResult(value: unknown): unknown {
   const fields = record(value);
   if (fields === undefined) return value;
   if (
-    Array.isArray(fields.bytes) &&
-    fields.bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255) &&
-    typeof fields.key === "string"
+    typeof fields.key === "string" &&
+    (typeof fields.bytes === "string" || Array.isArray(fields.bytes))
   )
-    return { bytes: Uint8Array.from(fields.bytes).buffer, key: fields.key };
+    return wire.Identity.decode(fields);
   return Object.fromEntries(
     Object.entries(fields).map(([key, item]) => [key, nativeAuthorResult(item)]),
   );
@@ -253,6 +253,7 @@ export class Field<
   #stamp: { epoch: bigint; version: bigint | undefined };
   #requested: RefreshScope | undefined;
   #refreshing = false;
+  #reads: Reads | undefined;
   readonly #field: MergeField;
   readonly #at: FieldRef;
   readonly #stops: Array<(() => void) | undefined>;
@@ -479,9 +480,44 @@ export class Field<
     request: wire.Request<S, Kind, M>,
   ): Promise<wire.Result<S, Kind, M>> {
     this.#ready();
-    const encoded = await this.#field.read(JSON.stringify(wire.Request.encode(request)));
-    if (encoded === undefined) throw new Error("Authorized merge field has no materialized state");
-    return wire.Result.decode(request, JSON.parse(encoded));
+    const answer = await this.#queue(JSON.stringify(wire.Request.encode(request)));
+    if ("error" in answer) throw new Error(answer.error);
+    if (answer.value === null) throw new Error("Authorized merge field has no materialized state");
+    return wire.Result.decode(request, JSON.parse(answer.value));
+  }
+
+  /**
+   * The reads one turn issues travel to the store as one request and come back together. A
+   * document is read a block at a time, and every read is a round trip to the worker unless the
+   * reads a turn issues together travel together.
+   */
+  #queue(request: string): Promise<MergeReadAnswer> {
+    const settle = Promise.withResolvers<MergeReadAnswer>();
+    let batch = this.#reads;
+    if (batch === undefined) {
+      const opened: Reads = { requests: [], settle: [] };
+      batch = opened;
+      this.#reads = opened;
+      queueMicrotask(() => {
+        this.#reads = undefined;
+        this.#field.read(opened.requests).then(
+          (answers) => {
+            if (answers.length !== opened.settle.length) {
+              const error = new Error("The store answered a read batch with the wrong shape");
+              for (const pending of opened.settle) pending.reject(error);
+              return;
+            }
+            for (const [index, pending] of opened.settle.entries()) pending.resolve(answers[index]);
+          },
+          (error: unknown) => {
+            for (const pending of opened.settle) pending.reject(error);
+          },
+        );
+      });
+    }
+    batch.requests.push(request);
+    batch.settle.push(settle);
+    return settle.promise;
   }
 
   #ready(): void {
@@ -611,6 +647,8 @@ export class Field<
     return handles[kind](read);
   }
 }
+
+type Reads = { requests: string[]; settle: PromiseWithResolvers<MergeReadAnswer>[] };
 
 type Reader<S, Kind extends ContainerKind> = <M extends wire.Method<Kind>>(
   method: M,

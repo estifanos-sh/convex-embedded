@@ -387,11 +387,17 @@ export interface MergeFieldPort {
 
 export interface MergeSurface extends MergeReads, MergeFieldPort {}
 
+/** One materialized read's answer: the engine's own JSON result text, or why it refused. */
+export type MergeReadAnswer = { value: string | null } | { error: string };
+
 /** One field's live engine: what a handle authors against and reads from. */
 export interface MergeField {
   has(): Promise<boolean>;
-  /** A materialized read, as the engine's own JSON request text. */
-  read(request: string): Promise<string | undefined>;
+  /**
+   * The materialized reads of one turn, as the engine's own JSON request text, answered together
+   * in the same order; each answers or fails on its own.
+   */
+  read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]>;
   author(kind: MergeFieldKind, plan: MergeAuthorPlan): Promise<MergeAuthorExecution>;
   visibility(
     kind: MergeFieldKind,

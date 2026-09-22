@@ -1,5 +1,5 @@
 import { Value as RuntimeValue } from "../runtime/value";
-import { storageError } from "../lib/error";
+import { errorMessage, storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
 import { ColKeys } from "./keys";
 import {
@@ -34,6 +34,7 @@ import type {
   MergeField,
   MergeFieldKind,
   MergeManifest,
+  MergeReadAnswer,
   MergeRevisionSnapshot,
   MergeToken,
   MergeVisibilityGroup,
@@ -526,8 +527,16 @@ export class NativeMergeField implements MergeField {
     return this.merge.fieldHas(this.at);
   }
 
-  async read(request: string): Promise<string | undefined> {
-    return maybe(await this.merge.fieldRead(this.at, request));
+  read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]> {
+    return Promise.all(
+      requests.map(async (request) => {
+        try {
+          return { value: await this.merge.fieldRead(this.at, request) };
+        } catch (error) {
+          return { error: errorMessage(error) };
+        }
+      }),
+    );
   }
 
   async author(kind: MergeFieldKind, plan: MergeAuthorPlan) {
