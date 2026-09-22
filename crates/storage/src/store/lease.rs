@@ -1,6 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, LazyLock, Weak};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::guarded::Guarded;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs::OpenOptions, path::Path};

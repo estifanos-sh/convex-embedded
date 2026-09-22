@@ -133,10 +133,21 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
   }
 }
 
-function literal(value: unknown, indentation = 0): string {
+const PRINT_WIDTH = 100;
+
+/**
+ * The manifest as a TypeScript literal in the shape the formatter leaves it: objects one entry per
+ * line, an array of primitives on one line when it fits the print width from `column`, so the
+ * checked-in module is stable under `vp check --fix`.
+ */
+function literal(value: unknown, indentation = 0, column = indentation): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return "[]";
     const nested = indentation + 2;
+    if (value.every((entry) => entry === null || typeof entry !== "object")) {
+      const inline = `[${value.map((entry) => literal(entry)).join(", ")}]`;
+      if (column + inline.length + 1 <= PRINT_WIDTH) return inline;
+    }
     return `[\n${value
       .map((entry) => `${" ".repeat(nested)}${literal(entry, nested)},`)
       .join("\n")}\n${" ".repeat(indentation)}]`;
@@ -148,7 +159,8 @@ function literal(value: unknown, indentation = 0): string {
     return `{\n${entries
       .map(([key, entry]) => {
         const name = /^[$A-Z_a-z][$\w]*$/.test(key) ? key : JSON.stringify(key);
-        return `${" ".repeat(nested)}${name}: ${literal(entry, nested)},`;
+        const prefix = `${" ".repeat(nested)}${name}: `;
+        return `${prefix}${literal(entry, nested, prefix.length)},`;
       })
       .join("\n")}\n${" ".repeat(indentation)}}`;
   }

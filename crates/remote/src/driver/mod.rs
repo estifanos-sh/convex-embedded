@@ -358,6 +358,7 @@ impl RemoteDriver {
         self.released(tick, store_jobs_before)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn pull_interruptible<F>(
         &mut self,
         mut should_yield: F,
@@ -410,6 +411,7 @@ impl RemoteDriver {
     }
 
     /// Resume the push lane once the page write a rebase waited on has committed.
+    #[cfg(not(target_arch = "wasm32"))]
     async fn push_after_remote_write<F>(&mut self, should_yield: &mut F) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
@@ -451,6 +453,7 @@ impl RemoteDriver {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn finish_active_write_before_replay(&mut self) -> RemoteResult<RemoteTick> {
         if self.subscriptions.writes.active.is_none() {
             return Ok(RemoteTick::default());
