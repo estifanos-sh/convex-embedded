@@ -6,7 +6,6 @@ export interface NodeBenchOptions {
   out?: string;
   rows: number;
   smoke: boolean;
-  trials: number;
   warmups: number;
 }
 
@@ -24,7 +23,6 @@ export function nodeBenchOptions(): NodeBenchOptions {
     out: process.env.EMBEDDED_BENCH_OUT,
     rows: readNumber("EMBEDDED_BENCH_ROWS") ?? (smoke ? runtime.smokeRows : runtime.rows),
     smoke,
-    trials: readNumber("EMBEDDED_BENCH_TRIALS") ?? 1,
     warmups: Math.min(iterations, requestedWarmups),
   };
 }

@@ -28,7 +28,6 @@ import type {
 } from "../../src/storage/shape";
 import { ColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
-import type { Runner } from "../../src/runtime/runner";
 import type { RunMutationOptions } from "../../src/runtime/mutation";
 import type { ArtifactModule } from "../../src/storage/artifact";
 

@@ -23,24 +23,7 @@ export interface TrialMeasurement extends TrialTiming {
   readonly cacheMisses?: number;
   readonly heapBytesPerOp?: number;
   readonly heapDeltaBytes?: number;
-  readonly phaseMeanMs?: Readonly<Partial<Record<string, number>>>;
   readonly samplesMs: readonly number[];
-}
-
-export interface TrialSummary extends TrialTiming {
-  readonly samples: number;
-}
-
-export interface TrialAggregate {
-  readonly count: number;
-  readonly method: "median-per-trial";
-  readonly pooled: TrialSummary;
-  readonly runs: readonly TrialSummary[];
-}
-
-export interface TrialAggregateResult {
-  readonly aggregate: TrialAggregate;
-  readonly metrics: TrialMeasurement;
 }
 
 /**
@@ -80,110 +63,6 @@ export function trialRead(samplesMs: readonly number[]): TrialTiming {
     trimmedHz: trimmedMeanMs > 0 ? 1_000 / trimmedMeanMs : 0,
     trimmedMeanMs,
   };
-}
-
-/**
- * Makes a repeated benchmark's public metrics robust to a single noisy run.
- * The public scalar metrics are medians of independently-created trials, while
- * the original samples are pooled only for diagnostic reporting.
- */
-export function trialAggregate(trials: readonly TrialMeasurement[]): TrialAggregateResult {
-  if (trials.length === 0) throw new Error("A benchmark aggregate needs at least one trial.");
-
-  const pooledSamples = trials.flatMap((trial) => trial.samplesMs);
-  const timing = medianTiming(trials);
-  const metrics: TrialMeasurement = {
-    cacheBytes: optionalMedian(trials.map((trial) => trial.cacheBytes)),
-    cacheHits: optionalMedian(trials.map((trial) => trial.cacheHits)),
-    cacheMisses: optionalMedian(trials.map((trial) => trial.cacheMisses)),
-    heapBytesPerOp: optionalMedian(trials.map((trial) => trial.heapBytesPerOp)),
-    heapDeltaBytes: optionalMedian(trials.map((trial) => trial.heapDeltaBytes)),
-    phaseMeanMs: phaseMedian(trials),
-    samplesMs: pooledSamples,
-    ...timing,
-  };
-
-  return {
-    aggregate: {
-      count: trials.length,
-      method: "median-per-trial",
-      pooled: trialSummary(trialRead(pooledSamples), pooledSamples.length),
-      runs: trials.map((trial) => trialSummary(trialRead(trial.samplesMs), trial.samplesMs.length)),
-    },
-    metrics,
-  };
-}
-
-function medianTiming(trials: readonly TrialTiming[]): TrialTiming {
-  return {
-    headMeanMs: median(trials.map((trial) => trial.headMeanMs)),
-    hz: median(trials.map((trial) => trial.hz)),
-    maxMs: median(trials.map((trial) => trial.maxMs)),
-    meanMs: median(trials.map((trial) => trial.meanMs)),
-    medianHz: median(trials.map((trial) => trial.medianHz)),
-    medianMs: median(trials.map((trial) => trial.medianMs)),
-    minMs: median(trials.map((trial) => trial.minMs)),
-    p90Ms: median(trials.map((trial) => trial.p90Ms)),
-    p95Ms: median(trials.map((trial) => trial.p95Ms)),
-    p99Ms: median(trials.map((trial) => trial.p99Ms)),
-    relativeStddev: median(trials.map((trial) => trial.relativeStddev)),
-    stddevMs: median(trials.map((trial) => trial.stddevMs)),
-    tailMeanMs: median(trials.map((trial) => trial.tailMeanMs)),
-    totalMs: median(trials.map((trial) => trial.totalMs)),
-    trimmedHz: median(trials.map((trial) => trial.trimmedHz)),
-    trimmedMeanMs: median(trials.map((trial) => trial.trimmedMeanMs)),
-  };
-}
-
-function trialSummary(timing: TrialTiming, samples: number): TrialSummary {
-  return {
-    headMeanMs: timing.headMeanMs,
-    hz: timing.hz,
-    maxMs: timing.maxMs,
-    meanMs: timing.meanMs,
-    medianHz: timing.medianHz,
-    medianMs: timing.medianMs,
-    minMs: timing.minMs,
-    p90Ms: timing.p90Ms,
-    p95Ms: timing.p95Ms,
-    p99Ms: timing.p99Ms,
-    relativeStddev: timing.relativeStddev,
-    samples,
-    stddevMs: timing.stddevMs,
-    tailMeanMs: timing.tailMeanMs,
-    totalMs: timing.totalMs,
-    trimmedHz: timing.trimmedHz,
-    trimmedMeanMs: timing.trimmedMeanMs,
-  };
-}
-
-function phaseMedian(
-  trials: readonly TrialMeasurement[],
-): Readonly<Partial<Record<string, number>>> | undefined {
-  if (trials.some((trial) => trial.phaseMeanMs === undefined)) return undefined;
-  const phases = trials.map((trial) => trial.phaseMeanMs!);
-  const names = [...new Set(phases.flatMap((phase) => Object.keys(phase)))].sort();
-  const result: Partial<Record<string, number>> = {};
-  for (const name of names) {
-    const values = phases.map((phase) => phase[name]);
-    const value = optionalMedian(values);
-    if (value === undefined) return undefined;
-    result[name] = value;
-  }
-  return result;
-}
-
-function optionalMedian(values: readonly (number | undefined)[]): number | undefined {
-  if (values.some((value) => value === undefined)) return undefined;
-  return median(values as readonly number[]);
-}
-
-export function median(values: readonly number[]): number {
-  if (values.length === 0) throw new Error("Cannot calculate a median of no values.");
-  const sorted = [...values].sort((left, right) => left - right);
-  const right = Math.floor(sorted.length / 2);
-  if (sorted.length % 2 === 1) return sorted[right] ?? 0;
-  return ((sorted[right - 1] ?? 0) + (sorted[right] ?? 0)) / 2;
 }
 
 function sum(values: readonly number[]): number {

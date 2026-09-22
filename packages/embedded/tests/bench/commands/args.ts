@@ -14,12 +14,10 @@ export function benchEnv(
   const iterations = benchValue(args, "--iterations");
   const layer = benchValue(args, "--layer");
   const out = benchValue(args, "--out");
-  const trials = benchValue(args, "--trials");
   const warmups = benchValue(args, "--warmups");
   if (rows) env.EMBEDDED_BENCH_ROWS = rows;
   if (iterations) env.EMBEDDED_BENCH_ITERATIONS = iterations;
   if (layer) env.EMBEDDED_BENCH_LAYER = layer;
-  if (trials) env.EMBEDDED_BENCH_TRIALS = trials;
   if (out) env.EMBEDDED_BENCH_OUT = out;
   if (warmups) env.EMBEDDED_BENCH_WARMUPS = warmups;
   return env;

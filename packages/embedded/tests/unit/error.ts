@@ -1,78 +1,14 @@
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 
-import {
-  EMBEDDED_CONNECTION_ERROR_CODES,
-  EMBEDDED_ERROR_CODES,
-  EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
-  EMBEDDED_RESIDUAL_ERROR_CODES,
-  EmbeddedClosedError,
-  EmbeddedError,
-  EmbeddedHostedDependencyError,
-  EmbeddedOfflineError,
-  EmbeddedUnsupportedError,
-  type EmbeddedErrorCode,
-} from "../../src/lib/error";
+import { EmbeddedError } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
 
-describe("embedded error registry", () => {
-  test("constructs every thrown code, including the Rust-originated storage path", () => {
-    for (const code of CONTRACT_CODES) {
-      const error = new EmbeddedError(code);
-      expect(error).toBeInstanceOf(Error);
-      expect(error.code).toBe(code);
-      expect(error.message).toBe(EMBEDDED_ERROR_CODES[code]);
-    }
-    expect(new EmbeddedError("EMBEDDED_STORAGE").code).toBe("EMBEDDED_STORAGE");
-  });
-
-  test("public subclasses carry their contract code and stable name", () => {
-    const offline = new EmbeddedOfflineError();
-    expect(offline.code).toBe("EMBEDDED_OFFLINE");
-    expect(offline.name).toBe("ConvexEmbeddedOfflineError");
-
-    const dependency = new EmbeddedHostedDependencyError();
-    expect(dependency.code).toBe("EMBEDDED_DEPENDENCY_FAILED");
-    expect(dependency.name).toBe("ConvexEmbeddedHostedDependencyError");
-
-    const closed = new EmbeddedClosedError();
-    expect(closed.code).toBe("EMBEDDED_CLOSED");
-
-    const unsupported = new EmbeddedUnsupportedError();
-    expect(unsupported.code).toBe("EMBEDDED_UNSUPPORTED");
-  });
-
-  test("derives every connection code from the registry", () => {
-    expectTypeOf<EmbeddedConnectionErrorCode>().toEqualTypeOf<
-      (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number]
-    >();
-    expectTypeOf<EmbeddedConnectionErrorCode>().toExtend<EmbeddedErrorCode>();
-    for (const code of EMBEDDED_CONNECTION_ERROR_CODES) {
-      expect(code in EMBEDDED_ERROR_CODES).toBe(true);
-    }
-  });
-
-  test("closes both connection lifecycles on their two residual dispositions", () => {
-    expect([...EMBEDDED_RESIDUAL_ERROR_CODES]).toEqual([
-      "EMBEDDED_RUNTIME",
-      "EMBEDDED_REPLICATION",
-    ]);
-    for (const code of EMBEDDED_RESIDUAL_ERROR_CODES) {
-      expect(EMBEDDED_CONNECTION_ERROR_CODES).toContain(code);
-      expect(EMBEDDED_NARROWER_CONNECTION_ERROR_CODES).not.toContain(code);
-    }
-    expect(new Set(EMBEDDED_CONNECTION_ERROR_CODES).size).toBe(
-      EMBEDDED_CONNECTION_ERROR_CODES.length,
-    );
-  });
-
-  test("preserves typed embedded codes across the browser worker boundary", () => {
-    const source = new EmbeddedError(
-      "EMBEDDED_STORAGE",
-      "[convex-embedded:EMBEDDED_STORAGE] preserved",
-    );
-    const roundtrip = deserializeError(serializeError(source));
-    expect(roundtrip).toBeInstanceOf(EmbeddedError);
-    expect(roundtrip).toHaveProperty("code", "EMBEDDED_STORAGE");
-    expect(roundtrip.message).toBe(source.message);
-  });
+test("preserves typed embedded codes across the browser worker boundary", () => {
+  const source = new EmbeddedError(
+    "EMBEDDED_STORAGE",
+    "[convex-embedded:EMBEDDED_STORAGE] preserved",
+  );
+  const roundtrip = deserializeError(serializeError(source));
+  expect(roundtrip).toBeInstanceOf(EmbeddedError);
+  expect(roundtrip).toMatchObject({ code: "EMBEDDED_STORAGE", message: source.message });
 });

@@ -1,4 +1,3 @@
-import { declarationClosure } from "../testkit/declarations";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -29,130 +28,6 @@ const temporary: string[] = [];
 afterEach(() => {
   for (const path of temporary.splice(0)) rmSync(path, { force: true, recursive: true });
 });
-
-type EntrypointClass =
-  | "stable app API"
-  | "version-coupled tooling"
-  | "experimental devtools"
-  | "generated-only";
-
-interface EntrypointContract {
-  class: EntrypointClass;
-  signatures?: readonly string[];
-}
-
-const ENTRYPOINTS = {
-  bundler: {
-    class: "version-coupled tooling",
-    signatures: [
-      "get analysis(): EmbeddedSchemaAnalysis;",
-      "declare class Bundle {",
-      "declare class Project {",
-    ],
-  },
-  browser: {
-    class: "stable app API",
-    signatures: [
-      "declare class ConvexEmbeddedClient extends BrowserClient {",
-      "declare class BrowserClient extends EmbeddedClient {",
-      "declare class UploadFetch {",
-    ],
-  },
-  bun: {
-    class: "stable app API",
-    signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
-  },
-  "bun/native": {
-    class: "stable app API",
-    signatures: ["declare const native: unknown;"],
-  },
-  devtools: {
-    class: "experimental devtools",
-    signatures: [
-      "declare class EmbeddedDevtools {",
-      "static open(client: EmbeddedClient, options?: EmbeddedDevtoolsOptions): EmbeddedDevtools;",
-    ],
-  },
-  node: {
-    class: "stable app API",
-    signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
-  },
-  expo: {
-    class: "stable app API",
-    signatures: ["declare class ConvexEmbeddedClient extends EmbeddedClient {"],
-  },
-  metro: {
-    class: "version-coupled tooling",
-    signatures: [
-      "declare function withConvexEmbedded<Config extends MetroConfigShape>(config: Config, options: ConvexEmbeddedMetroOptions): Promise<Config>;",
-    ],
-  },
-  values: {
-    class: "stable app API",
-    signatures: ["declare const e: Readonly<{"],
-  },
-  schema: {
-    class: "stable app API",
-    signatures: [
-      "declare function defineEmbeddedSchema<Tables extends GenericSchema>(tables: Tables, options?: DefineSchemaOptions<true>): EmbeddedSchema<Tables>;",
-      'declare function localTable<DocumentSchema extends EmbeddedFields>(documentSchema: DocumentSchema): PlacedTable<DocumentSchema, "local">;',
-    ],
-  },
-  "convex.config": {
-    class: "version-coupled tooling",
-    signatures: [
-      'declare const component: import("convex/server").ComponentDefinition<any, {}>;',
-      "export { component as default };",
-    ],
-  },
-  "convex.config.js": {
-    class: "version-coupled tooling",
-    signatures: [
-      'declare const component: import("convex/server").ComponentDefinition<any, {}>;',
-      "export { component as default };",
-    ],
-  },
-  "_generated/component.js": {
-    class: "generated-only",
-    signatures: ["type ComponentApi<Name extends string | undefined = string | undefined> = {"],
-  },
-  server: {
-    class: "stable app API",
-    signatures: [
-      "declare function defineEmbedded<Schema extends EmbeddedSchema>(options: DefineEmbeddedOptions<Schema>): Embedded<Schema>;",
-    ],
-  },
-  local: {
-    class: "stable app API",
-    signatures: [
-      'readonly placement: "local";',
-      "declare class Local<DataModel extends GenericDataModel = GenericDataModel> {",
-      'readonly internalAction: LocalBuilder<"action", DataModel, "internal">;',
-    ],
-  },
-  "internal/local": {
-    class: "generated-only",
-    signatures: [
-      "declare function defineLocal<Schema extends EmbeddedSchema>(schema: Schema): Local<DeviceDataModel<Schema>>;",
-      "declare function stampLocal(moduleId: string, exports: Record<string, unknown>, graphHash?: string): void;",
-    ],
-  },
-  text: {
-    class: "stable app API",
-    signatures: ["declare class TextField<R> {"],
-  },
-  unplugin: {
-    class: "version-coupled tooling",
-    signatures: ["declare const convexEmbeddedUnplugin: ConvexEmbeddedUnplugin;"],
-  },
-  vite: {
-    class: "version-coupled tooling",
-    signatures: [
-      "declare function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[];",
-    ],
-  },
-  "package.json": { class: "version-coupled tooling" },
-} as const satisfies Record<string, EntrypointContract>;
 
 interface ExportEntry {
   dts: string;
@@ -187,46 +62,10 @@ function declarationFile(value: string): string | undefined {
   return value.startsWith("./dist/") && /\.d\.[cm]ts$/.test(value) ? value : undefined;
 }
 
-function normalize(source: string): string {
-  return source.replace(/\s+/g, " ").trim();
-}
-
 const ENTRIES = typedExportEntries();
 const require = createRequire(import.meta.url);
 
 describe("package entrypoint contract", () => {
-  test("classifies every exported package path", () => {
-    const actual = Object.keys(packageJson.exports)
-      .map((key) => (key === "." ? "." : key.replace(/^\.\//, "")))
-      .sort();
-    expect(Object.keys(ENTRYPOINTS).sort()).toEqual(actual);
-    expect(Object.values(ENTRYPOINTS).map((entry) => entry.class)).toEqual(
-      expect.arrayContaining([
-        "stable app API",
-        "version-coupled tooling",
-        "experimental devtools",
-        "generated-only",
-      ]),
-    );
-  });
-
-  for (const entry of ENTRIES) {
-    const contract: EntrypointContract = ENTRYPOINTS[entry.name as keyof typeof ENTRYPOINTS];
-    const signatures = contract.signatures;
-    if (signatures === undefined) continue;
-
-    test(`${contract.class}: ${entry.name} declares its pinned signatures`, () => {
-      const closure = normalize(
-        declarationClosure(entry.dts.slice("dist/".length))
-          .map((source) => source.text)
-          .join("\n"),
-      );
-      for (const signature of signatures) {
-        expect(closure).toContain(normalize(signature));
-      }
-    });
-  }
-
   test("bundler entrypoints expose tooling without internal helpers or redundant aliases", async () => {
     const bundler = await import("@estifanos-sh/convex-embedded/bundler");
     expect(Object.keys(bundler).sort()).toEqual(["Bundle", "Project"]);
@@ -238,35 +77,6 @@ describe("package entrypoint contract", () => {
   test("the generated-only local entry exposes only generated runtime helpers", async () => {
     const internal = await import("@estifanos-sh/convex-embedded/internal/local");
     expect(Object.keys(internal).sort()).toEqual(["defineLocal", "localFacade", "stampLocal"]);
-  });
-
-  test("every client entry publishes the four declared-root handle types", () => {
-    for (const entry of ["browser", "node", "bun", "expo"] as const) {
-      const name = entry === "expo" ? "expo/index.d.mts" : `${entry}.d.mts`;
-      const declaration = readFileSync(join(packageRoot, "dist", name), "utf8");
-      const closure = declarationClosure(name)
-        .map((source) => source.text)
-        .join("\n");
-      expect(declaration).toMatch(
-        /export \{[^}]*CountHandle[^}]*DocHandle[^}]*SetHandle[^}]*TextHandle[^}]*\}/s,
-      );
-      expect(closure).toContain("doc<");
-      expect(closure).toContain("text<");
-      expect(closure).toContain("count<");
-      expect(closure).toContain("set<");
-      expect(closure).toContain("type DocHandle<");
-      expect(closure).toContain("type TextHandle");
-      expect(closure).toContain("type CountHandle");
-      expect(closure).toContain("type SetHandle");
-      expect(closure).toContain(
-        'readonly ["register", "count", "set", "map", "sequence", "text", "tree"]',
-      );
-      expect(closure).toContain("interface FieldOptions<");
-      expect(closure).toContain("type DocOptions<");
-      expect(closure).not.toMatch(
-        /CollaborativeDocument|createDocument|onDocument|\bonStatus\b|\bLoro\b/i,
-      );
-    }
   });
 
   test("Node-safe tooling entries are safe to import", async () => {

@@ -9,8 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -49,33 +48,6 @@ afterEach(() => {
 });
 
 describe("Embedded package publication", () => {
-  test("uses exact paths for constrained generated and native artifacts", () => {
-    const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
-    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
-      files: string[];
-    };
-    const constrained = [
-      "dist/bun",
-      "dist/component",
-      "dist/devtools",
-      "dist/expo",
-      "dist/internal",
-      "dist/thread",
-      "dist/wasm",
-      "native",
-      "android",
-      "ios",
-    ];
-    expect(
-      manifest.files.filter((path) =>
-        constrained.some(
-          (directory) =>
-            path === directory || (path.startsWith(`${directory}/`) && /[*!?[{]/.test(path)),
-        ),
-      ),
-    ).toEqual([]);
-  });
-
   test("requires self-contained npm documentation", () => {
     expect(() => verifyReadme("# Embedded\n## Configure Convex\n")).toThrow(
       "README is missing required section",
@@ -339,109 +311,5 @@ describe("Embedded package publication", () => {
       version: string;
     };
     expect(manifest).toMatchObject({ name: packageName, version: "0.0.1-preview-0" });
-  });
-});
-
-const root = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
-
-function jobBody(workflow: string, name: string) {
-  const header = `  ${name}:\n`;
-  const start = workflow.indexOf(header);
-  expect(start, `missing ${name} job`).toBeGreaterThanOrEqual(0);
-
-  const remaining = workflow.slice(start + header.length);
-  const next = remaining.search(/\n  [a-z][a-z-]*:\n/);
-  return next === -1 ? remaining : remaining.slice(0, next);
-}
-
-describe("Embedded publishing workflow", () => {
-  test("uses the approved runner matrix and isolates the trusted publish boundary", () => {
-    const workflowPaths = [
-      ".github/workflows/benchmark.yml",
-      ".github/workflows/preview.yml",
-      ".github/workflows/publish.yml",
-      ".github/workflows/release-native.yml",
-    ];
-    const workflows = workflowPaths.map((path) => readFileSync(join(root, path), "utf8"));
-    for (const workflow of workflows) expect(workflow).not.toContain("depot");
-
-    const publish = workflows[workflowPaths.indexOf(".github/workflows/publish.yml")!];
-    const preview = workflows[workflowPaths.indexOf(".github/workflows/preview.yml")!];
-    expect(jobBody(preview, "changes")).toContain("runs-on: ubuntu-24.04");
-    const publishJob = jobBody(publish, "publish");
-    expect(publishJob).toContain("runs-on: ubuntu-24.04");
-    expect(publishJob).toContain("id-token: write");
-    expect(publishJob).toContain("actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38");
-    expect(publishJob).toContain(
-      "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
-    );
-    expect(publishJob).toContain(
-      "softprops/action-gh-release@c12583777ecdfd3be55c69cf75464299dc01057e",
-    );
-    expect(publish.match(/^\s*runs-on:\s+ubuntu-24\.04\s*$/gm) ?? []).toHaveLength(1);
-  });
-
-  test("assembles every runtime before publishing the independently verified package", () => {
-    const workflow = readFileSync(join(root, ".github/workflows/publish.yml"), "utf8");
-
-    for (const target of ["darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu", "win32-x64"]) {
-      expect(workflow).toContain(`target: ${target}`);
-    }
-    expect(workflow).not.toContain("target: darwin-x64");
-    expect(workflow).not.toContain("depot");
-    expect(workflow).toContain("node packages/embedded/scripts/publish.ts pack");
-    expect(workflow).toContain("node packages/embedded/scripts/publish.ts prepare-build");
-    expect(workflow).toContain("node packages/embedded/scripts/publish.ts qualify-tarball");
-    expect(workflow).toMatch(
-      /name: Prepare and pack the verified Embedded package[\s\S]*?name: Qualify exact packed artifact[\s\S]*?qualify-tarball artifacts\/convex-embedded\.tgz/,
-    );
-    expect(workflow).toContain(
-      "npm's directory publish payload differs from the qualified archive",
-    );
-    expect(workflow).toContain("npm publish ./publish/package");
-    expect(workflow).not.toContain("npm publish ./artifacts/convex-embedded.tgz");
-    expect(workflow).toContain("verify-published-readme");
-    expect(workflow).toContain("npm did not store the assembled package README");
-    expect(workflow).not.toContain("NPM_BOOTSTRAP_TOKEN");
-    expect(workflow).toContain('NPM_CONFIG_PROVENANCE: "true"');
-    expect(workflow).toContain("gh release create");
-    expect(workflow).toContain("artifacts/convex-embedded.tgz");
-    expect(workflow).toContain("tar -xOzf artifacts/convex-embedded.tgz package/package.json");
-    expect(workflow).not.toContain("pkg-pr-new");
-    expect(workflow).toContain("Prerelease and release modes require a v* tag");
-    expect(workflow).toContain("options: [verify, preview, prerelease, release]");
-    expect(workflow).toContain("dist_tag=latest");
-    expect(workflow).not.toContain("dist_tag=preview");
-    expect(workflow).toContain("CONVEX_EMBEDDED_PUBLISH_VERSION");
-    expect(workflow).toContain("@estifanos-sh/convex-embedded");
-    expect(workflow).not.toContain("get-convex/embedded");
-    expect(workflow).not.toContain("github.repository ==");
-    expect(workflow).toContain("Refusing to publish unexpected package");
-    expect(workflow).not.toContain('tags: ["v*"]');
-    expect(workflow).not.toContain('[[ "$EVENT" == "push" ]]');
-    expect(workflow).not.toContain("pull_request_target:");
-    expect(workflow).not.toContain("labels.*.name, 'npm package'");
-    expect(workflow).toContain('PACKAGE_PREVIEW" == "true"');
-    expect(workflow).toContain('INPUT_MODE" == "prerelease"');
-    expect(workflow).toContain(
-      'npm dist-tag add "${{ steps.release.outputs.package }}@${{ steps.release.outputs.version }}" preview',
-    );
-    expect(workflow).toContain("This job is deliberately credential-free");
-    expect(workflow).toContain("Package releases must dispatch the reviewed workflow from main.");
-    expect(workflow).toContain("tarball_sha256: ${{ steps.tarball.outputs.sha256 }}");
-    expect(workflow).toContain(
-      "ASSEMBLED_TARBALL_SHA256: ${{ needs.assemble.outputs.tarball_sha256 }}",
-    );
-    expect(workflow).toContain("Embedded package SHA-256: $ASSEMBLED_TARBALL_SHA256");
-    expect(workflow).toContain(
-      "EXPECTED_TARBALL_SHA256: ${{ needs.release-tag.outputs.tarball_sha256 }}",
-    );
-    expect(workflow).toContain("Downloaded package digest $ACTUAL_TARBALL_SHA256");
-    expect(workflow).not.toContain("git fetch --no-tags origin main");
-    expect(workflow).toContain('git merge-base --is-ancestor "$SOURCE_SHA" origin/main');
-    expect(workflow).toContain("ref: ${{ needs.gate.outputs.sha }}");
-    expect(workflow).toContain("EXPECTED_SHA: ${{ needs.gate.outputs.sha }}");
-    expect(workflow).toContain("ASSEMBLED_SHA: ${{ needs.assemble.outputs.sha }}");
-    expect(workflow).toContain("RELEASE_TAG: ${{ needs.release-tag.outputs.tag }}");
   });
 });

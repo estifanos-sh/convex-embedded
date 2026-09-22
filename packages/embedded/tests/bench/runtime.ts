@@ -18,18 +18,12 @@ import {
   runtimeBenchRevs,
 } from "./harness/fixture";
 import { nodeBenchOptions, type NodeBenchOptions } from "./harness/node";
-import {
-  trialAggregate,
-  trialRead,
-  type TrialAggregate,
-  type TrialMeasurement,
-} from "./harness/trials";
+import { trialRead, type TrialMeasurement } from "./harness/trials";
 import type { ReadCacheStats } from "../../src/storage/cache";
 
 interface ColdResult extends TrialMeasurement {
   iterations: number;
   name: string;
-  trialAggregate?: TrialAggregate;
 }
 
 interface ColdReport {
@@ -42,7 +36,6 @@ interface ColdReport {
   semanticNotes: string[];
   smoke: boolean;
   timestamp: string;
-  trials?: number;
   warmups: number;
 }
 
@@ -76,7 +69,7 @@ const options = nodeBenchOptions();
 test.skipIf(!options.layers.includes("runtime-cold"))(
   "typescript runtime cold-read benchmark",
   async () => {
-    const results = await runTrials(options);
+    const results = await runScenarios(options);
     const report: ColdReport = {
       iterations: options.iterations,
       layer: "runtime-cold",
@@ -88,15 +81,9 @@ test.skipIf(!options.layers.includes("runtime-cold"))(
         "the runtime read cache is dropped before every timed call, so each sample is a cache miss",
         "the cache miss count is the proof the cold path ran; a zero miss count invalidates the run",
         "throughput gates live in tests/bench/runtime.bench.ts and tests/bench/commands/run.ts, not here",
-        ...(options.trials > 1
-          ? [
-              "public metrics are the median of fresh, serial trials; pooled samples stay diagnostic",
-            ]
-          : []),
       ],
       smoke: options.smoke,
       timestamp: new Date().toISOString(),
-      trials: options.trials > 1 ? options.trials : undefined,
       warmups: options.warmups,
     };
 
@@ -113,26 +100,11 @@ test.skipIf(!options.layers.includes("runtime-cold"))(
     for (const result of report.results) {
       expect(Number.isFinite(result.hz)).toBe(true);
       expect(result.iterations).toBe(options.iterations);
-      expect(result.trialAggregate?.count ?? 1).toBe(options.trials);
       expect(result.cacheMisses ?? 0).toBeGreaterThan(0);
     }
   },
   300_000,
 );
-
-async function runTrials(benchOptions: NodeBenchOptions): Promise<ColdResult[]> {
-  const trials: ColdResult[][] = [];
-  for (let trial = 0; trial < benchOptions.trials; trial += 1) {
-    trials.push(await runScenarios(benchOptions));
-  }
-  const first = trials[0]!;
-  if (trials.length === 1) return first;
-  return first.map((result, index) => {
-    const runs = trials.map((trial) => trial[index]!);
-    const aggregate = trialAggregate(runs);
-    return { ...result, ...aggregate.metrics, trialAggregate: aggregate.aggregate };
-  });
-}
 
 async function runScenarios(benchOptions: NodeBenchOptions): Promise<ColdResult[]> {
   const results: ColdResult[] = [];
@@ -203,9 +175,8 @@ function sumStats(stats: Record<string, number>): number {
 
 function printReport(report: ColdReport): void {
   console.log("Embedded runtime cold-read benchmark");
-  const trials = report.trials ? ` trials=${report.trials}` : "";
   console.log(
-    `runtime=typescript node=${report.node} layer=runtime-cold rows=${report.rows} iterations=${report.iterations}${trials} warmups=${report.warmups}`,
+    `runtime=typescript node=${report.node} layer=runtime-cold rows=${report.rows} iterations=${report.iterations} warmups=${report.warmups}`,
   );
   for (const note of report.semanticNotes) console.log(`note=${note}`);
   console.log("");
