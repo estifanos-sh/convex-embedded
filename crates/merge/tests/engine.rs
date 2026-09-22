@@ -1,24 +1,9 @@
 #[path = "support/protocol.rs"]
 mod protocol;
 
-use crate::protocol::{
-    CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation, Scenario,
-};
-use merge::{engine::ContainerActivity, Engine, EngineError};
+use crate::protocol::{CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation};
+use merge::{engine::ContainerActivity, Engine};
 use serde_json::json;
-
-fn scenario(containers: Vec<Container>, groups: Vec<Group>) -> Scenario {
-    Scenario {
-        law: "engine.unit".to_owned(),
-        name: "unit".to_owned(),
-        epoch: "1".to_owned(),
-        containers,
-        groups,
-        deliveries: Vec::new(),
-        prefixes: Vec::new(),
-        expected: serde_json::Value::Null,
-    }
-}
 
 fn counter(id: &str, delta: &str) -> Group {
     Group {
@@ -104,21 +89,6 @@ fn visibility(
 fn the_engine_can_cross_a_thread_boundary() {
     fn assert_send<T: Send>() {}
     assert_send::<Engine>();
-}
-
-#[test]
-fn a_delivery_naming_a_group_the_scenario_lacks_is_refused() {
-    let scenario = scenario(
-        vec![Container {
-            id: "cnt".to_owned(),
-            kind: ContainerKind::Count,
-        }],
-        Vec::new(),
-    );
-    assert_eq!(
-        protocol::evaluate(&scenario, &["missing".to_owned()]),
-        Err(EngineError::UnknownGroup("missing".to_owned()))
-    );
 }
 
 /// A transport may hand the same group over twice. Counting it twice would be a silent

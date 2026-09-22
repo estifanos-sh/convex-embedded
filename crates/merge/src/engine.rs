@@ -58,9 +58,6 @@ pub enum ContainerActivity {
 /// Why the engine refused a scenario rather than answering it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EngineError {
-    /// A container kind this engine does not implement.
-    /// A delivery named a group the scenario does not define.
-    UnknownGroup(String),
     MissingTreePlacement(String),
     MissingProductionIdentity(String),
     UnknownPositionAnchor,
@@ -69,7 +66,6 @@ pub enum EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownGroup(id) => write!(formatter, "delivery names unknown group {id}"),
             Self::MissingTreePlacement(id) => {
                 write!(
                     formatter,

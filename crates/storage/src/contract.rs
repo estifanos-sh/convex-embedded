@@ -2,9 +2,9 @@
 pub const CURRENT_WIRE_CONTRACT_ID: &str =
     "sha256:b96037b71bde60137f3673edf5d2328d70589bc4522b59f2ff085f029c2432da";
 pub const CURRENT_MOBILE_BRIDGE_CONTRACT_ID: &str =
-    "sha256:0aef24e82e22a1f58ee3dc7a74bc94cdbde9f24c36f273b10b1e6fdfd8faadf8";
+    "sha256:2614fdc794ef11a150e3384bb5ec4f9569a2e23391306d542141a551986770eb";
 pub const CURRENT_STORAGE_BINDING_CONTRACT_ID: &str =
-    "sha256:6c3d22682a0ade263ce5d6f874a72e8f17463daae1dd45795fb4c39d26e0a1d9";
+    "sha256:97f6dede4260d8c823e274d8499927943d2c38da1adfcd5abfffb631f4e617d9";
 pub const WIRE_BLOB_CHUNK_BYTES: usize = 196_608;
 pub const WIRE_CHECKPOINT_MAX_BYTES: usize = 12_582_912;
 pub const WIRE_ENDPOINT_PULL: &str = "embedded:pull";

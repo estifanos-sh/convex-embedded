@@ -192,137 +192,6 @@ pub(crate) struct PrefixAssertion {
     pub expected: Value,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TransitionScenario {
-    pub laws: Vec<String>,
-    pub name: String,
-    pub epoch: String,
-    pub containers: Vec<Container>,
-    pub attempts: Vec<TransitionAttempt>,
-    pub steps: Vec<TransitionStep>,
-}
-
-impl TransitionScenario {
-    pub(crate) fn decode_json(bytes: &[u8]) -> Result<Self, FixtureError> {
-        let transition: Self = serde_json::from_slice(bytes)
-            .map_err(|error| FixtureError::new(format!("invalid transition JSON: {error}")))?;
-        transition.validate()?;
-        Ok(transition)
-    }
-
-    fn validate(&self) -> Result<(), FixtureError> {
-        if self.name.is_empty() || self.laws.is_empty() || !is_unsigned_decimal(&self.epoch) {
-            return Err(FixtureError::new("transition metadata is not canonical"));
-        }
-        require_unique(&self.laws, "transition laws")?;
-        if self.containers.len() != 1 {
-            return Err(FixtureError::new(
-                "transition containers must contain exactly one root",
-            ));
-        }
-        let attempt_ids: Vec<_> = self
-            .attempts
-            .iter()
-            .map(|attempt| attempt.id.clone())
-            .collect();
-        require_unique(&attempt_ids, "transition attempt ids")?;
-        if attempt_ids.iter().any(String::is_empty) {
-            return Err(FixtureError::new(
-                "transition attempt ids must not be empty",
-            ));
-        }
-        let mut base_groups = HashMap::<String, Group>::new();
-        for attempt in &self.attempts {
-            base_groups
-                .entry(attempt.group.id.clone())
-                .or_insert_with(|| attempt.group.clone());
-        }
-        for attempt in &self.attempts {
-            let mut candidate_groups = base_groups.clone();
-            candidate_groups.insert(attempt.group.id.clone(), attempt.group.clone());
-            Scenario {
-                law: self.laws[0].clone(),
-                name: self.name.clone(),
-                epoch: self.epoch.clone(),
-                containers: self.containers.clone(),
-                groups: candidate_groups.into_values().collect(),
-                deliveries: Vec::new(),
-                prefixes: Vec::new(),
-                expected: Value::Object(serde_json::Map::new()),
-            }
-            .validate()?;
-        }
-        let attempts: HashSet<_> = self
-            .attempts
-            .iter()
-            .map(|attempt| attempt.id.as_str())
-            .collect();
-        for step in &self.steps {
-            if let TransitionStep::Deliver { attempt, .. } = step {
-                if !attempts.contains(attempt.as_str()) {
-                    return Err(FixtureError::new(format!(
-                        "transition step names unknown attempt {attempt}"
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TransitionAttempt {
-    pub id: String,
-    pub group: Group,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum TransitionStep {
-    Deliver {
-        attempt: String,
-        expected: DeliveryOutcome,
-    },
-    Observe {
-        expected: Value,
-    },
-    Reopen,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum DeliveryOutcome {
-    Applied {
-        activated: Vec<String>,
-    },
-    Pending,
-    Duplicate {
-        settlement: SettlementKind,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<RejectionCode>,
-    },
-    Rejected {
-        code: RejectionCode,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum SettlementKind {
-    Applied,
-    Rejected,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum RejectionCode {
-    IdentityConflict,
-    LimitExceeded,
-    StaleEpoch,
-}
-
 fn is_unsigned_decimal(value: &str) -> bool {
     value == "0"
         || value
@@ -1564,7 +1433,7 @@ pub(crate) fn evaluate(
     for id in delivery {
         let group = definitions
             .get(id.as_str())
-            .ok_or_else(|| merge::EngineError::UnknownGroup(id.clone()))?;
+            .unwrap_or_else(|| panic!("delivery names unknown group {id}"));
         engine.deliver(group)?;
     }
     Ok(engine.observe())
