@@ -45,7 +45,6 @@ export class FakeRunner implements Runner {
   route: Runner["route"];
   query: Runner["query"];
   mutation: Runner["mutation"];
-  action: Runner["action"];
   upload: Runner["upload"];
   invalidate: Runner["invalidate"];
   rerun: Runner["rerun"];
@@ -92,7 +91,6 @@ export class FakeRunner implements Runner {
     this.route = drawn.route ?? (async () => ({ execution: "local", placement: "local" }));
     this.query = drawn.query ?? (async () => undefined);
     this.mutation = drawn.mutation ?? (async () => undefined);
-    this.action = drawn.action ?? (async () => undefined);
     this.upload = drawn.upload ?? (async () => ({ storageId: "fake" }));
     this.invalidate = drawn.invalidate ?? (() => undefined);
     this.rerun = drawn.rerun ?? (() => undefined);

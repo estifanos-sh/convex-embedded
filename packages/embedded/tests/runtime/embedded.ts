@@ -674,7 +674,7 @@ async function nativeFixture(
   name: string,
   modules: ConstructorParameters<typeof LocalRunner>[0],
   schema: StoreSchema,
-): Promise<{ store: Awaited<ReturnType<typeof openNativeStore>>; r: Runner }> {
+): Promise<{ store: Awaited<ReturnType<typeof openNativeStore>>; r: LocalRunner }> {
   const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(schema);
   return { store, r: new LocalRunner(modules, store, schema) };
@@ -689,7 +689,7 @@ async function nativeEventFixture(name: string) {
   return { store, r, events, unsubscribe };
 }
 
-async function runner(name: string): Promise<Runner> {
+async function runner(name: string): Promise<LocalRunner> {
   return (await nativeFixture(name, { messages }, runtimeSchema)).r;
 }
 

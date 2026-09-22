@@ -217,7 +217,7 @@ export class Worker {
       if (setup !== undefined && setup.graphHash !== options.moduleGraphHash) {
         throw new Error("Candidate setup graph identity does not match the worker runtime.");
       }
-      const runner = await new Setup<Runner>(opened, {
+      const runner = await new Setup<LocalRunner>(opened, {
         runner: async ({ schema: runnerSchema, mode, remote }) => {
           const candidateRunner = new LocalRunner(options.modules, opened, runnerSchema, {
             deferNotify: (run: () => void) => {

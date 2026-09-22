@@ -833,7 +833,7 @@ export class EmbeddedClient {
     let runner: Runner;
     try {
       opening.event("store-open");
-      runner = await new Setup<Runner>(store, {
+      runner = await new Setup<LocalRunner>(store, {
         runner: async ({ schema: runnerSchema, mode, remote }) => {
           const candidateRunner = new LocalRunner(source.modules, store, runnerSchema, {
             trace: this.tracer,

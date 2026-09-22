@@ -1204,7 +1204,6 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     mutation: async () => undefined,
     trace: new Trace("test"),
     changes: { subscribe: () => () => undefined },
-    action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
     schema: {
       read: async () => [{ name: "messages", placement: "replicated", columns: [], indexes: [] }],

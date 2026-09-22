@@ -80,11 +80,6 @@ export interface Runner {
     args?: Record<string, unknown>,
     options?: RunMutationOptions,
   ): Promise<unknown>;
-  action(
-    ref: FunctionReference,
-    args?: Record<string, unknown>,
-    options?: RunOptions,
-  ): Promise<unknown>;
   upload(url: string, blob: Blob): Promise<{ storageId: string }>;
   /** Devtools' window into the store: the app tables it may page, edit, erase, and wipe. */
   readonly schema: { read(): Promise<TableDef[]> };
@@ -189,7 +184,6 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
  * caller decides; the rest have side effects the ledger does not fence.
  */
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
-  "action",
   "identity.read",
   "identity.write",
   "merge.change.cursor",
@@ -344,6 +338,7 @@ export class LocalRunner implements Runner {
     );
   }
 
+  /** Runs a setup action; the client's `open(setup)` is the one caller. */
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
     return this.act(ref, Value.object(args), this.core.scope, options);
   }

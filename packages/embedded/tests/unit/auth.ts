@@ -118,7 +118,6 @@ function fakeRunner(options: {
     route: async () => ({ execution: "local", placement: "replicated" }),
     query: async (_ref, _args, runOptions = {}) => options.query?.(runOptions),
     mutation: async () => undefined,
-    action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
     invalidate: () => undefined,
     rerun: () => undefined,
