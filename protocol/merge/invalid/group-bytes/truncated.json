@@ -1,8 +1,0 @@
-{
-  "name": "later operation truncates after an earlier complete operation",
-  "entrypoint": "groupBytes",
-  "inputHex": "016d013101310002010576616c756503046c65616b010576616c756503056c617465",
-  "expected": {
-    "code": "truncated"
-  }
-}

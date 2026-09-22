@@ -996,7 +996,7 @@ mod tests {
                 .expect("delivery");
             let items = derive(&before, &after, ordinary(1));
             assert_eq!(items.len(), 1, "{expected}");
-            assert_eq!(items[0].type_name(), expected);
+            assert_eq!(type_name(&items[0]), expected);
             assert!(item_is_last(&items[0]));
         }
     }
@@ -1050,7 +1050,7 @@ mod tests {
             .expect("delivery");
         let items = derive(&before, &after, ordinary(1));
         assert_eq!(
-            items.iter().map(ChangeItem::type_name).collect::<Vec<_>>(),
+            items.iter().map(type_name).collect::<Vec<_>>(),
             ["map", "text", "textMark", "container"]
         );
         let text = items
@@ -1330,6 +1330,21 @@ mod tests {
             }),
         ];
         assert_eq!(origins.len(), 7);
+    }
+
+    fn type_name(item: &ChangeItem) -> &'static str {
+        match item {
+            ChangeItem::Reset(_) => "reset",
+            ChangeItem::Register(_) => "register",
+            ChangeItem::Count(_) => "count",
+            ChangeItem::Set(_) => "set",
+            ChangeItem::Map(_) => "map",
+            ChangeItem::Sequence(_) => "sequence",
+            ChangeItem::Text(_) => "text",
+            ChangeItem::TextMark(_) => "textMark",
+            ChangeItem::Tree(_) => "tree",
+            ChangeItem::Container(_) => "container",
+        }
     }
 
     fn item_is_last(item: &ChangeItem) -> bool {

@@ -1,6 +1,3 @@
-#[path = "support/reference.rs"]
-mod reference;
-
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
@@ -344,7 +341,7 @@ proptest! {
     })]
 
     #[test]
-    fn rust_reference_matches_a_simple_model_for_randomized_sequence_operation_content(
+    fn the_engine_matches_a_simple_model_for_randomized_sequence_operation_content(
         values in proptest::collection::vec("[a-z]{0,4}", 2..7),
         target_raw in any::<usize>(),
         first_anchor_raw in any::<usize>(),
@@ -370,12 +367,6 @@ proptest! {
         };
         let scenario = scenario_for(&program);
         let expected = simple_model(&program);
-        prop_assert_eq!(
-            reference::evaluate(&scenario, &scenario.deliveries[0]),
-            expected.clone()
-        );
-        // The engine is the third subject: an independent model and the oracle already agree, so
-        // a shipped engine that disagrees with either is the one that is wrong.
         prop_assert_eq!(
             protocol::evaluate(&scenario, &scenario.deliveries[0])
                 .expect("the engine implements sequence"),

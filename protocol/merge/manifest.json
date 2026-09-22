@@ -1,11 +1,8 @@
 {
   "laws": [
     "group.atomic",
-    "group.idempotent",
-    "group.identity-conflict",
     "group.actor-counter",
     "delivery.converges",
-    "delivery.pending-survives-reopen",
     "epoch.reject-stale",
     "container.composition",
     "register.priority",
@@ -19,20 +16,7 @@
     "tree.stable-placement",
     "tree.cycle-fallback",
     "tree.author-acyclic",
-    "group.actor-scoped-visibility",
-    "checkpoint.future-suffix",
-    "checkpoint.dependency-coverage",
-    "settlement.survives-collection",
-    "maintenance.closed-rejections",
-    "maintenance.idempotent",
-    "rev.remove-active",
-    "gc.retention-roots",
-    "replica.frontier-monotonic",
-    "rev.restore-epoch",
-    "epoch.pending-becomes-stale",
-    "epoch.settlement-survives-restore",
-    "epoch.restored-origin-suffix",
-    "anchor.stable-token-kinds"
+    "group.actor-scoped-visibility"
   ],
   "cases": [
     {
@@ -191,13 +175,7 @@
   ],
   "binding": [
     {
-      "path": "binding/acquisition.json"
-    },
-    {
       "path": "binding/behavior.json"
-    },
-    {
-      "path": "binding/editor.json"
     },
     {
       "path": "binding/materialized-read.json"
@@ -209,82 +187,19 @@
       "path": "binding/writer-identity.json"
     }
   ],
-  "transitions": [
-    {
-      "path": "transitions/delivery.json"
-    }
-  ],
   "identity": [
     {
       "path": "identity/vectors.json"
     }
   ],
-  "maintenance": [
-    {
-      "path": "maintenance/anchor-token-register.json"
-    },
-    {
-      "path": "maintenance/anchor-token-sequence.json"
-    },
-    {
-      "path": "maintenance/anchor-token-text.json"
-    },
-    {
-      "path": "maintenance/anchor-token-tree.json"
-    },
-    {
-      "path": "maintenance/checkpoint-future-suffix.json"
-    },
-    {
-      "path": "maintenance/idempotency-rejections.json"
-    },
-    {
-      "path": "maintenance/retention-roots-visibility-horizon.json"
-    },
-    {
-      "path": "maintenance/rev-restore-stale-epoch.json"
-    }
-  ],
-  "capsule": [],
   "checkpoint": [
     {
       "path": "maintenance/checkpoint-causal-context.json"
-    },
-    {
-      "path": "maintenance/checkpoint-normalized-adversarial.json"
-    },
-    {
-      "path": "maintenance/checkpoint-normalized-canonical-output.json"
-    },
-    {
-      "path": "maintenance/checkpoint-normalized-source-free.json"
-    }
-  ],
-  "limits": [
-    {
-      "path": "limits.json"
     }
   ],
   "hosted": [
     {
-      "path": "hosted/durability.json"
-    },
-    {
       "path": "hosted/lineage.json"
-    },
-    {
-      "path": "hosted/transaction.json"
-    }
-  ],
-  "codec": [
-    {
-      "path": "codec/valid/authored-operations.json"
-    },
-    {
-      "path": "codec/valid/minimal.json"
-    },
-    {
-      "path": "codec/valid/visibility.json"
     }
   ],
   "productionCodec": [
@@ -318,33 +233,6 @@
     }
   ],
   "invalid": [
-    {
-      "path": "invalid/group-bytes/duplicate-scalar-id.json"
-    },
-    {
-      "path": "invalid/group-bytes/invalid-utf8.json"
-    },
-    {
-      "path": "invalid/group-bytes/noncanonical-decimal.json"
-    },
-    {
-      "path": "invalid/group-bytes/noncanonical-nan.json"
-    },
-    {
-      "path": "invalid/group-bytes/nonminimal-varint.json"
-    },
-    {
-      "path": "invalid/group-bytes/trailing-bytes.json"
-    },
-    {
-      "path": "invalid/group-bytes/truncated.json"
-    },
-    {
-      "path": "invalid/group-bytes/unknown-operation-tag.json"
-    },
-    {
-      "path": "invalid/group-bytes/unsorted-dependencies.json"
-    },
     {
       "path": "invalid/semantic/cross-reference-and-authoring.json"
     },

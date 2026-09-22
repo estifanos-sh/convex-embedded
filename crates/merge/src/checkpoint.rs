@@ -3,7 +3,6 @@
 
 use std::fmt;
 
-use crate::bytes::hex;
 use crate::hashing::{domain, sha256};
 use crate::identity::{
     derive_identity_key, derive_provisional_field_lineage, derive_unauthenticated_identity_key,
@@ -226,12 +225,6 @@ impl CausalScope {
         output[32..].copy_from_slice(&self.epoch.to_be_bytes());
         output
     }
-
-    /// The epoch-free `StateScope` this causal scope narrows.
-    #[must_use]
-    pub const fn state_scope(&self) -> [u8; 32] {
-        self.lineage_key
-    }
 }
 
 /// One actor's clock leaf: greatest applied counter and terminal causal height.
@@ -381,10 +374,4 @@ pub fn context_digest(scope: &CausalScope, clock: &ClockRoot) -> [u8; 32] {
         &clock.hash,
         &clock.maximum_height.to_be_bytes(),
     ])
-}
-
-/// The external `cc_`-prefixed spelling of [`context_digest`].
-#[must_use]
-pub fn causal_context_root(scope: &CausalScope, clock: &ClockRoot) -> String {
-    format!("cc_{}", hex(&context_digest(scope, clock)))
 }

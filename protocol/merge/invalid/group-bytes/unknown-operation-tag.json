@@ -1,8 +1,0 @@
-{
-  "name": "unknown operation tag",
-  "entrypoint": "groupBytes",
-  "inputHex": "0161013101300001ff",
-  "expected": {
-    "code": "unknownTag"
-  }
-}

@@ -29,20 +29,6 @@ impl Group<'_> {
         self.record().is_some_and(ordinary)
     }
 
-    /// Whether the winning visibility control shows this ordinary group; `None` when the group
-    /// is not an applied ordinary group.
-    #[must_use]
-    pub fn visibility(&self) -> Option<bool> {
-        let actor = crate::bytes::hex(self.id.actor().as_bytes());
-        let counter = self.id.counter();
-        self.ordinary().then(|| {
-            self.engine
-                .controls
-                .get(&format!("{actor}:{counter}"))
-                .is_none_or(|(_, shown)| *shown)
-        })
-    }
-
     /// Every applied ordinary group whose author had merged this one, this one included.
     #[must_use]
     pub fn descendants(&self) -> Vec<GroupId> {

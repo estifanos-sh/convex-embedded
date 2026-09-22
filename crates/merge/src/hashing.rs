@@ -29,13 +29,6 @@ pub mod domain {
     /// The scope-bound causal-context digest.
     pub const CONTEXT: &[u8] = b"convex-embedded/merge/context\0";
 
-    /// A settlement page's route.
-    pub const PAGE_ROUTE: &[u8] = b"convex-embedded/merge/page-route\0";
-
-    /// One group's fingerprint.
-    pub const GROUP_FINGERPRINT: &[u8] = b"convex-embedded/merge/group-fingerprint\0";
-    /// A container's outer owner.
-    pub const OUTER_OWNER: &[u8] = b"convex-embedded/merge/outer-owner\0";
     /// An authenticated identity.
     pub const AUTHENTICATED_IDENTITY: &[u8] = b"convex-embedded/merge/authenticated-identity\0";
     /// The one identity shared by unauthenticated local writes.
@@ -54,8 +47,6 @@ mod tests {
     #[test]
     fn every_registered_domain_has_a_trailing_nul() {
         assert!(domain::CONTEXT.ends_with(b"\0"));
-        for registered in [domain::FIELD_LINEAGE_KEY, domain::PAGE_ROUTE] {
-            assert!(registered.ends_with(b"\0"));
-        }
+        assert!(domain::FIELD_LINEAGE_KEY.ends_with(b"\0"));
     }
 }

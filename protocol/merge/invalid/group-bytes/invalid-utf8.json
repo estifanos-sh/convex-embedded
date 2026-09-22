@@ -1,8 +1,0 @@
-{
-  "name": "invalid UTF-8 actor",
-  "entrypoint": "groupBytes",
-  "inputHex": "02c328103930303731393932353437343039393301300001010576616c75650307686920f09f8c8d",
-  "expected": {
-    "code": "invalidUtf8"
-  }
-}

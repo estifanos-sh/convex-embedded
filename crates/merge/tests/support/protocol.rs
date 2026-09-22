@@ -33,14 +33,9 @@ pub(crate) struct Manifest {
     pub laws: Vec<String>,
     pub cases: Vec<ManifestFile>,
     pub binding: Vec<ManifestFile>,
-    pub transitions: Vec<ManifestFile>,
     pub identity: Vec<ManifestFile>,
-    pub maintenance: Vec<ManifestFile>,
-    pub capsule: Vec<ManifestFile>,
     pub checkpoint: Vec<ManifestFile>,
-    pub limits: Vec<ManifestFile>,
     pub hosted: Vec<ManifestFile>,
-    pub codec: Vec<ManifestFile>,
     #[serde(rename = "productionCodec")]
     pub production_codec: Vec<ManifestFile>,
     pub observation: Vec<ManifestFile>,
@@ -64,14 +59,9 @@ impl Manifest {
         }
         validate_manifest_files(&manifest.cases, "cases")?;
         validate_manifest_files(&manifest.binding, "binding")?;
-        validate_manifest_files(&manifest.transitions, "transitions")?;
         validate_manifest_files(&manifest.identity, "identity")?;
-        validate_manifest_files(&manifest.maintenance, "maintenance")?;
-        validate_manifest_files(&manifest.capsule, "maintenance")?;
         validate_manifest_files(&manifest.checkpoint, "maintenance")?;
-        validate_manifest_files(&manifest.limits, "")?;
         validate_manifest_files(&manifest.hosted, "hosted")?;
-        validate_manifest_files(&manifest.codec, "codec")?;
         validate_manifest_files(&manifest.production_codec, "production-codec")?;
         validate_manifest_files(&manifest.observation, "observation")?;
         validate_manifest_files(&manifest.projection, "projection")?;

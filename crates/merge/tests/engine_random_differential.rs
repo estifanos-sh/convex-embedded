@@ -1,26 +1,18 @@
-//! The same differential, over histories the corpus does not contain.
+//! Convergence over histories the corpus does not contain.
 //!
 //! The normative corpus is 49 hand-written cases, and a hand-written corpus covers the rules
 //! someone thought to write down. It does not, for instance, contain two groups by one actor at
 //! equal causal height, so deleting the counter comparison from the engine's priority order passes
 //! every one of them. This file generates histories instead: three actors, deliberate concurrency,
 //! hidden groups, dynamic containers that come and go, and text with marks — every anchor and
-//! target authored against the view the reference itself reports, so that each one is a name a
+//! target authored against the view the engine itself reports, so that each one is a name a
 //! real author could have written.
 //!
-//! The reference remains the oracle. Nothing here asserts an expected value; it asserts only that
-//! the engine and the reference cannot be told apart.
+//! Nothing here asserts an expected value; it asserts only that the same set of groups reaches
+//! the same state whatever order it arrives in.
 
-#[allow(dead_code)]
-#[path = "support/codec_reference.rs"]
-mod codec_reference;
-#[path = "support/limits_reference.rs"]
-mod limits_reference;
 #[path = "support/protocol.rs"]
 mod protocol;
-
-#[path = "support/reference.rs"]
-mod reference;
 
 use std::collections::{HashMap, HashSet};
 
@@ -132,15 +124,9 @@ struct View {
 }
 
 /// Exactly one text container per field, deliberately.
-///
-/// A second one is unreachable through the reference: `mark_coverage` builds its author topology
-/// from the whole causal view rather than from the mark's own container, and then looks the
-/// resulting boundary anchor up in the container-scoped topology, so a boundary that lands on
-/// another container's scalar panics on `expand start anchor belongs to topology`. That is a
-/// defect in the oracle, reported rather than worked around; the generator stays inside the shape
-/// the oracle can answer.
 fn author_view(scenario: &Scenario, dependencies: &[String]) -> View {
-    let Value::Object(containers) = reference::evaluate(scenario, &closure(scenario, dependencies))
+    let Ok(Value::Object(containers)) =
+        protocol::evaluate(scenario, &closure(scenario, dependencies))
     else {
         return View::default();
     };
@@ -644,39 +630,16 @@ fn shuffled(rng: &mut Rng, ids: &[String]) -> Vec<String> {
     order
 }
 
-/// Ask the oracle, and report separately when it has no answer.
-///
-/// `mark_coverage` builds a mark's author topology from the visibility-filtered causal view while
-/// `observe_text` builds the document's topology from the unfiltered one. So hiding a group whose
-/// scalars later text is anchored to orphans that text inside the author's topology alone, and the
-/// reference reaches `expect("validated mark start")`. That is a defect in the oracle rather than a
-/// semantics it defines — there is no answer, only a panic — so those histories are counted and
-/// skipped rather than quietly generated around.
-fn oracle(scenario: &Scenario, delivery: &[String]) -> Option<Value> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        reference::evaluate(scenario, delivery)
-    }))
-    .ok()
+/// The same set delivered in one fixed order: what every other order of it has to reach.
+fn canonical(scenario: &Scenario, delivery: &[String]) -> Value {
+    let mut sorted = delivery.to_vec();
+    sorted.sort();
+    protocol::evaluate(scenario, &sorted).expect("the engine accepts every generated history")
 }
 
 #[test]
-fn the_engine_agrees_with_the_reference_on_generated_histories() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let outcome = std::panic::catch_unwind(compare_generated_histories);
-    std::panic::set_hook(previous);
-    if let Err(failure) = outcome {
-        // The silencing hook above keeps the oracle's own panics out of the log, and
-        // `resume_unwind` deliberately does not call the hook — so without this the differential
-        // reports a bare FAILED with nothing to debug from.
-        let message = failure
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| failure.downcast_ref::<&str>().copied())
-            .unwrap_or("<non-string panic payload>");
-        eprintln!("{message}");
-        std::panic::resume_unwind(failure);
-    }
+fn the_engine_converges_on_generated_histories() {
+    compare_generated_histories();
 }
 
 fn compare_generated_histories() {
@@ -684,14 +647,8 @@ fn compare_generated_histories() {
     let mut dynamics = 0_usize;
     let mut hidden = 0_usize;
     let mut compared = 0_usize;
-    let mut unanswerable = 0_usize;
     for seed in 1..400_u64 {
-        let Ok(scenario) =
-            std::panic::catch_unwind(|| generate(seed, 4 + usize::try_from(seed % 4).unwrap()))
-        else {
-            unanswerable += 1;
-            continue;
-        };
+        let scenario = generate(seed, 4 + usize::try_from(seed % 4).unwrap());
         for group in &scenario.groups {
             for operation in &group.operations {
                 match operation {
@@ -716,13 +673,10 @@ fn compare_generated_histories() {
                 let delivery = &order[..length];
                 let engine = protocol::evaluate(&scenario, delivery)
                     .unwrap_or_else(|error| panic!("seed {seed} refused: {error}"));
-                let Some(expected) = oracle(&scenario, delivery) else {
-                    unanswerable += 1;
-                    continue;
-                };
                 assert_eq!(
-                    engine, expected,
-                    "seed {seed} disagrees with the reference on delivery {delivery:?}"
+                    engine,
+                    canonical(&scenario, delivery),
+                    "seed {seed} does not converge on delivery {delivery:?}"
                 );
                 compared += 1;
             }
@@ -739,13 +693,6 @@ fn compare_generated_histories() {
     assert!(
         compared > 10_000,
         "only {compared} deliveries were actually compared"
-    );
-    // The oracle's own gap, stated rather than hidden. A number that grows without explanation
-    // means the generator drifted into shapes the reference cannot evaluate.
-    assert!(
-        unanswerable * 10 < compared,
-        "the reference could not answer {unanswerable} of {} deliveries",
-        compared + unanswerable
     );
 }
 

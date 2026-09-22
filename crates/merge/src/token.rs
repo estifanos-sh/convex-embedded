@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
 
@@ -96,25 +94,6 @@ impl GroupTokenValue {
     pub fn key(bytes: &[u8]) -> String {
         token_key("cg", bytes)
     }
-
-    /// Whether the token names a group this field currently holds at this scope.
-    pub fn verify(
-        &self,
-        lineage_key: &[u8; 32],
-        epoch: u64,
-        current_ordinary_group_ids: &BTreeSet<[u8; 24]>,
-    ) -> Result<(), String> {
-        if &self.field_lineage_key != lineage_key {
-            return Err("scopeMismatch".to_owned());
-        }
-        if self.epoch != epoch {
-            return Err("staleEpoch".to_owned());
-        }
-        if !current_ordinary_group_ids.contains(&self.raw_group_id) {
-            return Err("unknownGroup".to_owned());
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,29 +173,6 @@ impl IdentityTokenValue {
             "cs",
             &Self::scalar(operation_token, scalar_offset)?,
         ))
-    }
-
-    /// Whether the token names an identity of `kind` this field currently holds at this scope.
-    pub fn verify(
-        &self,
-        lineage_key: &[u8; 32],
-        epoch: u64,
-        kind: IdentityKind,
-        current_raw_identities: &BTreeSet<[u8; 25]>,
-    ) -> Result<(), String> {
-        if &self.field_lineage_key != lineage_key {
-            return Err("scopeMismatch".to_owned());
-        }
-        if self.epoch != epoch {
-            return Err("staleEpoch".to_owned());
-        }
-        if self.kind != kind {
-            return Err("wrongIdentityKind".to_owned());
-        }
-        if !current_raw_identities.contains(&self.raw_identity) {
-            return Err("unknownIdentity".to_owned());
-        }
-        Ok(())
     }
 
     pub fn operation_id(&self) -> Result<OperationId, String> {
@@ -302,16 +258,6 @@ pub struct PositionTokenValue {
 }
 
 impl PositionTokenValue {
-    pub fn parent_node_id(&self) -> Result<Option<NodeId>, String> {
-        self.parent
-            .map(|bytes| {
-                OperationId::decode(&bytes)
-                    .map(NodeId::from_operation)
-                    .map_err(|error| error.to_string())
-            })
-            .transpose()
-    }
-
     fn check(&self) -> Result<(), String> {
         if self.kind != PositionKind::Tree && self.parent.is_some() {
             return Err("non-tree position carries a parent".to_owned());

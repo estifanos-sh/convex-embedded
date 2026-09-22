@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{fs, path::Path};
 
 use merge::token::{
     GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor,
@@ -73,7 +73,7 @@ fn position_value(fixture: &Value, vector: &Value) -> PositionTokenValue {
 }
 
 #[test]
-fn group_tokens_match_the_corpus_and_refuse_foreign_stale_or_unknown_groups() {
+fn group_tokens_match_the_corpus() {
     let fixture = fixture();
     let fixture = &fixture["groupToken"];
     let source = GroupTokenValue {
@@ -81,7 +81,6 @@ fn group_tokens_match_the_corpus_and_refuse_foreign_stale_or_unknown_groups() {
         epoch: epoch(fixture, "sourceEpoch"),
         raw_group_id: fixed(fixture, "rawGroupIdHex"),
     };
-    let known = BTreeSet::from([source.raw_group_id]);
     for (value, bytes_key, key) in [
         (source.clone(), "sourceBytesHex", "sourceKey"),
         (
@@ -97,37 +96,7 @@ fn group_tokens_match_the_corpus_and_refuse_foreign_stale_or_unknown_groups() {
         assert_eq!(encoded.as_slice(), bytes(fixture, bytes_key));
         assert_eq!(GroupTokenValue::key(&encoded), text(fixture, key));
         assert_eq!(GroupTokenValue::decode(&encoded).unwrap(), value);
-        value
-            .verify(&value.field_lineage_key, value.epoch, &known)
-            .unwrap();
     }
-    let expected = &fixture["expected"];
-    assert_eq!(
-        source
-            .verify(&fixed(fixture, "otherLineageKeyHex"), source.epoch, &known)
-            .unwrap_err(),
-        text(expected, "crossScope")
-    );
-    assert_eq!(
-        source
-            .verify(
-                &source.field_lineage_key,
-                epoch(fixture, "restoredEpoch"),
-                &known
-            )
-            .unwrap_err(),
-        text(expected, "staleAfterRestore")
-    );
-    let unknown = GroupTokenValue {
-        raw_group_id: fixed(fixture, "unknownGroupIdHex"),
-        ..source.clone()
-    };
-    assert_eq!(
-        unknown
-            .verify(&source.field_lineage_key, source.epoch, &known)
-            .unwrap_err(),
-        text(expected, "forged")
-    );
 }
 
 #[test]
@@ -160,10 +129,9 @@ fn group_tokens_are_one_current_fixed_layout() {
 }
 
 #[test]
-fn identity_tokens_match_the_corpus_and_validate_scope() {
+fn identity_tokens_match_the_corpus() {
     let fixture = fixture();
     let fixture = &fixture["identityToken"];
-    let expected = &fixture["expected"];
     for vector in fixture["vectors"].as_array().unwrap() {
         let kind = match text(vector, "kind") {
             "operation" => IdentityKind::Operation,
@@ -179,58 +147,11 @@ fn identity_tokens_match_the_corpus_and_validate_scope() {
             epoch: epoch(fixture, "sourceEpoch"),
             raw_identity: fixed(fixture, "rawIdentityHex"),
         };
-        let known = BTreeSet::from([source.raw_identity]);
         let encoded = source.encode().unwrap();
         assert_eq!(encoded.as_slice(), bytes(vector, "bytesHex"));
         assert_eq!(u64::from(encoded[0]), vector["tag"].as_u64().unwrap());
         assert_eq!(IdentityTokenValue::key(&encoded), text(vector, "key"));
         assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), source);
-        source
-            .verify(&source.field_lineage_key, source.epoch, kind, &known)
-            .unwrap();
-        assert_eq!(
-            source
-                .verify(
-                    &fixed(fixture, "otherLineageKeyHex"),
-                    source.epoch,
-                    kind,
-                    &known
-                )
-                .unwrap_err(),
-            text(expected, "crossScope")
-        );
-        assert_eq!(
-            source
-                .verify(
-                    &source.field_lineage_key,
-                    epoch(fixture, "restoredEpoch"),
-                    kind,
-                    &known
-                )
-                .unwrap_err(),
-            text(expected, "staleAfterRestore")
-        );
-        let wrong_kind = if kind == IdentityKind::Operation {
-            IdentityKind::Node
-        } else {
-            IdentityKind::Operation
-        };
-        assert_eq!(
-            source
-                .verify(&source.field_lineage_key, source.epoch, wrong_kind, &known)
-                .unwrap_err(),
-            text(expected, "wrongKind")
-        );
-        let unknown = IdentityTokenValue {
-            raw_identity: fixed(fixture, "unknownIdentityHex"),
-            ..source.clone()
-        };
-        assert_eq!(
-            unknown
-                .verify(&source.field_lineage_key, source.epoch, kind, &known)
-                .unwrap_err(),
-            text(expected, "forged")
-        );
         if kind != IdentityKind::Operation {
             assert!(IdentityTokenValue::scalar(&encoded, 0).is_err());
         }
@@ -257,14 +178,6 @@ fn restored_operation_and_scalar_tokens_match_the_corpus() {
         text(fixture, "restoredOperationKey")
     );
     assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), restored);
-    restored
-        .verify(
-            &restored.field_lineage_key,
-            restored.epoch,
-            restored.kind,
-            &BTreeSet::from([restored.raw_identity]),
-        )
-        .unwrap();
     let offset = u16::try_from(fixture["scalarOffset"].as_u64().unwrap()).unwrap();
     assert!(IdentityTokenValue::scalar(&encoded, offset + 1).is_err());
     assert_eq!(

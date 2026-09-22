@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(version.epoch, 0);
         assert_eq!(version.version, 2);
         assert_eq!(version.items.len(), 1);
-        assert_eq!(version.items[0].type_name(), "map");
+        assert!(matches!(version.items[0], ChangeItem::Map(_)));
         assert_eq!(
             version.encoded_item_bytes,
             merge::change::measure_change_version(&version.items, &ChangeActors::new())

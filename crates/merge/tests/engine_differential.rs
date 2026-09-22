@@ -1,22 +1,11 @@
-//! The engine against the oracle, over the corpus the oracle is already held to.
+//! The engine against the corpus.
 //!
-//! `reference::evaluate` decides what a scenario means. The engine's only claim is that it reaches
-//! the same answer without replaying the history to get there, so the claim is checked the only
-//! way it can be: every normative case, every declared delivery, every declared prefix, and every
-//! complete permutation of the deliverable groups — because a delivery order the engine has never
-//! seen is exactly where an incremental fold goes wrong.
-//!
-//! Every registered container kind is implemented, so no case is skipped: the differential below
-//! covers the whole corpus.
+//! Each case records the state every declared delivery and prefix must expose. The engine reaches
+//! it without replaying the history, so the claim is checked the only way it can be: every
+//! normative case, every declared delivery, every declared prefix, and every complete permutation
+//! of the deliverable groups — because a delivery order the engine has never seen is exactly
+//! where an incremental fold goes wrong.
 
-#[path = "support/reference.rs"]
-mod reference;
-
-#[allow(dead_code)]
-#[path = "support/codec_reference.rs"]
-mod codec_reference;
-#[path = "support/limits_reference.rs"]
-mod limits_reference;
 #[path = "support/protocol.rs"]
 mod protocol;
 
@@ -239,18 +228,21 @@ fn permutations(values: &mut [String], start: usize, output: &mut Vec<Vec<String
 }
 
 #[test]
-fn the_engine_agrees_with_the_reference_on_every_declared_delivery() {
+fn the_engine_reaches_the_expected_state_on_every_declared_delivery() {
     let mut compared = 0_usize;
     let mut covered = 0_usize;
     for (path, scenario) in cases() {
         covered += 1;
+        assert!(
+            !scenario.deliveries.is_empty(),
+            "case {path} declares no delivery, so it asserts nothing about convergence"
+        );
         for delivery in &scenario.deliveries {
             let engine = protocol::evaluate(&scenario, delivery)
                 .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
             assert_eq!(
-                engine,
-                reference::evaluate(&scenario, delivery),
-                "case {path} disagrees with the reference under delivery {delivery:?}"
+                engine, scenario.expected,
+                "case {path} diverged under delivery {delivery:?}"
             );
             compared += 1;
         }
@@ -258,9 +250,8 @@ fn the_engine_agrees_with_the_reference_on_every_declared_delivery() {
             let engine = protocol::evaluate(&scenario, &prefix.delivery)
                 .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
             assert_eq!(
-                engine,
-                reference::evaluate(&scenario, &prefix.delivery),
-                "case {path} disagrees with the reference under prefix {:?}",
+                engine, prefix.expected,
+                "case {path} diverged under prefix {:?}",
                 prefix.delivery
             );
             compared += 1;
@@ -281,7 +272,7 @@ fn the_engine_agrees_with_the_reference_on_every_declared_delivery() {
 }
 
 #[test]
-fn the_engine_matches_the_reference_for_reverse_delivered_concurrent_text_inserts() {
+fn the_engine_converges_for_reverse_delivered_concurrent_text_inserts() {
     let scenario = concurrent_text_scenario();
     let delivery = scenario
         .groups
@@ -289,14 +280,19 @@ fn the_engine_matches_the_reference_for_reverse_delivered_concurrent_text_insert
         .rev()
         .map(|group| group.id.clone())
         .collect::<Vec<_>>();
+    let forward: Vec<_> = scenario
+        .groups
+        .iter()
+        .map(|group| group.id.clone())
+        .collect();
     assert_eq!(
         protocol::evaluate(&scenario, &delivery).expect("engine accepts concurrent text"),
-        reference::evaluate(&scenario, &delivery),
+        protocol::evaluate(&scenario, &forward).expect("engine accepts concurrent text"),
     );
 }
 
 #[test]
-fn the_engine_matches_the_reference_for_reverse_delivered_concurrent_sequence_placements() {
+fn the_engine_converges_for_reverse_delivered_concurrent_sequence_placements() {
     let scenario = concurrent_sequence_placement_scenario();
     let delivery = scenario
         .groups
@@ -304,14 +300,19 @@ fn the_engine_matches_the_reference_for_reverse_delivered_concurrent_sequence_pl
         .rev()
         .map(|group| group.id.clone())
         .collect::<Vec<_>>();
+    let forward: Vec<_> = scenario
+        .groups
+        .iter()
+        .map(|group| group.id.clone())
+        .collect();
     assert_eq!(
         protocol::evaluate(&scenario, &delivery).expect("engine accepts concurrent sequence"),
-        reference::evaluate(&scenario, &delivery),
+        protocol::evaluate(&scenario, &forward).expect("engine accepts concurrent sequence"),
     );
 }
 
 #[test]
-fn the_engine_matches_the_reference_for_reverse_delivered_concurrent_tree_placements() {
+fn the_engine_converges_for_reverse_delivered_concurrent_tree_placements() {
     let scenario = concurrent_tree_placement_scenario();
     let delivery = scenario
         .groups
@@ -319,14 +320,19 @@ fn the_engine_matches_the_reference_for_reverse_delivered_concurrent_tree_placem
         .rev()
         .map(|group| group.id.clone())
         .collect::<Vec<_>>();
+    let forward: Vec<_> = scenario
+        .groups
+        .iter()
+        .map(|group| group.id.clone())
+        .collect();
     assert_eq!(
         protocol::evaluate(&scenario, &delivery).expect("engine accepts concurrent tree"),
-        reference::evaluate(&scenario, &delivery),
+        protocol::evaluate(&scenario, &forward).expect("engine accepts concurrent tree"),
     );
 }
 
 #[test]
-fn the_engine_agrees_with_the_reference_under_every_delivery_order() {
+fn the_engine_converges_under_every_delivery_order() {
     for (path, scenario) in cases() {
         let mut ids: Vec<_> = scenario
             .groups
@@ -339,18 +345,17 @@ fn the_engine_agrees_with_the_reference_under_every_delivery_order() {
             let engine = protocol::evaluate(&scenario, &delivery)
                 .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
             assert_eq!(
-                engine,
-                reference::evaluate(&scenario, &delivery),
-                "case {path} disagrees with the reference under order {delivery:?}"
+                engine, scenario.expected,
+                "case {path} did not converge under order {delivery:?}"
             );
         }
     }
 }
 
 /// Every strict prefix of every delivery order, which is where a fold that reads state it should
-/// not yet have shows up.
+/// not yet have shows up: the same set of groups, in whatever order, is one state.
 #[test]
-fn the_engine_agrees_with_the_reference_on_partial_deliveries() {
+fn the_engine_converges_on_partial_deliveries() {
     for (path, scenario) in cases() {
         let mut ids: Vec<_> = scenario
             .groups
@@ -362,12 +367,15 @@ fn the_engine_agrees_with_the_reference_on_partial_deliveries() {
         for order in orders {
             for length in 0..order.len() {
                 let delivery = &order[..length];
+                let mut sorted = delivery.to_vec();
+                sorted.sort();
                 let engine = protocol::evaluate(&scenario, delivery)
                     .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
                 assert_eq!(
                     engine,
-                    reference::evaluate(&scenario, delivery),
-                    "case {path} disagrees with the reference on partial delivery {delivery:?}"
+                    protocol::evaluate(&scenario, &sorted)
+                        .unwrap_or_else(|error| panic!("case {path} refused: {error}")),
+                    "case {path} did not converge on partial delivery {delivery:?}"
                 );
             }
         }

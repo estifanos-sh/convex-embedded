@@ -228,23 +228,7 @@ pub enum ChangeItem {
     Container(ContainerChange),
 }
 
-impl ChangeItem {
-    #[must_use]
-    pub const fn type_name(&self) -> &'static str {
-        match self {
-            Self::Reset(_) => "reset",
-            Self::Register(_) => "register",
-            Self::Count(_) => "count",
-            Self::Set(_) => "set",
-            Self::Map(_) => "map",
-            Self::Sequence(_) => "sequence",
-            Self::Text(_) => "text",
-            Self::TextMark(_) => "textMark",
-            Self::Tree(_) => "tree",
-            Self::Container(_) => "container",
-        }
-    }
-}
+impl ChangeItem {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangeCursorPhase {
@@ -263,43 +247,6 @@ pub struct ChangeCursorScope<'a> {
     pub lineage: &'a str,
     pub replica_id: [u8; 16],
     pub cursor_key: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChangeRetentionLimits {
-    pub versions: usize,
-    pub bytes: usize,
-}
-
-pub fn retained_version_floor(
-    first_version: u64,
-    encoded_version_bytes: &[usize],
-    limits: ChangeRetentionLimits,
-) -> Result<u64, String> {
-    if encoded_version_bytes.is_empty() {
-        return Ok(first_version);
-    }
-    if limits.versions == 0 || limits.bytes == 0 {
-        return Err("change retention limits must be positive".to_owned());
-    }
-    let mut retained = 0_usize;
-    let mut bytes = 0_usize;
-    for size in encoded_version_bytes.iter().rev() {
-        let next_bytes = bytes
-            .checked_add(*size)
-            .ok_or_else(|| "retained change byte count overflows usize".to_owned())?;
-        if retained > 0 && (retained + 1 > limits.versions || next_bytes > limits.bytes) {
-            break;
-        }
-        retained += 1;
-        bytes = next_bytes;
-    }
-    first_version
-        .checked_add(
-            u64::try_from(encoded_version_bytes.len() - retained)
-                .map_err(|_| "retained change version count exceeds u64".to_owned())?,
-        )
-        .ok_or_else(|| "retained change floor exceeds u64".to_owned())
 }
 
 impl ChangeCursor {

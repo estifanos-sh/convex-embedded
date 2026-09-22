@@ -80,14 +80,6 @@ pub fn write_varint(mut value: u64, out: &mut Vec<u8>) {
     }
 }
 
-/// `value` as minimal LEB128.
-#[must_use]
-pub fn varint(value: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_varint(value, &mut out);
-    out
-}
-
 /// Why a varint does not name a canonical `u32`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VarintError {
@@ -117,24 +109,6 @@ impl<'a> Reader<'a> {
         Self { bytes, at: 0 }
     }
 
-    /// The current offset.
-    #[must_use]
-    pub const fn position(&self) -> usize {
-        self.at
-    }
-
-    /// The bytes not yet read.
-    #[must_use]
-    pub const fn remaining(&self) -> usize {
-        self.bytes.len() - self.at
-    }
-
-    /// Whether the cursor sits exactly at the end.
-    #[must_use]
-    pub const fn done(&self) -> bool {
-        self.at == self.bytes.len()
-    }
-
     /// The unread remainder, without advancing.
     #[must_use]
     pub fn rest(&self) -> &'a [u8] {
@@ -152,36 +126,6 @@ impl<'a> Reader<'a> {
     /// Advances over one byte.
     pub fn byte(&mut self) -> Option<u8> {
         Some(self.take(1)?[0])
-    }
-
-    /// Advances over `N` bytes and returns them as an array.
-    pub fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
-        self.take(N)?.try_into().ok()
-    }
-
-    /// Advances over `domain` and reports whether the bytes there were exactly it.
-    pub fn expect_domain(&mut self, domain: &[u8]) -> Option<bool> {
-        Some(self.take(domain.len())? == domain)
-    }
-
-    /// Reads one big-endian `u64`.
-    pub fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_be_bytes(self.array()?))
-    }
-
-    /// Reads one big-endian `i64`.
-    pub fn i64(&mut self) -> Option<i64> {
-        Some(i64::from_be_bytes(self.array()?))
-    }
-
-    /// Reads one big-endian `u32`.
-    pub fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_be_bytes(self.array()?))
-    }
-
-    /// Reads one big-endian `u16`.
-    pub fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_be_bytes(self.array()?))
     }
 
     /// Reads one minimal LEB128 `u32`.
@@ -213,7 +157,7 @@ impl<'a> Reader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_hex, hex, varint, HexError, Reader, VarintError};
+    use super::{decode_hex, hex, write_varint, HexError, Reader, VarintError};
 
     #[test]
     fn hex_round_trips_every_byte() {
@@ -232,7 +176,8 @@ mod tests {
     #[test]
     fn varint_round_trips_and_stays_minimal() {
         for value in [0u64, 1, 127, 128, 16_383, 16_384, u64::from(u32::MAX)] {
-            let bytes = varint(value);
+            let mut bytes = Vec::new();
+            write_varint(value, &mut bytes);
             assert_eq!(
                 Reader::new(&bytes).vu32(),
                 u32::try_from(value).map_err(|_| VarintError::Overflow)

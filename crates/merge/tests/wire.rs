@@ -5,8 +5,6 @@
 
 #[path = "support/protocol.rs"]
 mod protocol;
-#[path = "support/reference.rs"]
-mod reference;
 
 use std::{fs, path::PathBuf};
 
@@ -151,7 +149,6 @@ fn operation_id(operation: &merge::protocol::Operation) -> String {
 }
 
 mod authoring {
-    use crate::protocol::Scenario;
     use merge::{
         decode_group, encode_group,
         protocol::{
@@ -538,8 +535,7 @@ mod authoring {
     ///
     /// Naming itself, a create can never be a materialized winner of any container — it belongs to
     /// none — so activation never reaches it and the root renders no entry at all. This walks the
-    /// whole path a real frame takes: authored, encoded, decoded, then evaluated by the reference,
-    /// which is the oracle both engines are held to.
+    /// whole path a real frame takes: authored, encoded, decoded, then evaluated by the engine.
     #[test]
     fn a_published_container_materializes_after_a_round_trip_through_the_wire() {
         let container = "11111111111111111111111111111111:7:0".to_owned();
@@ -556,20 +552,18 @@ mod authoring {
         ];
         let frame = encode_group(&header(), &operations).expect("encodes");
         let decoded = decode_group(&frame).expect("decodes");
-        let scenario = Scenario {
-            law: "wire.container-owner".to_owned(),
-            name: "published-container".to_owned(),
-            epoch: "3".to_owned(),
-            containers: vec![Container {
+        // The header's context root is a placeholder no clock resolves; the round trip is about
+        // ownership, so the root is taken as already verified.
+        let mut engine = merge::Engine::new(
+            "3",
+            &[Container {
                 id: String::new(),
                 kind: ContainerKind::Map,
             }],
-            groups: vec![decoded.clone()],
-            deliveries: Vec::new(),
-            prefixes: Vec::new(),
-            expected: serde_json::Value::Null,
-        };
-        let observed = crate::reference::evaluate(&scenario, std::slice::from_ref(&decoded.id));
+        )
+        .expect("one root");
+        engine.deliver_trusted(&decoded).expect("delivers");
+        let observed = engine.observe();
         let entries = observed
             .get("")
             .and_then(|root| root.get("entries"))
@@ -1041,7 +1035,13 @@ mod fixtures {
     fn bundle_groups(frame: &[u8]) -> Vec<Vec<u8>> {
         let mut reader = merge::bytes::Reader::new(frame);
         reader.take(4).expect("bundle prelude");
-        let count = usize::from(reader.u16().expect("member count"));
+        let count = usize::from(u16::from_be_bytes(
+            reader
+                .take(2)
+                .expect("member count")
+                .try_into()
+                .expect("two bytes"),
+        ));
         let mut groups = Vec::with_capacity(count);
         for _ in 0..count {
             if reader.byte().expect("lineage kind") == 0 {
@@ -1052,7 +1052,13 @@ mod fixtures {
             } else {
                 reader.take(32).expect("provisional digest");
             }
-            let length = reader.u32().expect("group byte length") as usize;
+            let length = u32::from_be_bytes(
+                reader
+                    .take(4)
+                    .expect("group byte length")
+                    .try_into()
+                    .expect("four bytes"),
+            ) as usize;
             groups.push(reader.take(length).expect("group bytes").to_vec());
         }
         groups

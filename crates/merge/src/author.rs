@@ -286,11 +286,6 @@ impl Author {
         })
     }
 
-    #[must_use]
-    pub const fn group_id(&self) -> &GroupId {
-        &self.group_id
-    }
-
     /// One container as this author holds it, read from the source the first time the group
     /// touches it. A container this group created is what it built.
     fn container(&mut self, container: Option<&ContainerId>) -> Option<&mut Container> {

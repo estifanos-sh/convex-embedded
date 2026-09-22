@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::protocol_model::{Manifest, ManifestFile, Scenario, TransitionScenario};
+use crate::protocol_model::{Manifest, ManifestFile, Scenario};
 use serde_json::Value;
 
 #[path = "support/protocol.rs"]
@@ -22,14 +22,9 @@ fn manifest_files(manifest: &Manifest) -> impl Iterator<Item = &ManifestFile> {
     [
         &manifest.cases,
         &manifest.binding,
-        &manifest.transitions,
         &manifest.identity,
-        &manifest.maintenance,
-        &manifest.capsule,
         &manifest.checkpoint,
-        &manifest.limits,
         &manifest.hosted,
-        &manifest.codec,
         &manifest.production_codec,
         &manifest.observation,
         &manifest.projection,
@@ -114,25 +109,6 @@ fn rust_independently_decodes_every_normative_case() {
             scenario.law
         );
     }
-    for file in &manifest.transitions {
-        let path = &file.path;
-        assert!(
-            path.starts_with("transitions/")
-                && std::path::Path::new(path)
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-                && !path.contains(".."),
-            "transition path is confined to the corpus: {path}"
-        );
-        let transition = TransitionScenario::decode_json(&read(path))
-            .unwrap_or_else(|error| panic!("invalid transition {path}: {error}"));
-        for law in transition.laws {
-            assert!(
-                manifest.laws.contains(&law),
-                "transition {path} names unregistered law {law}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -216,26 +192,6 @@ fn rust_rejects_zero_or_multiple_schema_roots() {
         let mut scenario = original.clone();
         scenario["containers"] = containers;
         assert!(decode_error(&scenario).contains("exactly one root"));
-    }
-}
-
-#[test]
-fn rust_rejects_transitions_with_zero_or_multiple_schema_roots() {
-    let original: Value =
-        serde_json::from_slice(&read("transitions/delivery.json")).expect("fixture JSON");
-    for containers in [
-        serde_json::json!([]),
-        serde_json::json!([
-            { "id": "status", "kind": "register" },
-            { "id": "other", "kind": "count" }
-        ]),
-    ] {
-        let mut transition = original.clone();
-        transition["containers"] = containers;
-        let bytes = serde_json::to_vec(&transition).expect("transition encodes");
-        let error = TransitionScenario::decode_json(&bytes)
-            .expect_err("transition root cardinality must fail");
-        assert!(error.to_string().contains("exactly one root"));
     }
 }
 
