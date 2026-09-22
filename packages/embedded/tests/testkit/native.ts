@@ -9,6 +9,8 @@ import { type Drawn, FakeBinding } from "./fake/binding";
 
 type FieldDrawn = Partial<Omit<NativeMerge, "manifestRead">> & {
   manifestRead?: (at: FieldRef) => Promise<Partial<MergeManifest> | null | undefined>;
+  /** One read answered at a time; the batch the port sends is answered request by request. */
+  fieldRead?: (at: FieldRef, requestJson: string) => Promise<string | null>;
 };
 
 let cached: ArtifactModule | undefined;
@@ -82,8 +84,20 @@ export async function openNativeStore(
  * a manifest completed to the shape the artifact answers with and no pending work by default.
  */
 export function surface(partial: FieldDrawn): MergeFieldPort {
-  const { manifestRead, ...drawn } = partial;
+  const { manifestRead, fieldRead, ...drawn } = partial;
   const merge: Partial<NativeMerge> = { fieldHas: async () => false, ...drawn };
+  if (fieldRead) {
+    merge.fieldReadBatch = (at, requests) =>
+      Promise.all(
+        requests.map(async (request) => {
+          try {
+            return { value: await fieldRead(at, request) };
+          } catch (error) {
+            return { error: error instanceof Error ? error.message : String(error) };
+          }
+        }),
+      );
+  }
   if (manifestRead) {
     merge.manifestRead = async (at) => {
       const manifest = await manifestRead(at);

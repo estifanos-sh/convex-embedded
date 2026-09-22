@@ -36,7 +36,7 @@ describe("Expo native bridge", () => {
             }),
             [new Uint8Array([1]), new Uint8Array([2])],
           );
-        if (request.operation === "merge.fieldRead") return response('"0"', []);
+        if (request.operation === "merge.fieldReadBatch") return response('[{"value":"0"}]', []);
         return response("null", []);
       },
       clockRead: () => 0,
@@ -56,10 +56,10 @@ describe("Expo native bridge", () => {
       held: true,
       frontier: new Uint8Array([1]),
     });
-    await expect(store.merge.field(address).read(requestJson)).resolves.toBe("0");
+    await expect(store.merge.field(address).read([requestJson])).resolves.toEqual([{ value: "0" }]);
     expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
       { operation: "merge.manifestRead", json: `[${JSON.stringify(address)}]` },
-      { operation: "merge.fieldRead", json: JSON.stringify([address, requestJson]) },
+      { operation: "merge.fieldReadBatch", json: JSON.stringify([address, [requestJson]]) },
     ]);
   });
 

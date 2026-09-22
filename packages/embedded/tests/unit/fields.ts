@@ -1009,8 +1009,10 @@ describe("merge maintenance", () => {
         "merge",
         0,
       );
-    const run = Array.from({ length: 9 }, (_, index) => effect(index, 2n, index));
-    expect(await manifest([effect(9, 1n, 0), ...run])).toEqual({
+    // A tail that fits the listed bound travels whole; past it, the newest commit's run is what
+    // overflows the recent window, so only the cursor is carried.
+    const run = Array.from({ length: 33 }, (_, index) => effect(index, 2n, index));
+    expect(await manifest([effect(33, 1n, 0), ...run])).toEqual({
       table: "documents",
       rowId: "documents:1",
       field: "body",

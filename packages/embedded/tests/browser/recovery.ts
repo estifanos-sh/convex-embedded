@@ -83,7 +83,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
 
     recovery.arm("pull");
     const liveness = setInterval(() => recovery.active(), 100);
-    state.pthreads?.close();
+    state.wasm?.pthreads.close();
 
     try {
       await withTimeout(readyGate.promise, 15_000, "store-instance terminal detection");
@@ -115,7 +115,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
   } finally {
     recovery.close();
     await state.store.close().catch(() => undefined);
-    state.pthreads?.close();
+    state.wasm?.pthreads.close();
     state.opfs.close();
   }
 }

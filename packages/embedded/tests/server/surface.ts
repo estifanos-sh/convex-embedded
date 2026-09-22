@@ -1400,10 +1400,15 @@ describe("server surface", () => {
     const row = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
     const members = async (title: string) =>
       await hashValue([{ id: row._id, hash: await hashDocument({ ...row, title }, ["body"]) }]);
-    const verification = async (membersHash: string) => {
+    // A moved read conflicts only with a mutation that wrote plain state; one that wrote nothing
+    // plain (a merge-only edit) has nothing to rebase and settles ready.
+    const verification = async (membersHash: string, writes = true) => {
       const { commits } = await replayHarness(
         [],
-        async () => null,
+        async (ctx) => {
+          if (writes) await ctx.db.patch("documents", row._id, { title: "written" });
+          return null;
+        },
         null,
         [row],
         [
@@ -1421,6 +1426,7 @@ describe("server surface", () => {
     };
     expect(await verification(await members("T"))).toEqual({ kind: "ready", witnesses: [] });
     expect(await verification(await members("changed"))).toMatchObject({ kind: "conflict" });
+    expect(await verification(await members("changed"), false)).toMatchObject({ kind: "ready" });
   });
 
   test("rejects range witnesses past the per-mutation cap", async () => {
