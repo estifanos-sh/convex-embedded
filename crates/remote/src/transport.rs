@@ -58,20 +58,13 @@ pub trait RemoteTransport {
     /// dropping the returned future before it resolves must not consume an event the host has
     /// already produced. It must also stay valid while no socket is open, so a disconnected actor
     /// can wait here for the wake it armed.
-    ///
-    /// Native actors override this with an unbounded websocket read. The default
-    /// preserves the existing host contract for transports that only expose a
-    /// bounded receive operation.
-    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
-        self.receive(Duration::MAX)
-    }
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>>;
     /// Ask the host to deliver a [`TransportEvent::Wake`] once `delay` has elapsed.
     ///
     /// Advisory and fire-and-forget. The actor re-derives its own state when it wakes, so a
     /// spurious, duplicate, or late wake costs nothing, and a host may drop an arm that a later
-    /// one supersedes. The default does nothing, which is only safe for a caller that never has to
-    /// make progress without host ingress.
-    fn arm_wake(&mut self, _delay: Duration) {}
+    /// one supersedes.
+    fn arm_wake(&mut self, delay: Duration);
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>>;
 }
 

@@ -500,6 +500,8 @@ impl RemoteTransport for IngressTransport {
         async move { self.signals.next_event().await }.boxed()
     }
 
+    fn arm_wake(&mut self, _delay: Duration) {}
+
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         future::ready(Ok(())).boxed()
     }
@@ -774,6 +776,8 @@ impl RemoteTransport for WaitingTransport {
         }
         .boxed()
     }
+
+    fn arm_wake(&mut self, _delay: Duration) {}
 
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         async { Ok(()) }.boxed()
