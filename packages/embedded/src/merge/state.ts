@@ -153,8 +153,14 @@ const valueReferencesAreActive = (value: MergeScalar, active: ReadonlySet<string
   return true;
 };
 
+/**
+ * An ordered insert renders as a placement whatever its value's containers are doing: the element
+ * it introduces anchors the elements placed after it, and the value is not read while the element
+ * is hidden, which is when its own container is dormant.
+ */
 const referencesAreActive = (operation: Operation, active: ReadonlySet<string>): boolean => {
   if ("containerId" in operation && !active.has(operation.containerId)) return false;
+  if (operation.type === "sequenceInsert" || operation.type === "treeInsert") return true;
   return "value" in operation ? valueReferencesAreActive(operation.value, active) : true;
 };
 
@@ -612,7 +618,12 @@ export class State {
           ? placement.item
           : undefined,
     ).map((id) => ({ id, value: inserted(values, id) }));
-    return { observation: { kind: "sequence", elements }, owners: new Set(values.keys()) };
+    // A rendered element's value is live, so its insert owns the containers the value names for
+    // as long as the element is visible.
+    return {
+      observation: { kind: "sequence", elements },
+      owners: new Set(elements.map(({ id }) => id)),
+    };
   }
 
   /**
@@ -721,7 +732,13 @@ export class State {
       (node) => children(node).filter((child) => !hidden(child)),
       (node) => inserted(values, node),
     );
-    return { observation: { kind: "tree", roots }, owners: new Set(values.keys()) };
+    const owners = new Set<string>();
+    const pending = [...roots];
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      owners.add(node.id);
+      pending.push(...node.children);
+    }
+    return { observation: { kind: "tree", roots }, owners };
   }
 
   /**
