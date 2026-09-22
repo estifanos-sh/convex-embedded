@@ -1,5 +1,5 @@
 import { Value as RuntimeValue } from "../runtime/value";
-import { errorMessage, storageError } from "../lib/error";
+import { storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
 import { ColKeys } from "./keys";
 import {
@@ -211,7 +211,6 @@ export interface NativeMerge {
   ): Promise<BindingMaterialization[]>;
   valueRead(field: FieldRef, ops?: MergeOpShape[]): Promise<string | null>;
   fieldHas(field: FieldRef): Promise<boolean>;
-  fieldRead(field: FieldRef, requestJson: string): Promise<string | null>;
   /** Reads of one field answered together, in request order; each answers or fails on its own. */
   fieldReadBatch(field: FieldRef, requestsJson: string[]): Promise<BindingFieldReadAnswer[]>;
   fieldAuthor(
@@ -527,15 +526,10 @@ export class NativeMergeField implements MergeField {
     return this.merge.fieldHas(this.at);
   }
 
-  read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]> {
-    return Promise.all(
-      requests.map(async (request) => {
-        try {
-          return { value: await this.merge.fieldRead(this.at, request) };
-        } catch (error) {
-          return { error: errorMessage(error) };
-        }
-      }),
+  async read(requests: readonly string[]): Promise<readonly MergeReadAnswer[]> {
+    const answers = await this.merge.fieldReadBatch(this.at, [...requests]);
+    return answers.map((answer) =>
+      typeof answer.error === "string" ? { error: answer.error } : { value: answer.value ?? null },
     );
   }
 

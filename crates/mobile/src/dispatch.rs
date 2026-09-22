@@ -25,7 +25,6 @@ pub(crate) fn operation(path: &str) -> Option<Operation> {
         "merge.changeList" => Some(super::merge_change_list),
         "merge.fieldAuthor" => Some(super::merge_field_author),
         "merge.fieldHas" => Some(super::merge_field_has),
-        "merge.fieldRead" => Some(super::merge_field_read),
         "merge.fieldReadBatch" => Some(super::merge_field_read_batch),
         "merge.fieldVisibility" => Some(super::merge_field_visibility),
         "merge.manifestRead" => Some(super::merge_manifest_read),

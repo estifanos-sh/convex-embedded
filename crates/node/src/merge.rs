@@ -220,23 +220,6 @@ impl Merge {
         })
     }
 
-    #[napi]
-    pub fn field_read(
-        &self,
-        env: Env,
-        field: JsMergeFieldRef,
-        request_json: String,
-    ) -> napi::Result<Reply<Option<String>>> {
-        self.lane.run(env, move |store| {
-            let request = MergeMaterializedReadRequest::from_json(&request_json)?;
-            store
-                .merge()
-                .materialized()
-                .read(&field.at(), request)
-                .map(|result| result.map(storage::MergeMaterializedReadResult::into_json))
-        })
-    }
-
     /// Reads of one field answered together, in request order; each answers or fails on its own.
     #[napi]
     pub fn field_read_batch(

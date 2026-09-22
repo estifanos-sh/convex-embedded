@@ -386,18 +386,6 @@ fn merge_field_has(host: &host::StoreHost, request: &Request) -> BridgeResult<Re
     Response::value(&pending)
 }
 
-fn merge_field_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (at, request_json): (model::MergeFieldRequest, String) = wire::payload(request)?;
-    let request = storage::MergeMaterializedReadRequest::from_json(&request_json)?;
-    let result = host.run(move |store| {
-        store
-            .merge()
-            .materialized()
-            .read(&FieldAt::new(&at.table, &at.row_id, &at.field), request)
-    })?;
-    Response::value(&result.map(storage::MergeMaterializedReadResult::into_json))
-}
-
 fn merge_field_read_batch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (at, requests_json): (model::MergeFieldRequest, Vec<String>) = wire::payload(request)?;
     let requests = requests_json
@@ -1157,24 +1145,24 @@ mod tests {
         })
         .unwrap();
         let materialized = wire::Request::new(
-            "merge.fieldRead",
+            "merge.fieldReadBatch",
             &serde_json::json!([
                 { "table": "documents", "rowId": "document-1", "field": "body" },
-                serde_json::json!({
+                [serde_json::json!({
                     "address": { "kind": "map", "ref": null },
                     "method": "get",
                     "args": { "key": "missing" },
                 })
-                .to_string(),
+                .to_string()],
             ])
             .to_string(),
             Vec::new(),
         );
         let materialized = dispatch(handle, &host, &materialized).unwrap();
-        assert_eq!(materialized.json, "null");
+        assert_eq!(materialized.json, r#"[{"value":null}]"#);
         let malformed = wire::Request::new(
-            "merge.fieldRead",
-            r#"[{"table":"documents","rowId":"document-1","field":"body"},"not-json"]"#,
+            "merge.fieldReadBatch",
+            r#"[{"table":"documents","rowId":"document-1","field":"body"},["not-json"]]"#,
             Vec::new(),
         );
         assert!(dispatch(handle, &host, &malformed).is_err());

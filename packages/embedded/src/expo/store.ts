@@ -130,7 +130,6 @@ export class ExpoBinding implements NativeBinding {
         this.invoke("merge.materializationRead", [table, rowId, ops]),
       valueRead: (field, ops) => this.invoke("merge.valueRead", [field, ops]),
       fieldHas: (field) => this.invoke("merge.fieldHas", [field]),
-      fieldRead: (field, requestJson) => this.invoke("merge.fieldRead", [field, requestJson]),
       fieldReadBatch: (field, requestsJson) =>
         this.invoke("merge.fieldReadBatch", [field, requestsJson]),
       fieldAuthor: (request, plan) => this.invoke("merge.fieldAuthor", [request, plan]),
