@@ -2,7 +2,7 @@ import type { Infer } from "convex/values";
 
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
-import { Effects } from "./merge/effect";
+import { Effects, LISTED_TAIL, OPENED_TAIL } from "./merge/effect";
 import { Fields } from "./merge/field";
 import type { pullMergeValidator, rowInputValidator } from "./model";
 import { MAX_MERGE_FIELDS_PER_ROW, MAX_ROWS, type Id, type QueryCtx } from "./server";
@@ -143,10 +143,12 @@ export class Pull {
           if (row.disclosedFields !== undefined && !row.disclosedFields.includes(fieldName)) {
             return { ...address, lazy: true };
           }
-          const [checkpoint, tail] = await Promise.all([
-            this.#fields.checkpoint(field),
-            this.#effects.recent(field),
-          ]);
+          const checkpoint = await this.#fields.checkpoint(field);
+          const tail = await this.#effects.whole(
+            field,
+            checkpoint?.throughCursor,
+            row.openedFields?.includes(fieldName) ? OPENED_TAIL : LISTED_TAIL,
+          );
           return {
             ...address,
             ...(checkpoint === undefined ? {} : { checkpoint: Fields.manifest(checkpoint) }),

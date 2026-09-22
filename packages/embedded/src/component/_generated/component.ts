@@ -415,6 +415,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           disclosedFields?: Array<string>;
           fields: any;
           mergeFields: Array<string>;
+          openedFields?: Array<string>;
           rowId: string;
           table: string;
         }>;

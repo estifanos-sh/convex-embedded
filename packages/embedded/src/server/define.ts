@@ -66,7 +66,12 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly remote = new Remote<ServerDataModel<Schema>>();
   readonly pull: Pull["query"];
   readonly push: Push["mutation"];
-  /** The hosted endpoint that hands an authenticated client an upload URL for one local blob. */
+  /**
+   * The hosted endpoint that hands a client an upload URL for one local blob. The blob was staged
+   * by a replicated mutation the server replays with the same identity as every other push; the
+   * wire admits an unauthenticated runtime to push and pull, so it admits one here too.
+   * Authorization belongs to the application's mutation.
+   */
   readonly upload: RegisteredMutation<
     "public",
     Infer<typeof uploadRequestValidator>,
@@ -76,7 +81,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     returns: v.object({ uploadUrl: v.string() }),
     handler: async (ctx, args) => {
       currentRuntime(args.runtime);
-      if ((await ctx.auth.getUserIdentity()) === null) throw new ConvexError("UNAUTHENTICATED");
       const invalid =
         args.localStorageId.length === 0
           ? "localStorageId must not be empty"

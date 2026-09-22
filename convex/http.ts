@@ -101,17 +101,18 @@ const serveAttachment = httpAction(async (ctx, request) => {
     });
   }
 
-  const blob = await ctx.storage.get(attachment.storageId);
-  if (!blob) {
+  // The bytes are served by storage itself; routing them through this action would buffer the
+  // whole file here before the first byte reached the browser.
+  const url = await ctx.storage.getUrl(attachment.storageId);
+  if (!url) {
     return response("Attachment data not found", 404, {
       "Content-Type": "text/plain",
     });
   }
 
-  return response(blob, 200, {
+  return response(null, 302, {
     "Cache-Control": "private, max-age=2592000, immutable",
-    "Content-Type": attachment.contentType,
-    "X-Content-Type-Options": "nosniff",
+    Location: url,
   });
 });
 

@@ -27,6 +27,7 @@ export const rowInputValidator = v.object({
   fields: v.any(),
   mergeFields: v.array(v.string()),
   disclosedFields: v.optional(v.array(v.string())),
+  openedFields: v.optional(v.array(v.string())),
 });
 
 export const snapshotValidator = v.object({

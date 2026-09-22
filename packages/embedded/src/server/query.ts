@@ -101,6 +101,12 @@ const trackedRowValidator = v.object({
    * not, so a keystroke in it never re-executes this query.
    */
   disclosedFields: v.optional(v.array(v.string())),
+  /**
+   * The merge fields the query handed out as capabilities. A device that holds one is about to
+   * open it, so the pull carries the field's whole tail since its checkpoint rather than the
+   * short window a listed field gets.
+   */
+  openedFields: v.optional(v.array(v.string())),
 });
 
 const transportResultValidator = v.union(
@@ -438,17 +444,19 @@ function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
   if (granted.size === 0) return rows;
   return rows.map((row) => {
     const fields = granted.get(memberKey(row.table, row.rowId));
+    if (fields === undefined) return row;
+    const opened = { openedFields: row.mergeFields.filter((field) => fields.has(field)) };
     const { disclosedFields } = row;
-    if (fields === undefined || disclosedFields === undefined) return row;
+    if (disclosedFields === undefined) return { ...row, ...opened };
     const disclosed = [
       ...disclosedFields,
       ...row.mergeFields.filter((field) => fields.has(field) && !disclosedFields.includes(field)),
     ];
     if (disclosed.length === row.mergeFields.length) {
       const { disclosedFields: _all, ...whole } = row;
-      return whole;
+      return { ...whole, ...opened };
     }
-    return { ...row, disclosedFields: disclosed };
+    return { ...row, disclosedFields: disclosed, ...opened };
   });
 }
 

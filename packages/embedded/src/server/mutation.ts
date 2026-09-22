@@ -190,6 +190,12 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const authoritative = changes.filter(
         (change) => !mergeOnlyRows.has(`${change.table}\u0000${change.rowId}`),
       );
+      // A plain read that moved is a conflict when the mutation wrote plain state from it: the
+      // device's row has to be re-rooted on what the deployment holds. A mutation that wrote only
+      // collaborative effects — a keystroke whose authorization read the row while another device
+      // retitled it — re-ran here against the current row and wrote nothing plain, so there is
+      // nothing to re-root and its effects stand.
+      const plainConflict = witnessState.conflict && authoritative.length > 0;
       if (replay) {
         const canonical = canonicalResult(
           result ?? null,
@@ -236,7 +242,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
             ...(identity === null ? {} : { identity }),
             verification: witnessState.unsupported
               ? { kind: "unsupported" }
-              : witnessState.conflict
+              : plainConflict
                 ? {
                     kind: "conflict",
                     targets: changedTargets,

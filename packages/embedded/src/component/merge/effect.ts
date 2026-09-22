@@ -23,6 +23,12 @@ const RECENT_TAIL_BYTES = 16 * 1024;
  * bytes to every subscriber's result — a list of documents carries every listed field.
  */
 const RECENT_TAIL_ACTIVE_MS = 30_000;
+/**
+ * The whole tail a disclosing result carries: a field a device is opening is worth a large window,
+ * a field merely listed a small one, since a list carries many.
+ */
+export const OPENED_TAIL = { effects: 512, bytes: 512 * 1024 };
+export const LISTED_TAIL = { effects: 32, bytes: 16 * 1024 };
 
 /**
  * A field's causal log — one row per applied effect, ordered by the commit that appended it — and
@@ -150,6 +156,35 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     if (window.length === 0) return { latestCursor };
     window.reverse();
     return { latestCursor, recent: { after, effects: window.map(Effects.wire) } };
+  }
+
+  /**
+   * The tail since `through`, the checkpoint cursor the manifest names, oldest first, when it fits
+   * `bound`: a device that has never held the field admits the result as it stands, and one that
+   * holds the checkpoint needs nothing more. A tail past the bound falls back to the recent window
+   * and the device fetches the rest causally.
+   */
+  async whole(
+    field: Field,
+    through: bigint | undefined,
+    bound: { effects: number; bytes: number },
+  ) {
+    const effects = await this.#log(field, through).take(bound.effects + 1);
+    let bytes = 0;
+    for (const effect of effects) bytes += effect.bytes.byteLength;
+    if (effects.length > bound.effects || bytes > bound.bytes) return await this.recent(field);
+    const latest = effects.at(-1);
+    if (latest === undefined) {
+      const newest = await this.#log(field, undefined).order("desc").first();
+      return newest === null ? {} : { latestCursor: Effects.encode(Effects.cursor(newest)) };
+    }
+    return {
+      latestCursor: Effects.encode(Effects.cursor(latest)),
+      recent: {
+        after: through === undefined ? null : Effects.encode(through),
+        effects: effects.map(Effects.wire),
+      },
+    };
   }
 
   /** Whether an applied row is the replayed effect: same digest over the bytes, author, row, and intent. */
