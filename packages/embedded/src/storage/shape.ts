@@ -228,9 +228,6 @@ export const Json = {
   decode<T>(text: string): T {
     return JSON.parse(text);
   },
-  maybe<T>(text: string | null): T | undefined {
-    return text === null ? undefined : Json.decode(text);
-  },
   value(text: string | null): unknown {
     return text === null ? undefined : RuntimeValue.decode(text);
   },
