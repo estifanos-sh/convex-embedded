@@ -65,6 +65,14 @@ export type PlanScalar = {
   readonly scalarOffset: number;
 };
 /**
+ * `count` consecutive scalars of one text write, starting at `scalarOffset`.
+ *
+ * @remarks The runs a read hands out (`TextRun.scalars`, a change's `removed`) are runs in this
+ * sense, so a selection can be retracted or marked as the runs it was read as. One operation may
+ * cover at most 4,096 runs and 32,768 scalars.
+ */
+export type PlanScalarRun = PlanScalar & { readonly count: number };
+/**
  * A text boundary resolved from a stable scalar relation instead of a client-side numeric index.
  *
  * @remarks Scalar-relative anchors preserve their meaning through concurrent inserts and hidden
@@ -200,10 +208,10 @@ export interface PlanGroup<
       /** Number of selectable scalars written by this insertion. */
       readonly scalarCount: number;
     };
-    /** Retracts the explicitly selected scalars from the target text container. */
+    /** Retracts the selected scalar runs from the target text container. */
     retract(args: {
       target: PlanTarget<"text">;
-      scalarIds: readonly PlanScalar[];
+      scalars: readonly PlanScalarRun[];
     }): PlanSymbol<"operation">;
     /**
      * Assigns a mark to selected text scalars.
@@ -213,14 +221,14 @@ export interface PlanGroup<
     readonly mark: {
       assign(args: {
         target: PlanTarget<"text">;
-        scalarIds: readonly PlanScalar[];
+        scalars: readonly PlanScalarRun[];
         key: string;
         value: PlanValue;
         affinity: Affinity;
       }): PlanSymbol<"operation">;
       retract(args: {
         target: PlanTarget<"text">;
-        scalarIds: readonly PlanScalar[];
+        scalars: readonly PlanScalarRun[];
         key: string;
         affinity: Affinity;
       }): PlanSymbol<"operation">;
@@ -457,14 +465,14 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
           this.#operation({
             type: "textRetract",
             target: this.#target(args.target, "container:text"),
-            scalars: this.#scalars(args.scalarIds),
+            scalars: this.#scalars(args.scalars),
           }),
         mark: Object.freeze({
           assign: (args: Args<PlanGroup["text"]["mark"]["assign"]>) =>
             this.#operation({
               type: "textMarkAssign",
               target: this.#target(args.target, "container:text"),
-              scalars: this.#scalars(args.scalarIds),
+              scalars: this.#scalars(args.scalars),
               key: this.#key(args.key),
               value: this.#value(args.value),
               affinity: this.#affinity(args.affinity),
@@ -473,7 +481,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
             this.#operation({
               type: "textMarkRetract",
               target: this.#target(args.target, "container:text"),
-              scalars: this.#scalars(args.scalarIds),
+              scalars: this.#scalars(args.scalars),
               key: this.#key(args.key),
               affinity: this.#affinity(args.affinity),
             }),
@@ -617,10 +625,15 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
       : { type: "slot", slot: symbol.slot, output: "scalar", scalarOffset: offset };
   }
 
-  #scalars(values: readonly PlanScalar[]): Wire[] {
+  #scalars(values: readonly PlanScalarRun[]): Wire[] {
     if (!Array.isArray(values) || values.length === 0 || values.length > 4096)
       throw new Error("Invalid planned scalar selection");
-    return values.map((value) => this.#scalar(value));
+    return values.map((value) => {
+      const { count } = value;
+      if (!Number.isSafeInteger(count) || count < 1 || value.scalarOffset + count > 32768)
+        throw new Error("Invalid planned scalar run");
+      return { ref: this.#scalar(value), count };
+    });
   }
 
   #anchor<Anchor>(

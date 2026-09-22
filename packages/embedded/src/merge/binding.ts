@@ -65,6 +65,16 @@ export interface ScalarSelector<S> {
 }
 /** Stable identity for a materialized text scalar. @typeParam S The field scope. */
 export interface ScalarId<S> extends ScalarSelector<S>, Identity<S, "scalar"> {}
+/**
+ * Consecutive scalars one insertion wrote, `count` of them from `scalarOffset`. A read names its
+ * scalars this way so a pasted paragraph is one run rather than one identity per character; the
+ * scalar at offset `scalarOffset + k` is addressed as `{ operationId, scalarOffset: scalarOffset + k }`.
+ *
+ * @typeParam S The field scope.
+ */
+export interface ScalarRun<S> extends ScalarSelector<S> {
+  readonly count: number;
+}
 /** Cursor pagination request for a field read. */
 export interface PaginationOpts {
   /** Maximum entries requested. The backend may return fewer. */
@@ -199,13 +209,13 @@ export type MaterializedChange<S> = ChangeBase<S> &
         type: "text";
         left: ScalarId<S> | null;
         right: ScalarId<S> | null;
-        removed: readonly ScalarId<S>[];
-        values: readonly { text: string; scalarIds: readonly ScalarId<S>[] }[];
+        removed: readonly ScalarRun<S>[];
+        values: readonly { text: string; scalars: readonly ScalarRun<S>[] }[];
       }
     | {
         type: "textMark";
         key: string;
-        scalarIds: readonly ScalarId<S>[];
+        scalars: readonly ScalarRun<S>[];
         value: MapEntry<S, FieldValue<S>> | null;
       }
     | {
@@ -253,10 +263,15 @@ export interface TextMarkHandle<S> {
     paginationOpts: PaginationOpts;
   }): Promise<Page<{ key: string; operationId: OperationId<S>; value: FieldValue<S> }>>;
 }
-/** A maximal span of consecutive scalars carrying the same marks. @typeParam S The field scope. */
+/**
+ * A maximal span of consecutive scalars carrying the same marks, its scalars named as the runs
+ * their insertions wrote them in.
+ *
+ * @typeParam S The field scope.
+ */
 export interface TextRun<S> {
   readonly text: string;
-  readonly scalarIds: readonly ScalarId<S>[];
+  readonly scalars: readonly ScalarRun<S>[];
   readonly marks: readonly { key: string; operationId: OperationId<S>; value: FieldValue<S> }[];
 }
 interface TextHandle<S> {

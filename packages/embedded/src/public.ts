@@ -18,6 +18,7 @@ export type {
   PlanGroup,
   PlanPlacementAnchor,
   PlanScalar,
+  PlanScalarRun,
   PlanTarget,
   PlanTextAnchor,
   PlanToken,

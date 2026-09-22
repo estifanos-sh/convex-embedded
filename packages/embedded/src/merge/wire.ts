@@ -25,11 +25,7 @@ type TextMark<S> = {
   operationId: binding.OperationId<S>;
   value: binding.FieldValue<S>;
 };
-type TextRun<S> = {
-  text: string;
-  scalarIds: readonly binding.ScalarId<S>[];
-  marks: readonly TextMark<S>[];
-};
+type TextRun<S> = binding.TextRun<S>;
 type Value<S> = binding.FieldValue<S>;
 
 interface Kinds<S> {
@@ -200,6 +196,26 @@ export const ScalarId = {
   },
 };
 
+const scalarRun = <S>(input: unknown): binding.ScalarRun<S> => {
+  const object = fields(input, "scalar run");
+  const { scalarOffset: offset, count } = object;
+  if (
+    typeof offset !== "number" ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    typeof count !== "number" ||
+    !Number.isSafeInteger(count) ||
+    count <= 0 ||
+    offset + count > 0x8000
+  )
+    return invalid("scalar run");
+  return Object.freeze({
+    operationId: Identity.decode<S, "operation">(object.operationId),
+    scalarOffset: offset,
+    count,
+  });
+};
+
 /** The container reference an object field value is, or `undefined` for a plain object. */
 const containerRef = (input: {
   readonly [key: string]: unknown;
@@ -334,7 +350,7 @@ const changedText = <S>(input: unknown): Omit<TextRun<S>, "marks"> => {
   const object = fields(input, "text run");
   return Object.freeze({
     text: string(object.text, "text"),
-    scalarIds: list(ScalarId.decode<S>, "scalar identities")(object.scalarIds),
+    scalars: list(scalarRun<S>, "scalar runs")(object.scalars),
   });
 };
 const textRun = <S>(input: unknown): TextRun<S> =>
@@ -443,7 +459,7 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
         type: "text",
         left: nullable(ScalarId.decode<S>)(object.left),
         right: nullable(ScalarId.decode<S>)(object.right),
-        removed: list(ScalarId.decode<S>, "removed scalars")(object.removed),
+        removed: list(scalarRun<S>, "removed scalars")(object.removed),
         values: list(changedText<S>, "text values")(object.values),
       });
     case "textMark": {
@@ -453,7 +469,7 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
         ...base,
         type: "textMark",
         key: markKey,
-        scalarIds: list(ScalarId.decode<S>, "marked scalars")(object.scalarIds),
+        scalars: list(scalarRun<S>, "marked scalars")(object.scalars),
         value: entry === null ? null : Object.freeze({ key: markKey, ...entry }),
       });
     }
