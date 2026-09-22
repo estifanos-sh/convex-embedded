@@ -146,9 +146,7 @@ export default defineSchema({
     .index("by_revid", ["revId"])
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
-    .index("by_createdat", ["createdAt"])
-    .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"])
-    .index("by_table_and_createdat", ["table", "createdAt"]),
+    .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"]),
 
   snapshots: defineTable({
     revId: v.string(),

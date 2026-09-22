@@ -4,7 +4,6 @@ import { v } from "convex/values";
 import {
   revisionOriginValidator,
   revisionPageValidator,
-  revisionStatusValidator,
   revisionValidator,
 } from "../contract/revision";
 import { snapshotValidator } from "./model";
@@ -58,19 +57,11 @@ export const get = query({
 
 export const list = query({
   args: {
-    where: v.optional(
-      v.object({
-        table: v.optional(v.string()),
-        rowId: v.optional(v.string()),
-        origin: v.optional(revisionOriginValidator),
-        status: v.optional(revisionStatusValidator),
-        createdBefore: v.optional(v.number()),
-      }),
-    ),
+    where: v.object({ table: v.string(), rowId: v.string() }),
     paginationOpts: paginationOptsValidator,
   },
   returns: revisionPageValidator,
-  handler: (ctx, args) => new Revisions(ctx).list(args.where ?? {}, args.paginationOpts),
+  handler: (ctx, args) => new Revisions(ctx).list(args.where, args.paginationOpts),
 });
 
 export const restore = mutation({

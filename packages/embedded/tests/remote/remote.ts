@@ -326,21 +326,13 @@ describe("current real Convex vertical slice", () => {
       await commit("applied");
 
       const firstRevisionPage = await client.query(api.rev.list, {
-        where: {
-          origin: "conflict",
-          status: "retained",
-          createdBefore: readTime() + 60_000,
-        },
+        where: { id: document._id },
         paginationOpts: { cursor: null, numItems: 2 },
       });
       expect(firstRevisionPage).toMatchObject({ isDone: false, page: expect.any(Array) });
       expect(firstRevisionPage.page).toHaveLength(2);
       const secondRevisionPage = await client.query(api.rev.list, {
-        where: {
-          origin: "conflict",
-          status: "retained",
-          createdBefore: readTime() + 60_000,
-        },
+        where: { id: document._id },
         paginationOpts: { cursor: firstRevisionPage.continueCursor, numItems: 2 },
       });
       expect(secondRevisionPage).toMatchObject({ isDone: true, page: [expect.any(Object)] });
@@ -876,7 +868,7 @@ describe("current real Convex vertical slice", () => {
       expect(
         (
           await hosted.query(api.rev.list, {
-            where: { id: created._id, status: "retained" },
+            where: { id: created._id },
             paginationOpts: { cursor: null, numItems: 10 },
           })
         ).page.map((row) => row.revId),
@@ -1690,7 +1682,7 @@ describe("current real Convex vertical slice", () => {
       expect(
         (
           await client.query(api.rev.list, {
-            where: { id: document._id, status: "retained" },
+            where: { id: document._id },
             paginationOpts: {
               cursor: null,
               numItems: 10,
@@ -1698,7 +1690,7 @@ describe("current real Convex vertical slice", () => {
               maximumBytesRead: 1024 * 1024,
             },
           })
-        ).page.map((rev) => rev.revId),
+        ).page.flatMap((rev) => (rev.status === "retained" ? [rev.revId] : [])),
       ).toEqual([second.revId]);
       await expect(
         client.mutation(api.rev.remove, {

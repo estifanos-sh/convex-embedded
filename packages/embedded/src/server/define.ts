@@ -21,12 +21,7 @@ import type { FunctionManifest } from "./query";
 import { Remote } from "./remote";
 import { runtimeRequestValidator } from "./replay";
 import { Replicated } from "./replicated";
-import {
-  revisionOriginValidator,
-  revisionPageValidator,
-  revisionStatusValidator,
-  revisionValidator,
-} from "../contract/revision";
+import { revisionPageValidator, revisionValidator } from "../contract/revision";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
 export type MergeFields = ReadonlyMap<string, ReadonlyMap<string, MergeField>>;
@@ -153,25 +148,13 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
           await ctx.runQuery(rev.get, { table, rowId: args.id, revId: args.revId }),
       }),
       list: remote.query({
-        args: {
-          where: v.optional(
-            v.object({
-              id: v.optional(v.id(table)),
-              origin: v.optional(revisionOriginValidator),
-              status: v.optional(revisionStatusValidator),
-              createdBefore: v.optional(v.number()),
-            }),
-          ),
-          paginationOpts: paginationOptsValidator,
-        },
+        args: { where: v.object({ id: v.id(table) }), paginationOpts: paginationOptsValidator },
         returns: revisionPageValidator,
-        handler: async (ctx, args) => {
-          const { id, ...where } = args.where ?? {};
-          return await ctx.runQuery(rev.list, {
-            where: { table, ...where, ...(id === undefined ? {} : { rowId: id }) },
+        handler: async (ctx, args) =>
+          await ctx.runQuery(rev.list, {
+            where: { table, rowId: args.where.id },
             paginationOpts: args.paginationOpts,
-          });
-        },
+          }),
       }),
       // A remote handler's row is its plain columns; the collaborative fields are restored by the
       // component, and read back through a replicated query once the restore has settled.

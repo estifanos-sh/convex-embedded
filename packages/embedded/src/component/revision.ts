@@ -1,4 +1,4 @@
-import type { IndexRange, PaginationOptions } from "convex/server";
+import type { PaginationOptions } from "convex/server";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { bytesHash, hashValue } from "../lib/hash";
@@ -13,13 +13,7 @@ import { read as readTime } from "./time";
 type Revision = Doc<"revisions">;
 type Origin = Revision["origin"];
 type Snapshot = { field: string; kind: MergeKind; bytes: ArrayBuffer; hash: string };
-type Where = {
-  table?: string;
-  rowId?: string;
-  origin?: Origin;
-  status?: Revision["status"];
-  createdBefore?: number;
-};
+type Where = { table: string; rowId: string };
 
 const MAX_DELETE = 1024;
 const MAX_LINEAGE = 256;
@@ -296,26 +290,10 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return "unreached";
   }
 
-  #stream(where: Where) {
-    const revisions = paginator(this.ctx.db, schema).query("revisions");
-    // Narrowed consts stay narrowed inside the index callbacks; the fields of `where` would not.
-    const { table, rowId, status, origin, createdBefore } = where;
-    const before = (range: IndexRange & { lt(field: "createdAt", value: number): IndexRange }) =>
-      createdBefore === undefined ? range : range.lt("createdAt", createdBefore);
-    const ranged =
-      table === undefined
-        ? revisions.withIndex("by_createdat", (q) => before(q))
-        : rowId === undefined
-          ? revisions.withIndex("by_table_and_createdat", (q) => before(q.eq("table", table)))
-          : revisions.withIndex("by_table_and_rowid_and_createdat", (q) =>
-              before(q.eq("table", table).eq("rowId", rowId)),
-            );
-    return ranged
-      .order("desc")
-      .filterWith(
-        async (row) =>
-          (status === undefined || row.status === status) &&
-          (origin === undefined || row.origin === origin),
-      );
+  #stream({ table, rowId }: Where) {
+    return paginator(this.ctx.db, schema)
+      .query("revisions")
+      .withIndex("by_table_and_rowid_and_createdat", (q) => q.eq("table", table).eq("rowId", rowId))
+      .order("desc");
   }
 }
