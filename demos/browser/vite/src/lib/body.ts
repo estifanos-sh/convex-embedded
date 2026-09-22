@@ -168,6 +168,14 @@ export function useBodyDocument(
     },
     [session],
   );
+  // A batch held for the push ahead of it is the only input the page has not committed; a page
+  // on its way out commits it now rather than waiting for a settlement it will not see.
+  useEffect(() => {
+    if (session === null) return;
+    const flush = () => void session.controller.flushCommits().catch(() => undefined);
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, [session]);
 
   const subscribe = useCallback(
     (notify: () => void) => session?.controller.subscribe(notify) ?? noSubscription,

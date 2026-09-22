@@ -455,12 +455,14 @@ export async function openEditorBinding(
           return null;
         });
       }
+      trace({ kind: "phase", phase: "committed" });
       if (localInvalidations > 1 || steps.length > 1) refreshRequested = true;
       localInvalidations = 0;
       // The scalars this group wrote are what the next group anchors on, whether or not the
       // refresh that follows patches anything: a refresh that finds nothing else to do, or is
       // overtaken by more input, leaves the bindings as they are.
       if (textTargets !== null) await refreshEditorTextBindings(field, state, textTargets);
+      trace({ kind: "phase", phase: "rebound" });
       if (textTargets === null || refreshRequested) {
         refreshRequested = false;
         await refresh();

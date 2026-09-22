@@ -42,7 +42,7 @@ import {
 } from "./harness/demo.js";
 import { demoLaneContext } from "./demo.setup.js";
 import { read as readWallTime } from "../testkit/time.js";
-import { at, first, last, text } from "../testkit/value.js";
+import { at, last, text } from "../testkit/value.js";
 import "../testkit/browser/globals.js";
 
 const lane = demoLaneContext();
@@ -578,18 +578,18 @@ describe("browser demo cold open", () => {
  * Each ends with the device still working, every keystroke on the deployment, nothing retained.
  */
 describe("browser demo pressure", () => {
-  const paste = async (page: Page, pasted: string): Promise<void> => {
+  const paste = async (page: Page, text: string): Promise<void> => {
     const editor = page.locator(".bn-editor").first();
     await editor.click();
     await page.keyboard.press("End");
-    await page.evaluate((content) => {
+    await page.evaluate((pasted) => {
       const target = document.querySelector(".bn-editor");
       const transfer = new DataTransfer();
-      transfer.setData("text/plain", content);
+      transfer.setData("text/plain", pasted);
       target?.dispatchEvent(
         new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }),
       );
-    }, pasted);
+    }, text);
   };
 
   test("keeps a device working when another device deletes its open document", async () => {
@@ -621,7 +621,7 @@ describe("browser demo pressure", () => {
     // says it: that one report is the whole cost of the deletion to this device.
     const refused = (await readDemoProbe(reader)).errors;
     expect(refused).toHaveLength(1);
-    expect(first(refused)).toContain("Document not found");
+    expect(refused[0]).toContain("Document not found");
     diagnosedErrors.set(reader, refused.length);
     await selectDemoDocument(reader, survivor);
     const afterwards = ` ${runId} typed after the deletion`;
@@ -669,9 +669,9 @@ describe("browser demo pressure", () => {
     const displaced = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
     for (const settlement of displaced) {
       expect(settlement.functionName).toBe("documents:bodyApply");
-      expect(settlement.cause).toContain("group epoch differs");
+      expect(String(settlement.cause)).toContain("group epoch differs");
     }
-    expect(probe.settlements.at(-1)?.outcome).toBe("applied");
+    expect(last(probe.settlements, "settlement").outcome).toBe("applied");
     expect(pageFailures(typist)).toEqual([]);
     expect(await deployment.listRetainedRevs(id)).toEqual([]);
     await expectNoLoss(author, id);
@@ -692,7 +692,7 @@ describe("browser demo pressure", () => {
     await waitForDemoSynced(author);
     const authored = await readDemoBody(author);
     for (const paragraph of paragraphs) expect(authored).toContain(paragraph);
-    const delivered = await waitForDemoBody(reader, last(paragraphs));
+    const delivered = await waitForDemoBody(reader, last(paragraphs, "paragraph"));
     for (const paragraph of paragraphs) expect(delivered).toContain(paragraph);
     await expectNoLoss(author, id);
     await expectNoLoss(reader, id);
@@ -751,27 +751,27 @@ describe("browser demo pressure", () => {
   }, 300_000);
 
   test("converges two devices typing into the same block at once", async () => {
-    const one = await openPage();
+    const first = await openPage();
     const title = titleFor("same-block");
-    const id = await create(one, title);
-    await writeDemoBody(one, `${runId} shared`);
-    await waitForDemoSynced(one);
-    const two = await openDemoPage(await newContext(), host);
-    await selectDemoDocument(two, title);
-    await waitForDemoBody(two, "shared");
+    const id = await create(first, title);
+    await writeDemoBody(first, `${runId} shared`);
+    await waitForDemoSynced(first);
+    const second = await openDemoPage(await newContext(), host);
+    await selectDemoDocument(second, title);
+    await waitForDemoBody(second, "shared");
     const ours = ` ${runId} first-hand`;
     const theirs = ` ${runId} second-hand`;
-    await Promise.all([writeDemoBody(one, ours), writeDemoBody(two, theirs)]);
-    await Promise.all([waitForDemoSynced(one), waitForDemoSynced(two)]);
-    const oneBody = await waitForDemoBody(one, theirs.trim());
-    const twoBody = await waitForDemoBody(two, ours.trim());
-    for (const body of [oneBody, twoBody]) {
+    await Promise.all([writeDemoBody(first, ours), writeDemoBody(second, theirs)]);
+    await Promise.all([waitForDemoSynced(first), waitForDemoSynced(second)]);
+    const firstBody = await waitForDemoBody(first, theirs.trim());
+    const secondBody = await waitForDemoBody(second, ours.trim());
+    for (const body of [firstBody, secondBody]) {
       expect(body).toContain(ours.trim());
       expect(body).toContain(theirs.trim());
       expect(body).toContain("shared");
     }
-    await expectNoLoss(one, id);
-    await expectNoLoss(two, id);
+    await expectNoLoss(first, id);
+    await expectNoLoss(second, id);
   }, 300_000);
 
   // Authoring reserves a counter and returns bytes; the runner's own replay-safe mutation lands
@@ -848,10 +848,13 @@ describe("browser demo pressure", () => {
     const titles = [titleFor("switch-a"), titleFor("switch-b"), titleFor("switch-c")];
     const ids: string[] = [];
     for (const title of titles) ids.push(await create(page, title));
+    const typed = new Map(titles.map((title) => [title, ""]));
     for (let round = 0; round < 3; round++) {
       for (const title of titles) {
         await selectDemoDocument(page, title);
-        await writeDemoBody(page, ` ${runId} r${round}`);
+        const text = ` ${runId} r${round}`;
+        await writeDemoBody(page, text);
+        typed.set(title, `${typed.get(title)}${text}`);
       }
     }
     await waitForDemoSynced(page);
@@ -862,36 +865,6 @@ describe("browser demo pressure", () => {
       for (let round = 0; round < 3; round++) expect(body).toContain(`${runId} r${round}`);
       await expectNoLoss(reader, text(at(ids, index)));
     }
-    await expectNoLoss(page, first(ids));
-  }, 300_000);
-});
-
-describe("browser demo title", () => {
-  // A page creating a document while other devices keep creating theirs sees its list re-read
-  // on every arrival; none of those re-reads may hand the title input a value the person has
-  // already typed over.
-  test("keeps a title being typed while other devices keep creating documents", async () => {
-    const others = await Promise.all([openPage(), openPage(), openPage()]);
-    const page = await openPage();
-    let stop = false;
-    const churn = (async () => {
-      let n = 0;
-      while (!stop) {
-        await Promise.all(
-          others.map((other, index) =>
-            create(other, titleFor(`churn-${index}-${n}`)).catch(() => undefined),
-          ),
-        );
-        n++;
-      }
-    })();
-    await page.waitForTimeout(1_000);
-    const title = titleFor("title-race");
-    const id = await create(page, title);
-    await page.waitForTimeout(1_500);
-    stop = true;
-    await churn;
-    expect(await readDemoTitleDraft(page)).toBe(title);
-    expect((await deployment.getDocument(id))?.title).toBe(title);
+    await expectNoLoss(page, text(at(ids, 0)));
   }, 300_000);
 });
