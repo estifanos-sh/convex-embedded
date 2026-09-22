@@ -133,12 +133,10 @@ export class DemoDeployment {
    * displaced rather than applied, so a non-empty list is the durable shape of data loss.
    */
   async listRetainedRevs(id: string): Promise<Array<{ origin: string; revId: string }>> {
-    const result = await this.call<{ page: Array<{ origin: string; revId: string }> }>(
-      "query",
-      "rev:list",
-      { where: { id, status: "retained" }, paginationOpts: { cursor: null, numItems: 64 } },
-    );
-    return result.page;
+    const result = await this.call<{
+      page: Array<{ origin: string; revId: string; status: "active" | "retained" }>;
+    }>("query", "rev:list", { where: { id }, paginationOpts: { cursor: null, numItems: 64 } });
+    return result.page.filter((revision) => revision.status === "retained");
   }
 
   async removeDocument(id: string): Promise<void> {
