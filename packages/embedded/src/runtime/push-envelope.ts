@@ -129,7 +129,7 @@ export class ReadSet implements ReadTracker {
         plainHash: contentHash,
         merge,
       })),
-      ...this.ranges.map((range) => ({ kind: "range", ...range })),
+      ...this.ranges.map(({ version: _version, ...range }) => ({ kind: "range", ...range })),
     ];
   }
 }

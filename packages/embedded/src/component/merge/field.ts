@@ -184,7 +184,9 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     epoch: number,
   ): Promise<Field> {
     const id = await this.ctx.db.insert("fields", {
-      ...at,
+      table: at.table,
+      rowId: at.rowId,
+      field: at.field,
       kind,
       epoch,
       detached: false,
