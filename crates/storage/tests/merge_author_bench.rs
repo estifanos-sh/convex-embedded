@@ -193,12 +193,44 @@ fn text_page(store: &EmbeddedStore, text: &Value, cursor: Option<&str>) -> Value
     serde_json::from_str(&result.into_json()).expect("json")
 }
 
+fn page_text(page: &Value) -> String {
+    page["page"]
+        .as_array()
+        .expect("runs")
+        .iter()
+        .map(|run| run["text"].as_str().expect("text"))
+        .collect()
+}
+
 fn journal_page(store: &EmbeddedStore, cursor: Option<&str>) -> MergeTokenizedChangePage {
     store
         .merge()
         .change()
         .list_tokenized(&AT, 64, cursor)
         .expect("journal page")
+}
+
+fn retract_runs(store: &EmbeddedStore, text: &Value, runs: &[(&Value, u16, u32)]) -> Vec<u8> {
+    let scalars: Vec<Value> = runs
+        .iter()
+        .map(|(operation, offset, count)| {
+            json!({"ref": {"type": "externalScalar", "selector": {"operationId": operation, "scalarOffset": offset}}, "count": count})
+        })
+        .collect();
+    store
+        .merge()
+        .author()
+        .execute(
+            request(),
+            plan(json!({"commands": [{
+                "type": "textRetract",
+                "slot": 0,
+                "target": {"type": "external", "token": text},
+                "scalars": scalars,
+            }]})),
+        )
+        .expect("retract")
+        .update
 }
 
 /// Authoring and committing one more group must not grow with the field's history. The cached
@@ -443,4 +475,67 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
         small.1,
         large.1
     );
+}
+
+/// Deleting a pasted document names its scalars as the runs they were written in: one run for
+/// one paste, so the group is a few dozen bytes and authoring it costs the paste's length once,
+/// not once per scalar.
+#[test]
+#[ignore = "the group spells one scalar per 27 bytes until the wire encodes sorted scalars as runs (merge: encode::scalar_ids, wire::read_scalar_ids)"]
+fn deleting_a_pasted_document_costs_one_run() {
+    let store = store("merge-delete-paste.db");
+    let text = text_field(&store);
+    let pasted = insert_result(&store, &text, &"p".repeat(20_000), "paste");
+    let started = Instant::now();
+    let update = retract_runs(&store, &text, &[(&pasted, 0, 20_000)]);
+    let authored = started.elapsed();
+    println!(
+        "delete paste: {} bytes in {}us",
+        update.len(),
+        authored.as_micros()
+    );
+    assert!(
+        update.len() <= 200,
+        "delete group is {} bytes",
+        update.len()
+    );
+    assert!(authored.as_millis() < 200, "authoring took {authored:?}");
+    commit(&store, update, "delete");
+    let page = text_page(&store, &text, None);
+    assert!(page["page"].as_array().expect("runs").is_empty());
+}
+
+/// What a writer already retracted keeps its place in the order, so a later delete spanning it
+/// names only the scalars it still sees, as the runs the read handed out.
+#[test]
+fn a_delete_may_span_scalars_already_retracted() {
+    let store = store("merge-delete-across-gap.db");
+    let text = text_field(&store);
+    let written = insert_result(&store, &text, "abcde", "write");
+    commit(
+        &store,
+        retract_runs(&store, &text, &[(&written, 2, 1)]),
+        "delete-c",
+    );
+    assert_eq!(page_text(&text_page(&store, &text, None)), "abde");
+    commit(
+        &store,
+        retract_runs(&store, &text, &[(&written, 1, 1), (&written, 3, 1)]),
+        "delete-bd",
+    );
+    assert_eq!(page_text(&text_page(&store, &text, None)), "ae");
+}
+
+/// Identities in a result travel as base64 text, and a request may name them either way.
+#[test]
+fn a_result_spells_identities_as_base64_text_and_a_request_may_spell_them_as_bytes() {
+    let store = store("merge-token-spelling.db");
+    let text = text_field(&store);
+    let bytes = text["bytes"].as_str().expect("token bytes are base64 text");
+    let decoded = base64::decode(bytes).expect("token bytes decode");
+    assert_eq!(decoded.len(), 66);
+    let mut as_bytes = text.clone();
+    as_bytes["bytes"] = Value::Array(decoded.into_iter().map(Value::from).collect());
+    insert_at_end(&store, &as_bytes, "x", "insert");
+    assert_eq!(page_text(&text_page(&store, &text, None)), "x");
 }

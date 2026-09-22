@@ -327,12 +327,6 @@ fn tokenized_change_data(
 
     let element = |id: &String| native_identity_token(scope, id, IdentityKind::Element);
     let scalar = |id: &String| native_scalar_token(scope, id);
-    let scalars = |runs: &[merge::change::ScalarRun]| {
-        runs.iter()
-            .flat_map(merge::change::ScalarRun::ids)
-            .map(|id| scalar(&id))
-            .collect::<Result<Vec<_>, _>>()
-    };
     Ok(match item {
         ChangeItem::Reset(_) => Data::Empty {},
         ChangeItem::Register(change) => Data::Register {
@@ -381,21 +375,21 @@ fn tokenized_change_data(
         ChangeItem::Text(change) => Data::Text {
             left: change.left.as_ref().map(scalar).transpose()?,
             right: change.right.as_ref().map(scalar).transpose()?,
-            removed: scalars(&change.removed)?,
+            removed: native_scalar_runs(scope, &change.removed)?,
             values: change
                 .values
                 .iter()
                 .map(|entry| {
                     Ok(crate::field::MergeChangeTextRun {
                         text: entry.text.clone(),
-                        scalar_ids: scalars(&entry.scalars)?,
+                        scalars: native_scalar_runs(scope, &entry.scalars)?,
                     })
                 })
                 .collect::<Result<_, StorageError>>()?,
         },
         ChangeItem::TextMark(change) => Data::TextMark {
             key: change.key.clone(),
-            scalar_ids: scalars(&change.scalars)?,
+            scalars: native_scalar_runs(scope, &change.scalars)?,
             value: change
                 .value
                 .as_ref()
@@ -631,16 +625,43 @@ fn native_identity_token(
     })
 }
 
-fn native_scalar_token(
+/// Consecutive scalars of one insertion, as the runs their identities spell: `count` scalars
+/// from `scalar_offset` of one operation. A pasted paragraph is one run rather than one token
+/// per character.
+fn native_scalar_runs(
     scope: merge::checkpoint::CausalScope,
-    value: &str,
-) -> Result<crate::field::MergeChangeScalar, StorageError> {
+    runs: &[merge::change::ScalarRun],
+) -> Result<Vec<crate::field::MergeChangeScalarRun>, StorageError> {
+    runs.iter()
+        .map(|run| {
+            Ok(crate::field::MergeChangeScalarRun {
+                operation_id: native_identity_token(
+                    scope,
+                    &run.operation_id,
+                    merge::token::IdentityKind::Operation,
+                )?,
+                scalar_offset: run.scalar_offset,
+                count: run.count,
+            })
+        })
+        .collect()
+}
+
+fn split_scalar(value: &str) -> Result<(&str, u16), StorageError> {
     let (operation, offset) = value
         .split_once('/')
         .ok_or_else(|| invalid_native_change("scalar"))?;
     let scalar_offset = offset
         .parse::<u16>()
         .map_err(|_| invalid_native_change("scalar"))?;
+    Ok((operation, scalar_offset))
+}
+
+fn native_scalar_token(
+    scope: merge::checkpoint::CausalScope,
+    value: &str,
+) -> Result<crate::field::MergeChangeScalar, StorageError> {
+    let (operation, scalar_offset) = split_scalar(value)?;
     let operation_id =
         native_identity_token(scope, operation, merge::token::IdentityKind::Operation)?;
     let bytes = merge::token::IdentityTokenValue::scalar(&operation_id.bytes, scalar_offset)
@@ -1837,6 +1858,9 @@ mod tests {
     fn native_change_page_binds_origins_owners_and_scalars_to_its_scope() {
         let operation = format!("{}:0:0", merge::bytes::hex(&ACTOR));
         let scalar = format!("{operation}/0");
+        let scalars: Vec<String> = (0..3)
+            .map(|offset| format!("{operation}/{offset}"))
+            .collect();
         let page = MergeChangePage {
             page: vec![merge::change::ChangeItem::Text(merge::change::TextChange {
                 tag: merge::change::TextTag::Text,
@@ -1859,8 +1883,9 @@ mod tests {
                 right: None,
                 removed: merge::change::ScalarRun::coalesce([scalar.as_str()]).expect("scalar"),
                 values: vec![merge::change::TextRun {
-                    text: "x".to_owned(),
-                    scalars: merge::change::ScalarRun::coalesce([scalar.as_str()]).expect("scalar"),
+                    text: "xyz".to_owned(),
+                    scalars: merge::change::ScalarRun::coalesce(scalars.iter().map(String::as_str))
+                        .expect("scalars"),
                 }],
             })],
             is_done: true,
@@ -1875,27 +1900,26 @@ mod tests {
         )
         .expect("tokenize page");
         let item = serde_json::to_value(encoded).expect("page JSON");
+        let width = |value: &serde_json::Value| {
+            base64::decode(value.as_str().expect("identity bytes are base64 text"))
+                .expect("identity bytes decode")
+                .len()
+        };
+        assert_eq!(width(&item["page"][0]["origin"]["groupId"]["bytes"]), 68);
         assert_eq!(
-            item["page"][0]["origin"]["groupId"]["bytes"]
-                .as_array()
-                .unwrap()
-                .len(),
-            68
-        );
-        assert_eq!(
-            item["page"][0]["owners"][0]["ref"]["id"]["bytes"]
-                .as_array()
-                .unwrap()
-                .len(),
+            width(&item["page"][0]["owners"][0]["ref"]["id"]["bytes"]),
             66
         );
         assert_eq!(item["page"][0]["owners"][0]["ref"]["kind"], "map");
+        assert_eq!(width(&item["page"][0]["left"]["bytes"]), 68);
+        assert_eq!(item["page"][0]["removed"][0]["count"], 1);
+        let run = &item["page"][0]["values"][0]["scalars"];
+        assert_eq!(run.as_array().expect("runs").len(), 1);
+        assert_eq!(width(&run[0]["operationId"]["bytes"]), 66);
+        assert_eq!(run[0]["scalarOffset"], 0);
         assert_eq!(
-            item["page"][0]["values"][0]["scalarIds"][0]["bytes"]
-                .as_array()
-                .unwrap()
-                .len(),
-            68
+            run[0]["count"], 3,
+            "consecutive scalars of one insertion are one run"
         );
     }
 }

@@ -15,8 +15,35 @@ use crate::{MergeFieldKind, StorageError};
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MergeToken {
+    #[serde(with = "token_bytes")]
     pub bytes: Vec<u8>,
     pub key: String,
+}
+
+/// Identity bytes on the wire as base64 text: a page of a document names thousands of
+/// identities, and an array of numbers costs three characters a byte and a number parse each.
+/// A request may still spell them as an array.
+pub(crate) mod token_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&base64::encode(bytes))
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Spelling {
+            Text(String),
+            Bytes(Vec<u8>),
+        }
+        match Spelling::deserialize(deserializer)? {
+            Spelling::Text(text) => base64::decode(text).map_err(serde::de::Error::custom),
+            Spelling::Bytes(bytes) => Ok(bytes),
+        }
+    }
 }
 
 impl MergeToken {
@@ -81,6 +108,8 @@ pub struct MergeFieldAuthorRequest {
 
 const AUTHOR_PLAN_MAX_BYTES: usize = 262_144;
 const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
+/// The scalars one insert may write, and so the furthest a run into it may reach.
+const MAX_RUN_SCALARS: usize = 32_768;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -186,7 +215,7 @@ enum MergeAuthorCommand {
     TextMarkAssign {
         slot: u32,
         target: MergeAuthorTarget,
-        scalars: Vec<MergeAuthorReference>,
+        scalars: Vec<MergeAuthorScalarRun>,
         key: String,
         value: MergeAuthorPlanValue,
         affinity: TextMarkAffinity,
@@ -194,15 +223,24 @@ enum MergeAuthorCommand {
     TextRetract {
         slot: u32,
         target: MergeAuthorTarget,
-        scalars: Vec<MergeAuthorReference>,
+        scalars: Vec<MergeAuthorScalarRun>,
     },
     TextMarkRetract {
         slot: u32,
         target: MergeAuthorTarget,
-        scalars: Vec<MergeAuthorReference>,
+        scalars: Vec<MergeAuthorScalarRun>,
         key: String,
         affinity: TextMarkAffinity,
     },
+}
+
+/// `count` scalars from one insert, starting at the scalar `reference` names.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MergeAuthorScalarRun {
+    #[serde(rename = "ref")]
+    reference: MergeAuthorReference,
+    count: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -996,10 +1034,7 @@ impl MergeFieldDraft {
                 affinity,
             } => {
                 let target = Self::target(slots, &target)?;
-                let scalars = scalars
-                    .iter()
-                    .map(|reference| self.scalar_reference(slots, reference))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let scalars = self.scalar_runs(slots, &scalars)?;
                 let operation = self.text_mark_assign(
                     target.as_ref(),
                     &scalars,
@@ -1015,10 +1050,7 @@ impl MergeFieldDraft {
                 scalars,
             } => {
                 let target = Self::target(slots, &target)?;
-                let scalars = scalars
-                    .iter()
-                    .map(|reference| self.scalar_reference(slots, reference))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let scalars = self.scalar_runs(slots, &scalars)?;
                 let operation = self.text_retract(target.as_ref(), &scalars)?;
                 Self::operation_slot(slots, slot, operation)
             }
@@ -1030,10 +1062,7 @@ impl MergeFieldDraft {
                 affinity,
             } => {
                 let target = Self::target(slots, &target)?;
-                let scalars = scalars
-                    .iter()
-                    .map(|reference| self.scalar_reference(slots, reference))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let scalars = self.scalar_runs(slots, &scalars)?;
                 let operation = self.text_mark_retract(target.as_ref(), &scalars, key, affinity)?;
                 Self::operation_slot(slots, slot, operation)
             }
@@ -1083,6 +1112,39 @@ impl MergeFieldDraft {
             MergeAuthorSlot::Container(container) => Ok(container.id.clone()),
             _ => Err(author_error("slot is not a container")),
         }
+    }
+
+    /// The scalars `runs` cover, each run expanded from the insert it starts in.
+    fn scalar_runs(
+        &self,
+        slots: &[MergeAuthorSlot],
+        runs: &[MergeAuthorScalarRun],
+    ) -> Result<Vec<MergeScalarSelector>, StorageError> {
+        let leaves = || author_error("scalar run leaves its insert");
+        let mut scalars = Vec::new();
+        for run in runs {
+            let start = self.scalar_reference(slots, &run.reference)?;
+            let end = usize::from(start.scalar_offset)
+                .checked_add(usize::try_from(run.count).map_err(|_| leaves())?)
+                .filter(|end| run.count > 0 && *end <= MAX_RUN_SCALARS)
+                .ok_or_else(leaves)?;
+            if let MergeAuthorReference::Slot { slot, .. } = run.reference {
+                if let MergeAuthorSlot::Text(insertion) = Self::slot(slots, slot)? {
+                    if end > insertion.scalars.len() {
+                        return Err(leaves());
+                    }
+                }
+            }
+            scalars.extend(
+                (start.scalar_offset..)
+                    .take(end - usize::from(start.scalar_offset))
+                    .map(|offset| MergeScalarSelector {
+                        operation_id: start.operation_id.clone(),
+                        scalar_offset: offset,
+                    }),
+            );
+        }
+        Ok(scalars)
     }
 
     fn scalar_reference(
@@ -1156,17 +1218,17 @@ impl MergeFieldDraft {
         }
     }
 
-    fn position_reference(
-        slots: &[MergeAuthorSlot],
-        reference: &MergeAuthorReference,
-    ) -> Result<MergeToken, StorageError> {
+    fn position_reference<'s>(
+        slots: &'s [MergeAuthorSlot],
+        reference: &'s MergeAuthorReference,
+    ) -> Result<&'s MergeToken, StorageError> {
         match reference {
-            MergeAuthorReference::External { token } => Ok(token.clone()),
+            MergeAuthorReference::External { token } => Ok(token),
             MergeAuthorReference::Slot { slot, output, .. }
                 if *output == Some(MergeAuthorSlotOutput::Position) =>
             {
                 match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Placement(placed) => Ok(placed.position_id.clone()),
+                    MergeAuthorSlot::Placement(placed) => Ok(&placed.position_id),
                     _ => Err(author_error("slot is not a placement")),
                 }
             }
@@ -1215,14 +1277,14 @@ impl MergeFieldDraft {
                 container,
                 parent,
                 kind,
-                &Self::position_reference(slots, reference)?,
+                Self::position_reference(slots, reference)?,
                 PositionAffinity::Right,
             ),
             MergeAuthorAnchor::After { reference } => self.position_relative_id(
                 container,
                 parent,
                 kind,
-                &Self::position_reference(slots, reference)?,
+                Self::position_reference(slots, reference)?,
                 PositionAffinity::Left,
             ),
         }

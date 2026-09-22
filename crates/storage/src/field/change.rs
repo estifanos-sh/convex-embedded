@@ -148,12 +148,12 @@ pub(crate) enum MergeChangeData {
     Text {
         left: Option<MergeChangeScalar>,
         right: Option<MergeChangeScalar>,
-        removed: Vec<MergeChangeScalar>,
+        removed: Vec<MergeChangeScalarRun>,
         values: Vec<MergeChangeTextRun>,
     },
     TextMark {
         key: String,
-        scalar_ids: Vec<MergeChangeScalar>,
+        scalars: Vec<MergeChangeScalarRun>,
         value: Option<MergeChangeValueEntry>,
     },
     Tree {
@@ -192,17 +192,27 @@ pub(crate) struct MergeChangeSequenceEntry {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeChangeScalar {
+    #[serde(with = "super::author::token_bytes")]
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,
     pub(crate) operation_id: MergeToken,
     pub(crate) scalar_offset: u16,
 }
 
+/// Consecutive scalars one insertion wrote: `count` of them from `scalar_offset`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeChangeScalarRun {
+    pub(crate) operation_id: MergeToken,
+    pub(crate) scalar_offset: u16,
+    pub(crate) count: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeChangeTextRun {
     pub(crate) text: String,
-    pub(crate) scalar_ids: Vec<MergeChangeScalar>,
+    pub(crate) scalars: Vec<MergeChangeScalarRun>,
 }
 
 #[derive(Clone, Debug, Serialize)]

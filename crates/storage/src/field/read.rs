@@ -73,6 +73,7 @@ pub(crate) struct MergeReadTreeEntry {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadScalarId {
+    #[serde(with = "super::author::token_bytes")]
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,
     pub(crate) operation_id: MergeToken,
@@ -87,12 +88,28 @@ pub(crate) struct MergeReadTextScalar {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-/// A maximal span of consecutive scalars carrying the same marks. A page holds as many runs as
-/// its scalars' marks change, so a reader renders styled text from one listing.
+/// A maximal span of consecutive scalars carrying the same marks, its scalars named as the runs
+/// their insertions wrote them in. A page holds as many runs as its scalars' marks change, so a
+/// reader renders styled text from one listing, and a pasted paragraph is one run rather than
+/// one identity per character.
 pub(crate) struct MergeReadTextRun {
     text: String,
-    scalar_ids: Vec<MergeReadScalarId>,
+    scalars: Vec<MergeReadScalarRun>,
     marks: Vec<MergeReadTextMark>,
+}
+
+/// Consecutive scalars one insertion wrote: `count` of them from `scalar_offset`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeReadScalarRun {
+    operation_id: MergeToken,
+    scalar_offset: u16,
+    count: u32,
+}
+
+impl MergeReadScalarRun {
+    /// The encoded width of one run: its operation, offset, and count.
+    const BINDING_BYTES: usize = 25 + 2 + 5;
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -668,44 +685,73 @@ impl<'a> MergeMaterializedReader<'a> {
             let selector = format!("{selector}:text.list:{position_selector}");
             let length = scalars.len();
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
+            // A page holds `num_items` runs within the byte bound. The bound is kept with a
+            // running estimate that never undercounts the encoding — the text as UTF-8, a fixed
+            // width per scalar run, the marks once per run — so a long run costs its length
+            // once, not once per scalar it grows by.
             let mut runs: Vec<MergeReadTextRun> = Vec::new();
-            let mut run = MergeReadTextRun {
-                text: String::new(),
-                scalar_ids: Vec::new(),
-                marks: Vec::new(),
-            };
+            let mut open: Option<MergeReadTextRun> = None;
             let mut run_marks: Option<&[merge::engine::MaterializedTextMark]> = None;
+            let mut span: Option<(OperationId, u16, u32)> = None;
             let mut bytes = 0;
             let mut next = offset;
-            for scalar in scalars.iter().skip(offset).take(pagination.num_items) {
-                if run_marks != Some(scalar.marks.as_slice()) {
-                    let opened = MergeReadTextRun {
-                        text: String::new(),
-                        scalar_ids: Vec::new(),
-                        marks: self.text_marks(engine, &scalar.marks)?,
-                    };
-                    if run_marks.replace(&scalar.marks).is_some() {
-                        let closed = std::mem::replace(&mut run, opened);
-                        bytes += closed.binding_bytes()?.len();
-                        runs.push(closed);
-                    } else {
-                        run = opened;
+            for scalar in scalars.iter().skip(offset) {
+                let run = match &mut open {
+                    Some(run) if run_marks == Some(scalar.marks.as_slice()) => run,
+                    slot => {
+                        if let Some(closed) = slot.take() {
+                            runs.push(closed);
+                        }
+                        if runs.len() == pagination.num_items {
+                            break;
+                        }
+                        span = None;
+                        let mut opened = MergeReadTextRun {
+                            text: String::new(),
+                            scalars: Vec::new(),
+                            marks: self.text_marks(engine, &scalar.marks)?,
+                        };
+                        bytes += opened.binding_bytes()?.len();
+                        opened.text.reserve(64);
+                        run_marks = Some(scalar.marks.as_slice());
+                        slot.insert(opened)
                     }
-                }
-                let scalar = self.text_scalar(scalar)?;
-                run.text.push_str(&scalar.value);
-                run.scalar_ids.push(scalar.id);
-                let run_bytes = run.binding_bytes()?.len();
-                if bytes + run_bytes > MAX_PAGE_BYTES {
-                    run.text.pop();
-                    run.scalar_ids.pop();
+                };
+                // A scalar that continues the span before it costs its character alone; only a
+                // span's first scalar has its operation encoded as a token.
+                let id = required(scalar.production_scalar_id, &scalar.scalar_id)?;
+                let extends = span.as_ref().is_some_and(|(operation, offset, count)| {
+                    *operation == id.operation_id
+                        && u32::from(*offset) + *count == u32::from(id.scalar_offset)
+                });
+                let cost = scalar.value.len_utf8()
+                    + if extends {
+                        0
+                    } else {
+                        MergeReadScalarRun::BINDING_BYTES
+                    };
+                if bytes + cost > MAX_PAGE_BYTES {
                     break;
+                }
+                bytes += cost;
+                run.text.push(scalar.value);
+                match (&mut span, run.scalars.last_mut()) {
+                    (Some((_, _, count)), Some(last)) if extends => {
+                        *count += 1;
+                        last.count += 1;
+                    }
+                    _ => {
+                        run.scalars.push(MergeReadScalarRun {
+                            operation_id: self.operation_token(&id.operation_id)?,
+                            scalar_offset: id.scalar_offset,
+                            count: 1,
+                        });
+                        span = Some((id.operation_id, id.scalar_offset, 1));
+                    }
                 }
                 next += 1;
             }
-            if !run.scalar_ids.is_empty() {
-                runs.push(run);
-            }
+            runs.extend(open.filter(|run| !run.scalars.is_empty()));
             let is_done = next == length;
             if !is_done && runs.is_empty() {
                 return Err(read_error("one text scalar exceeds the page byte bound"));
@@ -1386,9 +1432,11 @@ impl BindingResult for MergeReadTextScalar {
 impl BindingResult for MergeReadTextRun {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.text)?;
-        push_vu32(output, self.scalar_ids.len())?;
-        for scalar in &self.scalar_ids {
-            push_scalar_identity(output, scalar)?;
+        push_vu32(output, self.scalars.len())?;
+        for run in &self.scalars {
+            push_identity(output, &run.operation_id, 25)?;
+            output.extend_from_slice(&run.scalar_offset.to_be_bytes());
+            push_vu32(output, usize::try_from(run.count).map_err(read_error)?)?;
         }
         push_vu32(output, self.marks.len())?;
         for mark in &self.marks {
@@ -1833,6 +1881,8 @@ mod tests {
             .expect("author text retraction");
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
+        // The two visible scalars carry the same marks, so they are one run; the hidden scalar
+        // between them splits the run's scalars into two spans of the one insertion.
         let first = reader
             .text_list(
                 &address,
@@ -1842,34 +1892,31 @@ mod tests {
                     cursor: None,
                 },
             )
-            .expect("first plain text page");
-        assert_eq!(first.page[0].text, "a");
-        assert!(!first.is_done);
-        let second = reader
-            .text_list(
-                &address,
-                None,
-                MergeReadPagination {
-                    num_items: 1,
-                    cursor: Some(first.continue_cursor.clone()),
-                },
-            )
-            .expect("second plain text page");
-        assert_eq!(second.page[0].text, "c");
-        assert!(second.is_done);
+            .expect("plain text page");
+        assert_eq!(first.page[0].text, "ac");
+        assert!(first.is_done);
+        assert_eq!(
+            first.page[0]
+                .scalars
+                .iter()
+                .map(|run| (run.scalar_offset, run.count))
+                .collect::<Vec<_>>(),
+            [(0, 1), (2, 1)]
+        );
 
-        let mut hidden = first.page[0].scalar_ids[0].clone();
-        hidden.scalar_offset = 1;
-        hidden.bytes =
-            IdentityTokenValue::scalar(&hidden.operation_id.bytes, 1).expect("hidden bytes");
-        hidden.key =
-            IdentityTokenValue::scalar_key(&hidden.operation_id.bytes, 1).expect("hidden key");
+        let operation_id = first.page[0].scalars[0].operation_id.clone();
+        let hidden = MergeReadScalarId {
+            bytes: IdentityTokenValue::scalar(&operation_id.bytes, 1).expect("hidden bytes"),
+            key: IdentityTokenValue::scalar_key(&operation_id.bytes, 1).expect("hidden key"),
+            operation_id: operation_id.clone(),
+            scalar_offset: 1,
+        };
         assert!(reader
             .text_get(&address, &hidden)
             .expect("read hidden scalar")
             .is_none());
         let hidden_selector = MergeScalarSelector {
-            operation_id: hidden.operation_id.clone(),
+            operation_id: operation_id.clone(),
             scalar_offset: 1,
         };
         let marks = |selector: &MergeScalarSelector| {
@@ -1887,7 +1934,7 @@ mod tests {
         };
         assert!(marks(&hidden_selector).is_empty());
         let visible_selector = MergeScalarSelector {
-            operation_id: second.page[0].scalar_ids[0].operation_id.clone(),
+            operation_id,
             scalar_offset: 2,
         };
         assert_eq!(marks(&visible_selector)[0].key, "bold");
@@ -1906,7 +1953,7 @@ mod tests {
     }
 
     #[test]
-    fn text_list_preserves_scalar_id_pages_and_continuations() {
+    fn text_list_names_a_long_insertion_as_one_run_and_pages_by_runs() {
         let mut field = MergeField::default();
         field
             .author(
@@ -1920,12 +1967,28 @@ mod tests {
                 }],
             )
             .expect("author text");
+        // Each later insertion at the start is its own scalar run; every run of the page is
+        // bounded by the page's items, not its scalars.
+        for index in 0..3 {
+            field
+                .author(
+                    MergeFieldKind::Text,
+                    [4; 16],
+                    7,
+                    &[AuthoredOperation::TextInsert {
+                        container: None,
+                        after: None,
+                        text: format!("{index}"),
+                    }],
+                )
+                .expect("author more text");
+        }
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
         let address = MergeReadContainer::Root {
             kind: ContainerKind::Text,
         };
-        let first = reader
+        let whole = reader
             .text_list(
                 &address,
                 None,
@@ -1934,44 +1997,20 @@ mod tests {
                     cursor: None,
                 },
             )
-            .expect("first text page");
-        let second = reader
-            .text_list(
-                &address,
-                None,
-                MergeReadPagination {
-                    num_items: 64,
-                    cursor: Some(first.continue_cursor.clone()),
-                },
-            )
-            .expect("second text page");
-        let third = reader
-            .text_list(
-                &address,
-                None,
-                MergeReadPagination {
-                    num_items: 64,
-                    cursor: Some(second.continue_cursor.clone()),
-                },
-            )
-            .expect("third text page");
-
-        assert_eq!(first.page[0].text.len(), 64);
-        assert_eq!(second.page[0].text.len(), 64);
-        assert_eq!(third.page[0].text, "aa");
-        assert!(!first.is_done);
-        assert!(!second.is_done);
-        assert!(third.is_done);
-        assert!(third.continue_cursor.is_empty());
-        let offsets = first
-            .page
-            .into_iter()
-            .chain(second.page)
-            .chain(third.page)
-            .flat_map(|run| run.scalar_ids)
-            .map(|id| id.scalar_offset)
-            .collect::<Vec<_>>();
-        assert_eq!(offsets, (0..130).collect::<Vec<_>>());
+            .expect("whole text page");
+        assert!(whole.is_done);
+        assert!(whole.continue_cursor.is_empty());
+        assert_eq!(whole.page.len(), 1, "unmarked scalars are one run");
+        assert_eq!(whole.page[0].text.len(), 133);
+        assert_eq!(
+            whole.page[0]
+                .scalars
+                .iter()
+                .map(|run| run.count)
+                .collect::<Vec<_>>(),
+            [1, 1, 1, 130],
+            "each insertion at the start is its own scalar run, before the ones it preceded"
+        );
     }
 
     #[test]
@@ -2141,12 +2180,14 @@ mod tests {
             id: text_id.clone(),
             kind: ContainerKind::Text,
         };
+        // The marks change after the first scalar, so the text is two runs; a page of one run
+        // stops there and continues from the cursor it seals.
         let first = reader
             .text_list(
                 &text_address,
                 None,
                 MergeReadPagination {
-                    num_items: 2,
+                    num_items: 1,
                     cursor: None,
                 },
             )
@@ -2155,9 +2196,9 @@ mod tests {
             first
                 .page
                 .iter()
-                .map(|run| (run.text.as_str(), run.scalar_ids.len(), run.marks.len()))
+                .map(|run| (run.text.as_str(), run.scalars.len(), run.marks.len()))
                 .collect::<Vec<_>>(),
-            [("A", 1, 1), ("😀", 1, 0)],
+            [("A", 1, 1)],
             "a page splits into runs where the marks change"
         );
         assert_eq!(first.page[0].marks[0].key, "bold");
@@ -2188,7 +2229,7 @@ mod tests {
             .expect("positioned text page");
         assert_eq!(positioned.page[0].text, "😀é");
         let scalar_selector = MergeScalarSelector {
-            operation_id: first.page[0].scalar_ids[0].operation_id.clone(),
+            operation_id: first.page[0].scalars[0].operation_id.clone(),
             scalar_offset: 0,
         };
         assert_eq!(
@@ -2347,10 +2388,20 @@ mod tests {
                 },
             )
             .expect("second text page");
-        assert_eq!(second.page[0].text, "é");
-        assert_eq!(second.page[0].scalar_ids.len(), 1);
+        assert_eq!(second.page[0].text, "😀é");
+        assert_eq!(second.page[0].scalars.len(), 1);
+        assert_eq!(second.page[0].scalars[0].count, 2);
         assert!(second.is_done);
-        let scalar = second.page[0].scalar_ids[0].clone();
+        let run = &second.page[0].scalars[0];
+        let offset = run.scalar_offset + 1;
+        let scalar = MergeReadScalarId {
+            bytes: IdentityTokenValue::scalar(&run.operation_id.bytes, offset)
+                .expect("scalar bytes"),
+            key: IdentityTokenValue::scalar_key(&run.operation_id.bytes, offset)
+                .expect("scalar key"),
+            operation_id: run.operation_id.clone(),
+            scalar_offset: offset,
+        };
         assert_eq!(
             reader
                 .text_get(&text_address, &scalar)
