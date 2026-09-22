@@ -3,24 +3,29 @@ import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-const schema = defineSchema({
-  messages: defineTable({
+import type { ConvexEmbeddedClient as Client } from "../../dist/node.mjs";
+import type {
+  defineEmbeddedSchema as Define,
+  replicatedTable as Replicated,
+} from "../../dist/schema.mjs";
+
+const {
+  defineEmbeddedSchema,
+  replicatedTable,
+}: { defineEmbeddedSchema: typeof Define; replicatedTable: typeof Replicated } = await import(
+  new URL("../../dist/schema.mjs", import.meta.url).href
+);
+const { ConvexEmbeddedClient }: { ConvexEmbeddedClient: typeof Client } = await import(
+  new URL("../../dist/node.mjs", import.meta.url).href
+);
+
+const schema = defineEmbeddedSchema({
+  messages: replicatedTable({
     body: v.string(),
   }),
 });
-
-const { ConvexEmbeddedClient } = (await import(
-  new URL("../../dist/node.mjs", import.meta.url).href
-)) as {
-  ConvexEmbeddedClient: new (options: {
-    modules: Record<string, unknown>;
-    path: string;
-    schema: typeof schema;
-  }) => { close(): Promise<void>; open(): Promise<void> };
-};
 
 process.env.CONVEX_EMBEDDED_NATIVE = new URL(
   `../../dist/native/${nativeTarget()}/convex-embedded.node`,
