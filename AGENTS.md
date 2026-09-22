@@ -148,3 +148,10 @@ Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.a
 field on it. One composition root, `new ConvexEmbeddedClient(options)`, builds the tree;
 collaborators arrive through constructors. A file holds one receiver (Rust: one `impl` block per
 receiver per file).
+
+Each behaviour has one implementation. Folding a merge field's history into a checkpoint is the
+component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `foldWrite` when a group
+lands at a `FOLD_EVERY_HEIGHT` multiple); the device engine replays checkpoints and tails and
+never folds. A second implementation standing beside the product one as a "reference" or
+"oracle" is dead code: the protocol fixtures under `protocol/` are the oracle, and a test asserts
+against them or against the product path.
