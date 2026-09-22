@@ -465,7 +465,8 @@ impl Txn<'_> {
                 self.doc_write(&write, &table, false)?;
             }
         }
-        self.remote_doc_write(&head)
+        let previous = self.remote_doc_read(table_name, local_id)?;
+        self.remote_doc_write(&head, previous.as_ref())
     }
 
     fn materialize_remote_membership(

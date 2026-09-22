@@ -272,6 +272,114 @@ fn count_plans_stay_index_backed() {
     }
 }
 
+/// A store with the internal tables (and their secondary indexes) created but no rows. The turso
+/// planner chooses an index from schema heuristics, not row counts (no `ANALYZE` is run), and the
+/// `INDEXED BY` hint forces the choice regardless — so an empty store exercises the exact plan that
+/// ships.
+fn setup_only(path: &std::path::Path) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    store
+}
+
+#[test]
+fn internal_point_reads_seek_pk_autoindex() {
+    let path = db_path("internal");
+    let store = setup_only(&path);
+    drop(store);
+
+    let (io, _db, conn) = raw_conn(&path);
+
+    let cases = [
+        (
+            "READ_PROJECTION",
+            generation_sql(crate::sql::projections::READ_PROJECTION),
+            generation_sql("__embedded_projections"),
+            &["identity_key=?", "table_name=?", "document_id=?"],
+            generation_sql("ix__embedded_projections__seen"),
+        ),
+        (
+            "DELETE_PROJECTION_ROW",
+            generation_sql(crate::sql::projections::DELETE_PROJECTION_ROW),
+            generation_sql("__embedded_projections"),
+            &["identity_key=?", "table_name=?", "document_id=?"],
+            generation_sql("ix__embedded_projections__seen"),
+        ),
+    ];
+
+    for (label, sql, table, keys, wrong_index) in cases {
+        let autoindex = format!("sqlite_autoindex_{table}_1");
+        let p = plan(&io, &conn, &sql);
+        println!("\n{label}:\n  {sql}\n  -> {p}");
+        let lower = p.to_lowercase();
+        assert!(
+            lower.contains(&autoindex),
+            "{label} does not seek the PK auto-index {autoindex}: {p}"
+        );
+        for key in keys {
+            assert!(
+                lower.contains(key),
+                "{label} no longer constrains {key} in the seek: {p}"
+            );
+        }
+        assert!(
+            !lower.contains(&wrong_index.to_lowercase()),
+            "{label} still uses the mis-costed secondary index {wrong_index}: {p}"
+        );
+        assert!(
+            !lower.contains(&format!("scan {table}")),
+            "{label} fell back to a partition scan: {p}"
+        );
+    }
+}
+
+/// The statements a remote page issues per adopted row. Each seeks the secondary index built for
+/// its key; without the `INDEXED BY` pin turso seeks the PK prefix and filters the partition, so a
+/// pull of N rows into a store of M costs N×M.
+#[test]
+fn page_adoption_statements_seek_their_row_index() {
+    let path = db_path("adoption");
+    let store = setup_only(&path);
+    drop(store);
+    let (io, _db, conn) = raw_conn(&path);
+
+    let cases = [
+        (
+            "READ_ID_MAPPING_BY_CONVEX_ID",
+            generation_sql(crate::sql::replication::READ_ID_MAPPING_BY_CONVEX_ID),
+            generation_sql("ux__embedded_id_mappings__convex"),
+            "convex_id=?",
+        ),
+        (
+            "READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW",
+            generation_sql(crate::sql::projections::READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW),
+            generation_sql("ix__embedded_memberships__row"),
+            "server_document_id=?",
+        ),
+        (
+            "READ_PROJECTION_HEAD_BY_SERVER",
+            generation_sql(crate::sql::projections::READ_PROJECTION_HEAD_BY_SERVER),
+            generation_sql("ix__embedded_projections__server"),
+            "server_document_id=?",
+        ),
+        (
+            "DELETE_DOC",
+            generation_sql(&crate::sql::documents::delete_doc("vals")),
+            generation_sql("ix__vals__by_id"),
+            "id=?",
+        ),
+    ];
+    for (label, sql, index, key) in cases {
+        let p = plan(&io, &conn, &sql);
+        println!("\n{label}:\n  {sql}\n  -> {p}");
+        let lower = p.to_lowercase();
+        assert!(
+            lower.contains(&index.to_lowercase()) && lower.contains(key),
+            "{label} does not seek {key} through {index}: {p}"
+        );
+    }
+}
+
 #[test]
 fn deleted_id_mapping_read_seeks_the_deleted_partial_index() {
     let path = db_path("deleted-mapping");

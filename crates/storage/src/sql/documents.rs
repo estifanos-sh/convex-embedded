@@ -393,8 +393,9 @@ pub(crate) fn update_doc_data(table: &str) -> String {
 
 pub(crate) fn delete_doc(table: &str) -> String {
     format!(
-        "DELETE FROM {} WHERE {} AND {}",
+        "DELETE FROM {} INDEXED BY {} WHERE {} AND {}",
         quoted(&doc_table(table)),
+        index_name(table, "by_id"),
         compare(IDENTITY_KEY, "="),
         compare(ID, "=")
     )

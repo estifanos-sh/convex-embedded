@@ -35,8 +35,9 @@ SELECT \"table_name\", \"local_id\", \"convex_id\", \"state\", \"created_time_ms
 \"table_name\" = ? ORDER BY \"created_time_ms\" ASC, \"local_id\" ASC";
 pub(crate) const READ_ID_MAPPING_BY_CONVEX_ID: &str = "\
 SELECT \"table_name\", \"local_id\", \"convex_id\", \"state\", \"created_time_ms\", \
-\"updated_time_ms\" FROM \"__embedded_id_mappings\" WHERE \"identity_key\" = ? AND \
-\"table_name\" = ? AND \"convex_id\" = ? AND \"state\" <> ?";
+\"updated_time_ms\" FROM \"__embedded_id_mappings\" INDEXED BY \
+ux__embedded_id_mappings__convex WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
+\"convex_id\" = ? AND \"convex_id\" IS NOT NULL AND \"state\" <> 'deleted'";
 pub(crate) const CREATE_ID_MAPPINGS_DELETED_INDEX: &str = "\
 CREATE INDEX IF NOT EXISTS \"ix__embedded_id_mappings__convex_deleted\" ON \
 \"__embedded_id_mappings\" (\"identity_key\", \"table_name\", \"convex_id\") WHERE \

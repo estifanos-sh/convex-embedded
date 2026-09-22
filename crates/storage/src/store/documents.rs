@@ -434,6 +434,18 @@ impl Txn<'_> {
         )
     }
 
+    pub(super) fn doc_has(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        let table = self.store().runtime(table)?;
+        Ok(self
+            .driver
+            .run_row(
+                &table.read_sql,
+                vec![text_value(self.identity_key), text_value(id)],
+                |_| Ok(()),
+            )?
+            .is_some())
+    }
+
     pub(super) fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         self.doc_read_fields(table, id, None)
     }

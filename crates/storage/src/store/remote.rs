@@ -329,7 +329,7 @@ impl Txn<'_> {
             updated_time: record.received_time,
             logical_clock: record.clock(existing),
         };
-        self.remote_doc_write(&head)?;
+        self.remote_doc_write(&head, existing)?;
         self.origin_remote_projection_write(&head)
     }
 
@@ -1275,15 +1275,12 @@ impl Txn<'_> {
                             ..CommitOptions::default()
                         },
                     )?);
+                    let mut previous = existing.as_ref();
                     if record.row.is_none() {
                         self.rev_delete_current(&record.table, &local_id)?;
+                        previous = None;
                     }
-                    self.write_projection_head(
-                        record,
-                        &local_id,
-                        existing.as_ref(),
-                        "main".to_owned(),
-                    )?;
+                    self.write_projection_head(record, &local_id, previous, "main".to_owned())?;
                     self.clear_current_rev(&record.table, &local_id)?;
                     continue;
                 }
@@ -1515,6 +1512,8 @@ impl Txn<'_> {
         Ok(digest)
     }
 
+    // One indexed seek per member: turso 0.7 answers an `IN` list on a composite index by
+    // seeking its prefix and filtering every row of the table against the list.
     pub(super) fn remote_table_projection_digest_write(
         &self,
         table: &str,
@@ -1522,39 +1521,36 @@ impl Txn<'_> {
         owner: &str,
         digest: &mut SubscriptionStateDigest,
     ) -> Result<(), StorageError> {
-        for chunk in members.chunks(896) {
-            let mut params = Vec::with_capacity(chunk.len().saturating_add(2));
-            params.push(text_value(self.identity_key));
-            params.push(text_value(table));
-            for member in chunk {
-                params.push(text_value(&member.server_document_id));
-            }
-            let mut missing = chunk
-                .iter()
-                .map(|member| member.server_document_id.clone())
-                .collect::<FxHashSet<_>>();
+        for member in members {
             let mut found = 0;
             self.driver.run_rows(
-                &sql::projections::read_result_projections(chunk.len()),
-                params,
+                sql::projections::READ_PROJECTION_HEAD_BY_SERVER,
+                vec![
+                    text_value(self.identity_key),
+                    text_value(table),
+                    text_value(&member.server_document_id),
+                ],
                 |row| {
                     let projection = RowHead::decode(row)?;
-                    missing.remove(&projection.server_document_id);
                     digest.write(&remote_member_projection_hash(&projection));
                     digest.count += 1;
                     found += 1;
                     Ok(())
                 },
             )?;
-            if let Some(server_document_id) = missing.into_iter().next() {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "{owner} references missing projection {table}:{server_document_id}"
-                )));
-            }
-            if found != chunk.len() {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "{owner} references an ambiguous projection in table {table}"
-                )));
+            match found {
+                0 => {
+                    return Err(StorageError::IncompatibleStore(format!(
+                        "{owner} references missing projection {table}:{}",
+                        member.server_document_id
+                    )))
+                }
+                1 => {}
+                _ => {
+                    return Err(StorageError::IncompatibleStore(format!(
+                        "{owner} references an ambiguous projection in table {table}"
+                    )))
+                }
             }
         }
         Ok(())
@@ -1786,6 +1782,9 @@ impl Txn<'_> {
         })
     }
 
+    // Every disclosed row must have a live mapping, a projection head, and either a document or
+    // a pending local edit. One prepared point seek per check, not an `IN` list per page: see
+    // `remote_table_projection_digest_write`.
     pub(super) fn remote_page_disclosure_verify(
         &self,
         pull: &RemotePageWrite,
@@ -1799,7 +1798,11 @@ impl Txn<'_> {
                     .iter()
                     .map(|record| (&record.table, &record.server_document_id)),
             );
+        let mut verified = FxHashSet::default();
         for (table, server_document_id) in disclosed {
+            if !verified.insert((table, server_document_id)) {
+                continue;
+            }
             let desync = || StorageError::Desync {
                 table: table.clone(),
                 row_id: server_document_id.clone(),
@@ -1807,12 +1810,10 @@ impl Txn<'_> {
             let Some(local_id) = self.local_id_for_server(table, server_document_id)? else {
                 return Err(desync());
             };
-            if self.remote_doc_read(table, &local_id)?.is_none() {
+            if !self.remote_doc_has(table, &local_id)? {
                 return Err(desync());
             }
-            if self.doc_read(table, &local_id)?.is_none()
-                && self.read_pending_local_edit(table, &local_id)?.is_none()
-            {
+            if !self.doc_has(table, &local_id)? && !self.row_has_pending_edit(table, &local_id)? {
                 return Err(desync());
             }
         }
@@ -1878,7 +1879,7 @@ impl Txn<'_> {
             logical_clock,
             updated_time: record.received_time,
         };
-        self.remote_doc_write(&head)?;
+        self.remote_doc_write(&head, existing.as_ref())?;
         self.origin_remote_projection_write(&head)
     }
 
@@ -2006,8 +2007,13 @@ impl Txn<'_> {
             }))
     }
 
-    pub(super) fn remote_doc_write(&self, state: &RowHead) -> Result<(), StorageError> {
-        let previous = self.remote_doc_read(&state.table, &state.local_document_id)?;
+    /// `previous` is the head this write replaces, as read by the caller before any of its own
+    /// writes to this row; the subscription digest is folded from it rather than re-read.
+    pub(super) fn remote_doc_write(
+        &self,
+        state: &RowHead,
+        previous: Option<&RowHead>,
+    ) -> Result<(), StorageError> {
         let mut subscriptions = Vec::new();
         self.driver.run_rows(
             sql::projections::READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW,
@@ -2045,15 +2051,13 @@ impl Txn<'_> {
             ],
         )?;
         if previous.is_none() && !subscriptions.is_empty()
-            || previous
-                .as_ref()
-                .is_some_and(|head| head.server_document_id != state.server_document_id)
+            || previous.is_some_and(|head| head.server_document_id != state.server_document_id)
         {
             self.remote_subscription_state_cache_clear();
         } else if !subscriptions.is_empty() {
             let generation = self.driver.generation();
             let identity = self.identity_key.read();
-            let previous_hash = previous.as_ref().map(remote_member_projection_hash);
+            let previous_hash = previous.map(remote_member_projection_hash);
             let next_hash = remote_member_projection_hash(state);
             let mut cache = self.store().remote_state_cache.lock();
             for subscription in subscriptions {
@@ -2082,6 +2086,25 @@ impl Txn<'_> {
             ],
             RowHead::decode,
         )
+    }
+
+    pub(super) fn remote_doc_has(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self
+            .driver
+            .run_row(
+                sql::projections::PROJECTION_HAS,
+                vec![
+                    text_value(self.identity_key),
+                    text_value(table),
+                    text_value(local_document_id),
+                ],
+                |_| Ok(()),
+            )?
+            .is_some())
     }
 
     pub(super) fn remote_projection_read(
@@ -2113,11 +2136,6 @@ impl Txn<'_> {
                     text_value(self.identity_key),
                     text_value(table),
                     text_value(server_document_id),
-                    text_value(
-                        IdMappingContent::Deleted { convex_id: None }
-                            .as_str()
-                            .to_owned(),
-                    ),
                 ],
                 |row| {
                     let mapping = crate::types::IdMapping::decode(row)?;

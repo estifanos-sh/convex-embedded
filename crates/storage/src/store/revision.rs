@@ -121,18 +121,12 @@ impl Txn<'_> {
         if stale_document_ids.is_empty() {
             return Ok(None);
         }
-        let runtime = self.store().runtime(table)?;
         let mut deletes = Vec::new();
         for stale_id in stale_document_ids {
             if self.row_has_pending_edit(table, stale_id)? {
                 continue;
             }
-            let exists = self.driver.run_row(
-                &runtime.read_sql,
-                vec![text_value(self.identity_key), text_value(stale_id)],
-                |_| Ok(()),
-            )?;
-            if exists.is_some() {
+            if self.doc_has(table, stale_id)? {
                 deletes.push(crate::types::DeleteIn {
                     id: stale_id.clone(),
                     table: table.to_owned(),
