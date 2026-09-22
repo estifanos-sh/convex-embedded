@@ -4,6 +4,7 @@ import type { Transaction } from "prosemirror-state";
 import {
   authorEditorTransaction,
   editorBlocksToDocument,
+  editorTransactionAuthors,
   editorTransactionBlocks,
   editorTransactionSteps,
   editorTransactionTextTargets,
@@ -50,6 +51,7 @@ const DEFAULT_COMMIT_HOLD_MS = 250;
 export type EditorBindingTrace =
   | { kind: "apply-rejected"; reason: string }
   | { kind: "phase"; phase: string }
+  | { kind: "commit-skipped" }
   | { kind: "replace"; blocks: number }
   | { kind: "refresh"; replaced: boolean; localWrites: number; blocks?: number }
   | { kind: "commit-failed"; message: string }
@@ -426,6 +428,10 @@ export async function openEditorBinding(
         localInvalidations = 0;
       }
       const [before, after] = editorTransactionBlocks(transaction);
+      if (!editorTransactionAuthors(before, after)) {
+        trace({ kind: "commit-skipped" });
+        return;
+      }
       const textTargets = editorTransactionTextTargets(state, before, after);
       trace({
         kind: "commit",

@@ -74,6 +74,11 @@ function createBodySession(
     trace: (event) => {
       const sink = (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace;
       if (Array.isArray(sink)) sink.push({ at: performance.now(), ...event });
+      if (
+        import.meta.env.DEV &&
+        (event.kind === "commit-failed" || event.kind === "apply-rejected")
+      )
+        console.warn("editor", documentId, event);
     },
   });
   const extension = nativeEditorOptions({

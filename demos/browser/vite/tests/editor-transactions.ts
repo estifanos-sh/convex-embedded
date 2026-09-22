@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { createEditorField } from "./editor.fixture";
 import {
   authorEditorTransaction,
+  editorTransactionAuthors,
   editorTransactionBlocks,
   editorTransactionSteps,
   editorTransactionTextTargets,
@@ -681,4 +682,34 @@ test("a change touching more blocks than one group carries is authored in docume
     16,
   );
   expect(small).toEqual([[before, new Map([["b0", entry(0, null, "x")]])]]);
+});
+
+test("a change whose blocks were only re-created authors nothing", () => {
+  type Blocks = Parameters<typeof editorTransactionAuthors>[0];
+  const entry = (index: number, text: string, parent: string | null = null) => ({
+    block: {
+      id: `b${index}`,
+      type: "paragraph" as const,
+      props: { backgroundColor: "default", textAlignment: "left" as const, textColor: "default" },
+      content: [{ type: "text" as const, text, styles: {} }],
+      children: [],
+    },
+    parent,
+    index,
+  });
+  const blocks = (...entries: ReturnType<typeof entry>[]): Blocks =>
+    new Map(entries.map((item) => [item.block.id, item]));
+  const before = blocks(entry(0, "x"), entry(1, "y"));
+  expect(editorTransactionAuthors(before, blocks(entry(0, "x"), entry(1, "y")))).toBe(false);
+  expect(editorTransactionAuthors(before, blocks(entry(0, "x"), entry(1, "z")))).toBe(true);
+  expect(
+    editorTransactionAuthors(
+      before,
+      new Map([
+        ["b1", entry(0, "y")],
+        ["b0", entry(1, "x")],
+      ]),
+    ),
+  ).toBe(true);
+  expect(editorTransactionAuthors(before, blocks(entry(0, "x")))).toBe(true);
 });

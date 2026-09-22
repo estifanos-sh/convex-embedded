@@ -521,6 +521,31 @@ export function editorTransactionBlocks(
 }
 
 /**
+ * Whether a change would author anything. The editor re-creates block objects on its own — a
+ * document replaced under it, a normalization pass — and a group that says nothing is not a
+ * group the field accepts, so a change with no block added, removed, moved, or altered is
+ * skipped before it is authored.
+ */
+export function editorTransactionAuthors(
+  before: EditorDocumentBlocks,
+  after: EditorDocumentBlocks,
+): boolean {
+  if (before.size !== after.size) return true;
+  for (const [id, entry] of after) {
+    const prior = before.get(id);
+    if (!prior || prior.parent !== entry.parent || prior.index !== entry.index) return true;
+    if (prior.block === entry.block) continue;
+    if (
+      prior.block.type !== entry.block.type ||
+      JSON.stringify(prior.block.props) !== JSON.stringify(entry.block.props) ||
+      JSON.stringify(prior.block.content) !== JSON.stringify(entry.block.content)
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
  * The most blocks one group changes. A group carries at most 256 operations and a written block
  * is around ten of them — its map, its placement, its type and props, its text — so a change
  * touching more blocks than this is authored as a chain of groups, each standing on the last.
