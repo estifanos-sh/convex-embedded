@@ -89,9 +89,13 @@ fn a_pull_adopts_rows_at_a_fixed_cost_whether_cold_warm_or_changed() {
     let warm = write_pages(&store, 1.0, "warm");
     let changed = write_pages(&store, 2.0, "changed");
 
-    assert!(cold <= 200, "cold adoption costs {cold}us per row");
-    assert!(changed <= 200, "changed rows cost {changed}us per row");
-    assert!(warm <= 200, "a warm re-pull costs {warm}us per row");
+    // The per-row ceiling is a release-profile number; the debug build only holds the scale
+    // assertion above, and `vp run bench` runs this test under `--release`.
+    if !cfg!(debug_assertions) {
+        assert!(cold <= 200, "cold adoption costs {cold}us per row");
+        assert!(changed <= 200, "changed rows cost {changed}us per row");
+        assert!(warm <= 200, "a warm re-pull costs {warm}us per row");
+    }
 }
 
 mod rows {
