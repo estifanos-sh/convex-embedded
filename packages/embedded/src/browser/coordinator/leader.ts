@@ -15,7 +15,8 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
-import type { RunnerPath, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
+import type { RunnerPath } from "../../runtime/runner";
+import type { StopOnUpdate, WatchUpdateInfo } from "../../runtime/watch";
 import type { Worker } from "../runtime";
 import type { Peer } from "./peer";
 import type { Message, Term } from "./protocol";

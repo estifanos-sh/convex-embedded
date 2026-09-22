@@ -9,7 +9,8 @@ import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
-import type { Runner, RunOptions } from "../../src/runtime/runner";
+import type { Runner } from "../../src/runtime/runner";
+import type { RunOptions } from "../../src/runtime/execute";
 import { Trace } from "../../src/runtime/trace";
 
 const read = makeFunctionReference<"query", Record<string, never>, string>("auth:read");

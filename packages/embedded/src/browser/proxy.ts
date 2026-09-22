@@ -1,11 +1,7 @@
-import type {
-  Runner,
-  RunnerCall,
-  RunnerPath,
-  RunMutationOptions,
-  RunOptions,
-  StopOnUpdate,
-} from "../runtime/runner";
+import type { Runner, RunnerCall, RunnerPath } from "../runtime/runner";
+import type { RunMutationOptions } from "../runtime/mutation";
+import type { RunOptions } from "../runtime/execute";
+import type { StopOnUpdate } from "../runtime/watch";
 import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import type {

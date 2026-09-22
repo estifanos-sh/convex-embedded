@@ -211,13 +211,8 @@ export class Pump {
       try {
         const args = Value.plain(Value.decode(job.args));
         if (args === undefined) throw new Error("scheduled job arguments must be an object");
-        if (job.kind === "mutation") {
-          await calls.mutation(job.name, args);
-        } else if (calls.action) {
-          await calls.action(job.name, args);
-        } else {
-          throw new Error("scheduled action runner is unavailable");
-        }
+        if (job.kind !== "mutation") throw new Error("scheduled actions run on the deployment");
+        await calls.mutation(job.name, args);
         const completed = await schedule.complete(job.jobId, core.now());
         if (completed) jobSpan(core.trace);
       } catch {

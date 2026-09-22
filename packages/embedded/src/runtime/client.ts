@@ -11,17 +11,15 @@ import type {
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
+import { LocalRunner, type Runner, type RunnerRoute } from "./runner";
 import {
-  LocalRunner,
   LOCAL_UNCONFIGURED_ERROR,
   type LocalModuleMap,
   type ModuleMap,
-  type Runner,
-  type RunnerRoute,
   type RuntimeFunctionManifest,
-  type RunMutationOptions,
-  type StopOnUpdate,
-} from "./runner";
+} from "./registry";
+import type { RunMutationOptions } from "./mutation";
+import type { StopOnUpdate } from "./watch";
 import type {
   LocalFunctionArgs,
   LocalFunctionReturns,

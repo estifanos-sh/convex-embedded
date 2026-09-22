@@ -19,7 +19,7 @@ import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionReference } from "./functions";
 import { Mutations, type RunMutationOptions } from "./mutation";
 import {
-  LOCAL_FUNCTION_PREFIX as REGISTRY_LOCAL_FUNCTION_PREFIX,
+  LOCAL_FUNCTION_PREFIX,
   Registry,
   ROOT_INSTANCE,
   type ModuleMap,
@@ -35,23 +35,6 @@ import {
   type OnUpdateErrorCallback,
   type StopOnUpdate,
 } from "./watch";
-
-export type { LocalModuleMap, ModuleMap, RuntimeFunctionManifest } from "./registry";
-export { LOCAL_UNCONFIGURED_ERROR } from "./registry";
-export const LOCAL_FUNCTION_PREFIX = REGISTRY_LOCAL_FUNCTION_PREFIX;
-
-export type {
-  OnUpdateCallback,
-  OnUpdateErrorCallback,
-  StopOnUpdate,
-  WatchUpdateInfo,
-} from "./watch";
-
-export type { RunMutationOptions } from "./mutation";
-
-export type { RunOptions } from "./execute";
-
-export type { RowPage } from "./rows";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
@@ -388,10 +371,9 @@ export class LocalRunner implements Runner {
   }
 
   /** The runtime's own calls into functions of `scope`, as a scheduled job or an action makes them. */
-  private calls(scope: RuntimeScope, options: RunOptions): Required<RuntimeCalls> {
+  private calls(scope: RuntimeScope, options: RunOptions): RuntimeCalls {
     return {
       kind: (ref) => this.kind(ref),
-      action: (ref, args = {}) => this.act(ref, args, scope, options),
       mutation: (ref, args = {}) =>
         this.core.queue(() => this.mutations.run(ref, args, { ...options, scope })),
       query: (ref, args = {}) => this.queries.run(ref, args, { ...options, scope }),
@@ -410,11 +392,8 @@ export class LocalRunner implements Runner {
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "action", options);
     const checked = await fn.resolve(store, args);
-    const nested = this.calls(resolved.scope, {
-      ...options,
-      allowInternal: true,
-      callerPlacement: fn.placement,
-    });
+    const child: RunOptions = { ...options, allowInternal: true, callerPlacement: fn.placement };
+    const nested = this.calls(resolved.scope, child);
     const result = await fn.handler(
       {
         auth: { getUserIdentity: async () => options.auth ?? null },
@@ -422,7 +401,7 @@ export class LocalRunner implements Runner {
         runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
           fn.placement === "local"
             ? Promise.reject(new Error("Local actions cannot call nested actions."))
-            : nested.action(childRef, childArgs),
+            : this.act(childRef, childArgs, resolved.scope, child),
         runMutation: nested.mutation,
         runQuery: nested.query,
         get scheduler() {

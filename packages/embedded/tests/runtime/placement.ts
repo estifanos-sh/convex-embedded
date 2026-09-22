@@ -7,7 +7,8 @@ import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { defineFunctions } from "../testkit/functions";
-import { LocalRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
+import type { LocalModuleMap } from "../../src/runtime/registry";
 import {
   defineEmbeddedSchema,
   localTable,

@@ -26,7 +26,6 @@ function fakeCalls(kind: ScheduledFunctionKind): RuntimeCalls {
     kind: async () => kind,
     mutation: async () => undefined,
     query: async () => undefined,
-    action: async () => undefined,
   };
 }
 

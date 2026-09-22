@@ -4,12 +4,8 @@ import { Trace, type Attributes, type Span } from "../runtime/trace";
 import { Setup } from "../storage/setup";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { errorMessage } from "../lib/error";
-import {
-  LocalRunner,
-  type LocalModuleMap,
-  type Runner,
-  type RuntimeFunctionManifest,
-} from "../runtime/runner";
+import { LocalRunner, type Runner } from "../runtime/runner";
+import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
 import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { record, text } from "../lib/record";
