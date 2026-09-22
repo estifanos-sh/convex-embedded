@@ -6,6 +6,7 @@ import { Change, type Commit } from "../../../../packages/embedded/src/runtime/c
 import type {
   MergeAuthorExecution,
   MergeFieldPort,
+  MergeReadAnswer,
 } from "../../../../packages/embedded/src/storage/types";
 import type { EditorProjection } from "../src/lib/editor";
 import type { SourceEditorField } from "./testkit/editor";
@@ -119,7 +120,7 @@ export function createEditorField(): EditorFieldFixture {
             : page(
                 chars.map((char) => ({
                   text: char.value,
-                  scalarIds: [char.id],
+                  scalars: [{ ...char.id, count: 1 }],
                   marks: [...char.marks.values()],
                 })),
                 args.paginationOpts,
@@ -335,6 +336,14 @@ export function createEditorField(): EditorFieldFixture {
     input.type === "externalScalar"
       ? input.selector
       : { operationId: tokenRef(input, slots), scalarOffset: input.scalarOffset };
+  const scalars = (runs: any[], slots: Map<number, any>) =>
+    runs.flatMap((run: any) => {
+      const start = scalar(run.ref, slots);
+      return Array.from({ length: run.count }, (_, index) => ({
+        operationId: start.operationId,
+        scalarOffset: start.scalarOffset + index,
+      }));
+    });
   const execute = async (plan: any): Promise<MergeAuthorExecution> => {
     if (deferredExecute) {
       const deferred = deferredExecute;
@@ -366,12 +375,12 @@ export function createEditorField(): EditorFieldFixture {
           break;
         }
         case "textRetract":
-          handle.retract({ scalarIds: command.scalars.map((item: any) => scalar(item, slots)) });
+          handle.retract({ scalarIds: scalars(command.scalars, slots) });
           break;
         case "textMarkAssign":
         case "textMarkRetract":
           handle.mark[command.type === "textMarkAssign" ? "assign" : "retract"]({
-            scalarIds: command.scalars.map((item: any) => scalar(item, slots)),
+            scalarIds: scalars(command.scalars, slots),
             key: command.key,
             ...(command.type === "textMarkAssign" ? { value: value(command.value, slots) } : {}),
             affinity: command.affinity,
@@ -458,10 +467,10 @@ export function createEditorField(): EditorFieldFixture {
   });
   const encodeRun = (run: any) => ({
     text: run.text,
-    scalarIds: run.scalarIds.map((scalar: any) => ({
-      ...encodeToken(scalar),
-      operationId: encodeToken(scalar.operationId),
-      scalarOffset: scalar.scalarOffset,
+    scalars: run.scalars.map((run: any) => ({
+      operationId: encodeToken(run.operationId),
+      scalarOffset: run.scalarOffset,
+      count: run.count,
     })),
     marks: run.marks.map(encodeEntry),
   });
@@ -494,20 +503,27 @@ export function createEditorField(): EditorFieldFixture {
     },
     field: () => ({
       has: async () => false,
-      read: async (encoded) => {
-        const { address, method, args } = JSON.parse(encoded);
-        if (method === "activity") {
-          reads.push("container.get");
-          return JSON.stringify(
-            address.ref !== null && handles.has(address.ref.id.key) ? "active" : null,
-          );
+      read: async (requests) => {
+        const answers: MergeReadAnswer[] = [];
+        for (const encoded of requests) {
+          const { address, method, args } = JSON.parse(encoded);
+          if (method === "activity") {
+            reads.push("container.get");
+            answers.push({
+              value: JSON.stringify(
+                address.ref !== null && handles.has(address.ref.id.key) ? "active" : null,
+              ),
+            });
+            continue;
+          }
+          reads.push(method);
+          const handle = target(address);
+          const result = method.startsWith("mark.")
+            ? await handle.mark[method.slice(5)](args)
+            : await handle[method](args);
+          answers.push({ value: JSON.stringify(encodeResult(address.kind, method, result)) });
         }
-        reads.push(method);
-        const handle = target(address);
-        const result = method.startsWith("mark.")
-          ? await handle.mark[method.slice(5)](args)
-          : await handle[method](args);
-        return JSON.stringify(encodeResult(address.kind, method, result));
+        return answers;
       },
       author: async (_kind, plan) => execute(JSON.parse(plan)),
       visibility: async () => {

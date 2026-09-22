@@ -12,6 +12,7 @@ import type {
   DocStatus,
   PlanGroup,
   PlanScalar,
+  PlanScalarRun,
   PlanTarget,
   PlanToken,
 } from "@estifanos-sh/convex-embedded/browser";
@@ -159,6 +160,49 @@ function scalar(write: { id: PlanScalar["operationId"] }, offset: number): PlanS
   return { operationId: write.id, scalarOffset: offset };
 }
 
+/** Selected scalars, in document order, as the runs their writes placed them in. */
+function runs(scalars: readonly PlanScalar[]): PlanScalarRun[] {
+  const result: PlanScalarRun[] = [];
+  for (const item of scalars) {
+    const last = result[result.length - 1];
+    if (
+      last &&
+      last.operationId === item.operationId &&
+      last.scalarOffset + last.count === item.scalarOffset
+    ) {
+      result[result.length - 1] = { ...last, count: last.count + 1 };
+    } else result.push({ ...item, count: 1 });
+  }
+  return result;
+}
+
+/** Consecutive `scalars` whose `style` agrees, each stretch reported once with its style. */
+function styleStretches<T>(
+  scalars: readonly PlanScalar[],
+  style: (index: number) => T | undefined,
+): { scalars: PlanScalarRun[]; value: T }[] {
+  const result: { scalars: PlanScalarRun[]; value: T }[] = [];
+  for (let cursor = 0; cursor < scalars.length;) {
+    const value = style(cursor);
+    if (value === undefined) {
+      cursor++;
+      continue;
+    }
+    const start = cursor++;
+    while (cursor < scalars.length && style(cursor) === value) cursor++;
+    result.push({ scalars: runs(scalars.slice(start, cursor)), value });
+  }
+  return result;
+}
+
+/** One binding per scalar of a run, each addressing its scalar by the run's write and an offset. */
+function expandScalars(run: { operationId: Token; scalarOffset: number; count: number }): Scalar[] {
+  return Array.from({ length: run.count }, (_, index) => ({
+    operationId: run.operationId,
+    scalarOffset: run.scalarOffset + index,
+  }));
+}
+
 function writeInline<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
   target: Target<"text">,
@@ -169,12 +213,12 @@ function writeInline<RootSetMember>(
     for (const run of runs) {
       if (!run.text) continue;
       const write = group.text.insert({ target, at: { type: "end" }, text: run.text });
-      const scalarIds = Array.from(run.text, (_, offset) => scalar(write, offset));
+      const scalars = [{ ...scalar(write, 0), count: write.scalarCount }];
       const styles = { ...run.styles, ...(inline.type === "link" ? { link: inline.href } : {}) };
       for (const [key, value] of Object.entries(styles)) {
         const mark = checkedMark(key, value);
         if (value !== false)
-          group.text.mark.assign({ target, scalarIds, key, value: mark, affinity });
+          group.text.mark.assign({ target, scalars, key, value: mark, affinity });
       }
     }
   }
@@ -271,7 +315,7 @@ async function readInline(field: EditorField, value: unknown, key: string, state
   const ref = dynamic(value, "text");
   const text = await handle(field, ref, "text");
   const runs = await pages((paginationOpts) => text.list({ paginationOpts }));
-  const scalars = runs.flatMap((run) => [...run.scalarIds]);
+  const scalars = runs.flatMap((run) => run.scalars.flatMap(expandScalars));
   state.texts.set(key, { ref: ref.id, scalars });
   const content: Inline = [];
   for (const run of runs) {
@@ -730,7 +774,7 @@ function updateText<RootSetMember>(
   )
     suffix++;
   const removed = target.scalars.slice(prefix, old.length - suffix);
-  if (removed.length) group.text.retract({ target: target.ref, scalarIds: removed });
+  if (removed.length) group.text.retract({ target: target.ref, scalars: runs(removed) });
   const inserted = next.slice(prefix, next.length - suffix);
   if (removed.length && !inserted.length) {
     writes.push({ key, prefix, removed: removed.length, count: 0, write: null });
@@ -748,43 +792,44 @@ function updateText<RootSetMember>(
       text: inserted.map((entry) => entry.value).join(""),
     });
     writes.push({ key, prefix, removed: removed.length, count: inserted.length, write: write.id });
+    const written = inserted.map((_, offset) => scalar(write, offset));
     for (const key of marks) {
-      for (let cursor = 0; cursor < inserted.length;) {
-        const value = inserted[cursor]!.styles[key];
-        if (value === undefined || value === false) {
-          cursor++;
-          continue;
-        }
-        const start = cursor++;
-        while (cursor < inserted.length && inserted[cursor]!.styles[key] === value) cursor++;
+      for (const stretch of styleStretches(written, (index) => {
+        const value = inserted[index]!.styles[key];
+        return value === false ? undefined : value;
+      })) {
         group.text.mark.assign({
           target: target.ref,
-          scalarIds: Array.from({ length: cursor - start }, (_, offset) =>
-            scalar(write, start + offset),
-          ),
+          scalars: stretch.scalars,
           key,
-          value: checkedMark(key, value),
+          value: checkedMark(key, stretch.value),
           affinity,
         });
       }
     }
   }
+  // The retained scalars in document order, each paired with the style it had and the style it
+  // has now, so a restyled selection is one mark operation per stretch rather than one per scalar.
+  const retained = Array.from({ length: prefix + suffix }, (_, index) => {
+    const oldIndex = index < prefix ? index : old.length - suffix + index - prefix;
+    const nextIndex = index < prefix ? index : next.length - suffix + index - prefix;
+    return { item: target.scalars[oldIndex]!, was: old[oldIndex]!, now: next[nextIndex]! };
+  });
+  const items = retained.map((entry) => entry.item);
   for (const key of marks) {
-    for (let retainedIndex = 0; retainedIndex < prefix + suffix; retainedIndex++) {
-      const oldIndex =
-        retainedIndex < prefix ? retainedIndex : old.length - suffix + retainedIndex - prefix;
-      const nextIndex =
-        retainedIndex < prefix ? retainedIndex : next.length - suffix + retainedIndex - prefix;
-      const item = target.scalars[oldIndex]!;
-      if (old[oldIndex]!.styles[key] === next[nextIndex]!.styles[key]) continue;
-      if (next[nextIndex]!.styles[key] === undefined)
-        group.text.mark.retract({ target: target.ref, scalarIds: [item], key, affinity });
+    const changed = (index: number) =>
+      retained[index]!.was.styles[key] !== retained[index]!.now.styles[key];
+    for (const stretch of styleStretches(items, (index) =>
+      changed(index) ? (retained[index]!.now.styles[key] ?? null) : undefined,
+    )) {
+      if (stretch.value === null)
+        group.text.mark.retract({ target: target.ref, scalars: stretch.scalars, key, affinity });
       else
         group.text.mark.assign({
           target: target.ref,
-          scalarIds: [item],
+          scalars: stretch.scalars,
           key,
-          value: checkedMark(key, next[nextIndex]!.styles[key]),
+          value: checkedMark(key, stretch.value),
           affinity,
         });
     }
