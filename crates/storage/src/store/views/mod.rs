@@ -1,49 +1,31 @@
-use super::{EmbeddedStore, StorageError, Txn};
+use super::{EmbeddedStore, StorageError};
 
-pub mod blob;
-pub mod clock;
-pub mod doc;
-pub mod fence;
-pub mod file;
-pub mod id;
-pub mod identity;
-pub mod ledger;
-pub mod merge;
-pub mod migration;
-pub mod mutation;
-pub mod origin;
-pub mod probe;
-pub mod remote;
-pub mod replica;
-pub mod result;
-pub mod rev;
-pub mod schedule;
-pub mod upload;
-pub mod wal;
-
-/// Where a view runs: on the store, taking the operation lock per call, or inside a transaction
-/// that already holds it.
-#[derive(Clone, Copy)]
-pub(super) enum Scope<'a> {
-    Store(&'a EmbeddedStore),
-    Txn(&'a Txn<'a>),
-}
-
-impl<'a> Scope<'a> {
-    pub(super) fn run<T>(self, run: impl FnOnce(&Txn<'a>) -> T) -> T {
-        match self {
-            Self::Store(store) => run(&store.lock()),
-            Self::Txn(txn) => run(txn),
-        }
-    }
-}
+pub(crate) mod blob;
+pub(crate) mod clock;
+pub(crate) mod doc;
+pub(crate) mod fence;
+pub(crate) mod file;
+pub(crate) mod id;
+pub(crate) mod identity;
+pub(crate) mod ledger;
+pub(crate) mod merge;
+pub(crate) mod migration;
+pub(crate) mod mutation;
+pub(crate) mod origin;
+pub(crate) mod probe;
+pub(crate) mod remote;
+pub(crate) mod replica;
+pub(crate) mod result;
+pub(crate) mod schedule;
+pub(crate) mod upload;
+pub(crate) mod wal;
 
 /// One collaborative field, addressed by table, row, and field path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FieldAt<'a> {
-    pub table: &'a str,
-    pub row_id: &'a str,
-    pub field: &'a str,
+    pub(crate) table: &'a str,
+    pub(crate) row_id: &'a str,
+    pub(crate) field: &'a str,
 }
 
 impl<'a> FieldAt<'a> {
@@ -67,25 +49,17 @@ impl<'a> FieldAt<'a> {
     }
 }
 
-/// Every view, reachable from the store (locking per call) and from a transaction (already
-/// locked) alike.
-macro_rules! views {
-    ($receiver:ty, $scope:expr, $($name:ident: $module:ident::$view:ident),* $(,)?) => {
-        impl $receiver {
+/// Every view, reachable from the store; each call takes the operation lock.
+macro_rules! receivers {
+    ($($name:ident: $module:ident::$view:ident),* $(,)?) => {
+        impl EmbeddedStore {
             $(
                 #[must_use]
                 pub fn $name(&self) -> $module::$view<'_> {
-                    $module::$view { scope: $scope(self) }
+                    $module::$view { store: self }
                 }
             )*
         }
-    };
-}
-
-macro_rules! receivers {
-    ($($name:ident: $module:ident::$view:ident),* $(,)?) => {
-        views!(EmbeddedStore, Scope::Store, $($name: $module::$view),*);
-        views!(Txn<'_>, Scope::Txn, $($name: $module::$view),*);
     };
 }
 
@@ -101,7 +75,6 @@ receivers! {
     blob: blob::Blob,
     mutation: mutation::Mutation,
     result: result::Results,
-    rev: rev::Rev,
     ledger: ledger::Ledger,
     migration: migration::Migration,
     identity: identity::Identity,
@@ -112,14 +85,13 @@ receivers! {
     probe: probe::Probe,
 }
 
-/// Views over one scope, each a borrowing handle with no state of its own.
+/// Views over one store, each a borrowing handle with no state of its own.
 macro_rules! scoped {
     ($($(#[$attr:meta])* $view:ident),* $(,)?) => {
         $(
             $(#[$attr])*
-            #[derive(Clone, Copy)]
             pub struct $view<'a> {
-                pub(super) scope: Scope<'a>,
+                pub(super) store: &'a $crate::store::EmbeddedStore,
             }
         )*
     };
@@ -133,7 +105,7 @@ macro_rules! subviews {
                 $(#[$attr])*
                 #[must_use]
                 pub fn $name(&self) -> $view<'a> {
-                    $view { scope: self.scope }
+                    $view { store: self.store }
                 }
             )*
         }

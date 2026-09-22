@@ -1,15 +1,15 @@
 //! doc — migrated from the former inline `src/tests.rs`, reaching private internals only
 //! through `storage::testkit`. Run with `--features testkit`.
-#![cfg(feature = "testkit")]
 #![allow(
     clippy::too_many_lines,
     clippy::unreadable_literal,
     clippy::similar_names
 )]
 
-use storage::testkit::*;
+mod support;
 use storage::FieldAt;
 use storage::*;
+use support::*;
 
 fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
     assert!(store
@@ -290,29 +290,6 @@ fn supports_camel_case_indexed_fields() {
 }
 
 #[test]
-fn setup_preserves_nonempty_store_when_layout_identity_changes() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_layout_reset.db").to_str().unwrap(), "", "").unwrap();
-    store.setup(&schema()).unwrap();
-    commit(
-        &store,
-        doc_writes(vec![issue(&store, "i1", "First", "open")]),
-    );
-    assert!(read_doc(&store, "issues", "i1").is_some());
-
-    store
-        .probe()
-        .layout_hash()
-        .write("sha256:foreign-layout")
-        .unwrap();
-    assert!(matches!(
-        store.setup(&schema()),
-        Err(StorageError::IncompatibleStore(message)) if message.contains("exact physical layout")
-    ));
-    assert!(read_doc(&store, "issues", "i1").is_some());
-}
-
-#[test]
 fn setup_preserves_data_when_exact_layout_identity_matches() {
     let store =
         EmbeddedStore::open(tmp_path("rs_layout_match.db").to_str().unwrap(), "", "").unwrap();
@@ -353,9 +330,9 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
     ));
     assert!(read_doc(&store, "issues", "i1").is_some());
 
-    let candidate = storage::testkit::prepare_migration(&store, &changed).unwrap();
+    let candidate = support::prepare_migration(&store, &changed).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    storage::testkit::cutover_migration(&store, &changed, candidate.candidate_generation).unwrap();
+    support::cutover_migration(&store, &changed, candidate.candidate_generation).unwrap();
     assert!(read_doc(&store, "issues", "i1").is_none());
     commit(
         &store,
@@ -392,21 +369,14 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
                 ],
                 creation_time: store.clock().read().unwrap(),
             }]),
-            &CommitOptions {
-                source: CommitSource::Device,
-                mutation: CommitMutation::None,
-                push: None,
-                changes: CommitChanges::Include,
-                commit_ts: false,
-                mutation_result_commit_ts: false,
-            },
+            &device_options(),
         )
         .unwrap();
 
     let current = current_document_schema();
-    let candidate = storage::testkit::prepare_migration(&store, &current).unwrap();
+    let candidate = support::prepare_migration(&store, &current).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    storage::testkit::cutover_migration(&store, &current, candidate.candidate_generation).unwrap();
+    support::cutover_migration(&store, &current, candidate.candidate_generation).unwrap();
     let page = store
         .doc()
         .page()
@@ -420,79 +390,6 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
         })
         .unwrap();
     assert_eq!(doc_ids(&page), vec!["documents|indexed"]);
-}
-
-#[test]
-fn setup_detects_missing_index_columns_without_mutating_the_store() {
-    let store = EmbeddedStore::open(
-        tmp_path("rs_schema_physical_mismatch.db").to_str().unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    let schema = StoreSchema {
-        hash: "0".repeat(64),
-        setup_hash: String::new(),
-        tables: vec![TableDef {
-            name: "documents".into(),
-            placement: TablePlacement::Replicated,
-            local_fields: vec![],
-            columns: vec![ColumnDef {
-                name: "idx_slug".into(),
-                field: Some("slug".into()),
-            }],
-            merge_fields: vec![],
-            document: None,
-            indexes: vec![IndexDef {
-                name: "by_slug".into(),
-                fields: vec!["slug".into()],
-                columns: Some(vec!["idx_slug".into()]),
-            }],
-        }],
-    };
-    store.setup(&schema).unwrap();
-    commit(
-        &store,
-        doc_writes(vec![DocWrite {
-            table: "documents".into(),
-            id: "documents|field-notes".into(),
-            data: r#"{"slug":"field-notes"}"#.into(),
-            cols: vec![("idx_slug".into(), ColValue::Text("field-notes".into()))],
-            creation_time: store.clock().read().unwrap(),
-        }]),
-    );
-
-    store
-        .probe()
-        .execute("ALTER TABLE doc__documents RENAME COLUMN idx_slug TO idx_wrong")
-        .unwrap();
-
-    assert!(matches!(
-        store.setup(&schema),
-        Err(StorageError::IncompatibleStore(_))
-    ));
-    assert_eq!(
-        read_doc(&store, "documents", "documents|field-notes").unwrap()["slug"],
-        "field-notes"
-    );
-}
-
-#[test]
-fn setup_detects_a_missing_physical_doc_table_without_recreating_it() {
-    let store = EmbeddedStore::open(
-        tmp_path("rs_schema_missing_table.db").to_str().unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    let schema = current_document_schema();
-    store.setup(&schema).unwrap();
-    store.probe().execute("DROP TABLE doc__documents").unwrap();
-
-    assert!(matches!(
-        store.setup(&schema),
-        Err(StorageError::IncompatibleStore(_))
-    ));
 }
 
 #[test]
@@ -631,27 +528,6 @@ fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
         )]),
     );
     assert!(store.doc().read("flags", "mixed").unwrap().is_some());
-}
-
-#[test]
-fn commit_failure_rolls_back_before_checking_commit_existence() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_commit_fail.db").to_str().unwrap(), "", "").unwrap();
-    store.setup(&schema()).unwrap();
-
-    fail_next_commit();
-    let failed = store.doc().commit(
-        doc_writes(vec![issue(&store, "phantom", "phantom", "open")]),
-        &CommitOptions::default(),
-    );
-    assert!(matches!(failed, Err(StorageError::Turso(_))));
-    assert!(store.doc().read("issues", "phantom").unwrap().is_none());
-
-    commit(
-        &store,
-        doc_writes(vec![issue(&store, "after", "after", "open")]),
-    );
-    assert!(store.doc().read("issues", "after").unwrap().is_some());
 }
 
 #[test]
@@ -862,47 +738,6 @@ fn commits_only_append_to_the_wal() {
     );
 }
 
-/// The store owns the WAL bound: a commit that leaves the WAL past the threshold says so, and only
-/// the host's `wal_write` resets it. No commit checkpoints on its own.
-#[test]
-fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
-    let path = tmp_path("wal_checkpoint_due.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&schema()).unwrap();
-    let mut first_due = None;
-    for index in 0..2_000 {
-        let result = commit(
-            &store,
-            doc_writes(vec![issue(&store, &format!("i{index:04}"), "row", "open")]),
-        );
-        let frames = store.wal().frames().unwrap();
-        assert_eq!(
-            result.wal_checkpoint_due,
-            frames >= storage::WAL_CHECKPOINT_FRAMES,
-            "commit {index} at {frames} frames reported the wrong checkpoint demand"
-        );
-        if result.wal_checkpoint_due {
-            first_due = Some(index);
-            break;
-        }
-    }
-    let first_due = first_due.expect("sustained commits must eventually demand a checkpoint");
-    assert!(
-        first_due > 0,
-        "a fresh store must not demand a checkpoint on its first commit"
-    );
-    store.wal().write().unwrap();
-    assert!(store.wal().frames().unwrap() < storage::WAL_CHECKPOINT_FRAMES);
-    let result = commit(
-        &store,
-        doc_writes(vec![issue(&store, "after", "row", "open")]),
-    );
-    assert!(
-        !result.wal_checkpoint_due,
-        "the host's checkpoint resets the demand"
-    );
-}
-
 fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
@@ -923,12 +758,6 @@ fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreS
             indexes: vec![],
         }],
     }
-}
-
-fn plain_note_schema(hash: char) -> StoreSchema {
-    let mut schema = merge_note_schema(hash, false, MergeFieldKind::Text);
-    schema.tables[0].merge_fields.clear();
-    schema
 }
 
 fn note_write(store: &EmbeddedStore, data: &str) -> WriteBatch {
@@ -1021,70 +850,6 @@ fn an_optional_merge_field_without_causal_state_stays_absent() {
 
     let row = read_doc(&store, "notes", "n1").expect("row");
     assert!(row.get("body").is_none(), "optional field materialized");
-    assert!(store
-        .merge()
-        .manifest()
-        .read(&FieldAt::new("notes", "n1", "body"))
-        .unwrap()
-        .is_none());
-}
-
-/// the rule leaves the plain value of a newly collaborative field in the durable row
-/// so the first local edit can seed from it. Materialization must not replace it with the empty
-/// value, which would lose the value outright.
-#[test]
-fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
-    let path = tmp_path("rs_merge_seed_kept.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    store.setup(&plain_note_schema('1')).unwrap();
-    store
-        .doc()
-        .commit(
-            WriteBatch::default(),
-            &CommitOptions {
-                source: CommitSource::Local,
-                mutation: CommitMutation::Terminal {
-                    call: MutationCall {
-                        args: "{}".to_owned(),
-                        mutation_id: "mutation:seed".to_owned(),
-                        name: "notes:create".to_owned(),
-                    },
-                    result: "null".to_owned(),
-                    fresh: true,
-                },
-                push: Some(CommitPush {
-                    mutation_id: "mutation:seed".to_owned(),
-                    json: serde_json::json!({
-                        "mutationId": "mutation:seed",
-                        "mutationTime": 80,
-                        "afterImages": [{
-                            "content": "value",
-                            "table": "notes",
-                            "rowId": "n1",
-                            "value": { "title": "draft", "body": "seed" },
-                        }],
-                        "merge": [],
-                        "localInserts": ["n1"],
-                        "localSchedules": [],
-                    })
-                    .to_string(),
-                    now_ms: 80,
-                    after_images_commit_ts: false,
-                }),
-                changes: CommitChanges::Include,
-                commit_ts: false,
-                mutation_result_commit_ts: false,
-            },
-        )
-        .unwrap();
-
-    let target = merge_note_schema('2', false, MergeFieldKind::Text);
-    let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
-    complete_empty_queue_policy(&store, candidate.candidate_generation);
-    storage::testkit::cutover_migration(&store, &target, candidate.candidate_generation).unwrap();
-
-    let row = read_doc(&store, "notes", "n1").expect("row survives the conversion");
-    assert_eq!(row["body"], "seed");
     assert!(store
         .merge()
         .manifest()

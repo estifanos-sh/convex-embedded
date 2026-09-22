@@ -1,5 +1,4 @@
 use super::scoped;
-use super::Scope;
 use crate::store::{
     commit_seq_key, sql, text_value, Clock, Ident, OriginKind, StorageError, IDENTITY_STATE_META,
 };
@@ -8,7 +7,7 @@ scoped! { Identity }
 
 impl Identity<'_> {
     pub fn read(&self) -> Result<(String, Option<String>), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             let state = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
@@ -38,7 +37,7 @@ impl Identity<'_> {
         identity_key: &str,
         identity_json: Option<&str>,
     ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let state = serde_json::to_string(&(identity_key, identity_json))
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
             let has_origin = txn
@@ -85,7 +84,7 @@ impl Identity<'_> {
 
     /// Deletes everything under the active identity partition and mints it a new replica.
     pub fn clear(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
             if txn.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
                 != Some(txn.driver.generation())

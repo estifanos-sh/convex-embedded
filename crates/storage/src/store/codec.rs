@@ -453,7 +453,7 @@ pub(super) fn merge_wire_op(
     })
 }
 
-pub(super) fn merge_effect_id_for_intent(
+pub(crate) fn merge_effect_id_for_intent(
     commit_seq: i64,
     ordinal: usize,
     at: &FieldAt<'_>,
@@ -468,15 +468,6 @@ pub(super) fn merge_effect_id_for_intent(
         at,
         &hex(&Sha256::digest(encoded)),
     ))
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(super) fn direct_merge_effect_id(
-    created_time: i64,
-    at: &FieldAt<'_>,
-    intent: &crate::types::MergeRepositoryIntentKind,
-) -> Result<String, StorageError> {
-    merge_effect_id_for_intent(created_time, 0, at, intent)
 }
 
 pub(super) fn merge_hydration_effects(

@@ -35,7 +35,7 @@ impl ColValue {
     /// The only divergence is the relative order of *distinct* same-sign NaN payloads, which
     /// Convex tie-breaks by little-endian bits — unreachable without hand-built typed arrays.
     #[must_use]
-    pub fn encode_key(&self) -> Vec<u8> {
+    pub(crate) fn encode_key(&self) -> Vec<u8> {
         match self {
             ColValue::Undefined => vec![0x00],
             ColValue::Null => vec![0x01],
@@ -660,7 +660,7 @@ pub struct MergeRestore {
 
 impl MergeRestore {
     #[must_use]
-    pub fn at(&self) -> crate::store::FieldAt<'_> {
+    pub(crate) fn at(&self) -> crate::store::FieldAt<'_> {
         crate::store::FieldAt::new(&self.row.table, &self.row.document_id, &self.field)
     }
 }
@@ -828,7 +828,7 @@ impl RowChangeOp {
     }
 
     #[must_use]
-    pub fn decode(value: &str) -> Option<Self> {
+    pub(crate) fn decode(value: &str) -> Option<Self> {
         match value {
             "write" => Some(Self::Write),
             "delete" => Some(Self::Delete),
@@ -924,7 +924,7 @@ impl IdMappingContent {
     }
 
     #[must_use]
-    pub fn convex_id(&self) -> Option<&str> {
+    pub(crate) fn convex_id(&self) -> Option<&str> {
         match self {
             Self::Local => None,
             Self::Mapped { convex_id } => Some(convex_id),

@@ -1,23 +1,19 @@
-use super::Scope;
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     count, remote_cursor_key_encode, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
-    MembershipRange, OriginKind, RemoteMember, RemotePageWrite, RemotePageWriteResult,
-    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    RowHead, StorageError, Txn, Value, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
-    REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    OriginKind, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead,
+    StorageError, Txn, Value, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
 
-scoped! { Remote, Cursor, Progress, Subscription, Member, Membership, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage }
+scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage }
 
 subviews!(Remote {
     cursor: Cursor,
-    progress: Progress,
     subscription: Subscription,
     member: Member,
-    membership: Membership,
     envelope: Envelope,
     replay: Replay,
     pending: Pending,
@@ -30,7 +26,7 @@ subviews!(Remote {
 impl Remote<'_> {
     #[doc(hidden)]
     pub fn consumed_seq(&self) -> Result<i64, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let first = txn.driver.run_row(
                 sql::replication::READ_REMOTE_PUSH_ENVELOPES,
                 vec![
@@ -61,7 +57,7 @@ impl Remote<'_> {
 
 impl Cursor<'_> {
     pub fn read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.driver
                 .run_row(
                     sql::replication::READ_REMOTE_CURSOR,
@@ -74,53 +70,11 @@ impl Cursor<'_> {
                 .map(Option::flatten)
         })
     }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn write(
-        &self,
-        subscription: &str,
-        cursor: Option<&str>,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.atomic(|| {
-                txn.driver.execute(
-                    sql::replication::WRITE_REMOTE_CURSOR,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(remote_cursor_key_encode(subscription)),
-                        Value::from_i64(0),
-                        cursor.map_or(Value::Null, text_value),
-                        Value::from_i64(now_ms),
-                    ],
-                )?;
-                txn.origin_remote_cursor_write(subscription, cursor, None, now_ms)
-            })
-        })
-    }
-}
-
-impl Progress<'_> {
-    pub fn has(&self) -> Result<bool, StorageError> {
-        self.scope.run(|txn| {
-            Ok(txn
-                .driver
-                .run_row(
-                    sql::replication::REMOTE_PROGRESS_HAS,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(format!("{REMOTE_CURSOR_PREFIX}%")),
-                    ],
-                    |_row| Ok(()),
-                )?
-                .is_some())
-        })
-    }
 }
 
 impl Subscription<'_> {
     pub fn list(&self) -> Result<Vec<String>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let mut subscriptions = Vec::new();
             txn.driver.run_rows(
                 sql::projections::READ_SUBSCRIPTIONS,
@@ -140,7 +94,7 @@ impl Subscription<'_> {
         subscription: &str,
         now_ms: i64,
     ) -> Result<RemotePageWriteResult, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let result = txn.atomic(|| {
                 txn.materialize_dirty_heads_in_tx()?;
                 let mut projection = AuthoritativeApplyResult {
@@ -178,7 +132,7 @@ impl Subscription<'_> {
 
 impl Member<'_> {
     pub fn list(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let mut members = Vec::new();
             txn.driver.run_rows(
                 sql::projections::READ_MEMBERSHIP,
@@ -200,72 +154,10 @@ impl Member<'_> {
     }
 }
 
-impl Membership<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn read(&self, subscription: &str) -> Result<Vec<RemoteMember>, StorageError> {
-        self.scope
-            .run(|txn| txn.remote().member().list(subscription))
-    }
-
-    pub fn range(&self, subscription: &str) -> Result<Option<MembershipRange>, StorageError> {
-        self.scope.run(|txn| {
-            txn.driver.run_row(
-                sql::projections::READ_MEMBERSHIP_RANGE,
-                vec![text_value(txn.identity_key), text_value(subscription)],
-                |row| {
-                    Ok(MembershipRange {
-                        lower: row.optional_text(0)?,
-                        upper: row.optional_text(1)?,
-                        order: row.optional_text(2)?,
-                    })
-                },
-            )
-        })
-    }
-}
-
 impl Envelope<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn write(
-        &self,
-        op_id: &str,
-        ordinal: i64,
-        envelope_json: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.atomic(|| {
-                txn.commit_seq_note(ordinal);
-                txn.driver.execute(
-                    sql::replication::WRITE_REMOTE_CURSOR,
-                    vec![
-                        text_value(txn.identity_key),
-                        text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
-                        Value::from_i64(ordinal),
-                        text_value(envelope_json),
-                        Value::from_i64(now_ms),
-                    ],
-                )?;
-                txn.origin_write(
-                    OriginKind::PushEnvelope,
-                    op_id.as_bytes(),
-                    envelope_json.as_bytes(),
-                )
-            })
-        })
-    }
-
     pub fn list(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.scope
-            .run(|txn| txn.push_envelopes(num_items, Txn::hydrate_push_envelope))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn list_raw(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.scope
-            .run(|txn| txn.push_envelopes(num_items, |_, stored| Ok(stored.to_owned())))
+        self.store
+            .read(|txn| txn.push_envelopes(num_items, Txn::hydrate_push_envelope))
     }
 }
 
@@ -309,7 +201,7 @@ impl Replay<'_> {
         replay_id: &str,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
         if replay_id.is_empty() || replay_id == expected_replay_id {
             return Err(StorageError::Unsatisfiable(
                 "remote replay id rotation requires a distinct non-empty id".to_owned(),
@@ -405,7 +297,7 @@ impl Replay<'_> {
 
 impl Pending<'_> {
     pub fn read(&self) -> Result<RemotePending, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let range = |start: &str, end: &str| {
                 txn.driver
                     .run_row(
@@ -442,7 +334,7 @@ impl Settlement<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.store().validate_remote_push_settlement(settlement)?;
             let result = txn.atomic(|| txn.remote_settlement_write(settlement))?;
             txn.store()
@@ -463,7 +355,7 @@ impl RemoteDoc<'_> {
         table: &str,
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(table)?;
             txn.remote_doc_read(table, local_document_id)
         })
@@ -476,7 +368,7 @@ impl ProjectionHead<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(table)?;
             txn.remote_projection_read(table, server_document_id)
         })
@@ -485,7 +377,7 @@ impl ProjectionHead<'_> {
 
 impl RemotePage<'_> {
     pub fn write(&self, pull: &RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             if pull.subscription.is_empty() {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull subscription must not be empty".to_owned(),
@@ -496,8 +388,6 @@ impl RemotePage<'_> {
             txn.store()
                 .observe_commit_results(&result.projection.committed);
             txn.store().observe_authoritative_clocks(&pull.projections);
-            #[cfg(debug_assertions)]
-            txn.store().debug_assert_rev_invariants();
             Ok(result)
         })
     }

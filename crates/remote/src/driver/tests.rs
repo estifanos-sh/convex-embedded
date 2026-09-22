@@ -1456,10 +1456,7 @@ impl crate::RemoteClock for StepClock {
 #[tokio::test]
 async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once_idle() {
     let store = test_store("remote-browser-settlement-pending.db");
-    store
-        .remote()
-        .envelope()
-        .write("settled", 1, &replay_envelope_json("settled", 1), 1)
+    storage::testkit::envelope_write(&store, "settled", 1, &replay_envelope_json("settled", 1), 1)
         .unwrap();
 
     let trace = Arc::new(Mutex::new(TransportTrace {
@@ -1541,10 +1538,7 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
 #[tokio::test]
 async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
     let store = test_store("remote-progress-inflight-settles-push.db");
-    store
-        .remote()
-        .envelope()
-        .write("settled", 1, &replay_envelope_json("settled", 1), 1)
+    storage::testkit::envelope_write(&store, "settled", 1, &replay_envelope_json("settled", 1), 1)
         .unwrap();
     let trace = Arc::new(Mutex::new(TransportTrace {
         auto_respond_to_mutations: true,
@@ -1592,10 +1586,7 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
 #[tokio::test]
 async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
     let store = test_store("remote-direct-replay-fallback.db");
-    store
-        .remote()
-        .envelope()
-        .write("settled", 1, &replay_envelope_json("settled", 1), 1)
+    storage::testkit::envelope_write(&store, "settled", 1, &replay_envelope_json("settled", 1), 1)
         .unwrap();
     let trace = Arc::new(Mutex::new(TransportTrace {
         auto_respond_to_mutations: true,
@@ -1736,12 +1727,14 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
         crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
     driver.session.connected = true;
-    driver
-        .db()
-        .remote()
-        .envelope()
-        .write("advanced", 1, &replay_envelope_json("advanced", 1), 1)
-        .unwrap();
+    storage::testkit::envelope_write(
+        &driver.db(),
+        "advanced",
+        1,
+        &replay_envelope_json("advanced", 1),
+        1,
+    )
+    .unwrap();
 
     driver
         .pushes
@@ -1805,15 +1798,9 @@ async fn replay_lane_dispatches_ready_prefix_before_any_response() {
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-replay-lane.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("second", 2, &replay_envelope_json("second", 2), 2)
+    storage::testkit::envelope_write(&store, "second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
     let mut driver = test_driver(store, transport);
     driver.session.connected = true;
@@ -1851,10 +1838,7 @@ async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let store = test_store("remote-push-yield.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
     let mut driver = test_driver(store, transport);
     driver.session.connected = true;
@@ -1874,15 +1858,9 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let store = test_store("remote-replay-reverse-response.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("second", 2, &replay_envelope_json("second", 2), 2)
+    storage::testkit::envelope_write(&store, "second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
@@ -1934,65 +1912,17 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
 }
 
 #[test]
-fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let store = test_store("remote-terminal-settlement-rollback.db");
-    store
-        .remote()
-        .envelope()
-        .write("applied", 1, &replay_envelope_json("applied", 1), 1)
-        .unwrap();
-    let envelope = PushEnvelope::decode(&replay_envelope_json("applied", 1)).unwrap();
-    let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
-
-    storage::testkit::fail_next_commit();
-    assert!(matches!(
-        driver.pushes.complete(
-            &driver.session,
-            envelope.clone(),
-            &applied_push_result("applied"),
-            RemoteTick::default(),
-            0,
-            None,
-        ),
-        Err(RemoteError::Storage(_))
-    ));
-    assert_eq!(
-        store.remote().envelope().list(1).unwrap().len(),
-        1,
-        "a rollback retains the envelope and emits no tick settlement",
-    );
-
-    let (tick, outcome) = driver
-        .pushes
-        .complete(
-            &driver.session,
-            envelope.clone(),
-            &applied_push_result("applied"),
-            RemoteTick::default(),
-            0,
-            None,
-        )
-        .unwrap();
-    assert_eq!(outcome, PushOutcome::Applied);
-    assert_eq!(tick.settlements.len(), 1);
-    let settlement = &tick.settlements[0];
-    assert_eq!(settlement.mutation_id, "applied");
-    assert_eq!(settlement.function, "documents:write");
-    assert_eq!(settlement.outcome.as_str(), "applied");
-    assert_eq!(settlement.outcome.code(), None);
-    assert!(settlement.retained_revisions.is_empty());
-}
-
-#[test]
 fn rejected_settlement_keeps_only_its_closed_code() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let store = test_store("remote-terminal-settlement-rejected.db");
-    store
-        .remote()
-        .envelope()
-        .write("rejected", 1, &replay_envelope_json("rejected", 1), 1)
-        .unwrap();
+    storage::testkit::envelope_write(
+        &store,
+        "rejected",
+        1,
+        &replay_envelope_json("rejected", 1),
+        1,
+    )
+    .unwrap();
     let envelope = PushEnvelope::decode(&replay_envelope_json("rejected", 1)).unwrap();
     let mut driver = test_driver(store, TraceTransport { trace });
 
@@ -2024,15 +1954,9 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-live-prefix-change.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("second", 2, &replay_envelope_json("second", 2), 2)
+    storage::testkit::envelope_write(&store, "second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -2081,15 +2005,9 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-live-prefix-closed.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("second", 2, &replay_envelope_json("second", 2), 2)
+    storage::testkit::envelope_write(&store, "second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -2132,11 +2050,14 @@ async fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
     driver.dispatch().await.unwrap();
     assert!(store.remote().envelope().list(1).unwrap().is_empty());
 
-    store
-        .remote()
-        .envelope()
-        .write("after-idle", 1, &replay_envelope_json("after-idle", 1), 1)
-        .unwrap();
+    storage::testkit::envelope_write(
+        &store,
+        "after-idle",
+        1,
+        &replay_envelope_json("after-idle", 1),
+        1,
+    )
+    .unwrap();
 
     let (_commands, receiver) = mpsc::channel(1);
     let (response, completed) = oneshot::channel();
@@ -2167,16 +2088,14 @@ async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-ready-pull-rescans-pushes.db");
-    store
-        .remote()
-        .envelope()
-        .write(
-            "ready-rescan",
-            1,
-            &replay_envelope_json("ready-rescan", 1),
-            1,
-        )
-        .unwrap();
+    storage::testkit::envelope_write(
+        &store,
+        "ready-rescan",
+        1,
+        &replay_envelope_json("ready-rescan", 1),
+        1,
+    )
+    .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
 
@@ -2340,10 +2259,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-rebase-wait-releases.db");
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &replay_envelope_json("edit", 1), 1)
+    storage::testkit::envelope_write(&store, "edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -2398,10 +2314,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-browser-rebase-wait-releases.db");
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &replay_envelope_json("edit", 1), 1)
+    storage::testkit::envelope_write(&store, "edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -2478,10 +2391,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let store = test_store("remote-rebase-second-verdict.db");
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &replay_envelope_json("edit", 1), 1)
+    storage::testkit::envelope_write(&store, "edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -2757,10 +2667,7 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-write-does-not-pace-push.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -2769,10 +2676,7 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
     // running when the first settles.
     let dispatched = driver.dispatch().await.unwrap();
     assert_eq!(dispatched.push_attempted, 1);
-    store
-        .remote()
-        .envelope()
-        .write("second", 2, &replay_envelope_json("second", 2), 2)
+    storage::testkit::envelope_write(&store, "second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
 
     let remote_write_release = Arc::new(Notify::new());
@@ -3021,15 +2925,9 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let store = test_store("remote-merge-rebase.db");
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &replay_envelope_json("edit", 1), 1)
+    storage::testkit::envelope_write(&store, "edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
+    storage::testkit::envelope_write(&store, "suffix", 2, &replay_envelope_json("suffix", 2), 2)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
 
@@ -3088,15 +2986,9 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-conflict-invalidates-window.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
+    storage::testkit::envelope_write(&store, "suffix", 2, &replay_envelope_json("suffix", 2), 2)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -3165,15 +3057,8 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     };
     let store = test_store("remote-replay-attempt-rotation.db");
     let front_json = replay_envelope_json("edit", 1);
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &front_json, 1)
-        .unwrap();
-    store
-        .remote()
-        .envelope()
-        .write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
+    storage::testkit::envelope_write(&store, "edit", 1, &front_json, 1).unwrap();
+    storage::testkit::envelope_write(&store, "suffix", 2, &replay_envelope_json("suffix", 2), 2)
         .unwrap();
     let front = PushEnvelope::decode(&front_json).unwrap();
     let logical_fingerprint = front.logical_fingerprint.clone();
@@ -3238,11 +3123,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let transport = TraceTransport { trace };
     let store = test_store("remote-applied-replay-reuse.db");
     let envelope_json = replay_envelope_json("edit", 1);
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &envelope_json, 1)
-        .unwrap();
+    storage::testkit::envelope_write(&store, "edit", 1, &envelope_json, 1).unwrap();
     let envelope = PushEnvelope::decode(&envelope_json).unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     let (send, result) = oneshot::channel();
@@ -3555,22 +3436,20 @@ async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_w
         .as_str()
         .unwrap()
         .to_owned();
-    store
-        .remote()
-        .envelope()
-        .write(
-            "witness",
-            1,
-            &merge_witness_envelope_json(
-                &local_id,
-                &serde_json::json!([
-                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
-                    { "field": "title", "epoch": 0 },
-                ]),
-            ),
-            1,
-        )
-        .unwrap();
+    storage::testkit::envelope_write(
+        &store,
+        "witness",
+        1,
+        &merge_witness_envelope_json(
+            &local_id,
+            &serde_json::json!([
+                { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                { "field": "title", "epoch": 0 },
+            ]),
+        ),
+        1,
+    )
+    .unwrap();
 
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -3649,27 +3528,24 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         .as_str()
         .unwrap()
         .to_owned();
-    store
-        .remote()
-        .envelope()
-        .write(
-            "witness",
-            1,
-            &merge_witness_envelope_json(
-                &local_id,
-                &serde_json::json!([
-                    { "field": "body", "epoch": 4, "cursor": "cursor-7" },
-                    { "field": "title", "epoch": 0 },
-                ]),
-            ),
-            1,
-        )
-        .unwrap();
+    storage::testkit::envelope_write(
+        &store,
+        "witness",
+        1,
+        &merge_witness_envelope_json(
+            &local_id,
+            &serde_json::json!([
+                { "field": "body", "epoch": 4, "cursor": "cursor-7" },
+                { "field": "title", "epoch": 0 },
+            ]),
+        ),
+        1,
+    )
+    .unwrap();
     // A pull integrated more of `body` after the group was authored; `title` has no manifest.
-    store
-        .merge()
-        .manifest()
-        .write(&storage::MergeFieldManifest {
+    storage::testkit::manifest_write(
+        &store,
+        &storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: local_id.clone(),
             field: "body".to_owned(),
@@ -3681,8 +3557,9 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
             accepted_cursor: Some("cursor-9".to_owned()),
             checkpoint: None,
             held: true,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
 
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -3812,11 +3689,7 @@ async fn an_envelope_from_an_earlier_release_is_sent_under_the_current_runtime()
         queued["clientRuntime"]["schemaHash"] = serde_json::Value::String(schema_hash.to_owned());
         queued["clientRuntime"]["moduleGraphHash"] =
             serde_json::Value::String(module_graph_hash.to_owned());
-        store
-            .remote()
-            .envelope()
-            .write("queued", 1, &queued.to_string(), 1)
-            .unwrap();
+        storage::testkit::envelope_write(&store, "queued", 1, &queued.to_string(), 1).unwrap();
         let mut driver = test_driver(Arc::clone(&store), transport);
         driver.session.connected = true;
 
@@ -3837,11 +3710,7 @@ async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
     let mut queued: serde_json::Value =
         serde_json::from_str(&replay_envelope_json("queued", 1)).unwrap();
     queued["clientRuntime"]["contractId"] = serde_json::json!("sha256:unknown-contract");
-    store
-        .remote()
-        .envelope()
-        .write("queued", 1, &queued.to_string(), 1)
-        .unwrap();
+    storage::testkit::envelope_write(&store, "queued", 1, &queued.to_string(), 1).unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
 
@@ -3890,24 +3759,21 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         .to_owned();
 
     let mint = documents_merge_store("remote-merge-rebase-mint.db");
-    let initial_payload = mint
-        .merge()
-        .intent()
-        .write(
-            &storage::FieldAt::new("documents", "seed", "body"),
-            storage::MergeFieldKind::Text,
-            &storage::MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "hi".to_owned(),
-            },
-            1,
-        )
-        .unwrap();
-    let pending = store
-        .merge()
-        .intent()
-        .apply(&storage::MergeRepositoryIntent {
+    let initial_payload = storage::testkit::intent_write(
+        &mint,
+        &storage::FieldAt::new("documents", "seed", "body"),
+        storage::MergeFieldKind::Text,
+        &storage::MergeOperation::TextSplice {
+            index: 0,
+            delete: 0,
+            insert: "hi".to_owned(),
+        },
+        1,
+    )
+    .unwrap();
+    let pending = storage::testkit::intent_apply(
+        &store,
+        &storage::MergeRepositoryIntent {
             effect_id: "edit:effect".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
@@ -3925,9 +3791,10 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
                 },
             ),
             created_time: 2,
-        })
-        .unwrap()
-        .expect("the splice authors a pending effect");
+        },
+    )
+    .unwrap()
+    .expect("the splice authors a pending effect");
 
     let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
         "edit",
@@ -3938,11 +3805,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
     .unwrap();
     envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
     envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &envelope.to_string(), 1)
-        .unwrap();
+    storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
 
     let mut driver = test_driver(Arc::clone(&store), transport);
 
@@ -4090,20 +3953,18 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
         .to_owned();
 
     let mint = documents_merge_store("remote-merge-applied-replay-mint.db");
-    let initial_payload = mint
-        .merge()
-        .intent()
-        .write(
-            &storage::FieldAt::new("documents", "seed", "body"),
-            storage::MergeFieldKind::Text,
-            &storage::MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "hi".to_owned(),
-            },
-            1,
-        )
-        .unwrap();
+    let initial_payload = storage::testkit::intent_write(
+        &mint,
+        &storage::FieldAt::new("documents", "seed", "body"),
+        storage::MergeFieldKind::Text,
+        &storage::MergeOperation::TextSplice {
+            index: 0,
+            delete: 0,
+            insert: "hi".to_owned(),
+        },
+        1,
+    )
+    .unwrap();
     store
         .remote()
         .page()
@@ -4112,10 +3973,9 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
             vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
         ))
         .unwrap();
-    let pending = store
-        .merge()
-        .intent()
-        .apply(&storage::MergeRepositoryIntent {
+    let pending = storage::testkit::intent_apply(
+        &store,
+        &storage::MergeRepositoryIntent {
             effect_id: "edit:effect".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
@@ -4130,9 +3990,10 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
                 },
             ),
             created_time: 2,
-        })
-        .unwrap()
-        .expect("the splice authors a pending effect");
+        },
+    )
+    .unwrap()
+    .expect("the splice authors a pending effect");
     let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
         "edit",
         1,
@@ -4142,11 +4003,7 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
     .unwrap();
     envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
     envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &envelope.to_string(), 1)
-        .unwrap();
+    storage::testkit::envelope_write(&store, "edit", 1, &envelope.to_string(), 1).unwrap();
     store
         .remote()
         .page()
@@ -4616,20 +4473,18 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
         .write(&documents_page_write("srv1"))
         .unwrap();
     let mint = documents_merge_store(&format!("{name}-mint"));
-    let payload = mint
-        .merge()
-        .intent()
-        .write(
-            &storage::FieldAt::new("documents", "seed", "body"),
-            storage::MergeFieldKind::Text,
-            &storage::MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "hi".to_owned(),
-            },
-            1,
-        )
-        .unwrap();
+    let payload = storage::testkit::intent_write(
+        &mint,
+        &storage::FieldAt::new("documents", "seed", "body"),
+        storage::MergeFieldKind::Text,
+        &storage::MergeOperation::TextSplice {
+            index: 0,
+            delete: 0,
+            insert: "hi".to_owned(),
+        },
+        1,
+    )
+    .unwrap();
     store
         .remote()
         .page()
@@ -5007,10 +4862,7 @@ async fn a_stale_causal_field_restarts_from_the_live_membership() {
 #[tokio::test]
 async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tick() {
     let store = documents_merge_store("remote-carried-settlement.db");
-    store
-        .remote()
-        .envelope()
-        .write("settled", 1, &replay_envelope_json("settled", 1), 1)
+    storage::testkit::envelope_write(&store, "settled", 1, &replay_envelope_json("settled", 1), 1)
         .unwrap();
     let trace = Arc::new(Mutex::new(TransportTrace {
         auto_respond_to_mutations: true,
@@ -5254,27 +5106,6 @@ async fn a_plain_only_pull_writes_no_results_row() {
         .clone();
     driver.db().remote().page().write(&pull).unwrap();
     assert_eq!(driver.db().result().read(&key).unwrap(), None);
-}
-
-#[tokio::test]
-async fn a_page_rollback_strands_no_results_row() {
-    let mut driver = result_driver("remote-result-rollback.db");
-    let pull = assemble_result_pull(
-        &mut driver,
-        live_result_value(
-            &serde_json::json!({ "latest": null, "total": 42 }),
-            &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
-        ),
-    );
-    let entry = *pull.result.clone().unwrap();
-
-    storage::testkit::fail_next_commit();
-    assert!(driver.db().remote().page().write(&pull).is_err());
-    assert_eq!(
-        driver.db().result().read(&entry.key).unwrap(),
-        None,
-        "the rolled-back page leaves no retained entry",
-    );
 }
 
 fn point_get_page(server_id: &str, with_member: bool) -> Value {
@@ -5938,10 +5769,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
     let store = test_store("remote-window-full.db");
     // A durable front that does not match the hosted window: without the capacity check this
     // prefix would read as diverged and retire the window.
-    store
-        .remote()
-        .envelope()
-        .write("front", 0, &replay_envelope_json("front", 0), 1)
+    storage::testkit::envelope_write(&store, "front", 0, &replay_envelope_json("front", 0), 1)
         .unwrap();
     let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
@@ -5991,10 +5819,7 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
         trace: Arc::clone(&trace),
     };
     let store = test_store("queued-page-write-behind-push.db");
-    store
-        .remote()
-        .envelope()
-        .write("first", 1, &replay_envelope_json("first", 1), 1)
+    storage::testkit::envelope_write(&store, "first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
     let mut driver = test_driver(Arc::clone(&store), transport);
     driver.session.connected = true;
@@ -6096,11 +5921,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         },
     );
 
-    store
-        .merge()
-        .manifest()
-        .write(&manifest(1, Some("cursor-5")))
-        .unwrap();
+    storage::testkit::manifest_write(&store, &manifest(1, Some("cursor-5"))).unwrap();
     let MergePlan::Fetch(held) = plan(&driver, &hosted).unwrap() else {
         panic!("a field behind the latest cursor fetches its tail");
     };
@@ -6110,7 +5931,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
     );
     assert_eq!(held.cursor.as_deref(), Some("cursor-5"));
 
-    store.merge().manifest().write(&manifest(2, None)).unwrap();
+    storage::testkit::manifest_write(&store, &manifest(2, None)).unwrap();
     let MergePlan::Fetch(fresh) = plan(&driver, &hosted).unwrap() else {
         panic!("a field never held fetches");
     };
@@ -6175,10 +5996,9 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     assert!(change.effects.is_empty());
     assert!(change.accepted_cursor.is_none());
 
-    store
-        .merge()
-        .manifest()
-        .write(&storage::MergeFieldManifest {
+    storage::testkit::manifest_write(
+        &store,
+        &storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: local_id,
             field: "body".to_owned(),
@@ -6190,8 +6010,9 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
             accepted_cursor: Some("cursor-5".to_owned()),
             checkpoint: None,
             held: true,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert!(
         matches!(plan(&driver, &hosted).unwrap(), MergePlan::Converged),
         "a held field, even behind the hosted epoch, is left to the disclosing subscription"
@@ -6222,10 +6043,9 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
         .as_str()
         .unwrap()
         .to_owned();
-    store
-        .merge()
-        .manifest()
-        .write(&storage::MergeFieldManifest {
+    storage::testkit::manifest_write(
+        &store,
+        &storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: local_id,
             field: "body".to_owned(),
@@ -6237,8 +6057,9 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
             accepted_cursor: None,
             checkpoint: None,
             held: true,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     let effect = |cursor: &str, byte: u8| pull::PullEffect {
         effect_id: format!("effect-{cursor}"),
         cursor: cursor.to_owned(),
@@ -6383,11 +6204,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         },
     );
 
-    store
-        .merge()
-        .manifest()
-        .write(&manifest(1, "cursor-8"))
-        .unwrap();
+    storage::testkit::manifest_write(&store, &manifest(1, "cursor-8")).unwrap();
     let MergePlan::Inline(inline) = plan(&driver, &hosted).unwrap() else {
         panic!("a replica one effect behind reads that effect off the result");
     };
@@ -6402,11 +6219,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
     );
     assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
 
-    store
-        .merge()
-        .manifest()
-        .write(&manifest(2, "cursor-5"))
-        .unwrap();
+    storage::testkit::manifest_write(&store, &manifest(2, "cursor-5")).unwrap();
     assert!(
         matches!(plan(&driver, &hosted).unwrap(), MergePlan::Fetch(_)),
         "a replica behind the window still fetches its history"

@@ -7,7 +7,7 @@ use turso_core::{
 };
 
 #[derive(Debug, Default)]
-pub struct Opfs;
+pub(crate) struct Opfs;
 
 #[derive(Debug)]
 struct OpfsFile {

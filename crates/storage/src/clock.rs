@@ -8,20 +8,20 @@ use crate::error::StorageError;
 const EPSILON: f64 = 1.0 / 64.0;
 
 /// A monotonic float-ms clock. Owned by the store.
-pub struct Clock {
+pub(crate) struct Clock {
     last: f64,
 }
 
 impl Clock {
     /// Create a clock seeded at `0`.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { last: 0.0 }
     }
 
     /// Return the next creation time: `max(wall, last + EPSILON)`. Never goes backward. The wall is
     /// passed in (the store reads [`wall_ms`]; tests and conformance feed a controlled value).
-    pub fn now(&mut self, wall: f64) -> f64 {
+    pub(crate) fn now(&mut self, wall: f64) -> f64 {
         let next = if wall > self.last {
             wall
         } else {
@@ -37,7 +37,7 @@ impl Clock {
     }
 
     /// Raise the high-water mark to `t` if it is ahead of the current floor.
-    pub fn observe(&mut self, t: f64) {
+    pub(crate) fn observe(&mut self, t: f64) {
         if t > self.last {
             self.last = t;
         }
@@ -78,7 +78,7 @@ pub fn wall_ms() -> Result<f64, StorageError> {
     reason = "a clock reading is whole milliseconds plus an epsilon below one; the epsilon is meant to go"
 )]
 #[must_use]
-pub fn millis(clock: f64) -> i64 {
+pub(crate) fn millis(clock: f64) -> i64 {
     clock as i64
 }
 
@@ -88,7 +88,7 @@ pub fn millis(clock: f64) -> i64 {
     reason = "millisecond counts stay under f64's 53-bit mantissa"
 )]
 #[must_use]
-pub fn float(ms: i64) -> f64 {
+pub(crate) fn float(ms: i64) -> f64 {
     ms as f64
 }
 

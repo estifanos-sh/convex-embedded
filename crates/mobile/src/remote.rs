@@ -350,7 +350,8 @@ mod tests {
                     store
                         .setup(&storage::testkit::schema())
                         .and_then(|()| {
-                            store.remote().envelope().write(
+                            storage::testkit::envelope_write(
+                                store,
                                 "edit",
                                 7,
                                 r#"{"mutationId":"edit","replayId":"attempt-1"}"#,
@@ -409,12 +410,11 @@ mod tests {
                     store
                         .setup(&storage::testkit::schema())
                         .expect("test schema should install");
-                    store
-                        .merge()
-                        .intent()
-                        .apply(&storage::MergeRepositoryIntent {
+                    storage::testkit::intent_apply(
+                        store,
+                        &storage::MergeRepositoryIntent {
                             effect_id: "seed".to_owned(),
-                            actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                            actor_id: storage::SEED_ACTOR_ID.to_owned(),
                             table: "issues".to_owned(),
                             row_id: "row-1".to_owned(),
                             field: "body".to_owned(),
@@ -423,8 +423,9 @@ mod tests {
                                 value: serde_json::json!("hello"),
                             },
                             created_time: 1,
-                        })
-                        .is_ok()
+                        },
+                    )
+                    .is_ok()
                 }),
             })
             .expect("test field repository should initialize");

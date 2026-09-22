@@ -99,8 +99,8 @@ pub enum UploadLease {
 }
 
 impl UploadLease {
-    pub const CLAIMED: &'static str = "claimed";
-    pub const PENDING: &'static str = "pending";
+    pub(crate) const CLAIMED: &'static str = "claimed";
+    pub(crate) const PENDING: &'static str = "pending";
 
     #[must_use]
     pub fn as_str(&self) -> &'static str {

@@ -2,10 +2,13 @@
 //! exact count) over a seeded table. Run with `cargo bench -p storage --bench read`.
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
+#[path = "../tests/support/mod.rs"]
+mod support;
 use storage::{
-    Bound, ColValue, ColumnDef, CommitOptions, CountSpec, DocWrite, EmbeddedStore, IndexDef, Order,
-    ReadSpec, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    Bound, ColValue, ColumnDef, CountSpec, DocWrite, EmbeddedStore, IndexDef, Order, ReadSpec,
+    StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
+use support::remote_options;
 
 fn schema() -> StoreSchema {
     StoreSchema {
@@ -66,7 +69,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
                 id_mappings: vec![],
                 schedules: vec![],
             },
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
     store

@@ -1,14 +1,14 @@
 //! upload — migrated from the former inline `src/tests.rs`, reaching private internals only
 //! through `storage::testkit`. Run with `--features testkit`.
-#![cfg(feature = "testkit")]
 #![allow(
     clippy::too_many_lines,
     clippy::unreadable_literal,
     clippy::similar_names
 )]
 
-use storage::testkit::*;
+mod support;
 use storage::*;
+use support::*;
 
 #[test]
 fn upload_complete_sets_storage_mapping_and_removes_upload() {

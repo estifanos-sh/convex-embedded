@@ -1,0 +1,183 @@
+//! Seeding hooks for the binding crates' tests (`remote`, `node`, `mobile`), compiled only under
+//! the `testkit` feature their dev-dependencies enable. Each hook writes a record the product
+//! only ever writes as part of a larger operation (a commit's push envelope, a pull's manifest,
+//! an authored intent), so a test can start from that state without replaying the whole flow.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::{merge_hydrated_field_key, text_value, OriginKind, Value, REMOTE_PUSH_ENVELOPE_PREFIX};
+use crate::{
+    sql, ColumnDef, EmbeddedStore, IndexDef, MergeEffectRecord, MergeFieldManifest,
+    MergeRepositoryIntent, MergeRepositoryIntentKind, Page, StorageError, StoreSchema, TableDef,
+    TablePlacement,
+};
+
+/// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
+#[must_use]
+pub fn dominating_clock() -> Option<f64> {
+    Some(4.0e15)
+}
+
+/// A unique temp db path, with any stale WAL/SHM sidecar files removed first.
+#[must_use]
+pub fn tmp_path(name: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let unique = format!(
+        "{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let p = std::env::temp_dir().join(&unique);
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::remove_file(p.with_file_name(format!("{unique}{suffix}"))).ok();
+    }
+    p
+}
+
+/// `issues` with a `by_status` index, plus a column-less `t`.
+#[must_use]
+pub fn schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![
+            TableDef {
+                name: "issues".into(),
+                placement: TablePlacement::Replicated,
+                local_fields: vec![],
+                columns: vec![ColumnDef {
+                    name: "status".into(),
+                    field: None,
+                }],
+                merge_fields: vec![],
+                document: None,
+                indexes: vec![IndexDef {
+                    name: "by_status".into(),
+                    fields: vec!["status".into()],
+                    columns: None,
+                }],
+            },
+            TableDef {
+                name: "t".into(),
+                placement: TablePlacement::Replicated,
+                local_fields: vec![],
+                columns: vec![],
+                merge_fields: vec![],
+                document: None,
+                indexes: vec![],
+            },
+        ],
+    }
+}
+
+#[must_use]
+pub fn parse_docs(page: &Page) -> Vec<serde_json::Value> {
+    serde_json::from_str(&page.text).expect("doc page text is valid JSON")
+}
+
+pub fn envelope_write(
+    store: &EmbeddedStore,
+    op_id: &str,
+    ordinal: i64,
+    envelope_json: &str,
+    now_ms: i64,
+) -> Result<(), StorageError> {
+    store.read(|txn| {
+        txn.atomic(|| {
+            txn.commit_seq_note(ordinal);
+            txn.driver.execute(
+                sql::replication::WRITE_REMOTE_CURSOR,
+                vec![
+                    text_value(txn.identity_key),
+                    text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
+                    Value::from_i64(ordinal),
+                    text_value(envelope_json),
+                    Value::from_i64(now_ms),
+                ],
+            )?;
+            txn.origin_write(
+                OriginKind::PushEnvelope,
+                op_id.as_bytes(),
+                envelope_json.as_bytes(),
+            )
+        })
+    })
+}
+
+pub fn manifest_write(
+    store: &EmbeddedStore,
+    manifest: &MergeFieldManifest,
+) -> Result<(), StorageError> {
+    store.read(|txn| {
+        if txn.atomic(|| txn.merge_manifest_write(manifest))? {
+            txn.store().hydrated_field_cache.lock().clear();
+        }
+        Ok(())
+    })
+}
+
+pub fn intent_apply(
+    store: &EmbeddedStore,
+    request: &MergeRepositoryIntent,
+) -> Result<Option<MergeEffectRecord>, StorageError> {
+    store.read(|txn| {
+        MergeRepositoryIntent::decode(request)?;
+        let reservation = match &request.intent {
+            MergeRepositoryIntentKind::Initializer { .. }
+            | MergeRepositoryIntentKind::Operation(crate::MergeOperation::FieldMerge { .. }) => {
+                None
+            }
+            _ => Some(txn.merge_writer_reserve_field(&request.at(), request.kind)?),
+        };
+        let (effect, manifest, doc, bytes) =
+            txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
+        txn.store().hydrated_field_cache.lock().insert(
+            merge_hydrated_field_key(&manifest),
+            doc,
+            bytes,
+        );
+        Ok(effect)
+    })
+}
+
+pub fn intent_write(
+    store: &EmbeddedStore,
+    at: &crate::FieldAt<'_>,
+    kind: crate::MergeFieldKind,
+    op: &crate::MergeOperation,
+    now_ms: i64,
+) -> Result<Vec<u8>, StorageError> {
+    let replica_id = store.replica().id()?;
+    let seed = store.read(|txn| {
+        if txn.merge_manifest_read(at)?.is_none() {
+            txn.read_plain_field_value(at.table, at.row_id, at.field)
+        } else {
+            Ok(None)
+        }
+    })?;
+    let intent = (kind != crate::MergeFieldKind::Doc)
+        .then_some(seed)
+        .flatten()
+        .map_or_else(
+            || MergeRepositoryIntentKind::Operation(op.clone()),
+            |seed| MergeRepositoryIntentKind::SeededOperation {
+                operation: op.clone(),
+                seed,
+            },
+        );
+    let request = MergeRepositoryIntent {
+        effect_id: super::codec::merge_effect_id_for_intent(now_ms, 0, at, &intent)?,
+        actor_id: super::hex(&replica_id),
+        table: at.table.to_owned(),
+        row_id: at.row_id.to_owned(),
+        field: at.field.to_owned(),
+        kind,
+        intent,
+        created_time: now_ms,
+    };
+    let effect = intent_apply(store, &request)?.ok_or_else(|| {
+        StorageError::Unsatisfiable("merge repository intent produced an empty update".to_owned())
+    })?;
+    Ok(effect.payload)
+}

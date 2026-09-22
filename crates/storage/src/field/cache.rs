@@ -2,10 +2,10 @@ use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HydratedFieldKey {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub version: i64,
+    pub(crate) table: String,
+    pub(crate) row_id: String,
+    pub(crate) field: String,
+    pub(crate) version: i64,
 }
 
 #[derive(Debug)]
@@ -56,20 +56,6 @@ impl<T> HydratedFieldCache<T> {
         Some((entry.value, entry.bytes))
     }
 
-    pub(crate) fn remove_field(&mut self, table: &str, row_id: &str, field: &str) {
-        let keys = self
-            .entries
-            .keys()
-            .filter(|candidate| {
-                candidate.table == table && candidate.row_id == row_id && candidate.field == field
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in keys {
-            self.remove(&key);
-        }
-    }
-
     pub(crate) fn insert(&mut self, key: HydratedFieldKey, value: T, bytes: usize) {
         if self.max_entries == 0 || bytes > self.max_bytes {
             return;
@@ -106,12 +92,6 @@ impl<T> HydratedFieldCache<T> {
         self.entries.clear();
         self.used_bytes = 0;
     }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 #[cfg(test)]
@@ -147,18 +127,5 @@ mod tests {
         cache.insert(key("body", 2), 2, 2);
         assert_eq!(cache.get_mut(&key("body", 1)), Some(&mut 1));
         assert_eq!(cache.get_mut(&key("body", 2)), Some(&mut 2));
-    }
-
-    #[test]
-    fn cache_removes_all_versions_for_one_field_only() {
-        let mut cache = HydratedFieldCache::new(4, 16);
-        cache.insert(key("body", 1), 1, 2);
-        cache.insert(key("body", 2), 2, 2);
-        cache.insert(key("title", 1), 3, 2);
-        cache.remove_field("issues", "row", "body");
-        assert!(cache.get_mut(&key("body", 1)).is_none());
-        assert!(cache.get_mut(&key("body", 2)).is_none());
-        assert_eq!(cache.get_mut(&key("title", 1)), Some(&mut 3));
-        assert_eq!(cache.used_bytes, 2);
     }
 }

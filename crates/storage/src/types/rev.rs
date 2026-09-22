@@ -8,23 +8,23 @@ use crate::StorageError;
 
 /// Local revision identity for one row.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RevKey {
-    pub row: RowKey,
-    pub rev_id: String,
+pub(crate) struct RevKey {
+    pub(crate) row: RowKey,
+    pub(crate) rev_id: String,
 }
 
 /// Raw rev state. Each application document is a set of revs (histories) with exactly
 /// one `status == Current` rev projecting to the visible row; the others are archived/detached.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevState {
-    pub key: RevKey,
+pub(crate) struct RevState {
+    pub(crate) key: RevKey,
     /// Content address of `snapshot`, as `sha256:<hex>` bytes.
-    pub frontier: Vec<u8>,
+    pub(crate) frontier: Vec<u8>,
     /// The rev's complete projected row state (`merge::projection_to_state`). Self-contained: a rev
     /// is read from this alone.
-    pub snapshot: Vec<u8>,
-    pub lifecycle: RevLifecycle,
-    pub updated_time: i64,
+    pub(crate) snapshot: Vec<u8>,
+    pub(crate) lifecycle: RevLifecycle,
+    pub(crate) updated_time: i64,
 }
 
 impl RevState {
@@ -47,7 +47,7 @@ impl RevState {
 
 /// Lifecycle of a rev within a document's history set.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RevLifecycle {
+pub(crate) enum RevLifecycle {
     /// The one rev that projects to the visible application row.
     Current,
     /// A retained history: a re-rooted conflict loser (carrying its stamped server identity),
@@ -56,18 +56,18 @@ pub enum RevLifecycle {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ArchivedRev {
-    pub parent: String,
-    pub server_rev_id: Option<String>,
-    pub server_root_id: Option<String>,
-    pub server_node_id: Option<String>,
-    pub base_root_id: Option<String>,
-    pub base_node_id: Option<String>,
+pub(crate) struct ArchivedRev {
+    pub(crate) parent: String,
+    pub(crate) server_rev_id: Option<String>,
+    pub(crate) server_root_id: Option<String>,
+    pub(crate) server_node_id: Option<String>,
+    pub(crate) base_root_id: Option<String>,
+    pub(crate) base_node_id: Option<String>,
 }
 
 impl RevLifecycle {
     #[must_use]
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(&self) -> &'static str {
         match self {
             RevLifecycle::Current => "current",
             RevLifecycle::Archived(_) => "archived",
@@ -75,7 +75,7 @@ impl RevLifecycle {
     }
 
     #[must_use]
-    pub fn decode(
+    pub(crate) fn decode(
         value: &str,
         parent: Option<String>,
         server_rev_id: Option<String>,
@@ -107,33 +107,10 @@ impl RevLifecycle {
     }
 
     #[must_use]
-    pub fn archived(&self) -> Option<&ArchivedRev> {
+    pub(crate) fn archived(&self) -> Option<&ArchivedRev> {
         match self {
             Self::Archived(archived) => Some(archived),
             Self::Current => None,
         }
-    }
-}
-
-/// Rev frontier advertised to the remote pull endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevFrontier {
-    pub key: RevKey,
-    pub frontier: Vec<u8>,
-}
-
-#[cfg(any(debug_assertions, test, feature = "testkit"))]
-impl RevFrontier {
-    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
-        Ok(Self {
-            key: RevKey {
-                row: RowKey {
-                    table: row.text(0)?,
-                    document_id: row.text(1)?,
-                },
-                rev_id: row.text(2)?,
-            },
-            frontier: row.blob(3)?.to_vec(),
-        })
     }
 }

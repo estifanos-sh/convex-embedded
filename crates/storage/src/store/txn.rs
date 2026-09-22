@@ -2,13 +2,13 @@ use std::cell::Cell;
 use std::sync::MutexGuard;
 
 use super::Guarded;
-use super::{Driver, EmbeddedStore, StorageError};
+use super::{Driver, EmbeddedStore};
 
 /// The store's operation lock, held. Everything that reads or writes the driver is a method on
 /// this guard, so a caller without the lock cannot reach it. The guard exposes only what the
 /// store internals need; the store's own lock-taking entry points stay out of reach so a
 /// transaction cannot re-enter them and deadlock.
-pub struct Txn<'a> {
+pub(crate) struct Txn<'a> {
     store: &'a EmbeddedStore,
     pub(super) driver: &'a Driver,
     pub(super) identity_key: &'a Guarded<String>,
@@ -33,18 +33,7 @@ impl EmbeddedStore {
         }
     }
 
-    pub fn read<T>(
-        &self,
-        read: impl FnOnce(&Txn<'_>) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
+    pub(crate) fn read<T>(&self, read: impl FnOnce(&Txn<'_>) -> T) -> T {
         read(&self.lock())
-    }
-
-    pub fn transaction<T>(
-        &self,
-        write: impl FnOnce(&Txn<'_>) -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        let txn = self.lock();
-        txn.atomic(|| write(&txn))
     }
 }

@@ -4,42 +4,14 @@
 //! reordering. Also: the order-key is order-preserving across the whole Convex value order
 //! (undefined < null < int64 < float64 < bool < string), the cursor codec round-trips, and an exact
 //! count agrees with the rows read. Run with `--features testkit`.
-#![cfg(feature = "testkit")]
 
-use std::cmp::Ordering;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 use proptest::prelude::*;
-use storage::testkit::{decode_cursor, doc_ids, encode_cursor, paged_ids, tmp_path, vals_schema};
-use storage::{
-    Bound, ColValue, CommitOptions, CountSpec, DocWrite, EmbeddedStore, Order, ReadSpec, WriteBatch,
-};
-
-/// The Convex total order, written independently from the engine so it can serve as an oracle for
-/// `encode_key`: by type ordinal (undefined < null < int64 < float64 < boolean < string), then by
-/// value within a type.
-fn convex_cmp(a: &ColValue, b: &ColValue) -> Ordering {
-    fn type_ord(v: &ColValue) -> u8 {
-        match v {
-            ColValue::Undefined => 0,
-            ColValue::Null => 1,
-            ColValue::Integer(_) | ColValue::PendingCommitTs => 2,
-            ColValue::Real(_) => 3,
-            ColValue::Bool(_) => 4,
-            ColValue::Text(_) => 5,
-        }
-    }
-    type_ord(a).cmp(&type_ord(b)).then_with(|| match (a, b) {
-        (ColValue::Integer(x), ColValue::Integer(y)) => x.cmp(y),
-        (ColValue::PendingCommitTs, ColValue::Integer(y)) => i64::MAX.cmp(y),
-        (ColValue::Integer(x), ColValue::PendingCommitTs) => x.cmp(&i64::MAX),
-        // Convex orders floats by IEEE-754 total order: `-0` strictly below `+0`.
-        (ColValue::Real(x), ColValue::Real(y)) => x.total_cmp(y),
-        (ColValue::Bool(x), ColValue::Bool(y)) => x.cmp(y),
-        (ColValue::Text(x), ColValue::Text(y)) => x.cmp(y),
-        _ => Ordering::Equal,
-    })
-}
+mod support;
+use storage::{Bound, ColValue, CountSpec, DocWrite, EmbeddedStore, Order, ReadSpec, WriteBatch};
+use support::remote_options;
+use support::{doc_ids, paged_ids, tmp_path, vals_schema};
 
 static DB: AtomicUsize = AtomicUsize::new(0);
 
@@ -75,32 +47,6 @@ fn any_value() -> impl Strategy<Value = ColValue> {
     ]
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 2048, ..ProptestConfig::default() })]
-
-    /// The cursor codec round-trips: `decode(encode(values)) == values`. This alone would have
-    /// caught the Bool/Integer cursor-tag collision.
-    #[test]
-    fn cursor_codec_round_trips(values in prop::collection::vec(any_value(), 0..12)) {
-        let encoded = encode_cursor("by_v", &values);
-        let decoded = decode_cursor(&encoded, "by_v").expect("decode");
-        prop_assert_eq!(decoded, values);
-    }
-
-    /// `encode_key` is order-preserving: a `memcmp` of two order-keys matches the Convex value order.
-    #[test]
-    fn order_key_matches_convex_total_order(a in any_value(), b in any_value()) {
-        prop_assert_eq!(
-            a.encode_key().cmp(&b.encode_key()),
-            convex_cmp(&a, &b),
-            "encode_key disagrees with the value order for {:?} vs {:?}",
-            a,
-            b,
-        );
-    }
-}
-
-/// Build + seed a `vals` store with `(id, v)` rows via a non-`local` source.
 fn seed(rows: &[(&str, ColValue)]) -> EmbeddedStore {
     let store = fresh();
     let doc_writes: Vec<DocWrite> = rows
@@ -130,7 +76,7 @@ fn seed(rows: &[(&str, ColValue)]) -> EmbeddedStore {
                 id_mappings: vec![],
                 schedules: vec![],
             },
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .expect("seed commit");
     store
@@ -217,7 +163,7 @@ proptest! {
                     id_mappings: vec![],
                     schedules: vec![],
                 },
-                &CommitOptions::remote(),
+                &remote_options(),
             )
             .expect("seed commit");
 
@@ -284,7 +230,7 @@ proptest! {
                     id_mappings: vec![],
                     schedules: vec![],
                 },
-                &CommitOptions::remote(),
+                &remote_options(),
             )
             .expect("seed commit");
 

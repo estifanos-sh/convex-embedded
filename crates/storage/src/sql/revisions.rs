@@ -51,8 +51,6 @@ SELECT \"table_name\", \"document_id\", \"operation\", \"first_commit_seq\", \
 pub(crate) const DIRTY_HEAD_HAS: &str = "\
 SELECT 1 FROM \"__embedded_dirty_heads\" WHERE \"identity_key\" = ? AND \"table_name\" = ? \
 AND \"document_id\" = ?";
-pub(crate) const DIRTY_HEADS_HAS: &str =
-    "SELECT 1 FROM \"__embedded_dirty_heads\" WHERE \"identity_key\" = ?";
 pub(crate) const DELETE_DIRTY_HEAD: &str = "\
 DELETE FROM \"__embedded_dirty_heads\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
 \"document_id\" = ?";
@@ -68,14 +66,6 @@ SELECT \"table_name\", \"document_id\", \"rev_id\", \"snapshot\", \"frontier\", 
 \"parent\", \"server_rev_id\", \"rev_root_id\", \"rev_node_id\", \"base_root_id\", \
 \"base_node_id\", \"updated_time_ms\" FROM \"__embedded_revs\" WHERE \"identity_key\" = ? \
 AND \"table_name\" = ? AND \"document_id\" = ? AND \"rev_id\" = ?";
-pub(crate) const READ_REV_FRONTIERS: &str = "\
-SELECT \"table_name\", \"document_id\", \"rev_id\", \"frontier\" FROM \"__embedded_revs\" \
-WHERE \"identity_key\" = ? ORDER BY \"table_name\" ASC, \"document_id\" ASC, \"rev_id\" ASC";
-pub(crate) const READ_DOCUMENT_REVS: &str = "\
-SELECT \"rev_id\", \"snapshot\", \"frontier\", \"status\", \"parent\", \"server_rev_id\", \
-\"rev_root_id\", \"rev_node_id\", \"base_root_id\", \"base_node_id\", \"updated_time_ms\" \
-FROM \"__embedded_revs\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
-\"document_id\" = ? ORDER BY \"updated_time_ms\" DESC, \"rev_id\" DESC";
 pub(crate) const DELETE_REV: &str = "\
 DELETE FROM \"__embedded_revs\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
 \"document_id\" = ? AND \"rev_id\" = ?";

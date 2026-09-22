@@ -2,10 +2,13 @@
 //! projection plus dirty-head state). Run with `cargo bench -p storage --bench doc`.
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
+#[path = "../tests/support/mod.rs"]
+mod support;
 use storage::{
     ColValue, ColumnDef, CommitOptions, DocWrite, EmbeddedStore, IndexDef, StoreSchema, TableDef,
     TablePlacement, WriteBatch,
 };
+use support::remote_options;
 
 fn schema() -> StoreSchema {
     StoreSchema {
@@ -128,7 +131,7 @@ fn options(source: &str) -> CommitOptions {
     if source == "local" {
         CommitOptions::default()
     } else {
-        CommitOptions::remote()
+        remote_options()
     }
 }
 

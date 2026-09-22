@@ -1,4 +1,3 @@
-use super::Scope;
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{origin_key, text_value, IdMapping, Ident, OriginKind, StorageError};
@@ -9,7 +8,7 @@ subviews!(Id { local: Local });
 
 impl Id<'_> {
     pub fn write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(&mapping.table)?;
             txn.store().validate_id_mapping_table(&mapping.table)?;
             txn.atomic(|| {
@@ -20,7 +19,7 @@ impl Id<'_> {
     }
 
     pub fn read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.id_read(table, local_id)
@@ -28,7 +27,7 @@ impl Id<'_> {
     }
 
     pub fn list(&self, table: &str) -> Result<Vec<IdMapping>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(table)?;
             let mut out = Vec::new();
             txn.store().validate_id_mapping_table(table)?;
@@ -45,7 +44,7 @@ impl Id<'_> {
     }
 
     pub fn delete(&self, table: &str, local_id: &str) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.atomic(|| {
@@ -72,7 +71,7 @@ impl Local<'_> {
         table: &str,
         server_document_id: &str,
     ) -> Result<Option<String>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.local_id_for_server(table, server_document_id)

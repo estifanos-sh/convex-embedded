@@ -8,9 +8,9 @@ pub(crate) mod replication;
 pub(crate) mod revisions;
 pub(crate) mod schedules;
 
-pub const READ_CAP: usize = 32_768;
+pub(crate) const READ_CAP: usize = 32_768;
 
-pub const DEFAULT_READ_PAGE: usize = 1_024;
+pub(crate) const DEFAULT_READ_PAGE: usize = 1_024;
 
 /// A page size as the SQL `LIMIT` it binds to.
 pub(crate) fn page_limit(page_size: usize) -> Result<i64, crate::error::StorageError> {
@@ -28,3 +28,6 @@ fn values(unit: &str, count: usize) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+#[cfg(test)]
+mod tests;

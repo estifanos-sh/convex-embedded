@@ -1,4 +1,3 @@
-use super::Scope;
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
@@ -12,7 +11,7 @@ subviews!(File { meta: Meta });
 
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.driver.run_row(
                 sql::assets::READ_FILE,
                 vec![text_value(txn.identity_key), text_value(storage_id)],
@@ -22,7 +21,7 @@ impl File<'_> {
     }
 
     pub fn delete(&self, storage_id: &str) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let now = millis(wall_ms()?);
             let existing = txn.driver.run_row(
                 sql::replication::READ_ID_MAPPING,
@@ -68,7 +67,7 @@ impl File<'_> {
     }
 
     pub fn write(&self, input: &FileStore) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let now = input.metadata.updated_time;
             let mapping = IdMapping {
                 table: "_storage".to_owned(),
@@ -109,6 +108,6 @@ impl File<'_> {
 
 impl Meta<'_> {
     pub fn write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
-        self.scope.run(|txn| txn.file_meta_write(metadata))
+        self.store.read(|txn| txn.file_meta_write(metadata))
     }
 }

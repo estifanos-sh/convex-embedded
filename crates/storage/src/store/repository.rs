@@ -585,17 +585,6 @@ impl Txn<'_> {
             .map(|pending| pending.unwrap_or(false))
     }
 
-    pub(super) fn merge_repository_value(
-        &self,
-        at: &FieldAt<'_>,
-        kind: crate::types::MergeFieldKind,
-    ) -> Result<Option<serde_json::Value>, StorageError> {
-        let Some(manifest) = self.merge_manifest_read(at)? else {
-            return Ok(None);
-        };
-        self.merge_repository_value_for_manifest(&manifest, kind)
-    }
-
     pub(super) fn merge_repository_value_for_manifest(
         &self,
         manifest: &crate::types::MergeFieldManifest,

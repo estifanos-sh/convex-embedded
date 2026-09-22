@@ -1,4 +1,3 @@
-use super::Scope;
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
@@ -12,7 +11,7 @@ subviews!(Upload { lease: Lease });
 
 impl Upload<'_> {
     pub fn write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.atomic(|| {
                 txn.upload_write(upload)?;
                 txn.origin_upload_write(upload)
@@ -21,7 +20,7 @@ impl Upload<'_> {
     }
 
     pub fn list(&self) -> Result<Vec<PendingUpload>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let mut out = Vec::new();
             txn.driver.run_rows(
                 sql::assets::READ_UPLOADS,
@@ -36,7 +35,7 @@ impl Upload<'_> {
     }
 
     pub fn has_pending(&self) -> Result<bool, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             Ok(txn
                 .driver
                 .run_row(
@@ -49,7 +48,7 @@ impl Upload<'_> {
     }
 
     pub fn delete(&self, local_storage_id: &str) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.atomic(|| {
                 txn.driver.execute(
                     sql::assets::DELETE_UPLOAD,
@@ -67,7 +66,7 @@ impl Upload<'_> {
         convex_id: &str,
         now_ms: i64,
     ) -> Result<bool, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             if convex_id.is_empty() {
                 return Err(StorageError::Unsatisfiable(
                     "upload completion requires a hosted _storage id".to_owned(),
@@ -118,7 +117,7 @@ impl Upload<'_> {
 
 impl Lease<'_> {
     pub fn write(&self, args: UploadLeaseWrite) -> Result<Option<PendingUpload>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.atomic(|| match args {
                 UploadLeaseWrite::Claimed {
                     local_storage_id: None,

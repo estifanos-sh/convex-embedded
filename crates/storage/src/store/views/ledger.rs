@@ -1,5 +1,4 @@
 use super::scoped;
-use super::Scope;
 use crate::sql;
 use crate::store::{text_value, DeleteResult, StorageError, Value};
 
@@ -7,7 +6,7 @@ scoped! { Ledger }
 
 impl Ledger<'_> {
     pub fn delete(&self, up_to_seq: i64) -> Result<DeleteResult, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let max_seq = txn.max_commit_seq()?;
             let bound = up_to_seq.min(max_seq - 1);
             if bound < 1 {

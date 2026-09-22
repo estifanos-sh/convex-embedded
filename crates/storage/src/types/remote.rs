@@ -74,8 +74,8 @@ pub struct RemoteMember {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBlob {
-    pub key: String,
-    pub bytes: Vec<u8>,
+    pub(crate) key: String,
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
@@ -93,15 +93,6 @@ pub struct ResultEntry {
     pub paths: Vec<u8>,
     pub skeleton_hash: String,
     pub clock: f64,
-}
-
-/// The authorized page's index-range descriptor stored on a subscription's membership edges
-/// for S4's range-coverage check. Fields are opaque codec text (`None` until S4 wires population).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MembershipRange {
-    pub lower: Option<String>,
-    pub upper: Option<String>,
-    pub order: Option<String>,
 }
 
 /// One indivisible pull transaction. Cursor progress cannot be recorded without applying the

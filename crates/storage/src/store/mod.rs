@@ -21,9 +21,9 @@ use crate::types::{
     origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
     ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn,
     DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent,
-    MembershipRange, MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall,
-    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
-    PendingUpload, ReadSpec, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
+    MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page, PendingUpload,
+    ReadSpec, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState,
     StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite,
@@ -49,13 +49,15 @@ mod repository;
 mod result;
 mod revision;
 mod schedule;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod txn;
 mod upload;
-pub mod views;
+pub(crate) mod views;
 pub(super) mod writer;
 pub(crate) mod writer_state;
 
-pub use txn::Txn;
+pub(crate) use txn::Txn;
 pub use views::FieldAt;
 
 use change::MergeChangeField;
@@ -116,53 +118,15 @@ struct MergeDraftAuthority {
     generation: i64,
 }
 
-#[cfg(any(test, feature = "testkit"))]
-std::thread_local! {
-    static FAIL_NEXT_MERGE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static MERGE_ACTOR_DRAWS: std::cell::RefCell<Option<std::collections::VecDeque<[u8; 16]>>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Arms the driver to fail the next intent's publishing transaction, after its writer
-/// reservation has committed: the protocol's `groupPublish.afterGroupWrite` crash boundary.
-#[cfg(any(test, feature = "testkit"))]
-pub(crate) fn fail_next_merge_publish() {
-    FAIL_NEXT_MERGE_PUBLISH.set(true);
-}
-
-#[cfg(any(test, feature = "testkit"))]
-fn merge_publish_fault_inject() {
-    if FAIL_NEXT_MERGE_PUBLISH.replace(false) {
-        crate::driver::fail_next_commit();
-    }
-}
-
-#[cfg(not(any(test, feature = "testkit")))]
-fn merge_publish_fault_inject() {}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(crate) fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {
-    MERGE_ACTOR_DRAWS.with(|slot| *slot.borrow_mut() = Some(draws.into()));
-}
-
 fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
-}
-
-fn merge_intent_needs_writer(intent: &crate::types::MergeRepositoryIntentKind) -> bool {
-    !matches!(
-        intent,
-        crate::types::MergeRepositoryIntentKind::Initializer { .. }
-            | crate::types::MergeRepositoryIntentKind::Operation(
-                crate::types::MergeOperation::FieldMerge { .. }
-            )
-    )
 }
 
 fn contract_matches_current_layout(contract: &StoreContract) -> bool {
     contract.has_exact_current_layout()
 }
 
-pub const SCHEDULE_LEASE_MS: i64 = 60_000;
+pub(crate) const SCHEDULE_LEASE_MS: i64 = 60_000;
 
 struct ProjectionRemoteIdMapping {
     local_id: String,
@@ -405,7 +369,7 @@ fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {
     })
 }
 
-pub(super) mod codec;
+pub(crate) mod codec;
 pub(super) mod lineage;
 mod migration;
 

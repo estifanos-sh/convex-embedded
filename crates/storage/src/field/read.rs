@@ -27,7 +27,7 @@ pub(crate) enum MergeReadContainer {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum MergeValue {
+pub(crate) enum MergeValue {
     Null,
     Boolean { value: bool },
     String { value: String },
@@ -40,9 +40,9 @@ pub enum MergeValue {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct MergeObjectEntry {
-    pub key: String,
-    pub value: MergeValue,
+pub(crate) struct MergeObjectEntry {
+    pub(crate) key: String,
+    pub(crate) value: MergeValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -106,16 +106,16 @@ pub(crate) struct MergeReadTextMark {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MergeReadPagination {
-    pub num_items: usize,
-    pub cursor: Option<String>,
+    pub(crate) num_items: usize,
+    pub(crate) cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MergeReadPage<T> {
-    pub page: Vec<T>,
-    pub is_done: bool,
-    pub continue_cursor: String,
+    pub(crate) page: Vec<T>,
+    pub(crate) is_done: bool,
+    pub(crate) continue_cursor: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -62,9 +62,6 @@ SELECT \"cursor\" FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"wa
 pub(crate) const READ_REMOTE_COMMIT_SEQ: &str = "\
 SELECT \"commit_seq\" FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \
 \"watermark\" = ?";
-pub(crate) const REMOTE_PROGRESS_HAS: &str = "\
-SELECT 1 FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"watermark\" LIKE ? AND \
-\"cursor\" IS NOT NULL LIMIT 1";
 pub(crate) const WRITE_REMOTE_CURSOR: &str = "\
 REPLACE INTO \"__embedded_remote\" (\"identity_key\", \"watermark\", \"commit_seq\", \
 \"cursor\", \"updated_time_ms\") VALUES (?, ?, ?, ?, ?)";

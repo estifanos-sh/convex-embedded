@@ -13,6 +13,6 @@ pub use doc::*;
 pub use migration::*;
 pub use mutation::*;
 pub use remote::*;
-pub use rev::*;
+pub(crate) use rev::*;
 pub use schedule::*;
 pub use upload::*;

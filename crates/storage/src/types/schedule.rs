@@ -121,11 +121,11 @@ pub enum ScheduledState {
 }
 
 impl ScheduledState {
-    pub const CANCELED: &'static str = "canceled";
-    pub const COMPLETE: &'static str = "complete";
-    pub const FAILED: &'static str = "failed";
-    pub const PENDING: &'static str = "pending";
-    pub const RUNNING: &'static str = "running";
+    pub(crate) const CANCELED: &'static str = "canceled";
+    pub(crate) const COMPLETE: &'static str = "complete";
+    pub(crate) const FAILED: &'static str = "failed";
+    pub(crate) const PENDING: &'static str = "pending";
+    pub(crate) const RUNNING: &'static str = "running";
 
     #[must_use]
     pub fn as_str(&self) -> &'static str {

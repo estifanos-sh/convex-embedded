@@ -1,8 +1,8 @@
 use super::{
     origin_encode, origin_hash, origin_key, remote_result_content_hash, sql, text_value,
     CommitOptions, CommitResult, Digest, DocWrite, FileStore, IdMapping, MutationCall,
-    MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RevState, RowHead,
-    ScheduledJob, Sha256, StorageError, Txn, Value, ORIGIN_FLAGS_NONE,
+    MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledJob,
+    Sha256, StorageError, Txn, Value, ORIGIN_FLAGS_NONE,
 };
 
 impl Txn<'_> {
@@ -305,34 +305,6 @@ impl Txn<'_> {
                 "leaseUntil": upload.lease.lease_until(),
                 "createdTime": upload.created_time,
                 "updatedTime": upload.updated_time,
-            }),
-        )
-    }
-
-    pub(super) fn origin_revision_write(&self, state: &RevState) -> Result<(), StorageError> {
-        let snapshot_hash = self.origin_payload_write(&state.snapshot)?;
-        let archived = state.lifecycle.archived();
-        self.origin_json_write(
-            OriginKind::Revision,
-            &origin_key(&[
-                state.key.row.table.as_bytes(),
-                state.key.row.document_id.as_bytes(),
-                state.key.rev_id.as_bytes(),
-            ]),
-            &serde_json::json!({
-                "table": state.key.row.table,
-                "id": state.key.row.document_id,
-                "revId": state.key.rev_id,
-                "frontier": base64::encode(&state.frontier),
-                "snapshotHash": base64::encode(snapshot_hash),
-                "lifecycle": state.lifecycle.as_str(),
-                "parent": archived.map(|value| value.parent.as_str()),
-                "serverRevId": archived.and_then(|value| value.server_rev_id.as_deref()),
-                "serverRootId": archived.and_then(|value| value.server_root_id.as_deref()),
-                "serverNodeId": archived.and_then(|value| value.server_node_id.as_deref()),
-                "baseRootId": archived.and_then(|value| value.base_root_id.as_deref()),
-                "baseNodeId": archived.and_then(|value| value.base_node_id.as_deref()),
-                "updatedTime": state.updated_time,
             }),
         )
     }

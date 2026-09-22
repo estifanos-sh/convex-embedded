@@ -31,14 +31,6 @@ impl MergeWriterState {
     }
 
     fn draw() -> [u8; 16] {
-        #[cfg(any(test, feature = "testkit"))]
-        if let Some(actor) = super::MERGE_ACTOR_DRAWS.with(|slot| {
-            slot.borrow_mut()
-                .as_mut()
-                .map(|draws| draws.pop_front().unwrap_or([0; 16]))
-        }) {
-            return actor;
-        }
         *uuid::Uuid::new_v4().as_bytes()
     }
 
@@ -104,17 +96,5 @@ impl MergeWriterState {
             actor,
             next_counter,
         })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn record_encode(actor: [u8; 16], next_counter: Option<u64>) -> (Vec<u8>, String) {
-        let encoded = Self {
-            actor,
-            next_counter,
-        }
-        .encode();
-        let [record @ .., c0, c1, c2, c3] = encoded;
-        let checksum = u32::from_be_bytes([c0, c1, c2, c3]);
-        (record.to_vec(), format!("{checksum:08x}"))
     }
 }

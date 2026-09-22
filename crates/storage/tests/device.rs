@@ -1,26 +1,15 @@
-#![cfg(feature = "testkit")]
-
-use storage::testkit::{doc_writes, issue, parse_docs, tmp_path};
+mod support;
 use storage::{
-    AuthoritativeRow, ColumnDef, CommitChanges, CommitMutation, CommitOptions, CommitSource,
-    DeleteIn, DocWrite, EmbeddedStore, IdMapping, IdMappingContent, LocalFieldDef,
-    LocalFieldDelete, LocalFieldWrite, ReadSpec, RemoteMember, RemotePageWrite, StoreSchema,
-    TableDef, TablePlacement, WriteBatch,
+    AuthoritativeRow, ColumnDef, CommitOptions, DeleteIn, DocWrite, EmbeddedStore, IdMapping,
+    IdMappingContent, LocalFieldDef, LocalFieldDelete, LocalFieldWrite, ReadSpec, RemoteMember,
+    RemotePageWrite, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
-
-fn device_options() -> CommitOptions {
-    CommitOptions {
-        source: CommitSource::Device,
-        mutation: CommitMutation::None,
-        push: None,
-        changes: CommitChanges::Include,
-        commit_ts: false,
-        mutation_result_commit_ts: false,
-    }
-}
+use support::device_options;
+use support::remote_options;
+use support::{doc_writes, issue, parse_docs, tmp_path};
 
 fn schema() -> StoreSchema {
-    let mut issues = storage::testkit::schema().tables.remove(0);
+    let mut issues = support::schema().tables.remove(0);
     issues.local_fields = vec![LocalFieldDef {
         field: "expanded".into(),
         validator: None,
@@ -60,7 +49,7 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
         .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "first", "open")]),
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
 
@@ -135,7 +124,7 @@ fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
         .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "first", "open")]),
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
     let mut batch = WriteBatch {
@@ -176,7 +165,7 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
     };
     assert!(store
         .doc()
-        .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
+        .commit(doc_writes(vec![row.clone()]), &remote_options())
         .is_err());
     store
         .doc()
@@ -230,9 +219,9 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
     let mut next = schema();
     next.hash = "1".repeat(64);
     next.tables[0].local_fields.clear();
-    let candidate = storage::testkit::prepare_migration(&store, &next).unwrap();
+    let candidate = support::prepare_migration(&store, &next).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    storage::testkit::cutover_migration(&store, &next, candidate.candidate_generation).unwrap();
+    support::cutover_migration(&store, &next, candidate.candidate_generation).unwrap();
     assert!(store
         .doc()
         .local_fields()
@@ -269,7 +258,7 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
         .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "first", "open")]),
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
     store
@@ -298,7 +287,7 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
                 }],
                 ..WriteBatch::default()
             },
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
     assert!(store.doc().read("issues", "i1").unwrap().is_none());
@@ -404,7 +393,7 @@ fn replicated_base_rows_reject_declared_device_fields() {
 
     assert!(store
         .doc()
-        .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
+        .commit(doc_writes(vec![row.clone()]), &remote_options())
         .is_err());
     assert!(store.doc().read("issues", "i1").unwrap().is_none());
 }
@@ -467,7 +456,7 @@ fn device_tables_reject_id_mapping_replication_metadata() {
                 id_mappings: vec![mapping],
                 ..WriteBatch::default()
             },
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .is_err());
 
@@ -578,7 +567,7 @@ fn adding_a_device_field_uses_a_new_generation() {
             .doc()
             .commit(
                 doc_writes(vec![issue(&store, "i1", "first", "open")]),
-                &CommitOptions::remote(),
+                &remote_options(),
             )
             .unwrap();
     }
@@ -590,9 +579,9 @@ fn adding_a_device_field_uses_a_new_generation() {
         store.setup(&after),
         Err(storage::StorageError::IncompatibleStore(_))
     ));
-    let candidate = storage::testkit::prepare_migration(&store, &after).unwrap();
+    let candidate = support::prepare_migration(&store, &after).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
-    storage::testkit::cutover_migration(&store, &after, candidate.candidate_generation).unwrap();
+    support::cutover_migration(&store, &after, candidate.candidate_generation).unwrap();
 
     assert!(store.doc().read("issues", "i1").unwrap().is_none());
     store

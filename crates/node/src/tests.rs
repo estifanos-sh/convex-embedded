@@ -1,7 +1,7 @@
 use napi::bindgen_prelude::Uint8Array;
 use storage::{
     AuthoritativeRow, ColValue, ColumnDef, CommitOptions, DocWrite, EmbeddedStore, IndexDef, Order,
-    ReadSpec, RevLifecycle, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    ReadSpec, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 use crate::batch::{
@@ -156,12 +156,11 @@ fn native_remote_store_reads_a_merge_manifest_from_storage() {
                 store
                     .setup(&storage::testkit::schema())
                     .expect("test schema should install");
-                store
-                    .merge()
-                    .intent()
-                    .apply(&storage::MergeRepositoryIntent {
+                storage::testkit::intent_apply(
+                    store,
+                    &storage::MergeRepositoryIntent {
                         effect_id: "seed".to_owned(),
-                        actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                        actor_id: storage::SEED_ACTOR_ID.to_owned(),
                         table: "issues".to_owned(),
                         row_id: "row-1".to_owned(),
                         field: "body".to_owned(),
@@ -170,8 +169,9 @@ fn native_remote_store_reads_a_merge_manifest_from_storage() {
                             value: serde_json::json!("hello"),
                         },
                         created_time: 1,
-                    })
-                    .is_ok()
+                    },
+                )
+                .is_ok()
             }),
         })
         .expect("test field repository should initialize");
@@ -307,10 +307,7 @@ fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
         )
         .unwrap();
 
-    store
-        .remote()
-        .envelope()
-        .write("rejected-dirty", local_commit.commit_seq, "{}", 10)
+    storage::testkit::envelope_write(&store, "rejected-dirty", local_commit.commit_seq, "{}", 10)
         .unwrap();
     let produced = store
         .remote().settlement().write(&storage::RemoteSettlementWrite {
@@ -347,23 +344,6 @@ fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
         .into_iter()
         .next()
         .expect("a rejected dirty edit must retain one revision");
-    let revs = store
-        .rev()
-        .read(&RowKey {
-            table: "issues".into(),
-            document_id: local_id.clone(),
-        })
-        .unwrap();
-    let archived = revs
-        .iter()
-        .find(|entry| entry.key.rev_id == produced.archived_rev_id)
-        .expect("dirty rev should be archived");
-    assert!(matches!(
-        &archived.lifecycle,
-        RevLifecycle::Archived(metadata)
-            if metadata.server_rev_id.as_deref() == Some("rev:server-retained")
-    ));
-
     let tick = remote::RemoteTick {
         retained_revisions: vec![produced.clone()],
         ..remote::RemoteTick::default()

@@ -133,7 +133,7 @@ impl EmbeddedStore {
                 &existing_tables,
             )?;
             txn.activate_schema(schema)?;
-            txn.ensure_replica_id()?;
+            txn.replica_id()?;
             return Ok(());
         }
         if !has_bootstrap {
@@ -155,7 +155,7 @@ impl EmbeddedStore {
         }
         txn.validate_physical_schema(schema)?;
         txn.activate_schema(schema)?;
-        txn.ensure_replica_id()?;
+        txn.replica_id()?;
         Ok(())
     }
 

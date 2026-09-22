@@ -1,15 +1,11 @@
 use super::scoped;
-use super::Scope;
 use crate::store::{sql, StorageError};
-
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::text_value;
 
 scoped! { Fence }
 
 impl Fence<'_> {
     pub fn write(&self) -> Result<String, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.active_contract()?;
             txn.leader_fence_read()?;
             txn.driver
@@ -37,26 +33,6 @@ impl Fence<'_> {
                     Err(error)
                 }
             }
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn write_raw(&self, value: &[u8]) -> Result<(), StorageError> {
-        self.scope
-            .run(|txn| txn.atomic(|| txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, value)))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn delete(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.atomic(|| {
-                txn.driver.execute(
-                    sql::bootstrap::DELETE_BOOTSTRAP,
-                    vec![text_value(sql::bootstrap::LEADER_FENCE_KEY.to_owned())],
-                )
-            })
         })
     }
 }

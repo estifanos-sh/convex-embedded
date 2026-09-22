@@ -55,7 +55,7 @@ pub struct MergeEffectRecord {
 
 impl MergeEffectRecord {
     #[must_use]
-    pub fn at(&self) -> FieldAt<'_> {
+    pub(crate) fn at(&self) -> FieldAt<'_> {
         FieldAt::new(&self.table, &self.row_id, &self.field)
     }
 }
@@ -90,12 +90,12 @@ pub struct MergeFieldManifest {
 
 impl MergeFieldManifest {
     #[must_use]
-    pub fn at(&self) -> FieldAt<'_> {
+    pub(crate) fn at(&self) -> FieldAt<'_> {
         FieldAt::new(&self.table, &self.row_id, &self.field)
     }
 
     /// Moves the manifest to its next version; a version that cannot grow refuses the write.
-    pub fn advance(&mut self) -> Result<(), StorageError> {
+    pub(crate) fn advance(&mut self) -> Result<(), StorageError> {
         self.version = self.version.checked_add(1).ok_or_else(|| {
             StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
         })?;
@@ -171,11 +171,6 @@ impl MergeProjectedValue {
     }
 
     #[must_use]
-    pub fn as_json(&self) -> &JsonValue {
-        &self.value
-    }
-
-    #[must_use]
     pub fn into_json(mut self) -> String {
         crate::field::encode_json_iteratively(std::mem::take(&mut self.value))
     }
@@ -215,7 +210,7 @@ pub struct MergeCheckpoint {
 
 impl MergeCheckpoint {
     #[must_use]
-    pub fn at(&self) -> FieldAt<'_> {
+    pub(crate) fn at(&self) -> FieldAt<'_> {
         FieldAt::new(&self.table, &self.row_id, &self.field)
     }
 }
@@ -251,7 +246,7 @@ pub struct MergeRepositoryIntent {
 
 impl MergeRepositoryIntent {
     #[must_use]
-    pub fn at(&self) -> FieldAt<'_> {
+    pub(crate) fn at(&self) -> FieldAt<'_> {
         FieldAt::new(&self.table, &self.row_id, &self.field)
     }
 }
@@ -293,7 +288,7 @@ impl MergeEffectStatus {
     }
 
     #[must_use]
-    pub fn decode(value: &str) -> Option<Self> {
+    pub(crate) fn decode(value: &str) -> Option<Self> {
         match value {
             "pending" => Some(Self::Pending),
             "accepted" => Some(Self::Accepted),
@@ -383,29 +378,29 @@ impl MergeFieldKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommitSource {
+pub(crate) enum CommitSource {
     Local,
     Remote,
     Device,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommitChanges {
+pub(crate) enum CommitChanges {
     Include,
     Omit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitPush {
-    pub mutation_id: String,
-    pub json: String,
-    pub now_ms: i64,
+    pub(crate) mutation_id: String,
+    pub(crate) json: String,
+    pub(crate) now_ms: i64,
     /// Resolve markers only under `afterImages[].value`, preserving the logical replay envelope.
     pub after_images_commit_ts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommitMutation {
+pub(crate) enum CommitMutation {
     None,
     Existing {
         mutation_id: String,
@@ -421,10 +416,10 @@ pub enum CommitMutation {
 /// Exact private metadata attached to a commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitOptions {
-    pub source: CommitSource,
-    pub mutation: CommitMutation,
+    pub(crate) source: CommitSource,
+    pub(crate) mutation: CommitMutation,
     pub push: Option<CommitPush>,
-    pub changes: CommitChanges,
+    pub(crate) changes: CommitChanges,
     /// Request transaction-local allocation and substitution of `db.vars.commitTs`.
     /// The floor is store-global rather than identity or generation scoped.
     pub commit_ts: bool,
@@ -521,65 +516,22 @@ impl CommitOptions {
     }
 
     #[must_use]
-    pub fn remote() -> Self {
-        Self {
-            source: CommitSource::Remote,
-            ..Self::default()
-        }
-    }
-
-    #[must_use]
-    pub fn existing(mutation_id: impl Into<String>, result: Option<String>) -> Self {
-        Self {
-            mutation: CommitMutation::Existing {
-                mutation_id: mutation_id.into(),
-                result,
-            },
-            ..Self::default()
-        }
-    }
-
-    #[must_use]
-    pub fn terminal(
-        call: MutationCall,
-        result: impl Into<String>,
-        fresh: bool,
-        push: Option<CommitPush>,
-    ) -> Self {
-        Self {
-            mutation: CommitMutation::Terminal {
-                call,
-                result: result.into(),
-                fresh,
-            },
-            push,
-            ..Self::default()
-        }
-    }
-
-    #[must_use]
-    pub fn omit_changes(mut self) -> Self {
-        self.changes = CommitChanges::Omit;
-        self
-    }
-
-    #[must_use]
-    pub fn is_local(&self) -> bool {
+    pub(crate) fn is_local(&self) -> bool {
         self.source == CommitSource::Local
     }
 
     #[must_use]
-    pub fn is_device(&self) -> bool {
+    pub(crate) fn is_device(&self) -> bool {
         self.source == CommitSource::Device
     }
 
     #[must_use]
-    pub fn includes_changes(&self) -> bool {
+    pub(crate) fn includes_changes(&self) -> bool {
         self.changes == CommitChanges::Include
     }
 
     #[must_use]
-    pub fn mutation_id(&self) -> Option<&str> {
+    pub(crate) fn mutation_id(&self) -> Option<&str> {
         match &self.mutation {
             CommitMutation::None => None,
             CommitMutation::Existing { mutation_id, .. } => Some(mutation_id),
@@ -588,7 +540,7 @@ impl CommitOptions {
     }
 
     #[must_use]
-    pub fn mutation_result(&self) -> Option<&str> {
+    pub(crate) fn mutation_result(&self) -> Option<&str> {
         match &self.mutation {
             CommitMutation::None => None,
             CommitMutation::Existing { result, .. } => result.as_deref(),
@@ -597,12 +549,12 @@ impl CommitOptions {
     }
 
     #[must_use]
-    pub fn mutation_is_fresh(&self) -> bool {
+    pub(crate) fn mutation_is_fresh(&self) -> bool {
         matches!(self.mutation, CommitMutation::Terminal { fresh: true, .. })
     }
 
     #[must_use]
-    pub fn terminal_call(&self) -> Option<&MutationCall> {
+    pub(crate) fn terminal_call(&self) -> Option<&MutationCall> {
         match &self.mutation {
             CommitMutation::Terminal { call, .. } => Some(call),
             _ => None,
@@ -622,7 +574,7 @@ impl CommitOptions {
     }
 
     #[must_use]
-    pub fn push(&self) -> Option<&CommitPush> {
+    pub(crate) fn push(&self) -> Option<&CommitPush> {
         self.push.as_ref()
     }
 }
@@ -693,7 +645,7 @@ pub enum MutationStatus {
 
 impl MutationStatus {
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Accepted => "accepted",
             Self::Committed => "committed",
@@ -702,7 +654,7 @@ impl MutationStatus {
     }
 
     #[must_use]
-    pub fn decode(value: &str) -> Option<Self> {
+    pub(crate) fn decode(value: &str) -> Option<Self> {
         match value {
             "accepted" => Some(Self::Accepted),
             "committed" => Some(Self::Committed),

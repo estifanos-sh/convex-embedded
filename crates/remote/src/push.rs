@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn actor_ids_are_nonzero_lowercase_hex() {
-        assert!(PushEnvelope::decode(&envelope_with_merge(storage::field::SEED_ACTOR_ID)).is_ok());
+        assert!(PushEnvelope::decode(&envelope_with_merge(storage::SEED_ACTOR_ID)).is_ok());
         for actor in [
             "7",
             "AABBCCDDEEFF00112233445566778899",

@@ -254,12 +254,11 @@ mod tests {
     }
 
     fn seed_text_field(store: &EmbeddedStore) {
-        let _ = store
-            .merge()
-            .intent()
-            .apply(&storage::MergeRepositoryIntent {
+        let _ = storage::testkit::intent_apply(
+            store,
+            &storage::MergeRepositoryIntent {
                 effect_id: "seed".to_owned(),
-                actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                actor_id: storage::SEED_ACTOR_ID.to_owned(),
                 table: "issues".to_owned(),
                 row_id: "row-1".to_owned(),
                 field: "body".to_owned(),
@@ -268,8 +267,9 @@ mod tests {
                     value: serde_json::json!("hello"),
                 },
                 created_time: 1,
-            })
-            .expect("test field repository should initialize");
+            },
+        )
+        .expect("test field repository should initialize");
     }
 
     #[test]

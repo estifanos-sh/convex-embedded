@@ -83,9 +83,6 @@ pub(crate) const CLEAR_MEMBERSHIPS: &str =
 pub(crate) const READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW: &str = "\
 SELECT \"subscription\" FROM \"__embedded_memberships\" WHERE \"identity_key\" = ? AND \
 \"table_name\" = ? AND \"server_document_id\" = ?";
-pub(crate) const READ_MEMBERSHIP_RANGE: &str = "\
-SELECT \"range_lower\", \"range_upper\", \"range_order\" FROM \"__embedded_memberships\" \
-WHERE \"identity_key\" = ? AND \"subscription\" = ?";
 pub(crate) const CREATE_RESULTS: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_results\" ( \"key\" TEXT NOT NULL, \"function\" TEXT \
 NOT NULL, \"args\" TEXT NOT NULL, \"identity\" TEXT NOT NULL, \"schemahash\" TEXT NOT NULL, \
@@ -102,9 +99,6 @@ pub(crate) const READ_RESULT_WRITE_GATE: &str =
     "SELECT \"skeletonhash\", \"paths\" FROM \"__embedded_results\" WHERE \"key\" = ?";
 pub(crate) const READ_RESULT_PATHS: &str =
     "SELECT \"key\", \"paths\" FROM \"__embedded_results\" WHERE \"identity\" = ?";
-pub(crate) const RESULT_STALE_READ: &str = "\
-SELECT \"key\", \"schemahash\", \"modulehash\" FROM \"__embedded_results\" WHERE \
-\"identity\" = ?";
 pub(crate) const DELETE_RESULT: &str = "DELETE FROM \"__embedded_results\" WHERE \"key\" = ?";
 pub(crate) const CLEAR_RESULTS: &str = "DELETE FROM \"__embedded_results\" WHERE \"identity\" = ?";
 pub(crate) const READ_PROJECTION_BY_SERVER: &str = "\

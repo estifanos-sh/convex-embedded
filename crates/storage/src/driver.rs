@@ -1,5 +1,3 @@
-#[cfg(any(test, feature = "testkit"))]
-use std::cell::Cell;
 use std::{
     num::NonZeroUsize,
     ops::ControlFlow,
@@ -25,16 +23,6 @@ use turso_core::{
 
 use crate::row::Row;
 use turso_core::types::Text;
-
-#[cfg(any(test, feature = "testkit"))]
-thread_local! {
-    static FAIL_NEXT_COMMIT: Cell<bool> = const { Cell::new(false) };
-}
-
-#[cfg(any(test, feature = "testkit"))]
-pub(crate) fn fail_next_commit() {
-    FAIL_NEXT_COMMIT.set(true);
-}
 
 pub(crate) struct Driver {
     io: Arc<dyn IO>,
@@ -124,10 +112,6 @@ impl Driver {
     where
         I: IntoIterator<Item = Value>,
     {
-        #[cfg(any(test, feature = "testkit"))]
-        if sql == sql::bootstrap::COMMIT && FAIL_NEXT_COMMIT.replace(false) {
-            return Err(turso_core::LimboError::Busy.into());
-        }
         self.run_rows(sql, params, |_| Ok(()))
     }
 
@@ -199,13 +183,6 @@ impl Driver {
     /// Rows affected by the most recent statement.
     pub(crate) fn changes(&self) -> i64 {
         self.conn.changes()
-    }
-
-    /// The SQL text of every statement prepared since the cache was last cleared. Lets a test
-    /// assert which statements a code path issued without timing it.
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn statement_sql_debug(&self) -> Vec<String> {
-        self.stmts.lock().keys().map(ToString::to_string).collect()
     }
 
     /// Drop all cached prepared statements (called when the schema changes).
@@ -310,7 +287,14 @@ mod tests {
     /// rows that a scan spans several pages, and with `SCAN` already resident in the statement
     /// cache so the half-step below abandons a *reused* prepared statement, not a fresh one.
     fn seeded_driver(name: &str) -> Driver {
-        let path = crate::testkit::tmp_path(name);
+        let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
+        for suffix in ["", "-wal", "-shm"] {
+            std::fs::remove_file(path.with_file_name(format!(
+                "{}{suffix}",
+                path.file_name().expect("file name").to_string_lossy()
+            )))
+            .ok();
+        }
         let driver = Driver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
         driver
             .execute("CREATE TABLE half_step (id INTEGER PRIMARY KEY) STRICT", [])

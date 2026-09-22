@@ -86,13 +86,6 @@ impl Txn<'_> {
         )
     }
 
-    pub(super) fn merge_writer_reserve(
-        &self,
-        request: &crate::types::MergeRepositoryIntent,
-    ) -> Result<MergeWriterReservation, StorageError> {
-        self.merge_writer_reserve_field(&request.at(), request.kind)
-    }
-
     pub(super) fn merge_writer_reserve_field(
         &self,
         at: &FieldAt<'_>,
@@ -169,7 +162,7 @@ impl Txn<'_> {
         Ok(replica_id)
     }
 
-    pub(super) fn ensure_replica_id(&self) -> Result<[u8; 16], StorageError> {
+    pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {
         if let Some(replica_id) = *self.store().replica_id.lock() {
             return Ok(replica_id);
         }

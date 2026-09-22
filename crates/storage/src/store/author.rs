@@ -308,14 +308,6 @@ impl Txn<'_> {
         Ok(authority)
     }
 
-    pub(super) fn merge_field_author_open(
-        &self,
-        field: MergeAuthorField,
-    ) -> Result<MergeGroupDraft, StorageError> {
-        let reservation = self.merge_writer_reserve_field(&field.at(), field.kind)?;
-        self.merge_field_author_open_reserved(field, &reservation)
-    }
-
     pub(super) fn merge_field_author_open_reserved(
         &self,
         field: MergeAuthorField,

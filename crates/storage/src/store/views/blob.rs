@@ -1,5 +1,4 @@
 use super::scoped;
-use super::Scope;
 use crate::sql;
 use crate::store::{text_value, StorageError, Value};
 
@@ -7,7 +6,7 @@ scoped! { Blob }
 
 impl Blob<'_> {
     pub fn read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.driver.run_row(
                 sql::ledger::READ_BLOB,
                 vec![text_value(txn.identity_key), text_value(key)],
@@ -17,7 +16,7 @@ impl Blob<'_> {
     }
 
     pub fn write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.driver.execute(
                 sql::ledger::WRITE_BLOB,
                 vec![
@@ -30,7 +29,7 @@ impl Blob<'_> {
     }
 
     pub fn delete(&self, key: &str) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.driver.execute(
                 sql::ledger::DELETE_BLOB,
                 vec![text_value(txn.identity_key), text_value(key)],

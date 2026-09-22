@@ -11,8 +11,8 @@ pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReadPlan {
-    pub sql: String,
-    pub columns: Vec<String>,
+    pub(crate) sql: String,
+    pub(crate) columns: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

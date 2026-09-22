@@ -11,8 +11,7 @@ workspace = true
 doctest = false
 
 [features]
-# White-box test support (oracle, fixtures, fault injection) compiled into the crate only for tests.
-# Never enabled by the napi/wasm/native builds, so it stays out of the shipped binary.
+# Seeding hooks for the binding crates' tests; enabled only by their dev-dependencies.
 testkit = []
 
 [dependencies]

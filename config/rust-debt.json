@@ -146,7 +146,7 @@
     "clone": 1
   },
   "crates/storage/src/field/author.rs": {
-    "clone": 17,
+    "clone": 16,
     "waiver": 1,
     "longFn": 1
   },
@@ -208,7 +208,7 @@
     "clone": 7
   },
   "crates/storage/src/store/documents.rs": {
-    "clone": 12
+    "clone": 10
   },
   "crates/storage/src/store/effects.rs": {
     "clone": 8
@@ -261,7 +261,7 @@
     "clone": 5
   },
   "crates/storage/src/store/views/merge.rs": {
-    "clone": 3
+    "clone": 1
   },
   "crates/storage/src/store/views/migration.rs": {
     "clone": 7,
@@ -269,12 +269,9 @@
     "cast": 1
   },
   "crates/storage/src/store/views/mutation.rs": {
-    "clone": 3
+    "clone": 2
   },
   "crates/storage/src/store/views/origin.rs": {
-    "clone": 4
-  },
-  "crates/storage/src/store/views/rev.rs": {
     "clone": 2
   },
   "crates/storage/src/store/writer.rs": {

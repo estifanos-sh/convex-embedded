@@ -1,11 +1,11 @@
 //! reset — physically unreadable bytes fail closed and remain untouched; only a readable empty
 //! path may be initialized. Run with `--features testkit`.
-#![cfg(feature = "testkit")]
 
 use std::path::Path;
 
-use storage::testkit::{doc_writes, issue, schema, tmp_path};
+mod support;
 use storage::{CommitOptions, EmbeddedStore};
+use support::{doc_writes, issue, schema, tmp_path};
 
 /// A 512-byte `SQLite` header with a valid magic string but a zero page-size field (bytes 16..18).
 /// turso parses this as `invalid page size in database header: 0` — the exact failure seen in

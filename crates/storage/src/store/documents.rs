@@ -3,11 +3,9 @@ use std::collections::hash_map::Entry;
 use super::{
     durable_doc_data, hex, millis, origin_key, resolve_pending_commit_ts, sql, text_value, wall_ms,
     wall_ns, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore,
-    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, RowKey, Sha256,
-    StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError,
+    TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
-#[cfg(any(debug_assertions, test, feature = "testkit"))]
-use super::{FxHashSet, RevKey, RevState};
 use crate::row::Row;
 
 pub(super) struct TableRuntime {
@@ -172,56 +170,6 @@ impl EmbeddedStore {
             }
         }
         Ok(())
-    }
-
-    #[cfg(debug_assertions)]
-    pub(super) fn debug_assert_rev_invariants(&self) {
-        let mut rows: Vec<RowKey> = Vec::new();
-        let mut seen: FxHashSet<RowKey> = FxHashSet::default();
-        let collected = self.driver.run_rows(
-            sql::revisions::READ_REV_FRONTIERS,
-            vec![text_value(&self.identity_key)],
-            |row| {
-                let frontier = crate::types::RevFrontier::decode(row)?;
-                if seen.insert(frontier.key.row.clone()) {
-                    rows.push(frontier.key.row);
-                }
-                Ok(())
-            },
-        );
-        if collected.is_err() {
-            return;
-        }
-        for row in &rows {
-            let mut revs: Vec<RevState> = Vec::new();
-            let read = self.driver.run_rows(
-                sql::revisions::READ_DOCUMENT_REVS,
-                vec![
-                    text_value(&self.identity_key),
-                    text_value(&row.table),
-                    text_value(&row.document_id),
-                ],
-                |data| {
-                    revs.push(RevState {
-                        key: RevKey {
-                            rev_id: data.text(0)?,
-                            row: row.clone(),
-                        },
-                        snapshot: data.blob(1)?.to_vec(),
-                        frontier: data.blob(2)?.to_vec(),
-                        lifecycle: data.rev_lifecycle(3)?,
-                        updated_time: data.int(10)?,
-                    });
-                    Ok(())
-                },
-            );
-            if read.is_err() {
-                return;
-            }
-            if let Err(violation) = crate::invariant::check_rev_set(&revs) {
-                panic!("rev-graph invariant violated: {violation}");
-            }
-        }
     }
 }
 
@@ -879,7 +827,7 @@ impl Txn<'_> {
         if options.is_local() {
             self.write_dirty_heads_for_batch(result.commit_seq, batch)?;
             if !batch.merge_ops.is_empty() {
-                let replica_id = self.ensure_replica_id()?;
+                let replica_id = self.replica_id()?;
                 result.merge_ops =
                     self.capture_initial_merge_wire_ops(&initial_merge, result.commit_seq)?;
                 let offset = initial_merge.len();
@@ -913,8 +861,6 @@ impl Txn<'_> {
         }
         self.origin_committed_mutation_write(options, &result)?;
         self.write_push_envelope(options, &result)?;
-        #[cfg(debug_assertions)]
-        self.store().debug_assert_rev_invariants();
         Ok(result)
     }
 

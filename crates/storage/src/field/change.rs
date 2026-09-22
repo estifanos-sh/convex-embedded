@@ -17,27 +17,27 @@ pub(crate) const CHANGE_RETAINED_BYTE_LIMIT: usize = 8_388_608;
 
 #[derive(Clone, Debug)]
 pub(crate) struct MergeChangePage {
-    pub page: Vec<ChangeItem>,
-    pub is_done: bool,
-    pub continue_cursor: String,
+    pub(crate) page: Vec<ChangeItem>,
+    pub(crate) is_done: bool,
+    pub(crate) continue_cursor: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeChangeItem {
     #[serde(rename = "type")]
-    pub kind: MergeChangeKind,
-    pub version: String,
-    pub is_last: bool,
-    pub origin: MergeChangeOrigin,
-    pub container: MergeChangeAddress,
-    pub owners: Vec<MergeChangeAddress>,
+    pub(crate) kind: MergeChangeKind,
+    pub(crate) version: String,
+    pub(crate) is_last: bool,
+    pub(crate) origin: MergeChangeOrigin,
+    pub(crate) container: MergeChangeAddress,
+    pub(crate) owners: Vec<MergeChangeAddress>,
     #[serde(flatten)]
-    pub data: MergeChangeData,
+    pub(crate) data: MergeChangeData,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-pub enum MergeChangeKind {
+pub(crate) enum MergeChangeKind {
     #[serde(rename = "reset")]
     Reset,
     #[serde(rename = "register")]
@@ -66,7 +66,7 @@ pub enum MergeChangeKind {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum MergeChangeOrigin {
+pub(crate) enum MergeChangeOrigin {
     #[serde(rename = "authoring")]
     Authoring {
         group_kind: OrdinaryKindTag,
@@ -108,22 +108,22 @@ pub enum MergeChangeOrigin {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct MergeChangeAddress {
-    pub kind: ContainerKind,
+pub(crate) struct MergeChangeAddress {
+    pub(crate) kind: ContainerKind,
     #[serde(rename = "ref")]
-    pub reference: Option<MergeChangeReference>,
+    pub(crate) reference: Option<MergeChangeReference>,
 }
 
 /// A dynamic container as a reader addresses it: the same `{ id, kind }` a read hands out.
 #[derive(Clone, Debug, Serialize)]
-pub struct MergeChangeReference {
-    pub id: MergeToken,
-    pub kind: ContainerKind,
+pub(crate) struct MergeChangeReference {
+    pub(crate) id: MergeToken,
+    pub(crate) kind: ContainerKind,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
-pub enum MergeChangeData {
+pub(crate) enum MergeChangeData {
     Empty {},
     Register {
         value: Option<MergeChangeValueEntry>,
@@ -168,50 +168,50 @@ pub enum MergeChangeData {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MergeChangeValueEntry {
-    pub operation_id: MergeToken,
-    pub value: MergeValue,
+pub(crate) struct MergeChangeValueEntry {
+    pub(crate) operation_id: MergeToken,
+    pub(crate) value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MergeChangeMapEntry {
-    pub key: String,
-    pub operation_id: MergeToken,
-    pub value: MergeValue,
+pub(crate) struct MergeChangeMapEntry {
+    pub(crate) key: String,
+    pub(crate) operation_id: MergeToken,
+    pub(crate) value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MergeChangeSequenceEntry {
-    pub id: MergeToken,
-    pub position_id: MergeToken,
-    pub value: MergeValue,
+pub(crate) struct MergeChangeSequenceEntry {
+    pub(crate) id: MergeToken,
+    pub(crate) position_id: MergeToken,
+    pub(crate) value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MergeChangeScalar {
-    pub bytes: Vec<u8>,
-    pub key: String,
-    pub operation_id: MergeToken,
-    pub scalar_offset: u16,
+pub(crate) struct MergeChangeScalar {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) key: String,
+    pub(crate) operation_id: MergeToken,
+    pub(crate) scalar_offset: u16,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MergeChangeTextRun {
-    pub text: String,
-    pub scalar_ids: Vec<MergeChangeScalar>,
+pub(crate) struct MergeChangeTextRun {
+    pub(crate) text: String,
+    pub(crate) scalar_ids: Vec<MergeChangeScalar>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MergeChangeTreeEntry {
-    pub id: MergeToken,
-    pub parent_node_id: Option<MergeToken>,
-    pub position_id: MergeToken,
-    pub value: MergeValue,
+pub(crate) struct MergeChangeTreeEntry {
+    pub(crate) id: MergeToken,
+    pub(crate) parent_node_id: Option<MergeToken>,
+    pub(crate) position_id: MergeToken,
+    pub(crate) value: MergeValue,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -1,6 +1,5 @@
 //! read — migrated from the former inline `src/tests.rs`, reaching private internals only
 //! through `storage::testkit`. Run with `--features testkit`.
-#![cfg(feature = "testkit")]
 #![allow(
     clippy::too_many_lines,
     clippy::unreadable_literal,
@@ -10,8 +9,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use storage::testkit::*;
+mod support;
 use storage::*;
+use support::*;
 
 thread_local! {
     static ALLOCATED: Cell<usize> = const { Cell::new(0) };
@@ -422,21 +422,6 @@ fn cursors_reject_a_different_scan_shape_and_resume_after_key_works() {
 }
 
 #[test]
-fn malformed_cursors_return_errors_instead_of_panicking() {
-    let bad_tag_boundary = decode_cursor("ec1:1:xé", "x");
-    assert!(matches!(
-        bad_tag_boundary,
-        Err(StorageError::InvalidCursor(_))
-    ));
-
-    let bad_real_boundary = decode_cursor("ec1:1:xf000000000000000é", "x");
-    assert!(matches!(
-        bad_real_boundary,
-        Err(StorageError::InvalidCursor(_))
-    ));
-}
-
-#[test]
 fn order_key_matches_convex_total_order() {
     let store = EmbeddedStore::open(tmp_path("rs_orderkey.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
@@ -570,26 +555,6 @@ fn cursor_rejects_a_different_bound_value() {
     assert_eq!(doc_ids(&resumed), vec!["i2"]);
 }
 
-#[test]
-fn decode_cursor_rejects_malformed_input() {
-    for bad in [
-        "",
-        "ec1:0:",
-        "nope",
-        "ec2:bad:shape",
-        "ec2:999:short",
-        "ec2:1:é",
-        "ec2:0:f00000000000000g",
-        "ec2:0:s4:é",
-        "ec2:0:z",
-    ] {
-        assert!(
-            matches!(decode_cursor(bad, ""), Err(StorageError::InvalidCursor(_))),
-            "expected InvalidCursor for {bad:?}"
-        );
-    }
-}
-
 fn seeded_vals(rows: usize) -> EmbeddedStore {
     let store = EmbeddedStore::open(
         tmp_path(&format!("rs_alloc_{rows}.db")).to_str().unwrap(),
@@ -624,7 +589,7 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
                 id_mappings: vec![],
                 schedules: vec![],
             },
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
     store

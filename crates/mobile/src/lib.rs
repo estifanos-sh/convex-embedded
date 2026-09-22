@@ -1067,10 +1067,9 @@ mod tests {
                 created_time: 1,
                 updated_time: 1,
             })?;
-            store
-                .merge()
-                .manifest()
-                .write(&storage::MergeFieldManifest {
+            storage::testkit::manifest_write(
+                store,
+                &storage::MergeFieldManifest {
                     table: "documents".to_owned(),
                     row_id: "document-1".to_owned(),
                     field: "body".to_owned(),
@@ -1082,7 +1081,8 @@ mod tests {
                     accepted_cursor: None,
                     checkpoint: None,
                     held: true,
-                })?;
+                },
+            )?;
             Ok(())
         })
         .unwrap();

@@ -4,27 +4,17 @@
 //! few `IN` statements. These tests read the same rows one by one through the single-row APIs and
 //! assert the batched page returns exactly that: same order, same versions, same overlays, same
 //! materialized documents — including rows that have no projection, no overlay, or no manifest.
-#![cfg(feature = "testkit")]
 
 use serde_json::Value;
-use storage::testkit::{doc_writes, parse_docs, tmp_path};
+mod support;
 use storage::{
-    AuthoritativeRow, CommitChanges, CommitMutation, CommitOptions, CommitSource, DocWrite,
-    EmbeddedStore, LocalFieldDef, LocalFieldWrite, MergeFieldDef, MergeFieldKind,
-    MergeFieldManifest, MergeOp, ReadSpec, RemoteMember, RemotePageWrite, RowKey, StoreSchema,
-    TableDef, TablePlacement, WriteBatch,
+    AuthoritativeRow, DocWrite, EmbeddedStore, LocalFieldDef, LocalFieldWrite, MergeFieldDef,
+    MergeFieldKind, ReadSpec, RemoteMember, RemotePageWrite, StoreSchema, TableDef, TablePlacement,
+    WriteBatch,
 };
-
-fn device_options() -> CommitOptions {
-    CommitOptions {
-        source: CommitSource::Device,
-        mutation: CommitMutation::None,
-        push: None,
-        changes: CommitChanges::Include,
-        commit_ts: false,
-        mutation_result_commit_ts: false,
-    }
-}
+use support::device_options;
+use support::remote_options;
+use support::{doc_writes, parse_docs, tmp_path};
 
 fn projection(server_id: &str, rank: i64, clock: Option<f64>) -> AuthoritativeRow {
     AuthoritativeRow {
@@ -165,7 +155,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
         .doc()
         .commit(
             doc_writes(vec![doc("local-b", serde_json::json!({ "rank": 2 }), 2.0)]),
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
 
@@ -253,86 +243,6 @@ fn batched_page_sidecars_match_every_per_row_read() {
 }
 
 #[test]
-fn batched_page_materialization_matches_per_row_with_merge_manifests() {
-    let store = EmbeddedStore::open(
-        tmp_path("read_batch_manifests.db").to_str().unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&manifest_schema()).unwrap();
-
-    store
-        .doc()
-        .commit(
-            WriteBatch {
-                doc_writes: vec![
-                    doc("d0", serde_json::json!({ "body": "raw-d0" }), 1.0),
-                    doc("d1", serde_json::json!({ "body": "" }), 2.0),
-                    doc("d2", serde_json::json!({ "body": "raw-d2" }), 3.0),
-                ],
-                merge_ops: vec![MergeOp {
-                    row: RowKey {
-                        table: "notes".into(),
-                        document_id: "d1".into(),
-                    },
-                    field: "body".into(),
-                    seed: None,
-                    operation: storage::MergeOperation::TextSplice {
-                        index: 0,
-                        delete: 0,
-                        insert: "authored-d1".to_owned(),
-                    },
-                }],
-                ..WriteBatch::default()
-            },
-            &CommitOptions::default(),
-        )
-        .unwrap();
-
-    // A hand-written manifest pins a distinctive epoch/version pair for `d2`, so a batch query that
-    // misaligned its `document_id`/`field` prefix would decode the wrong row or magnitudes.
-    for (field, kind, epoch, version) in [
-        ("body", MergeFieldKind::Text, 2, 3),
-        ("label", MergeFieldKind::Text, 4, 9),
-    ] {
-        store
-            .merge()
-            .manifest()
-            .write(&MergeFieldManifest {
-                table: "notes".into(),
-                row_id: "d2".into(),
-                field: field.into(),
-                kind,
-                epoch,
-                version,
-                frontier: Vec::new(),
-                accepted_frontier: Vec::new(),
-                accepted_cursor: None,
-                checkpoint: None,
-                held: true,
-            })
-            .unwrap();
-    }
-
-    let (ids, docs) = page(&store);
-    assert_eq!(ids, ["d0", "d1", "d2"]);
-    for (id, doc) in ids.iter().zip(&docs) {
-        let per_row: Value = serde_json::from_str(&store.doc().read("notes", id).unwrap().unwrap())
-            .expect("a per-row document is JSON");
-        assert_eq!(doc, &per_row, "materialized document for {id}");
-    }
-
-    // The fixtures are distinguishable: `d1` carries the authored merge text, and `d2`'s manifest
-    // drives its optional `label` to the empty-text default where `d0`'s absence leaves it unset.
-    assert_eq!(docs[0]["body"], "");
-    assert_eq!(docs[1]["body"], "authored-d1");
-    assert_eq!(docs[2]["body"], "");
-    assert_eq!(docs[0]["label"], Value::Null);
-    assert_eq!(docs[2]["label"], "");
-}
-
-#[test]
 fn batched_page_stays_exact_across_chunk_boundaries() {
     let store =
         EmbeddedStore::open(tmp_path("read_batch_chunks.db").to_str().unwrap(), "", "").unwrap();
@@ -351,7 +261,7 @@ fn batched_page_stays_exact_across_chunk_boundaries() {
         .collect();
     store
         .doc()
-        .commit(doc_writes(rows), &CommitOptions::remote())
+        .commit(doc_writes(rows), &remote_options())
         .unwrap();
 
     let batched = store

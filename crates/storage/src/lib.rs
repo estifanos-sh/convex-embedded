@@ -1,42 +1,21 @@
-//! Single-tenant, turso-backed plain-document store, kept byte-parity with the TS `storage` layer.
-//! Each table is a `doc__<name>` STRICT table keyed by `(identity_key, id)`, holding a float-ms
-//! `creation_time_ms`, a `json` `data` blob, and any user-declared extracted columns; secondary
-//! indexes are `ix__<table>__<name> (identity_key, <fields...>, creation_time_ms, id)`. A batch
-//! commits inside one explicit `BEGIN` transaction and rolls back explicitly on error — there are
-//! no version counters or `_meta` table. Creation times come from a monotonic [`clock`] whose
-//! high-water mark is recovered on `setup`. `open` tunes the connection to WAL with a busy timeout.
-//!
-//! Reads are total and paged: [`sql`] compiles every scan shape (widening bounds it cannot
-//! represent exactly), rows stream straight off the statement into documents, and pages resume
-//! through keyset cursors. Commit and mutation ledger rows are deleted by consumer watermark, and a
-//! `__embedded_blobs` table stores binary payloads without any text encoding. Local-first service
-//! metadata lives beside those document tables: id mappings, file metadata, pending upload leases,
-//! and scheduled jobs are all identity-scoped.
-
 pub mod clock;
-pub mod contract;
+mod contract;
 mod driver;
-pub mod error;
-pub mod field;
+mod error;
+mod field;
 mod guarded;
-/// The structural oracle: used by the in-flight `debug_assert` (debug builds) and by `testkit`
-/// (whole-store checks). Excluded from release builds with the feature off, so it never ships.
-#[cfg(any(test, feature = "testkit", debug_assertions))]
-mod invariant;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
 mod row;
 mod sql;
-pub mod store;
-pub mod types;
-
-/// Internal test support (oracle + fixtures + fault injection) for this crate's integration tests
-/// and the model simulator. `#[doc(hidden)]` and behind the `testkit` feature, so it never enters
-/// the shipped binary. Tests run with `--features testkit`.
-#[cfg(any(test, feature = "testkit"))]
+mod store;
+mod types;
+pub use clock::{wall_ms, wall_ns};
+pub use field::SEED_ACTOR_ID;
+#[cfg(feature = "testkit")]
 #[doc(hidden)]
-pub mod testkit;
-
+pub use store::testkit;
+pub const WAL_CHECKPOINT_FRAMES: u64 = 2_048;
 pub use contract::{
     CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
     CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES, WIRE_ENDPOINT_PULL,
@@ -44,33 +23,24 @@ pub use contract::{
 };
 pub use error::StorageError;
 pub use field::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDraft,
-    MergeMarkBoundaryAffinity, MergeMaterializedReadRequest, MergeMaterializedReadResult,
-    MergeObjectEntry, MergePositionAffinity, MergeScalarSelector, MergeTextMarkAffinity,
-    MergeToken, MergeTokenizedChangePage, MergeValue, MergeVisibilityGroup,
+    MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest, MergeMaterializedReadRequest,
+    MergeMaterializedReadResult, MergeToken, MergeTokenizedChangePage, MergeVisibilityGroup,
 };
-
-/// WAL length at which a commit reports [`CommitResult::wal_checkpoint_due`]. With 4 KiB pages
-/// this is 8 MiB of frames; a document keystroke commit appends roughly 50, so under sustained
-/// typing the host checkpoints every few seconds as its own store job instead of inside a commit.
-pub const WAL_CHECKPOINT_FRAMES: u64 = 2_048;
-pub use sql::{DEFAULT_READ_PAGE, READ_CAP};
-pub use store::{EmbeddedStore, FieldAt, Txn};
+pub use store::{EmbeddedStore, FieldAt};
 pub use types::{
-    ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef,
-    CommitChanges, CommitMutation, CommitOptions, CommitPush, CommitResult, CommitSource,
-    CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore,
-    IdMapping, IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite,
-    MembershipRange, MergeCheckpoint, MergeCheckpointRef, MergeEffectCursor, MergeEffectPage,
+    AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
+    CommitResult, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata,
+    FileStore, IdMapping, IdMappingContent, IndexDef, LocalFieldDef, LocalFieldDelete,
+    LocalFieldWrite, MergeCheckpoint, MergeCheckpointRef, MergeEffectCursor, MergeEffectPage,
     MergeEffectRecord, MergeEffectStatus, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
     MergeMaterialization, MergeObservation, MergeOp, MergeOperation, MergeProjectedValue,
     MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind, MergeRestore, MergeWireOp,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
-    OriginCursor, OriginKind, OriginPage, Page, PendingUpload, ReadSpec, RemoteBlob,
-    RemoteIdMapping, RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteRowTarget, RemoteScheduleMapping,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RetainedRevision, RevKey, RevLifecycle, RevState, RowChange, RowChangeOp, RowHead, RowKey,
-    ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema, TableDef,
-    TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
+    OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, RemoteIdMapping, RemoteMember,
+    RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageWrite,
+    RemotePageWriteResult, RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RowChange,
+    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite,
+    WriteBatch,
 };

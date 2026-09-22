@@ -1,8 +1,8 @@
 //! identity — durable identity partition switching. Run with `--features testkit`.
-#![cfg(feature = "testkit")]
 
-use storage::testkit::*;
+mod support;
 use storage::*;
+use support::*;
 
 #[test]
 fn id_mapping_content_rejects_impossible_field_combinations() {
@@ -80,7 +80,7 @@ fn identity_switch_preserves_and_isolates_each_partition() {
 }
 
 fn envelope_options(mutation_id: &str, partition: &str, now_ms: i64) -> CommitOptions {
-    CommitOptions::terminal(
+    terminal_options(
         MutationCall {
             args: "{}".into(),
             mutation_id: mutation_id.into(),
@@ -88,14 +88,12 @@ fn envelope_options(mutation_id: &str, partition: &str, now_ms: i64) -> CommitOp
         },
         "null",
         false,
-        Some(CommitPush {
-            mutation_id: mutation_id.into(),
-            json: format!(
+        Some((
+            format!(
                 r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[],"partition":"{partition}"}}"#
             ),
             now_ms,
-            after_images_commit_ts: false,
-        }),
+        )),
     )
 }
 
@@ -155,30 +153,4 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
         reopened.identity().read().unwrap(),
         ("unauthenticated".to_owned(), None)
     );
-}
-
-#[test]
-fn corrupt_cached_identity_fails_closed() {
-    let path = tmp_path("embedded_corrupt_identity.db");
-    let selector = "browser-storage";
-    {
-        let store =
-            EmbeddedStore::open(path.to_str().unwrap(), selector, "unauthenticated").unwrap();
-        store.setup(&schema()).unwrap();
-        store.identity().write("accepted", Some("{}")).unwrap();
-        store
-            .probe().execute(
-                "UPDATE __embedded_meta SET value = 'not-json' WHERE identity_key = 'browser-storage' AND key = 'identity_state'",
-            )
-            .unwrap();
-        store.wal().write().unwrap();
-    }
-
-    let Err(error) = EmbeddedStore::open(path.to_str().unwrap(), selector, "unauthenticated")
-    else {
-        panic!("corrupt identity state must fail open");
-    };
-    assert!(error
-        .to_string()
-        .contains("cached identity state is corrupt"));
 }

@@ -1,12 +1,12 @@
-#![cfg(feature = "testkit")]
-
 use std::time::Instant;
 
-use storage::testkit::{doc_writes, tmp_path};
+mod support;
 use storage::{
-    AuthoritativeRow, ColumnDef, CommitOptions, CommitSource, CountSpec, DocWrite, EmbeddedStore,
-    RemoteMember, RemotePageWrite, ResultEntry, StoreSchema, TableDef, TablePlacement,
+    AuthoritativeRow, ColumnDef, CountSpec, DocWrite, EmbeddedStore, RemoteMember, RemotePageWrite,
+    ResultEntry, StoreSchema, TableDef, TablePlacement,
 };
+use support::device_options;
+use support::{doc_writes, tmp_path};
 
 fn schema(indexed_value: bool) -> StoreSchema {
     StoreSchema {
@@ -91,13 +91,7 @@ fn write_candidate_stress_partition(
             .collect();
         store
             .doc()
-            .commit(
-                doc_writes(writes),
-                &CommitOptions {
-                    source: CommitSource::Device,
-                    ..CommitOptions::default()
-                },
-            )
+            .commit(doc_writes(writes), &device_options())
             .unwrap();
     }
 }
@@ -233,7 +227,7 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
         }
 
         let warm_started = Instant::now();
-        let warm = storage::testkit::prepare_migration(&store, &target).unwrap();
+        let warm = support::prepare_migration(&store, &target).unwrap();
         assert!(!warm.required);
         store.setup(&target).unwrap();
         let warm_ms = warm_started.elapsed().as_secs_f64() * 1_000.0;

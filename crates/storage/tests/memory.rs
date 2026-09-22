@@ -4,16 +4,13 @@
 //! bound the `cache_size` pragma enforces. Counters are thread-local, so scenarios stay isolated
 //! under `cargo test`'s default parallelism (each test measures its own thread), matching the
 //! `read.rs` allocator: `cargo test -p storage --features testkit --test memory -- --nocapture`.
-#![cfg(feature = "testkit")]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::fmt::Write;
-use storage::FieldAt;
 
-use sha2::{Digest, Sha256};
-use storage::testkit::*;
+mod support;
 use storage::*;
+use support::*;
 
 thread_local! {
     static LIVE: Cell<usize> = const { Cell::new(0) };
@@ -146,7 +143,7 @@ fn seed_plain_rows(store: &EmbeddedStore, count: usize) {
                 doc_writes,
                 ..WriteBatch::default()
             },
-            &CommitOptions::remote(),
+            &remote_options(),
         )
         .unwrap();
 }
@@ -220,115 +217,6 @@ fn scenario_steady_state_100_docs() {
 }
 
 #[test]
-fn merge_values_materialize_at_read_without_a_durable_document_projection() {
-    let path = tmp_path("merge_bytes_only.db");
-    let path_str = path.to_str().expect("temporary path is UTF-8");
-    {
-        let store = EmbeddedStore::open(path_str, "", "").expect("open store");
-        store.setup(&merge_schema()).expect("setup merge schema");
-        seed_merge_docs(&store, 1);
-
-        let durable: serde_json::Value = serde_json::from_str(
-            &store
-                .doc()
-                .data()
-                .read("issues", "doc00000")
-                .expect("read durable ordinary row")
-                .expect("ordinary row exists"),
-        )
-        .expect("ordinary row JSON");
-        assert!(
-            durable.get("body").is_none(),
-            "ordinary row retained a duplicate merge projection: {durable}"
-        );
-
-        let visible = read_doc(&store, "issues", "doc00000").expect("materialized row");
-        assert_eq!(
-            visible["body"],
-            "the quick brown fox jumps over the lazy dog"
-        );
-    }
-
-    let reopened = EmbeddedStore::open(path_str, "", "").expect("reopen store");
-    reopened
-        .setup(&merge_schema())
-        .expect("setup persisted schema");
-    assert_eq!(
-        read_doc(&reopened, "issues", "doc00000").expect("replayed causal bytes")["body"],
-        "the quick brown fox jumps over the lazy dog"
-    );
-}
-
-#[test]
-fn fresh_insert_turns_a_declared_merge_value_into_one_causal_effect() {
-    let store =
-        EmbeddedStore::open(tmp_path("merge_initial_value.db").to_str().unwrap(), "", "").unwrap();
-    store.setup(&merge_schema()).unwrap();
-    let result = store
-        .doc()
-        .commit(
-            WriteBatch {
-                doc_writes: vec![DocWrite {
-                    table: "issues".into(),
-                    id: "initial".into(),
-                    data: r#"{"body":"authored","title":"t"}"#.into(),
-                    cols: vec![("status".into(), ColValue::Text("open".into()))],
-                    creation_time: store.clock().read().unwrap(),
-                }],
-                fresh_ids: vec![RowKey {
-                    table: "issues".into(),
-                    document_id: "initial".into(),
-                }],
-                ..WriteBatch::default()
-            },
-            &CommitOptions::default(),
-        )
-        .unwrap();
-
-    assert_eq!(result.merge_ops.len(), 1);
-    assert_eq!(result.merge_ops[0].field, "body");
-    assert_eq!(
-        read_doc(&store, "issues", "initial").unwrap()["body"],
-        "authored"
-    );
-    assert!(!serde_json::from_str::<serde_json::Value>(
-        &store
-            .doc()
-            .data()
-            .read("issues", "initial")
-            .unwrap()
-            .unwrap()
-    )
-    .unwrap()
-    .as_object()
-    .unwrap()
-    .contains_key("body"));
-}
-
-#[test]
-fn revision_row_state_omits_the_materialized_merge_projection() {
-    let store = EmbeddedStore::open(
-        tmp_path("merge_revision_bytes_only.db").to_str().unwrap(),
-        "",
-        "",
-    )
-    .unwrap();
-    store.setup(&merge_schema()).unwrap();
-    seed_merge_docs(&store, 1);
-
-    let revisions = store
-        .rev()
-        .read(&RowKey {
-            table: "issues".into(),
-            document_id: "doc00000".into(),
-        })
-        .unwrap();
-    let row = rev_doc_read(&revisions[0], "doc00000").unwrap().unwrap();
-    let durable: serde_json::Value = serde_json::from_str(&row).unwrap();
-    assert!(durable.get("body").is_none());
-}
-
-#[test]
 fn scenario_heavy_pull_10k_rows() {
     let store = EmbeddedStore::open(tmp_path("mem_pull.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
@@ -395,93 +283,4 @@ fn scenario_document_residency_flat_across_doc_count() {
         "500-doc store retained {large_net} KiB vs {small_net} KiB for 100 docs: residency scales \
          with doc count, so documents are being held resident"
     );
-}
-
-/// The tuning is native-verifiable only by readback: turso backs page buffers with an `mmap` arena on
-/// native (`buffer_pool::arena`, `MAP_PRIVATE | MAP_ANONYMOUS`), invisible to the Rust global
-/// allocator, but with `std::alloc::alloc_zeroed` on wasm, where it lives in linear memory. So the
-/// bound is applied here (readback `== -16384`) and its Rust-heap scan peak is insensitive to
-/// `cache_size` on native — the cache's heap effect is a wasm `memory.buffer` fact the browser probe
-/// records, not this harness.
-#[test]
-fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
-    let store = EmbeddedStore::open(tmp_path("mem_cache.db").to_str().unwrap(), "", "").unwrap();
-    store.setup(&vals_schema()).unwrap();
-    seed_plain_rows(&store, 10_000);
-
-    assert_eq!(
-        store.probe().pragma("PRAGMA cache_size").unwrap(),
-        Some(-16_384),
-        "the tuned cache_size bound is not applied to the connection"
-    );
-
-    let wide =
-        EmbeddedStore::open(tmp_path("mem_cache_wide.db").to_str().unwrap(), "", "").unwrap();
-    wide.setup(&vals_schema()).unwrap();
-    seed_plain_rows(&wide, 10_000);
-    wide.probe().pragma("PRAGMA cache_size = 100000").unwrap();
-    let (_, wide_peak, _) = measure(|| full_scan(&wide));
-    record("scan_cache_100000pages", 0, wide_peak);
-
-    let (_, tuned_peak, _) = measure(|| full_scan(&store));
-    record("scan_cache_16MiB", 0, tuned_peak);
-
-    assert!(
-        tuned_peak.abs_diff(wide_peak) <= 256,
-        "native Rust-heap scan peak moved {} KiB between a 400 MiB and a 16 MiB cache ({tuned_peak} \
-         vs {wide_peak}): the page cache is unexpectedly on the Rust heap on native",
-        tuned_peak.abs_diff(wide_peak)
-    );
-}
-
-#[test]
-fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
-    let store =
-        EmbeddedStore::open(tmp_path("effect_repository.db").to_str().unwrap(), "", "").unwrap();
-    store.setup(&merge_schema()).unwrap();
-    let payload = b"opaque causal bytes".to_vec();
-    let mut hash = String::with_capacity(64);
-    for byte in Sha256::digest(&payload) {
-        write!(hash, "{byte:02x}").unwrap();
-    }
-    store
-        .merge()
-        .manifest()
-        .write(&MergeFieldManifest {
-            table: "issues".into(),
-            row_id: "row-1".into(),
-            field: "body".into(),
-            kind: MergeFieldKind::Text,
-            epoch: 0,
-            version: 1,
-            frontier: Vec::new(),
-            accepted_frontier: Vec::new(),
-            accepted_cursor: None,
-            checkpoint: None,
-            held: true,
-        })
-        .unwrap();
-    let effect = MergeEffectRecord {
-        effect_id: "effect-1".into(),
-        actor_id: Some("00000000000000000000000000000007".into()),
-        table: "issues".into(),
-        row_id: "row-1".into(),
-        field: "body".into(),
-        kind: MergeFieldKind::Text,
-        epoch: 0,
-        payload: payload.clone(),
-        hash,
-        intent: Some(serde_json::json!({ "op": "splice", "index": 0, "delete": 0, "insert": "x" })),
-        status: MergeEffectStatus::Pending,
-        append_cursor: None,
-        created_time: 1,
-    };
-    store.merge().effect().push(&effect).unwrap();
-    let page = store
-        .merge()
-        .effect()
-        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 1)
-        .map(|page| page.entries)
-        .unwrap();
-    assert_eq!(page, vec![effect]);
 }

@@ -1,61 +1,13 @@
 use super::scoped;
-#[cfg(any(test, feature = "testkit"))]
-use super::subviews;
-use super::Scope;
 use crate::sql;
 use crate::store::{text_value, DirtyHead, DirtyHeadDebug, StorageError};
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::{StoreContract, Txn};
-
 scoped! {
     Probe,
-    #[cfg(any(test, feature = "testkit"))] Contract,
-    #[cfg(any(test, feature = "testkit"))] LayoutHash,
-    #[cfg(any(test, feature = "testkit"))] CreationFloor,
-    #[cfg(any(test, feature = "testkit"))] CommitSeq,
 }
 
 impl Probe<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    #[doc(hidden)]
-    pub fn execute(&self, sql: &str) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.driver.execute(sql, Vec::new())?;
-            txn.driver.clear_statements();
-            Ok(())
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn pragma(&self, sql: &str) -> Result<Option<i64>, StorageError> {
-        self.scope.run(|txn| {
-            txn.driver
-                .run_row(sql, Vec::new(), |row| match row.value(0) {
-                    turso_core::Value::Numeric(turso_core::Numeric::Integer(value)) => Ok(*value),
-                    _ => Ok(0),
-                })
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn setup_hash(&self) -> Result<String, StorageError> {
-        self.scope.run(|txn| {
-            txn.bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore("active contract is missing".to_owned())
-                })?;
-            txn.setup_hash_read(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    #[must_use]
-    pub fn statements(&self) -> Vec<String> {
-        self.scope.run(|txn| txn.driver.statement_sql_debug())
-    }
-
     pub fn dirty_heads(&self) -> Result<Vec<DirtyHeadDebug>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let mut heads = Vec::new();
             txn.driver.run_rows(
                 sql::revisions::READ_DIRTY_HEADS,
@@ -80,100 +32,5 @@ impl Probe<'_> {
             )?;
             Ok(heads)
         })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-subviews!(Probe {
-    contract: Contract,
-    layout_hash: LayoutHash,
-    creation_floor: CreationFloor,
-    commit_seq: CommitSeq,
-});
-
-#[cfg(any(test, feature = "testkit"))]
-impl Contract<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn read(&self) -> Result<StoreContract, StorageError> {
-        self.scope.run(|txn| {
-            txn.bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore("active contract is missing".to_owned())
-                })
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn delete(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY.to_owned())],
-            )
-        })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl LayoutHash<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn write(&self, hash: &str) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            let mut contract = txn
-                .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable("active contract is missing".to_owned())
-                })?;
-            hash.clone_into(&mut contract.bootstrap_layout_hash);
-            let encoded = serde_json::to_vec(&contract)
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            txn.atomic(|| txn.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &encoded))
-        })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl CreationFloor<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn read(&self) -> Result<Option<f64>, StorageError> {
-        self.scope.run(Txn::creation_time_floor_read)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn delete(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(txn.store().creation_time_floor_key())],
-            )
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn scan(&self) -> Result<f64, StorageError> {
-        self.scope.run(Txn::max_creation_time)
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl CommitSeq<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn read(&self) -> Result<Option<i64>, StorageError> {
-        self.scope.run(Txn::commit_seq_high_read)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn delete(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(txn.store().commit_seq_high_key())],
-            )
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn scan(&self) -> Result<i64, StorageError> {
-        self.scope.run(Txn::max_commit_seq)
     }
 }

@@ -455,7 +455,9 @@ mod tests {
                 .expect("deep tree group is valid");
             counter += 1;
         }
-        let encoded = field.deep_value().into_json();
+        let encoded = crate::field::encode_json_iteratively(
+            field.observation(MergeFieldKind::Doc).expect("observes"),
+        );
         assert_eq!(encoded.matches("\"id\":").count(), 2048);
         assert!(encoded.contains("\"value\":\"2047\""));
     }
@@ -467,11 +469,8 @@ mod tests {
             .admit(&bytes_of(NESTED_DOC_FRAME))
             .expect("the frame is canonical");
         assert_eq!(
-            field
-                .value(MergeFieldKind::Doc)
-                .expect("projects")
-                .into_json(),
-            json!({ "body": "hello", "meta": { "ref": { "words": [7.0, "x"] } } }).to_string()
+            field.value_json(MergeFieldKind::Doc).expect("projects"),
+            json!({ "body": "hello", "meta": { "ref": { "words": [7.0, "x"] } } })
         );
     }
 

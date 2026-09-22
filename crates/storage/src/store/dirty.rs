@@ -1,7 +1,7 @@
 use super::{
     durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, sql, text_value,
-    wall_ms, ControlFlow, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError,
-    TableDef, Txn, Value, WriteBatch,
+    wall_ms, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn,
+    Value, WriteBatch,
 };
 
 impl Txn<'_> {
@@ -133,13 +133,6 @@ impl Txn<'_> {
         )
     }
 
-    pub(super) fn materialize_dirty_heads(&self) -> Result<(), StorageError> {
-        if !self.dirty_heads_has()? {
-            return Ok(());
-        }
-        self.atomic(|| self.materialize_dirty_heads_in_tx())
-    }
-
     pub(super) fn materialize_dirty_heads_in_tx(&self) -> Result<(), StorageError> {
         let mut heads = Vec::new();
         self.driver.run_rows(
@@ -161,19 +154,6 @@ impl Txn<'_> {
             start = end;
         }
         Ok(())
-    }
-
-    pub(super) fn dirty_heads_has(&self) -> Result<bool, StorageError> {
-        let mut found = false;
-        self.driver.run_rows_until(
-            sql::revisions::DIRTY_HEADS_HAS,
-            vec![text_value(self.identity_key)],
-            |_| {
-                found = true;
-                Ok(ControlFlow::Break(()))
-            },
-        )?;
-        Ok(found)
     }
 
     pub(super) fn materialize_dirty_head_commit(

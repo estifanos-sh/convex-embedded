@@ -1,26 +1,9 @@
+use super::FieldAt;
 use super::{scoped, subviews};
-use super::{FieldAt, Scope};
 use crate::store::{
-    hex, merge_hydrated_field_key, merge_intent_needs_writer, merge_publish_fault_inject,
-    parse_json_row, read_json_path, MergeGroupDraft, MergeOp, Sha256, StorageError,
+    hex, parse_json_row, read_json_path, MergeGroupDraft, MergeOp, Sha256, StorageError,
 };
 use sha2::Digest;
-
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::codec::direct_merge_effect_id;
-#[cfg(any(test, feature = "testkit"))]
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::lineage::InsertProvenance;
-#[cfg(any(test, feature = "testkit"))]
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::MergeField;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::MergeOperation;
-#[cfg(any(test, feature = "testkit"))]
-use crate::store::MergeWriterState;
-#[cfg(any(test, feature = "testkit"))]
-#[cfg(any(test, feature = "testkit"))]
-use merge::checkpoint::CausalScope;
 
 scoped! {
     Merge,
@@ -28,17 +11,12 @@ scoped! {
     Checkpoint,
     Effect,
     Change,
-    Intent,
     Author,
     Visibility,
     Materialization,
     ProjectedValue,
     Observation,
     Materialized,
-    #[cfg(any(test, feature = "testkit"))] Lineage,
-    #[cfg(any(test, feature = "testkit"))] Writer,
-    #[cfg(any(test, feature = "testkit"))] Cache,
-    #[cfg(any(test, feature = "testkit"))] MergeProbe,
 }
 
 subviews!(Merge {
@@ -46,39 +24,21 @@ subviews!(Merge {
     checkpoint: Checkpoint,
     effect: Effect,
     change: Change,
-    intent: Intent,
     author: Author,
     visibility: Visibility,
     materialization: Materialization,
     value: ProjectedValue,
     observation: Observation,
     materialized: Materialized,
-    #[cfg(any(test, feature = "testkit"))]
-    lineage: Lineage,
-    #[cfg(any(test, feature = "testkit"))]
-    writer: Writer,
-    #[cfg(any(test, feature = "testkit"))]
-    cache: Cache,
-    #[cfg(any(test, feature = "testkit"))]
-    probe: MergeProbe,
 });
 
 impl<'a> Merge<'a> {
     #[must_use]
     pub fn field(&self, at: FieldAt<'a>) -> Field<'a> {
         Field {
-            scope: self.scope,
+            store: self.store,
             at,
         }
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn hydrations(&self) -> usize {
-        self.scope.run(|txn| {
-            txn.store()
-                .hydrations
-                .load(std::sync::atomic::Ordering::Relaxed)
-        })
     }
 }
 
@@ -87,20 +47,7 @@ impl Manifest<'_> {
         &self,
         at: &FieldAt<'_>,
     ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
-        self.scope.run(|txn| txn.merge_manifest_read(at))
-    }
-
-    pub fn write(&self, manifest: &crate::types::MergeFieldManifest) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            if txn.atomic(|| txn.merge_manifest_write(manifest))? {
-                txn.store().hydrated_field_cache.lock().remove_field(
-                    &manifest.table,
-                    &manifest.row_id,
-                    &manifest.field,
-                );
-            }
-            Ok(())
-        })
+        self.store.read(|txn| txn.merge_manifest_read(at))
     }
 }
 
@@ -110,43 +57,17 @@ impl Checkpoint<'_> {
         at: &FieldAt<'_>,
         epoch: i64,
     ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
-        self.scope.run(|txn| txn.merge_checkpoint_read(at, epoch))
-    }
-
-    pub fn write(&self, checkpoint: &crate::types::MergeCheckpoint) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            if txn.atomic(|| txn.merge_checkpoint_write(checkpoint))? {
-                txn.store().hydrated_field_cache.lock().remove_field(
-                    &checkpoint.table,
-                    &checkpoint.row_id,
-                    &checkpoint.field,
-                );
-            }
-            Ok(())
-        })
+        self.store.read(|txn| txn.merge_checkpoint_read(at, epoch))
     }
 }
 
 impl Effect<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn push(&self, effect: &crate::types::MergeEffectRecord) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.atomic(|| txn.merge_effect_append(effect))?;
-            txn.store().hydrated_field_cache.lock().remove_field(
-                &effect.table,
-                &effect.row_id,
-                &effect.field,
-            );
-            Ok(())
-        })
-    }
-
     pub fn read(
         &self,
         at: &FieldAt<'_>,
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
-        self.scope.run(|txn| txn.merge_effect_read(at, effect_id))
+        self.store.read(|txn| txn.merge_effect_read(at, effect_id))
     }
 
     pub fn list_after(
@@ -156,14 +77,14 @@ impl Effect<'_> {
         after: Option<&crate::types::MergeEffectCursor>,
         limit: usize,
     ) -> Result<crate::types::MergeEffectPage, StorageError> {
-        self.scope
-            .run(|txn| txn.merge_effect_page_read(at, epoch, after, limit))
+        self.store
+            .read(|txn| txn.merge_effect_page_read(at, epoch, after, limit))
     }
 }
 
 impl Change<'_> {
     pub fn cursor(&self, at: &FieldAt<'_>) -> Result<String, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             FieldAt::decode(at)?;
             txn.atomic(|| txn.merge_change_cursor_read(at))
         })
@@ -175,153 +96,36 @@ impl Change<'_> {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             FieldAt::decode(at)?;
             txn.atomic(|| txn.merge_tokenized_change_page_read(at, limit, cursor))
         })
     }
 }
 
-#[derive(Clone, Copy)]
 pub struct Field<'a> {
-    pub(super) scope: Scope<'a>,
+    pub(super) store: &'a crate::store::EmbeddedStore,
     pub(super) at: FieldAt<'a>,
 }
 
 impl Field<'_> {
-    pub fn value(
-        &self,
-        kind: crate::types::MergeFieldKind,
-    ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
-        self.scope.run(|txn| {
-            txn.merge_repository_value(&self.at, kind)
-                .map(|value| value.map(crate::types::MergeProjectedValue::decode))
-        })
-    }
-
     pub fn has_pending(&self) -> Result<bool, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let Some(manifest) = txn.merge_manifest_read(&self.at)? else {
                 return Ok(false);
             };
             txn.merge_repository_has_pending(&manifest)
         })
     }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn forked(&self) -> Result<Option<MergeField>, StorageError> {
-        self.scope.run(|txn| {
-            txn.merge_manifest_read(&self.at)?
-                .map(|manifest| txn.merge_field_current_read(&manifest, |doc| Ok(doc.fork())))
-                .transpose()
-        })
-    }
-}
-
-impl Intent<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn write(
-        &self,
-        at: &FieldAt<'_>,
-        kind: crate::types::MergeFieldKind,
-        op: &MergeOperation,
-        now_ms: i64,
-    ) -> Result<Vec<u8>, StorageError> {
-        self.scope.run(|txn| {
-            let replica_id = txn.ensure_replica_id()?;
-            let seed = if txn.merge_manifest_read(at)?.is_none() {
-                txn.read_plain_field_value(at.table, at.row_id, at.field)?
-            } else {
-                None
-            };
-            let intent = (kind != crate::types::MergeFieldKind::Doc)
-                .then_some(seed)
-                .flatten()
-                .map_or_else(
-                    || crate::types::MergeRepositoryIntentKind::Operation(op.clone()),
-                    |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
-                        operation: op.clone(),
-                        seed,
-                    },
-                );
-            let request = crate::types::MergeRepositoryIntent {
-                effect_id: direct_merge_effect_id(now_ms, at, &intent)?,
-                actor_id: hex(&replica_id),
-                table: at.table.to_owned(),
-                row_id: at.row_id.to_owned(),
-                field: at.field.to_owned(),
-                kind,
-                intent,
-                created_time: now_ms,
-            };
-            let reservation = merge_intent_needs_writer(&request.intent)
-                .then(|| txn.merge_writer_reserve(&request))
-                .transpose()?;
-            merge_publish_fault_inject();
-            let (effect, manifest, doc, bytes) =
-                txn.atomic(|| txn.merge_repository_intent_apply(&request, reservation.as_ref()))?;
-            txn.store().hydrated_field_cache.lock().insert(
-                merge_hydrated_field_key(&manifest),
-                doc,
-                bytes,
-            );
-            let effect = effect.ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "merge repository intent produced an empty update".to_owned(),
-                )
-            })?;
-            Ok(effect.payload)
-        })
-    }
-
-    pub fn apply(
-        &self,
-        request: &crate::types::MergeRepositoryIntent,
-    ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
-        self.scope.run(|txn| {
-            crate::types::MergeRepositoryIntent::decode(request)?;
-            let reservation = merge_intent_needs_writer(&request.intent)
-                .then(|| txn.merge_writer_reserve(request))
-                .transpose()?;
-            merge_publish_fault_inject();
-            let (effect, manifest, doc, bytes) =
-                txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
-            txn.store().hydrated_field_cache.lock().insert(
-                merge_hydrated_field_key(&manifest),
-                doc,
-                bytes,
-            );
-            Ok(effect)
-        })
-    }
 }
 
 impl Author<'_> {
-    pub fn open(
-        &self,
-        request: crate::field::MergeFieldAuthorRequest,
-    ) -> Result<crate::field::MergeFieldDraft, StorageError> {
-        self.scope.run(|txn| {
-            let field = txn.store().merge_author_field(request)?;
-            let scope = txn.atomic(|| txn.merge_lineage_ensure(&field.at()))?;
-            let inner = txn.merge_field_author_open(field)?;
-            if i64::try_from(scope.epoch).ok()
-                != inner.authority.as_ref().map(|authority| authority.epoch)
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "merge field lineage epoch changed during reservation".to_owned(),
-                ));
-            }
-            Ok(crate::field::MergeFieldDraft::new(scope, inner))
-        })
-    }
-
     pub fn execute(
         &self,
         request: crate::field::MergeFieldAuthorRequest,
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<crate::field::MergeAuthorExecution, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let field = txn.store().merge_author_field(request)?;
             let (result, group_id, update) = txn.atomic(|| {
                 let scope = txn.merge_lineage_ensure(&field.at())?;
@@ -354,22 +158,6 @@ impl Author<'_> {
             })
         })
     }
-
-    pub fn encode(
-        &self,
-        draft: crate::field::MergeFieldDraft,
-    ) -> Result<crate::field::MergeEncodedGroup, StorageError> {
-        self.scope.run(|txn| {
-            let (scope, inner) = draft.into_parts();
-            let MergeGroupDraft { authority, author } = inner;
-            let authored = author.finish().map_err(StorageError::from)?;
-            txn.merge_draft_authority(authority, "encoding")?;
-            Ok(crate::field::MergeEncodedGroup {
-                group_id: crate::field::group_token(scope, &authored.group_id)?,
-                update: authored.frame().to_vec(),
-            })
-        })
-    }
 }
 
 impl Visibility<'_> {
@@ -379,7 +167,7 @@ impl Visibility<'_> {
         target_group: &crate::field::MergeToken,
         visible: bool,
     ) -> Result<crate::field::MergeVisibilityGroup, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let field = txn.store().merge_author_field(request)?;
             let scope = txn.atomic(|| txn.merge_lineage_ensure(&field.at()))?;
             let reservation = txn.merge_writer_reserve_field(&field.at(), field.kind)?;
@@ -461,7 +249,7 @@ impl Materialization<'_> {
         row_id: &str,
         ops: &[MergeOp],
     ) -> Result<Vec<crate::types::MergeMaterialization>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let definition = txn.store().def(table)?;
             let replica_id = txn.merge_fork_replica()?;
             let mut values = Vec::with_capacity(definition.merge_fields.len());
@@ -489,7 +277,7 @@ impl ProjectedValue<'_> {
         at: &FieldAt<'_>,
         ops: &[MergeOp],
     ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let definition = txn.store().def(at.table)?;
             let Some(definition) = definition
                 .merge_fields
@@ -517,7 +305,7 @@ impl Observation<'_> {
         &self,
         at: &FieldAt<'_>,
     ) -> Result<Option<crate::types::MergeObservation>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let definition = txn.store().def(at.table)?;
             let Some(definition) = definition
                 .merge_fields
@@ -551,7 +339,7 @@ impl Materialized<'_> {
         at: &FieldAt<'_>,
         request: crate::MergeMaterializedReadRequest,
     ) -> Result<Option<crate::MergeMaterializedReadResult>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             FieldAt::decode(at)?;
             txn.atomic(|| {
                 let definition = txn.store().def(at.table)?;
@@ -608,180 +396,6 @@ impl Materialized<'_> {
                     .execute(request)
                 })
                 .map(Some)
-            })
-        })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl Lineage<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn read(&self, at: &FieldAt<'_>) -> Result<Option<CausalScope>, StorageError> {
-        self.scope.run(|txn| {
-            FieldAt::decode(at)?;
-            txn.atomic(|| txn.merge_lineage_scope(at))
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn ensure(&self, at: &FieldAt<'_>) -> Result<CausalScope, StorageError> {
-        self.scope.run(|txn| {
-            FieldAt::decode(at)?;
-            if !txn
-                .store()
-                .def(at.table)?
-                .merge_fields
-                .iter()
-                .any(|entry| entry.field == at.field)
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "merge lineage targets undeclared field".into(),
-                ));
-            }
-            txn.atomic(|| txn.merge_lineage_ensure(at))
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn rekey(&self, table: &str, from: &str, to: &str) -> Result<(), StorageError> {
-        self.scope
-            .run(|txn| txn.atomic(|| txn.merge_lineage_rekey(table, from, to)))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn provenance_write(
-        &self,
-        at: &FieldAt<'_>,
-        identity_key: &[u8; 32],
-        mutation_id: &str,
-        insert_ordinal: u32,
-    ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            FieldAt::decode(at)?;
-            txn.atomic(|| {
-                txn.merge_insert_provenance_write(
-                    at,
-                    &InsertProvenance {
-                        identity_key: *identity_key,
-                        mutation_id: mutation_id.to_owned(),
-                        insert_ordinal,
-                    },
-                )
-            })
-        })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl Writer<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn read(
-        &self,
-        at: &FieldAt<'_>,
-        epoch: i64,
-    ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
-        self.scope.run(|txn| {
-            txn.bootstrap_read(&MergeWriterState::key(&txn.identity_key.read(), at, epoch))?
-                .map(|encoded| {
-                    MergeWriterState::decode(&encoded)?;
-                    let checksum = u32::from_be_bytes(
-                        encoded[crate::store::writer_state::RECORD_BYTES..]
-                            .try_into()
-                            .map_err(|_| {
-                                StorageError::Unsatisfiable(
-                                    "merge writer state is corrupt".to_owned(),
-                                )
-                            })?,
-                    );
-                    Ok((
-                        encoded[..crate::store::writer_state::RECORD_BYTES].to_vec(),
-                        format!("{checksum:08x}"),
-                    ))
-                })
-                .transpose()
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn write(
-        &self,
-        at: &FieldAt<'_>,
-        epoch: i64,
-        actor: [u8; 16],
-        next_counter: Option<u64>,
-    ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.atomic(|| {
-                txn.merge_writer_state_write(
-                    at,
-                    epoch,
-                    &MergeWriterState {
-                        actor,
-                        next_counter,
-                    },
-                )
-            })
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn read_raw(
-        &self,
-        at: &FieldAt<'_>,
-        epoch: i64,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.scope.run(|txn| {
-            txn.bootstrap_read(&MergeWriterState::key(&txn.identity_key.read(), at, epoch))
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn write_raw(
-        &self,
-        at: &FieldAt<'_>,
-        epoch: i64,
-        encoded: &[u8],
-    ) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            let key = MergeWriterState::key(&txn.identity_key.read(), at, epoch);
-            // Bytes written under the store stand for what a restart would read; the reserved state
-            // yields to them the way it would to a reopen.
-            txn.store().merge_writer_reserved.lock().remove(&key);
-            txn.atomic(|| txn.write_bootstrap(&key, encoded))
-        })
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl Cache<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn clear(&self) {
-        self.scope.run(|txn| {
-            txn.store().hydrated_field_cache.lock().clear();
-        });
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn len(&self) -> usize {
-        self.scope
-            .run(|txn| txn.store().hydrated_field_cache.lock().len())
-    }
-}
-
-#[cfg(any(test, feature = "testkit"))]
-impl MergeProbe<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn transaction(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| txn.atomic(|| Ok(())))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn metadata(&self) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
-            txn.atomic(|| {
-                txn.merge_fork_replica()?;
-                txn.merge_materialized_cursor_key()?;
-                Ok(())
             })
         })
     }

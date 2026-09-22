@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 /// Permanent numeric identities for originated semantic records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
-pub enum OriginKind {
+pub(crate) enum OriginKind {
     Identity = 1,
     DeviceDocument = 2,
     LocalField = 3,
@@ -58,8 +58,8 @@ impl OriginKind {
     }
 }
 
-pub const ORIGIN_FLAG_QUARANTINED: i64 = 1;
-pub const ORIGIN_FLAG_DISCARDED: i64 = 2;
+pub(crate) const ORIGIN_FLAG_QUARANTINED: i64 = 1;
+pub(crate) const ORIGIN_FLAG_DISCARDED: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OriginRecord {
@@ -99,7 +99,7 @@ pub struct StoreContract {
 
 impl StoreContract {
     #[must_use]
-    pub fn for_schema(schema: &super::StoreSchema) -> Self {
+    pub(crate) fn for_schema(schema: &super::StoreSchema) -> Self {
         Self {
             app_schema_hash: schema.hash.clone(),
             bootstrap_layout_hash: manifest_hash(
@@ -113,7 +113,7 @@ impl StoreContract {
         }
     }
 
-    pub fn hash(&self) -> Result<String, serde_json::Error> {
+    pub(crate) fn hash(&self) -> Result<String, serde_json::Error> {
         serde_json::to_vec(self).map(|bytes| sha256_hex(&bytes))
     }
 

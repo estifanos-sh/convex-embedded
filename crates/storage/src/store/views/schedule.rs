@@ -1,4 +1,3 @@
-use super::Scope;
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
@@ -11,7 +10,7 @@ subviews!(Schedule { lease: Lease });
 
 impl Schedule<'_> {
     pub fn write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.atomic(|| {
                 txn.schedule_write(job)?;
                 txn.origin_schedule_write(job)
@@ -20,7 +19,7 @@ impl Schedule<'_> {
     }
 
     pub fn wake(&self) -> Result<Option<i64>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let pending = txn.schedule_next_bound(
                 sql::schedules::SCHEDULE_NEXT_STATE_DUE,
                 ScheduledState::PENDING,
@@ -39,7 +38,7 @@ impl Schedule<'_> {
     }
 
     pub fn list(&self) -> Result<Vec<ScheduledJob>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             let mut out = Vec::new();
             txn.driver.run_rows(
                 sql::schedules::READ_SCHEDULES,
@@ -58,7 +57,7 @@ impl Schedule<'_> {
         job_id: &str,
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             if let Some(job) = txn.schedule_transition(
                 job_id,
                 ScheduledState::RUNNING,
@@ -77,7 +76,7 @@ impl Schedule<'_> {
     }
 
     pub fn fail(&self, job_id: &str, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             if let Some(job) = txn.schedule_transition(
                 job_id,
                 ScheduledState::RUNNING,
@@ -96,7 +95,7 @@ impl Schedule<'_> {
     }
 
     pub fn cancel(&self, job_id: &str, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             if let Some(job) = txn.schedule_transition(
                 job_id,
                 ScheduledState::PENDING,
@@ -123,24 +122,8 @@ impl Schedule<'_> {
 }
 
 impl Lease<'_> {
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn read(&self, now_ms: i64) -> Result<Vec<ScheduledJob>, StorageError> {
-        self.scope.run(|txn| {
-            let mut out = Vec::new();
-            txn.driver.run_rows(
-                sql::schedules::SCHEDULE_LEASE_READ,
-                schedule_lease_params(&txn.identity_key.read(), now_ms),
-                |row| {
-                    out.push(crate::types::ScheduledJob::decode(row)?);
-                    Ok(())
-                },
-            )?;
-            Ok(out)
-        })
-    }
-
     pub fn write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
-        self.scope.run(|txn| {
+        self.store.read(|txn| {
             txn.atomic(|| {
                 let mut candidates = Vec::new();
                 txn.driver.run_rows(

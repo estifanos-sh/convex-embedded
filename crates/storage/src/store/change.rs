@@ -1246,12 +1246,36 @@ mod tests {
 
     use super::*;
     use crate::field::MergeField;
+    use crate::store::lineage::InsertProvenance;
     use crate::store::EmbeddedStore;
     use crate::store::FieldAt;
     use crate::types::{
         MergeFieldDef, MergeFieldKind, MergeRepositoryIntent, MergeRepositoryIntentKind,
         StoreSchema, TableDef, TablePlacement,
     };
+
+    fn apply(
+        store: &EmbeddedStore,
+        request: &MergeRepositoryIntent,
+    ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
+        store.read(|txn| {
+            let reservation = match &request.intent {
+                MergeRepositoryIntentKind::Initializer { .. }
+                | MergeRepositoryIntentKind::Operation(
+                    crate::types::MergeOperation::FieldMerge { .. },
+                ) => None,
+                _ => Some(txn.merge_writer_reserve_field(&request.at(), request.kind)?),
+            };
+            let (effect, manifest, doc, bytes) =
+                txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
+            store.hydrated_field_cache.lock().insert(
+                crate::store::merge_hydrated_field_key(&manifest),
+                doc,
+                bytes,
+            );
+            Ok(effect)
+        })
+    }
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
     const ACTOR: [u8; 16] = [0x31; 16];
@@ -1388,10 +1412,9 @@ mod tests {
     #[test]
     fn change_page_starts_from_a_versioned_baseline() {
         let store = store();
-        store
-            .merge()
-            .intent()
-            .apply(&MergeRepositoryIntent {
+        apply(
+            &store,
+            &MergeRepositoryIntent {
                 effect_id: "baseline".to_owned(),
                 actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
                 table: "issues".to_owned(),
@@ -1402,22 +1425,27 @@ mod tests {
                     value: serde_json::json!({ "body": "first", "title": "hello" }),
                 },
                 created_time: 1,
-            })
-            .expect("write field state");
+            },
+        )
+        .expect("write field state");
         store
-            .merge()
-            .lineage()
-            .provenance_write(
-                &FieldAt::new("issues", "one", "body"),
-                &[0x55; 32],
-                "mutation",
-                0,
-            )
+            .read(|txn| {
+                txn.atomic(|| {
+                    txn.merge_insert_provenance_write(
+                        &FieldAt::new("issues", "one", "body"),
+                        &InsertProvenance {
+                            identity_key: [0x55; 32],
+                            mutation_id: "mutation".to_owned(),
+                            insert_ordinal: 0,
+                        },
+                    )
+                })
+            })
             .expect("install provenance");
         store
-            .merge()
-            .lineage()
-            .ensure(&FieldAt::new("issues", "one", "body"))
+            .read(|txn| {
+                txn.atomic(|| txn.merge_lineage_ensure(&FieldAt::new("issues", "one", "body")))
+            })
             .expect("ensure lineage");
 
         let first = store
@@ -1430,10 +1458,9 @@ mod tests {
         };
         assert_eq!(item.version, "2");
         assert!(matches!(item.origin, ChangeOrigin::Baseline(_)));
-        store
-            .merge()
-            .intent()
-            .apply(&MergeRepositoryIntent {
+        apply(
+            &store,
+            &MergeRepositoryIntent {
                 effect_id: "later".to_owned(),
                 actor_id: "00000000000000000000000000000007".to_owned(),
                 table: "issues".to_owned(),
@@ -1446,8 +1473,9 @@ mod tests {
                     },
                 ),
                 created_time: 2,
-            })
-            .expect("append concurrent change");
+            },
+        )
+        .expect("append concurrent change");
         let second = store
             .read(|txn| {
                 txn.merge_change_page_read(
@@ -1483,9 +1511,7 @@ mod tests {
             held: true,
         };
         store
-            .merge()
-            .manifest()
-            .write(&manifest)
+            .read(|txn| txn.atomic(|| txn.merge_manifest_write(&manifest)))
             .expect("write manifest");
         let mut materialized = MergeField::default();
         let pending = std::collections::HashSet::new();
@@ -1733,24 +1759,26 @@ mod tests {
             held: true,
         };
         store
-            .merge()
-            .manifest()
-            .write(&manifest)
+            .read(|txn| txn.atomic(|| txn.merge_manifest_write(&manifest)))
             .expect("write manifest");
         store
-            .merge()
-            .lineage()
-            .provenance_write(
-                &FieldAt::new("issues", "one", "body"),
-                &[0x55; 32],
-                "mutation",
-                0,
-            )
+            .read(|txn| {
+                txn.atomic(|| {
+                    txn.merge_insert_provenance_write(
+                        &FieldAt::new("issues", "one", "body"),
+                        &InsertProvenance {
+                            identity_key: [0x55; 32],
+                            mutation_id: "mutation".to_owned(),
+                            insert_ordinal: 0,
+                        },
+                    )
+                })
+            })
             .expect("install provenance");
         let scope = store
-            .merge()
-            .lineage()
-            .ensure(&FieldAt::new("issues", "one", "body"))
+            .read(|txn| {
+                txn.atomic(|| txn.merge_lineage_ensure(&FieldAt::new("issues", "one", "body")))
+            })
             .expect("ensure lineage");
         let lineage = merge::bytes::hex(&scope.lineage_key);
         let identity_hash = Sha256::digest(store.identity_key.read().as_bytes());

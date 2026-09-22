@@ -38,7 +38,7 @@ pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
 const ROOT: &str = "";
 
 #[derive(Clone)]
-pub struct MergeField {
+pub(crate) struct MergeField {
     groups: Vec<Group>,
     /// The index in `groups` of each held group, so a repeated frame is recognized without a
     /// scan of everything held.
@@ -93,17 +93,17 @@ impl std::fmt::Debug for MergeField {
 
 impl MergeField {
     #[must_use]
-    pub fn fork(&self) -> Self {
+    pub(crate) fn fork(&self) -> Self {
         self.clone()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.groups.is_empty()
     }
 
     /// Whether this field already holds `frame`'s group with these exact bytes; a repeat of a
     /// held group is a delivery to skip, not a change.
-    pub fn holds(&self, frame: &[u8]) -> Result<bool, StorageError> {
+    pub(crate) fn holds(&self, frame: &[u8]) -> Result<bool, StorageError> {
         let Ok(group) = decode_group(frame) else {
             return Ok(false);
         };
@@ -116,7 +116,7 @@ impl MergeField {
     /// delivered twice is one contribution, and counting it twice is exactly the defect an
     /// idempotent merge exists to prevent.
     /// Admit one canonical frame, or a container of them.
-    pub fn admit(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+    pub(crate) fn admit(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         if decode_group(bytes).is_ok() {
             return self.admit_frame(bytes, false);
         }
@@ -272,7 +272,7 @@ impl MergeField {
     }
 
     /// Author one group into this field and return its canonical bytes.
-    pub fn author(
+    pub(crate) fn author(
         &mut self,
         kind: MergeFieldKind,
         actor: [u8; 16],
@@ -322,13 +322,13 @@ impl MergeField {
     /// the state, and a frontier that depended on it would make identical replicas look divergent.
     ///
     /// Runs preserve gaps that a highest-counter-per-actor vector would hide.
-    pub fn frontier(&self) -> Vec<u8> {
+    pub(crate) fn frontier(&self) -> Vec<u8> {
         self.frontier_without(&std::collections::HashSet::new())
     }
 
     /// The frontier over every held group except `excluded` — the accepted frontier, when the
     /// excluded groups are the ones still pending hosted acceptance.
-    pub fn frontier_without(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
+    pub(crate) fn frontier_without(&self, excluded: &std::collections::HashSet<String>) -> Vec<u8> {
         let Some(held) = &self.counters else {
             return self.frontier_by_id(excluded);
         };
@@ -378,17 +378,17 @@ impl MergeField {
     }
 
     /// The bytes of every frame this field holds: what a hydration of it would have read.
-    pub fn frame_bytes(&self) -> usize {
+    pub(crate) fn frame_bytes(&self) -> usize {
         self.frames.iter().map(Vec::len).sum()
     }
 
     /// Every group this field holds, as one self-describing byte string.
-    pub fn checkpoint_bytes(&self) -> Vec<u8> {
+    pub(crate) fn checkpoint_bytes(&self) -> Vec<u8> {
         merge::checkpoint::Checkpoint::new(self.frames.iter().map(Vec::as_slice).collect()).encode()
     }
 
     /// Admit a checkpoint: frames the deployment folded and verified.
-    pub fn admit_checkpoint(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+    pub(crate) fn admit_checkpoint(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         self.admit_container(bytes, true)
     }
 
@@ -575,27 +575,12 @@ impl MergeField {
         self.materialize(kind)
     }
 
-    /// Everything this field holds, as one comparable value.
-    ///
-    /// A field's whole state rather than one container's reading, so two fields can be compared
-    /// without first agreeing on which kind to read them as. Derived from the groups like every
-    /// other observation: there is no stored snapshot that could answer differently.
-    pub fn deep_value(&self) -> crate::types::MergeProjectedValue {
-        if self.groups.is_empty() {
-            return crate::types::MergeProjectedValue::decode(JsonValue::Null);
-        }
-        crate::types::MergeProjectedValue::decode(
-            self.observation(MergeFieldKind::Doc)
-                .unwrap_or(JsonValue::Null),
-        )
-    }
-
     /// The scalar identities of this field's text, in visible order.
     ///
     /// An index-addressed edit — "splice at 3" — has to become a causal anchor before it can be
     /// authored, because an index means something different on every replica within one round trip.
     /// This is where that translation gets its input.
-    pub fn text_scalars(&self) -> Result<Vec<[u8; 27]>, StorageError> {
+    pub(crate) fn text_scalars(&self) -> Result<Vec<[u8; 27]>, StorageError> {
         if self.groups.is_empty() {
             return Ok(Vec::new());
         }
@@ -621,7 +606,7 @@ impl MergeField {
     }
 
     /// The exact sum a count field holds.
-    pub fn count(&self) -> Result<i128, StorageError> {
+    pub(crate) fn count(&self) -> Result<i128, StorageError> {
         if self.groups.is_empty() {
             return Ok(0);
         }
@@ -635,20 +620,6 @@ impl MergeField {
                     StorageError::Unsatisfiable("CRDT count exceeds its exact range".to_owned())
                 })
         })
-    }
-
-    /// Materialize this field's one root container as the value its kind reads as.
-    ///
-    /// A field holding no causal state reads as its kind's empty value rather than as absent: the
-    /// empty value is what the field holds, not a stand-in for what it does not. A `doc` field's
-    /// nested containers sit beside the root in the observation, so the whole table is handed to
-    /// the projection rather than the root's entry alone.
-    pub fn value(
-        &self,
-        kind: MergeFieldKind,
-    ) -> Result<crate::types::MergeProjectedValue, StorageError> {
-        self.value_json(kind)
-            .map(crate::types::MergeProjectedValue::decode)
     }
 
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
@@ -1002,7 +973,7 @@ mod tests {
         target.admit(&frame).expect("admit first frame");
         assert_eq!(
             target
-                .value(MergeFieldKind::Text)
+                .value_json(MergeFieldKind::Text)
                 .expect("read first frame"),
             serde_json::json!("x")
         );
@@ -1033,7 +1004,9 @@ mod tests {
             .admit(&conflicting)
             .expect_err("reject conflicting group admission");
         assert_eq!(
-            target.value(MergeFieldKind::Text).expect("read held group"),
+            target
+                .value_json(MergeFieldKind::Text)
+                .expect("read held group"),
             serde_json::json!("x")
         );
     }
@@ -1091,7 +1064,7 @@ mod tests {
             .expect("keep valid exact replay idempotent");
         assert_eq!(
             field
-                .value(MergeFieldKind::Text)
+                .value_json(MergeFieldKind::Text)
                 .expect("read retained frame"),
             serde_json::json!("x")
         );

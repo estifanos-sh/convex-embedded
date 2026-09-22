@@ -354,40 +354,33 @@ pub struct MergeAuthorExecution {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MergeScalarSelector {
-    pub operation_id: MergeToken,
-    pub scalar_offset: u16,
+pub(crate) struct MergeScalarSelector {
+    pub(crate) operation_id: MergeToken,
+    pub(crate) scalar_offset: u16,
 }
 
 #[derive(Clone, Debug)]
-pub struct MergeCreatedContainer {
-    pub id: MergeToken,
-    pub operation_id: MergeToken,
+pub(crate) struct MergeCreatedContainer {
+    pub(crate) id: MergeToken,
 }
 
 /// An element or node placed by this group: its identity, the operation, and the placement.
 #[derive(Clone, Debug)]
-pub struct MergePlacement {
-    pub id: MergeToken,
-    pub operation_id: MergeToken,
-    pub position_id: MergeToken,
+pub(crate) struct MergePlacement {
+    pub(crate) id: MergeToken,
+    pub(crate) position_id: MergeToken,
 }
 
 #[derive(Clone, Debug)]
-pub struct MergeTextInsertion {
-    pub operation_id: MergeToken,
-    pub scalars: Vec<MergeScalarSelector>,
+pub(crate) struct MergeTextInsertion {
+    pub(crate) operation_id: MergeToken,
+    pub(crate) scalars: Vec<MergeScalarSelector>,
 }
 
-pub struct MergeFieldDraft {
+pub(crate) struct MergeFieldDraft {
     pub(crate) scope: CausalScope,
     pub(crate) inner: MergeGroupDraft,
     positions: HashMap<Vec<u8>, merge::GroupPosition>,
-}
-
-pub struct MergeEncodedGroup {
-    pub group_id: MergeToken,
-    pub update: Vec<u8>,
 }
 
 pub struct MergeVisibilityGroup {
@@ -409,18 +402,17 @@ impl MergeFieldDraft {
         (self.scope, self.inner)
     }
 
-    pub fn create_container(
+    pub(crate) fn create_container(
         &mut self,
         kind: ContainerKind,
     ) -> Result<MergeCreatedContainer, StorageError> {
         let container = self.inner.author.container_create(kind)?;
         Ok(MergeCreatedContainer {
             id: self.token(IdentityKind::Container, container.operation())?,
-            operation_id: self.token(IdentityKind::Operation, container.operation())?,
         })
     }
 
-    pub fn map_assign(
+    pub(crate) fn map_assign(
         &mut self,
         container: Option<&MergeToken>,
         key: impl Into<String>,
@@ -437,7 +429,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn register_assign(
+    pub(crate) fn register_assign(
         &mut self,
         container: Option<&MergeToken>,
         value: MergeValue,
@@ -453,7 +445,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn count_add(
+    pub(crate) fn count_add(
         &mut self,
         container: Option<&MergeToken>,
         delta: impl Into<String>,
@@ -465,7 +457,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn set_add(
+    pub(crate) fn set_add(
         &mut self,
         container: Option<&MergeToken>,
         value: MergeValue,
@@ -478,7 +470,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn set_retract(
+    pub(crate) fn set_retract(
         &mut self,
         container: Option<&MergeToken>,
         value: MergeValue,
@@ -491,7 +483,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn map_retract(
+    pub(crate) fn map_retract(
         &mut self,
         container: Option<&MergeToken>,
         key: impl Into<String>,
@@ -503,54 +495,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn tree_insert(
-        &mut self,
-        container: &MergeToken,
-        parent: Option<&MergeToken>,
-        after: Option<&MergeToken>,
-        value: MergeValue,
-    ) -> Result<MergePlacement, StorageError> {
-        let container = self.container_id(container)?;
-        let parent = parent.map(|token| self.node_id(token)).transpose()?;
-        let after = after.map(|token| self.node_id(token)).transpose()?;
-        let value = self.value(value)?;
-        let node = self.inner.author.tree_insert(
-            Some(&container),
-            parent.as_ref(),
-            after.as_ref(),
-            value,
-        )?;
-        self.placement(IdentityKind::Node, node.operation())
-    }
-
-    pub fn text_insert(
-        &mut self,
-        container: &MergeToken,
-        after: Option<&MergeScalarSelector>,
-        text: impl Into<String>,
-    ) -> Result<MergeTextInsertion, StorageError> {
-        let container = self.container_id(container)?;
-        let after = after.map(|selector| self.scalar(selector)).transpose()?;
-        let insertion = self
-            .inner
-            .author
-            .text_insert(Some(&container), after.as_ref(), text)?;
-        let operation_id = self.operation_token(&insertion.operation_id)?;
-        let scalars = insertion
-            .scalars
-            .into_iter()
-            .map(|scalar| MergeScalarSelector {
-                operation_id: operation_id.clone(),
-                scalar_offset: scalar.scalar_offset,
-            })
-            .collect();
-        Ok(MergeTextInsertion {
-            operation_id,
-            scalars,
-        })
-    }
-
-    pub fn position_capture(
+    pub(crate) fn position_capture(
         &mut self,
         container: Option<&MergeToken>,
         parent: Option<&MergeToken>,
@@ -655,7 +600,7 @@ impl MergeFieldDraft {
         })
     }
 
-    pub fn tree_insert_at(
+    pub(crate) fn tree_insert_at(
         &mut self,
         container: Option<&MergeToken>,
         position: &MergeToken,
@@ -674,7 +619,7 @@ impl MergeFieldDraft {
         self.placement(IdentityKind::Node, node.operation())
     }
 
-    pub fn sequence_insert_at(
+    pub(crate) fn sequence_insert_at(
         &mut self,
         container: Option<&MergeToken>,
         position: &MergeToken,
@@ -694,7 +639,7 @@ impl MergeFieldDraft {
         self.placement(IdentityKind::Element, element.operation())
     }
 
-    pub fn sequence_move_at(
+    pub(crate) fn sequence_move_at(
         &mut self,
         container: Option<&MergeToken>,
         element: &MergeToken,
@@ -715,7 +660,7 @@ impl MergeFieldDraft {
         self.moved(element_token, &operation)
     }
 
-    pub fn sequence_retract(
+    pub(crate) fn sequence_retract(
         &mut self,
         container: Option<&MergeToken>,
         element: &MergeToken,
@@ -731,7 +676,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn text_insert_at(
+    pub(crate) fn text_insert_at(
         &mut self,
         container: Option<&MergeToken>,
         position: &MergeToken,
@@ -761,7 +706,7 @@ impl MergeFieldDraft {
         })
     }
 
-    pub fn text_mark_assign(
+    pub(crate) fn text_mark_assign(
         &mut self,
         container: Option<&MergeToken>,
         scalars: &[MergeScalarSelector],
@@ -787,7 +732,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn tree_move_at(
+    pub(crate) fn tree_move_at(
         &mut self,
         container: Option<&MergeToken>,
         node: &MergeToken,
@@ -807,7 +752,7 @@ impl MergeFieldDraft {
         self.moved(node_token, &operation)
     }
 
-    pub fn tree_retract(
+    pub(crate) fn tree_retract(
         &mut self,
         container: Option<&MergeToken>,
         node: &MergeToken,
@@ -820,7 +765,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn text_mark_retract(
+    pub(crate) fn text_mark_retract(
         &mut self,
         container: Option<&MergeToken>,
         scalars: &[MergeScalarSelector],
@@ -841,7 +786,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub fn text_retract(
+    pub(crate) fn text_retract(
         &mut self,
         container: Option<&MergeToken>,
         scalars: &[MergeScalarSelector],
@@ -1544,7 +1489,6 @@ impl MergeFieldDraft {
     ) -> Result<MergePlacement, StorageError> {
         Ok(MergePlacement {
             id,
-            operation_id: self.token(IdentityKind::Operation, operation)?,
             position_id: self.token(IdentityKind::Position, operation)?,
         })
     }
@@ -1558,7 +1502,6 @@ impl MergeFieldDraft {
     ) -> Result<MergePlacement, StorageError> {
         Ok(MergePlacement {
             id: self.token(kind, operation)?,
-            operation_id: self.token(IdentityKind::Operation, operation)?,
             position_id: self.token(IdentityKind::Position, operation)?,
         })
     }
