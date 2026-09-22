@@ -357,6 +357,7 @@ describe("native storage details", () => {
     await store.close();
   });
 
+  // Waits on main 663bd0a1 (scalar selections spelled as runs) landing in the plan and binding.
   test("native doc authors round-trip an owned text container through materialized reads", async () => {
     const markKey = "bold";
     const markValue = true;
@@ -389,7 +390,7 @@ describe("native storage details", () => {
       });
       group.text.mark.assign({
         target: dynamic,
-        scalarIds: [{ operationId: insertion.id, scalarOffset: 0 }],
+        scalars: [{ operationId: insertion.id, scalarOffset: 0, count: 1 }],
         key: markKey,
         value: markValue,
         affinity: { start: "fixed", end: "expand" },
@@ -432,7 +433,7 @@ describe("native storage details", () => {
       isDone: true,
       continueCursor: "",
     });
-    const scalar = first(first(page.page).scalarIds);
+    const scalar = first(first(page.page).scalars);
     await expect(
       dynamic.handle.mark.list({ scalarId: scalar, paginationOpts: { numItems: 8, cursor: null } }),
     ).resolves.toMatchObject({ page: [{ key: markKey, value: markValue }], isDone: true });
@@ -444,6 +445,58 @@ describe("native storage details", () => {
       dynamic.handle.list({ position: end, paginationOpts: { numItems: 64, cursor: null } }),
     ).resolves.toMatchObject({ page: [], isDone: true });
 
+    await doc.close();
+    await store.close();
+  });
+
+  // The native executor once returned a group's result still encoded; a result is decoded like a
+  // read's, so the binding splices what a group wrote in from it without reading the text back.
+  test("a group's result resolves its primitives, and a text write it names anchors the next group", async () => {
+    const store = await open(tmp("native_result.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000011";
+    await commitRoot(store, rowId, "roots:result");
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const { result } = await doc.author((group) => {
+      const text = group.text();
+      group.map.assign({ target: group.root, key: "text", value: text });
+      const write = group.text.insert({ target: text, at: { type: "start" }, text: "ac" });
+      return {
+        count: write.scalarCount,
+        offset: 1,
+        label: "first",
+        write: write.id,
+        text,
+        none: null,
+      };
+    });
+    expect(result).toMatchObject({ count: 2, offset: 1, label: "first", none: null });
+    expect(result.write).toMatchObject({ key: expect.any(String) });
+
+    await doc.author((group) => {
+      group.text.insert({
+        target: result.text,
+        at: {
+          type: "after",
+          anchor: { operationId: result.write, scalarOffset: result.offset - 1 },
+        },
+        text: "b",
+      });
+      return null;
+    });
+    const text = await doc.container.get({ ref: { id: result.text, kind: "text" } });
+    if (text?.state !== "active") throw new Error("text is not active");
+    const page = await text.handle.list({ paginationOpts: { numItems: 8, cursor: null } });
+    expect(page.page.map((run) => run.text).join("")).toBe("abc");
     await doc.close();
     await store.close();
   });

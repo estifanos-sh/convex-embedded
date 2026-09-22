@@ -97,7 +97,8 @@ describe("native change journal", () => {
     await doc.close();
   });
 
-  test("paging a long text typed one scalar at a time returns every scalar once", async () => {
+  // Waits on main 76667c51/663bd0a1 (text scalars named as runs) landing in the engine and binding.
+  test("a long text typed one scalar at a time lists every scalar once, in one page", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("native_text_pages.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000010";
@@ -149,12 +150,17 @@ describe("native change journal", () => {
     for (;;) {
       const page = await active.handle.list({ paginationOpts: { numItems: 64, cursor } });
       pages++;
-      scalars += page.page.reduce((n, run) => n + run.scalarIds.length, 0);
+      scalars += page.page.reduce(
+        (n, run) => n + run.scalars.reduce((m, span) => m + span.count, 0),
+        0,
+      );
       if (page.isDone) break;
       cursor = page.continueCursor;
     }
+    // Every keystroke was its own insertion, so the one unmarked run names three hundred scalar
+    // runs of one scalar each — and one page carries them all.
     expect(scalars).toBe(300);
-    expect(pages).toBe(5);
+    expect(pages).toBe(1);
     await doc.close();
   });
 });
