@@ -868,3 +868,33 @@ describe("browser demo pressure", () => {
     await expectNoLoss(page, text(at(ids, 0)));
   }, 300_000);
 });
+
+describe("browser demo title", () => {
+  // A page creating a document while other devices keep creating theirs sees its list re-read
+  // on every arrival; none of those re-reads may hand the title input a value the person has
+  // already typed over.
+  test("keeps a title being typed while other devices keep creating documents", async () => {
+    const others = await Promise.all([openPage(), openPage(), openPage()]);
+    const page = await openPage();
+    let stop = false;
+    const churn = (async () => {
+      let n = 0;
+      while (!stop) {
+        await Promise.all(
+          others.map((other, index) =>
+            create(other, titleFor(`churn-${index}-${n}`)).catch(() => undefined),
+          ),
+        );
+        n++;
+      }
+    })();
+    await page.waitForTimeout(1_000);
+    const title = titleFor("title-race");
+    const id = await create(page, title);
+    await page.waitForTimeout(1_500);
+    stop = true;
+    await churn;
+    expect(await readDemoTitleDraft(page)).toBe(title);
+    expect((await deployment.getDocument(id))?.title).toBe(title);
+  }, 300_000);
+});

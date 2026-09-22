@@ -4,7 +4,13 @@ import { browserRuntimeLog } from "./browser/harness/log.js";
 import { benchProject } from "./config/bench.js";
 import { browserProject } from "./config/browser.js";
 import { webkitProject } from "./config/webkit.js";
-import { causalProject, defaultProjects, demoProject, remoteProject } from "./config/projects.js";
+import {
+  causalProject,
+  defaultProjects,
+  demoProject,
+  remoteProject,
+  soakProject,
+} from "./config/projects.js";
 
 export default defineConfig({
   plugins: [browserRuntimeLog()],
@@ -15,6 +21,7 @@ export default defineConfig({
       causalProject,
       remoteProject,
       demoProject,
+      soakProject,
       browserProject,
       webkitProject,
     ],

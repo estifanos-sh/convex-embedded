@@ -42,7 +42,7 @@
     "packages/embedded/tests/browser/artifact.ts",
     "packages/embedded/tests/browser/devtools.ts",
     "packages/embedded/tests/browser/{coordination,demo,field-author,memory,protocol,recovery,runtime,stress,webkit}.ts",
-    "packages/embedded/tests/bench/{runtime,causal,runtime.bench}.ts",
+    "packages/embedded/tests/bench/{runtime,causal,runtime.bench,soak}.ts",
     "packages/embedded/tests/browser/convex/**/*.ts",
     "packages/embedded/tests/browser/local/**/*.ts",
     "packages/embedded/tests/config/bench.ts",

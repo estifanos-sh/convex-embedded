@@ -233,6 +233,7 @@
     "test:remote": "node tests/commands/lane.ts remote",
     "test:browser": "node tests/commands/browser.ts",
     "test:demo": "node tests/commands/lane.ts demo",
+    "test:soak": "vitest run --config tests/vite.config.ts --project soak",
     "test:surface": "node tests/commands/lane.ts surface",
     "bench": "tsx tests/bench/commands/run.ts",
     "bench:causal": "tsx tests/bench/commands/causal.ts",

@@ -201,6 +201,7 @@ export function App(): ReactElement {
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
+  const titleWrittenAtRef = useRef(new Map<string, number>());
   const titleFieldRef = useRef<TextField<unknown> | null>(null);
   const titleDocIdRef = useRef<Id<"documents"> | null>(null);
   const queryTitlesRef = useRef(new Map<Id<"documents">, string>());
@@ -307,6 +308,7 @@ export function App(): ReactElement {
           splices: [{ base, delete: splice.delete, index: splice.index, insert: splice.insert }],
         });
         queryTitlesRef.current.set(docId, result.title);
+        titleWrittenAtRef.current.set(docId, result.updatedAt);
         return result;
       },
       extract: (result) => result.title,
@@ -321,13 +323,21 @@ export function App(): ReactElement {
 
   useEffect(() => {
     if (!selectedDocument) return;
-    queryTitlesRef.current.set(selectedDocument._id, selectedDocument.title);
     const field = titleFieldRef.current;
     const switching = titleDocIdRef.current !== selectedDocument._id;
     titleDocIdRef.current = selectedDocument._id;
+    // The fallback is the row as it was created; a query re-read that reports loading for a
+    // frame hands it back with the title a person has since typed over. Only a query row is
+    // authoritative for the draft and the field's base.
+    if (selectedDocument === createdFallback && !switching) return;
+    // A row read before this page's own title write committed can still arrive after it; the
+    // write stamps the row, so a row stamped earlier than the last write is behind the draft.
+    const writtenAt = titleWrittenAtRef.current.get(selectedDocument._id);
+    if (!switching && writtenAt !== undefined && selectedDocument.updatedAt < writtenAt) return;
+    queryTitlesRef.current.set(selectedDocument._id, selectedDocument.title);
     if (switching || field === null || !field.draft) setTitleDraft(selectedDocument.title);
     field?.adopt(selectedDocument.title);
-  }, [selectedDocument]);
+  }, [createdFallback, selectedDocument]);
 
   useEffect(() => {
     if (!selectedDocument) return;

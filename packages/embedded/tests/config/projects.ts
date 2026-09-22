@@ -92,6 +92,18 @@ export const demoProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+export const soakProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    globalSetup: ["tests/browser/demo.setup.ts"],
+    hookTimeout: 180_000,
+    include: ["tests/bench/soak.ts"],
+    name: "soak",
+    testTimeout: 3_600_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
 export const causalProject = {
   test: {
     environment: "node",
