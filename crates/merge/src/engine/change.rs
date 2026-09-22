@@ -10,9 +10,9 @@ use super::{
 use crate::change::{
     ChangeActors, ChangeAddress, ChangeItem, ChangeOrigin, ContainerChange, ContainerStateTag,
     ContainerTag, CountChange, CountTag, MapChange, MapEntry, MapTag, RegisterChange,
-    RegisterEntry, RegisterTag, ResetChange, ResetTag, SequenceChange, SequenceEntry, SequenceTag,
-    SetChange, SetTag, TextChange, TextMarkChange, TextMarkEntry, TextMarkTag, TextRun, TextTag,
-    TreeChange, TreeEntry, TreeTag,
+    RegisterEntry, RegisterTag, ResetChange, ResetTag, ScalarRun, SequenceChange, SequenceEntry,
+    SequenceTag, SetChange, SetTag, TextChange, TextMarkChange, TextMarkEntry, TextMarkTag,
+    TextRun, TextTag, TreeChange, TreeEntry, TreeTag,
 };
 use crate::protocol::{CanonicalValue, ContainerKind, Group, Operation};
 
@@ -427,7 +427,7 @@ impl ChangeCommit<'_> {
             .touched
             .is_none_or(|touched| touched.contains(id) || before_activity != after_activity);
         if after_activity == Some(ContainerActivity::Active) && compared {
-            self.derive_value(id, kind, &container, &owners, items);
+            self.derive_value(id, kind, &container, &owners, items)?;
         }
         if before_activity != after_activity
             && (after_activity.is_some() || before_activity.is_some())
@@ -456,16 +456,17 @@ impl ChangeCommit<'_> {
         container: &ChangeAddress,
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
-    ) {
+    ) -> Result<(), String> {
         match kind {
             ContainerKind::Register => self.derive_register(id, container, owners, items),
             ContainerKind::Count => self.derive_count(id, container, owners, items),
             ContainerKind::Set => self.derive_set(id, container, owners, items),
             ContainerKind::Map => self.derive_map(id, container, owners, items),
             ContainerKind::Sequence => self.derive_sequence(id, container, owners, items),
-            ContainerKind::Text => self.derive_text(id, container, owners, items),
+            ContainerKind::Text => return self.derive_text(id, container, owners, items),
             ContainerKind::Tree => self.derive_tree(id, container, owners, items),
         }
+        Ok(())
     }
 
     fn derive_register(
@@ -614,10 +615,9 @@ impl ChangeCommit<'_> {
         container: &ChangeAddress,
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
-    ) {
+    ) -> Result<(), String> {
         if let Some(KeptValue::TextEdits(visible)) = self.before.values.get(id) {
-            self.derive_text_edits(id, visible, container, owners, items);
-            return;
+            return self.derive_text_edits(id, visible, container, owners, items);
         }
         let before = self.before.text(id);
         let after = self.after.materialized().text(id).unwrap_or_default();
@@ -626,6 +626,15 @@ impl ChangeCommit<'_> {
         if before_plain != after_plain {
             let (prefix, suffix) = shared_edges(&before_plain, &after_plain);
             let inserted = &after[prefix..after.len() - suffix];
+            let mut values = Vec::new();
+            if !inserted.is_empty() {
+                values.push(TextRun {
+                    text: inserted.iter().map(|scalar| scalar.value).collect(),
+                    scalars: ScalarRun::coalesce(
+                        inserted.iter().map(|scalar| scalar.scalar_id.as_str()),
+                    )?,
+                });
+            }
             items.push(ChangeItem::Text(TextChange {
                 tag: TextTag::Text,
                 version: self.version.to_string(),
@@ -637,23 +646,15 @@ impl ChangeCommit<'_> {
                     .checked_sub(1)
                     .map(|index| after[index].scalar_id.clone()),
                 right: (suffix > 0).then(|| after[after.len() - suffix].scalar_id.clone()),
-                removed: before[prefix..before.len() - suffix]
-                    .iter()
-                    .map(|scalar| scalar.scalar_id.clone())
-                    .collect(),
-                values: (!inserted.is_empty())
-                    .then(|| TextRun {
-                        text: inserted.iter().map(|scalar| scalar.value).collect(),
-                        scalar_ids: inserted
-                            .iter()
-                            .map(|scalar| scalar.scalar_id.clone())
-                            .collect(),
-                    })
-                    .into_iter()
-                    .collect(),
+                removed: ScalarRun::coalesce(
+                    before[prefix..before.len() - suffix]
+                        .iter()
+                        .map(|scalar| scalar.scalar_id.as_str()),
+                )?,
+                values,
             }));
         }
-        derive_marks(self, container, owners, before, &after, items);
+        derive_marks(self, container, owners, before, &after, items)
     }
 
     /// The change a delivery of text inserts and retracts made, read off the operations: each
@@ -667,7 +668,7 @@ impl ChangeCommit<'_> {
         container: &ChangeAddress,
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
-    ) {
+    ) -> Result<(), String> {
         let after = self.after.materialized();
         let edits = text_edits(&self.before.delivery, id).unwrap_or_default();
         let item = |left, right, removed, values| {
@@ -691,7 +692,9 @@ impl ChangeCommit<'_> {
                     text,
                     ..
                 } => {
-                    let count = text.chars().count();
+                    let Ok(count) = u32::try_from(text.chars().count()) else {
+                        continue;
+                    };
                     if count == 0 {
                         continue;
                     }
@@ -710,9 +713,11 @@ impl ChangeCommit<'_> {
                         Vec::new(),
                         vec![TextRun {
                             text: text.clone(),
-                            scalar_ids: (0..count)
-                                .map(|offset| format!("{operation_id}/{offset}"))
-                                .collect(),
+                            scalars: vec![ScalarRun {
+                                operation_id: operation_id.clone(),
+                                scalar_offset: 0,
+                                count,
+                            }],
                         }],
                     ));
                 }
@@ -734,13 +739,14 @@ impl ChangeCommit<'_> {
                     items.push(item(
                         left.map(str::to_owned),
                         right.map(str::to_owned),
-                        removed,
+                        ScalarRun::coalesce(removed.iter().map(String::as_str))?,
                         Vec::new(),
                     ));
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     fn derive_tree(
@@ -907,7 +913,7 @@ fn derive_marks(
     before: &[MaterializedTextScalar],
     after: &[MaterializedTextScalar],
     items: &mut Vec<ChangeItem>,
-) {
+) -> Result<(), String> {
     let visible_after = after
         .iter()
         .map(|scalar| scalar.scalar_id.as_str())
@@ -930,7 +936,7 @@ fn derive_marks(
             container: container.clone(),
             owners: owners.to_vec(),
             key: key.to_owned(),
-            scalar_ids: vec![scalar_id.to_owned()],
+            scalars: ScalarRun::coalesce([scalar_id])?,
             value: after.get(selector).map(|mark| TextMarkEntry {
                 key: mark.key.clone(),
                 operation_id: mark.operation_id.clone(),
@@ -938,6 +944,7 @@ fn derive_marks(
             }),
         }));
     }
+    Ok(())
 }
 
 fn set_last(items: &mut [ChangeItem]) {
@@ -1202,7 +1209,8 @@ mod tests {
                     type_name(item)
                 );
             };
-            scalars.retain(|scalar| !change.removed.contains(scalar));
+            let removed: Vec<String> = change.removed.iter().flat_map(ScalarRun::ids).collect();
+            scalars.retain(|scalar| !removed.contains(scalar));
             let at = change.left.as_ref().map_or(0, |left| {
                 scalars
                     .iter()
@@ -1211,7 +1219,7 @@ mod tests {
                     + 1
             });
             for run in change.values.iter().rev() {
-                scalars.splice(at..at, run.scalar_ids.iter().cloned());
+                scalars.splice(at..at, run.scalars.iter().flat_map(ScalarRun::ids));
             }
         }
     }

@@ -135,11 +135,61 @@ pub struct SequenceEntry {
     pub value: CanonicalValue,
 }
 
+/// Consecutive scalars one insertion wrote: `count` of them from `scalar_offset`. A change names
+/// its scalars this way so a pasted paragraph is one run rather than one identity per character.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScalarRun {
+    pub operation_id: String,
+    pub scalar_offset: u16,
+    pub count: u32,
+}
+
+impl ScalarRun {
+    /// The runs a sequence of scalar ids — `operation/offset` — coalesces into, in order.
+    pub fn coalesce<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<Vec<Self>, String> {
+        let mut runs: Vec<Self> = Vec::new();
+        for id in ids {
+            let (operation, offset) = id
+                .rsplit_once('/')
+                .ok_or_else(|| format!("{id} is not a scalar id"))?;
+            let offset = offset
+                .parse::<u16>()
+                .map_err(|_| format!("{id} has an invalid scalar offset"))?;
+            match runs.last_mut() {
+                Some(run)
+                    if run.operation_id == operation
+                        && u32::from(run.scalar_offset) + run.count == u32::from(offset) =>
+                {
+                    run.count += 1;
+                }
+                _ => runs.push(Self {
+                    operation_id: operation.to_owned(),
+                    scalar_offset: offset,
+                    count: 1,
+                }),
+            }
+        }
+        Ok(runs)
+    }
+
+    /// The scalar ids the run covers, `operation/offset` each, in order.
+    pub fn ids(&self) -> impl Iterator<Item = String> + '_ {
+        (0..self.count).map(move |index| {
+            format!(
+                "{}/{}",
+                self.operation_id,
+                u32::from(self.scalar_offset) + index
+            )
+        })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextRun {
     pub text: String,
-    pub scalar_ids: Vec<String>,
+    pub scalars: Vec<ScalarRun>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -194,14 +244,14 @@ change_struct!(
     TextTag,
     left: Option<String>,
     right: Option<String>,
-    removed: Vec<String>,
+    removed: Vec<ScalarRun>,
     values: Vec<TextRun>
 );
 change_struct!(
     TextMarkChange,
     TextMarkTag,
     key: String,
-    scalar_ids: Vec<String>,
+    scalars: Vec<ScalarRun>,
     value: Option<TextMarkEntry>
 );
 change_struct!(
@@ -420,6 +470,53 @@ fn change_operation_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 25], St
     bytes[..24].copy_from_slice(&change_group_id(actors, group)?);
     bytes[24] = u8::try_from(ordinal).map_err(|_| "operation ordinal exceeds u8".to_owned())?;
     Ok(bytes)
+}
+
+fn change_scalar_run(
+    actors: &ChangeActors,
+    run: &ScalarRun,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    if run.count == 0 || u64::from(run.scalar_offset) + u64::from(run.count) > MAX_SCALAR_OFFSET + 1
+    {
+        return Err("scalar run exceeds the scalar ceiling".to_owned());
+    }
+    output.extend_from_slice(&change_operation_id(actors, &run.operation_id)?);
+    output.extend_from_slice(&run.scalar_offset.to_be_bytes());
+    crate::bytes::write_varint(u64::from(run.count), output);
+    Ok(())
+}
+
+fn change_text(
+    change: &TextChange,
+    actors: &ChangeActors,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
+    change_nullable(change.left.as_ref(), output, |id, output| {
+        output.extend_from_slice(&change_scalar_id(actors, id)?);
+        Ok(())
+    })?;
+    change_nullable(change.right.as_ref(), output, |id, output| {
+        output.extend_from_slice(&change_scalar_id(actors, id)?);
+        Ok(())
+    })?;
+    change_len(change.removed.len(), output)?;
+    for run in &change.removed {
+        change_scalar_run(actors, run, output)?;
+    }
+    change_len(change.values.len(), output)?;
+    for run in &change.values {
+        let scalars: u64 = run.scalars.iter().map(|span| u64::from(span.count)).sum();
+        if u64::try_from(run.text.chars().count()).ok() != Some(scalars) {
+            return Err("a text run's scalar runs must cover its Unicode scalar count".to_owned());
+        }
+        change_string(&run.text, output)?;
+        change_len(run.scalars.len(), output)?;
+        for span in &run.scalars {
+            change_scalar_run(actors, span, output)?;
+        }
+    }
+    Ok(())
 }
 
 fn change_scalar_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 27], String> {
@@ -762,38 +859,12 @@ fn change_payload(
                 change_value(&entry.value, actors, 0, output)?;
             }
         }
-        ChangeItem::Text(change) => {
-            change_nullable(change.left.as_ref(), output, |id, output| {
-                output.extend_from_slice(&change_scalar_id(actors, id)?);
-                Ok(())
-            })?;
-            change_nullable(change.right.as_ref(), output, |id, output| {
-                output.extend_from_slice(&change_scalar_id(actors, id)?);
-                Ok(())
-            })?;
-            change_len(change.removed.len(), output)?;
-            for id in &change.removed {
-                output.extend_from_slice(&change_scalar_id(actors, id)?);
-            }
-            change_len(change.values.len(), output)?;
-            for run in &change.values {
-                if run.text.chars().count() != run.scalar_ids.len() {
-                    return Err(
-                        "a text run's scalar ids must match its Unicode scalar count".to_owned(),
-                    );
-                }
-                change_string(&run.text, output)?;
-                change_len(run.scalar_ids.len(), output)?;
-                for id in &run.scalar_ids {
-                    output.extend_from_slice(&change_scalar_id(actors, id)?);
-                }
-            }
-        }
+        ChangeItem::Text(change) => change_text(change, actors, output)?,
         ChangeItem::TextMark(change) => {
             change_string(&change.key, output)?;
-            change_len(change.scalar_ids.len(), output)?;
-            for id in &change.scalar_ids {
-                output.extend_from_slice(&change_scalar_id(actors, id)?);
+            change_len(change.scalars.len(), output)?;
+            for run in &change.scalars {
+                change_scalar_run(actors, run, output)?;
             }
             change_nullable(change.value.as_ref(), output, |entry, output| {
                 change_string(&entry.key, output)?;
@@ -970,6 +1041,33 @@ mod tests {
             assert_eq!(value.encode(scope).unwrap(), vector.cursor);
             assert_eq!(ChangeCursor::decode(scope, &vector.cursor).unwrap(), value);
         }
+    }
+
+    /// Consecutive scalars of one insertion are one run; a skipped scalar or another insertion
+    /// starts the next, and the runs expand back to exactly the ids they were built from.
+    #[test]
+    fn scalar_runs_coalesce_consecutive_scalars_of_one_insertion() {
+        let ids = [
+            "alice:1:0/0",
+            "alice:1:0/1",
+            "alice:1:0/2",
+            "alice:1:0/4",
+            "bob:2:0/0",
+            "bob:2:0/1",
+        ];
+        let runs = ScalarRun::coalesce(ids).expect("well-formed ids");
+        assert_eq!(
+            runs.iter()
+                .map(|run| (run.operation_id.as_str(), run.scalar_offset, run.count))
+                .collect::<Vec<_>>(),
+            [("alice:1:0", 0, 3), ("alice:1:0", 4, 1), ("bob:2:0", 0, 2)]
+        );
+        assert_eq!(
+            runs.iter().flat_map(ScalarRun::ids).collect::<Vec<_>>(),
+            ids
+        );
+        assert!(ScalarRun::coalesce(["alice:1:0"]).is_err());
+        assert!(ScalarRun::coalesce(["alice:1:0/x"]).is_err());
     }
 
     #[test]

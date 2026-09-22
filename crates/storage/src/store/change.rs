@@ -327,6 +327,12 @@ fn tokenized_change_data(
 
     let element = |id: &String| native_identity_token(scope, id, IdentityKind::Element);
     let scalar = |id: &String| native_scalar_token(scope, id);
+    let scalars = |runs: &[merge::change::ScalarRun]| {
+        runs.iter()
+            .flat_map(merge::change::ScalarRun::ids)
+            .map(|id| scalar(&id))
+            .collect::<Result<Vec<_>, _>>()
+    };
     Ok(match item {
         ChangeItem::Reset(_) => Data::Empty {},
         ChangeItem::Register(change) => Data::Register {
@@ -375,33 +381,21 @@ fn tokenized_change_data(
         ChangeItem::Text(change) => Data::Text {
             left: change.left.as_ref().map(scalar).transpose()?,
             right: change.right.as_ref().map(scalar).transpose()?,
-            removed: change
-                .removed
-                .iter()
-                .map(scalar)
-                .collect::<Result<_, _>>()?,
+            removed: scalars(&change.removed)?,
             values: change
                 .values
                 .iter()
                 .map(|entry| {
                     Ok(crate::field::MergeChangeTextRun {
                         text: entry.text.clone(),
-                        scalar_ids: entry
-                            .scalar_ids
-                            .iter()
-                            .map(scalar)
-                            .collect::<Result<_, _>>()?,
+                        scalar_ids: scalars(&entry.scalars)?,
                     })
                 })
                 .collect::<Result<_, StorageError>>()?,
         },
         ChangeItem::TextMark(change) => Data::TextMark {
             key: change.key.clone(),
-            scalar_ids: change
-                .scalar_ids
-                .iter()
-                .map(scalar)
-                .collect::<Result<_, _>>()?,
+            scalar_ids: scalars(&change.scalars)?,
             value: change
                 .value
                 .as_ref()
@@ -1836,10 +1830,10 @@ mod tests {
                 }],
                 left: Some(scalar.clone()),
                 right: None,
-                removed: vec![scalar.clone()],
+                removed: merge::change::ScalarRun::coalesce([scalar.as_str()]).expect("scalar"),
                 values: vec![merge::change::TextRun {
                     text: "x".to_owned(),
-                    scalar_ids: vec![scalar],
+                    scalars: merge::change::ScalarRun::coalesce([scalar.as_str()]).expect("scalar"),
                 }],
             })],
             is_done: true,

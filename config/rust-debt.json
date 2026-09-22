@@ -19,7 +19,7 @@
     "clone": 6
   },
   "crates/merge/src/engine/change.rs": {
-    "clone": 40,
+    "clone": 39,
     "unwrap": 1
   },
   "crates/merge/src/engine/context.rs": {
