@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use super::{
     ContainerActivity, Engine, MaterializedMapEntry, MaterializedRegisterEntry,
@@ -25,8 +28,31 @@ enum KeptValue {
     Set(Vec<CanonicalValue>),
     Map(Vec<MaterializedMapEntry>),
     Sequence(Vec<MaterializedSequenceEntry>),
-    Text(Vec<MaterializedTextScalar>),
-    Tree(Result<Vec<MaterializedTreeEntry>, String>),
+    Text(Arc<Vec<MaterializedTextScalar>>),
+    /// A text the delivery only inserts into and retracts from: the change is read off the
+    /// delivery, and all the baseline keeps is which of the scalars it retracts were rendered —
+    /// the whole text would cost the keystroke the length of the document.
+    TextEdits(HashSet<String>),
+    Tree(Vec<MaterializedTreeEntry>),
+}
+
+/// The text inserts and retracts `groups` aim at `container`, when they are all that aims at
+/// it: the kind of delivery a keystroke makes, whose change is exactly its operations.
+fn text_edits<'a>(groups: &'a [Group], container: &str) -> Option<Vec<&'a Operation>> {
+    let mut edits = Vec::new();
+    for operation in groups.iter().flat_map(|group| group.operations.iter()) {
+        if operation.container_id() != Some(container) {
+            continue;
+        }
+        if !matches!(
+            operation,
+            Operation::TextInsert { .. } | Operation::TextRetract { .. }
+        ) {
+            return None;
+        }
+        edits.push(operation);
+    }
+    (!edits.is_empty()).then_some(edits)
 }
 
 /// What a change derivation reads of the engine as it stood before a delivery, kept instead of
@@ -42,6 +68,9 @@ pub struct ChangeBaseline {
     addresses: HashMap<String, (ChangeAddress, Vec<ChangeAddress>)>,
     values: HashMap<String, KeptValue>,
     whole: bool,
+    /// The groups a keyed baseline was taken for: a text they only insert into and retract from
+    /// is derived from them rather than compared.
+    delivery: Vec<Group>,
 }
 
 impl ChangeBaseline {
@@ -94,11 +123,10 @@ impl ChangeBaseline {
         }
     }
 
-    fn tree(&self, id: &str) -> Result<&[MaterializedTreeEntry], String> {
+    fn tree(&self, id: &str) -> &[MaterializedTreeEntry] {
         match self.values.get(id) {
-            Some(KeptValue::Tree(Ok(value))) => Ok(value),
-            Some(KeptValue::Tree(Err(error))) => Err(error.clone()),
-            _ => Ok(&[]),
+            Some(KeptValue::Tree(value)) => value,
+            _ => &[],
         }
     }
 }
@@ -146,6 +174,7 @@ impl Changes<'_> {
             addresses: HashMap::new(),
             values: HashMap::new(),
             whole,
+            delivery: if whole { Vec::new() } else { groups.to_vec() },
         };
         let mut valued: Vec<String> = touched.iter().cloned().collect();
         if whole {
@@ -167,9 +196,9 @@ impl Changes<'_> {
                 }
             }
         } else {
-            for id in &touched {
-                kept.activity
-                    .insert(id.clone(), engine.container(id).activity());
+            for id in touched {
+                let activity = engine.container(&id).activity();
+                kept.activity.insert(id, activity);
             }
         }
         kept.keep_values(engine, valued);
@@ -184,6 +213,7 @@ impl Changes<'_> {
             addresses: HashMap::new(),
             values: HashMap::new(),
             whole: true,
+            delivery: Vec::new(),
         };
         kept.keep_containers(engine)?;
         let ids = kept.activity.keys().cloned().collect::<Vec<_>>();
@@ -205,6 +235,8 @@ impl ChangeBaseline {
         Ok(())
     }
 
+    /// Keep the values of `ids`; a text the kept delivery only edits keeps only which of the
+    /// scalars it retracts render.
     fn keep_values(&mut self, engine: &Engine, ids: Vec<String>) {
         let materialized = engine.materialized();
         for id in ids {
@@ -221,13 +253,22 @@ impl ChangeBaseline {
                 ContainerKind::Sequence => {
                     KeptValue::Sequence(materialized.sequence(&id).unwrap_or_default())
                 }
-                ContainerKind::Text => KeptValue::Text(materialized.text(&id).unwrap_or_default()),
-                ContainerKind::Tree => KeptValue::Tree(
-                    materialized
-                        .tree(&id)
-                        .map(Option::unwrap_or_default)
-                        .map_err(|e| e.to_string()),
-                ),
+                ContainerKind::Text => match text_edits(&self.delivery, &id) {
+                    Some(edits) => KeptValue::TextEdits(
+                        edits
+                            .iter()
+                            .filter_map(|operation| match operation {
+                                Operation::TextRetract { scalar_ids, .. } => Some(scalar_ids),
+                                _ => None,
+                            })
+                            .flatten()
+                            .filter(|scalar| materialized.text_scalar_visible(&id, scalar))
+                            .cloned()
+                            .collect(),
+                    ),
+                    None => KeptValue::Text(materialized.text(&id).unwrap_or_default()),
+                },
+                ContainerKind::Tree => KeptValue::Tree(materialized.tree(&id).unwrap_or_default()),
             };
             self.values.insert(id, value);
         }
@@ -386,7 +427,7 @@ impl ChangeCommit<'_> {
             .touched
             .is_none_or(|touched| touched.contains(id) || before_activity != after_activity);
         if after_activity == Some(ContainerActivity::Active) && compared {
-            self.derive_value(id, kind, &container, &owners, items)?;
+            self.derive_value(id, kind, &container, &owners, items);
         }
         if before_activity != after_activity
             && (after_activity.is_some() || before_activity.is_some())
@@ -415,7 +456,7 @@ impl ChangeCommit<'_> {
         container: &ChangeAddress,
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
-    ) -> Result<(), String> {
+    ) {
         match kind {
             ContainerKind::Register => self.derive_register(id, container, owners, items),
             ContainerKind::Count => self.derive_count(id, container, owners, items),
@@ -423,9 +464,8 @@ impl ChangeCommit<'_> {
             ContainerKind::Map => self.derive_map(id, container, owners, items),
             ContainerKind::Sequence => self.derive_sequence(id, container, owners, items),
             ContainerKind::Text => self.derive_text(id, container, owners, items),
-            ContainerKind::Tree => self.derive_tree(id, container, owners, items)?,
+            ContainerKind::Tree => self.derive_tree(id, container, owners, items),
         }
-        Ok(())
     }
 
     fn derive_register(
@@ -575,6 +615,10 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
+        if let Some(KeptValue::TextEdits(visible)) = self.before.values.get(id) {
+            self.derive_text_edits(id, visible, container, owners, items);
+            return;
+        }
         let before = self.before.text(id);
         let after = self.after.materialized().text(id).unwrap_or_default();
         let before_plain = plain_scalars(before);
@@ -612,20 +656,102 @@ impl ChangeCommit<'_> {
         derive_marks(self, container, owners, before, &after, items);
     }
 
+    /// The change a delivery of text inserts and retracts made, read off the operations: each
+    /// insert that renders is a run between its rendered neighbours, and each retract removes
+    /// the scalars it names that were rendered before and are not now. Marks that expanded over
+    /// an inserted run are not reported; a reader that wants them reads the text.
+    fn derive_text_edits(
+        &self,
+        id: &str,
+        visible_before: &HashSet<String>,
+        container: &ChangeAddress,
+        owners: &[ChangeAddress],
+        items: &mut Vec<ChangeItem>,
+    ) {
+        let after = self.after.materialized();
+        let edits = text_edits(&self.before.delivery, id).unwrap_or_default();
+        let item = |left, right, removed, values| {
+            ChangeItem::Text(TextChange {
+                tag: TextTag::Text,
+                version: self.version.to_string(),
+                is_last: false,
+                origin: self.origin.clone(),
+                container: container.clone(),
+                owners: owners.to_vec(),
+                left,
+                right,
+                removed,
+                values,
+            })
+        };
+        for operation in edits {
+            match operation {
+                Operation::TextInsert {
+                    id: operation_id,
+                    text,
+                    ..
+                } => {
+                    let count = text.chars().count();
+                    if count == 0 {
+                        continue;
+                    }
+                    let first = format!("{operation_id}/0");
+                    let last = format!("{operation_id}/{}", count - 1);
+                    if !after.text_scalar_visible(id, &first) {
+                        continue;
+                    }
+                    let Some((left, right)) = after.text_visible_neighbours(id, &first, &last)
+                    else {
+                        continue;
+                    };
+                    items.push(item(
+                        left.map(str::to_owned),
+                        right.map(str::to_owned),
+                        Vec::new(),
+                        vec![TextRun {
+                            text: text.clone(),
+                            scalar_ids: (0..count)
+                                .map(|offset| format!("{operation_id}/{offset}"))
+                                .collect(),
+                        }],
+                    ));
+                }
+                Operation::TextRetract { scalar_ids, .. } => {
+                    let removed: Vec<String> = scalar_ids
+                        .iter()
+                        .filter(|scalar| {
+                            visible_before.contains(*scalar)
+                                && !after.text_scalar_visible(id, scalar)
+                        })
+                        .cloned()
+                        .collect();
+                    let (Some(first), Some(last)) = (removed.first(), removed.last()) else {
+                        continue;
+                    };
+                    let Some((left, right)) = after.text_visible_neighbours(id, first, last) else {
+                        continue;
+                    };
+                    items.push(item(
+                        left.map(str::to_owned),
+                        right.map(str::to_owned),
+                        removed,
+                        Vec::new(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn derive_tree(
         &self,
         id: &str,
         container: &ChangeAddress,
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
-    ) -> Result<(), String> {
-        let before = keyed_tree(self.before.tree(id)?);
-        let after = self
-            .after
-            .materialized()
-            .tree(id)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+    ) {
+        let before = keyed_tree(self.before.tree(id));
+        let after = self.after.materialized().tree(id).unwrap_or_default();
         let after = keyed_tree(&after);
         for node_id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(node_id) == after.get(node_id) {
@@ -645,7 +771,6 @@ impl ChangeCommit<'_> {
                 value: after.get(node_id).map(|entry| tree_entry((*entry).clone())),
             }));
         }
-        Ok(())
     }
 }
 
@@ -763,17 +888,14 @@ fn plain_scalars(values: &[MaterializedTextScalar]) -> Vec<(&str, char)> {
         .collect()
 }
 
-fn keyed_marks(
-    values: &[MaterializedTextScalar],
-) -> BTreeMap<(String, String), MaterializedTextMark> {
+fn keyed_marks(values: &[MaterializedTextScalar]) -> BTreeMap<(&str, &str), &MaterializedTextMark> {
     values
         .iter()
         .flat_map(|scalar| {
             scalar
                 .marks
                 .iter()
-                .cloned()
-                .map(|mark| ((scalar.scalar_id.clone(), mark.key.clone()), mark))
+                .map(|mark| ((scalar.scalar_id.as_str(), mark.key.as_str()), mark))
         })
         .collect()
 }
@@ -793,13 +915,13 @@ fn derive_marks(
     let before = keyed_marks(before);
     let after = keyed_marks(after);
     for selector in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
-        if !visible_after.contains(selector.0.as_str()) {
+        if !visible_after.contains(selector.0) {
             continue;
         }
         if before.get(selector) == after.get(selector) {
             continue;
         }
-        let (scalar_id, key) = selector;
+        let (scalar_id, key) = *selector;
         items.push(ChangeItem::TextMark(TextMarkChange {
             tag: TextMarkTag::TextMark,
             version: commit.version.to_string(),
@@ -807,8 +929,8 @@ fn derive_marks(
             origin: commit.origin.clone(),
             container: container.clone(),
             owners: owners.to_vec(),
-            key: key.clone(),
-            scalar_ids: vec![scalar_id.clone()],
+            key: key.to_owned(),
+            scalar_ids: vec![scalar_id.to_owned()],
             value: after.get(selector).map(|mark| TextMarkEntry {
                 key: mark.key.clone(),
                 operation_id: mark.operation_id.clone(),
@@ -1067,6 +1189,110 @@ mod tests {
                 reference: None
             }]
         );
+        assert!(item_is_last(items.last().expect("last item")));
+    }
+
+    /// A text item applied the way a reader applies it: the removed scalars leave, the runs land
+    /// after their left neighbour.
+    fn apply_text(items: &[ChangeItem], scalars: &mut Vec<String>) {
+        for item in items {
+            let ChangeItem::Text(change) = item else {
+                panic!(
+                    "a keystroke derives text items only, not {}",
+                    type_name(item)
+                );
+            };
+            scalars.retain(|scalar| !change.removed.contains(scalar));
+            let at = change.left.as_ref().map_or(0, |left| {
+                scalars
+                    .iter()
+                    .position(|scalar| scalar == left)
+                    .expect("left neighbour renders")
+                    + 1
+            });
+            for run in change.values.iter().rev() {
+                scalars.splice(at..at, run.scalar_ids.iter().cloned());
+            }
+        }
+    }
+
+    fn rendered_ids(engine: &Engine) -> Vec<String> {
+        engine
+            .materialized()
+            .plain_text("field")
+            .expect("text")
+            .iter()
+            .map(|scalar| scalar.scalar_id.clone())
+            .collect()
+    }
+
+    /// A delivery of text inserts and retracts alone is derived from its operations against a
+    /// baseline that kept only which retracted scalars rendered, not the text; what it derives
+    /// applies to the text before to give the text after, including a retract of a scalar that
+    /// was already gone.
+    #[test]
+    fn a_keystroke_is_derived_from_its_operations() {
+        let mut before = engine(ContainerKind::Text);
+        let seed = group(
+            ACTOR,
+            1,
+            Vec::new(),
+            vec![Operation::TextInsert {
+                id: format!("{ACTOR}:1:0"),
+                container_id: "field".to_owned(),
+                after_scalar_id: None,
+                text: "hello".to_owned(),
+            }],
+        );
+        before.deliver(&seed).expect("seed");
+        let hidden = group(
+            ACTOR,
+            2,
+            vec![seed.id.clone()],
+            vec![Operation::TextRetract {
+                id: format!("{ACTOR}:2:0"),
+                container_id: "field".to_owned(),
+                scalar_ids: vec![format!("{ACTOR}:1:0/4")],
+            }],
+        );
+        before.deliver(&hidden).expect("hidden");
+        let keystroke = group(
+            ACTOR,
+            3,
+            vec![hidden.id.clone()],
+            vec![
+                Operation::TextInsert {
+                    id: format!("{ACTOR}:3:0"),
+                    container_id: "field".to_owned(),
+                    after_scalar_id: Some(format!("{ACTOR}:1:0/1")),
+                    text: "XY".to_owned(),
+                },
+                Operation::TextRetract {
+                    id: format!("{ACTOR}:3:1"),
+                    container_id: "field".to_owned(),
+                    scalar_ids: vec![format!("{ACTOR}:1:0/2"), format!("{ACTOR}:1:0/4")],
+                },
+            ],
+        );
+        let baseline = before
+            .changes()
+            .baseline(std::slice::from_ref(&keystroke))
+            .expect("baseline");
+        assert!(matches!(
+            baseline.values.get("field"),
+            Some(KeptValue::TextEdits(visible)) if visible.len() == 1
+        ));
+        let mut after = before.clone();
+        after.deliver(&keystroke).expect("keystroke");
+        let touched = touched_containers(&keystroke);
+        let items = after
+            .changes()
+            .since(&baseline, ordinary(3), 7, Some(&touched))
+            .expect("derived change");
+        assert_eq!(items.len(), 2);
+        let mut scalars = rendered_ids(&before);
+        apply_text(&items, &mut scalars);
+        assert_eq!(scalars, rendered_ids(&after));
         assert!(item_is_last(items.last().expect("last item")));
     }
 

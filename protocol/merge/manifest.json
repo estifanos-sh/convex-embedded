@@ -107,6 +107,9 @@
       "path": "cases/sequence/occupied-gap.json"
     },
     {
+      "path": "cases/sequence/retract-container-anchor.json"
+    },
+    {
       "path": "cases/set/add-wins.json"
     },
     {
@@ -162,6 +165,9 @@
     },
     {
       "path": "cases/tree/occupied-gap.json"
+    },
+    {
+      "path": "cases/tree/retract-container-anchor.json"
     },
     {
       "path": "cases/tree/retract-descendant.json"

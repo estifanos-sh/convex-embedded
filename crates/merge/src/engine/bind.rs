@@ -23,22 +23,28 @@ impl Engine {
         if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
             return;
         }
-        let key = op.key();
-        if !self.admitted.insert(key.clone()) {
+        if !self.admitted.insert(op.key()) {
             return;
         }
         if let Operation::ContainerCreate { id, kind, owner } = operation {
-            let (id, kind, owner) = (id.clone(), *kind, owner.operation_id.clone());
+            let owner = owner.operation_id.as_str();
             let identity = op.production_id().map(crate::ContainerId::from_operation);
+            if let Some(container) = self.owner_container(op, owner) {
+                self.owned
+                    .entry(container.clone())
+                    .or_default()
+                    .insert(id.clone());
+                self.activity_dirty.insert(container);
+            }
             self.creates.insert(
                 id.clone(),
                 CreateRecord {
-                    kind,
-                    owner,
+                    kind: *kind,
+                    owner: owner.to_owned(),
                     identity,
                 },
             );
-            self.ensure_slot(&id, kind);
+            self.ensure_slot(id, *kind);
         } else if let Some(container) = operation.container_id() {
             let container = container.to_owned();
             let kind = self.slot_kind(&container, operation);
@@ -49,14 +55,15 @@ impl Engine {
             if let Some(slot) = self.slots.get_mut(&container) {
                 add_raw(slot, op, &coverage);
             }
+            self.activity_dirty.insert(container);
         }
         for reference in referenced_containers(operation) {
             self.references
                 .entry(reference)
                 .or_default()
-                .insert(key.clone());
+                .insert(op.key());
         }
-        self.resync(&key);
+        self.resync(&op.key());
     }
 
     /// Stop counting one operation, because the group carrying it became hidden.
@@ -70,14 +77,18 @@ impl Engine {
             return;
         }
         self.resync(&key);
-        if let Operation::ContainerCreate { id, .. } = operation {
+        if let Operation::ContainerCreate { id, owner, .. } = operation {
             self.creates.remove(id);
+            if let Some(container) = self.owner_container(op, &owner.operation_id) {
+                self.activity_dirty.insert(container);
+            }
         } else if let Some(container) = operation.container_id() {
             let container = container.to_owned();
             self.op_container.remove(operation.id());
             if let Some(slot) = self.slots.get_mut(&container) {
                 remove_raw(slot, op);
             }
+            self.activity_dirty.insert(container);
         }
         for reference in referenced_containers(operation) {
             if let Some(keys) = self.references.get_mut(&reference) {
@@ -100,7 +111,7 @@ impl Engine {
             return;
         };
         let wanted = self.admitted.contains(key)
-            && referenced_containers(operation)
+            && rendering_references(operation)
                 .iter()
                 .all(|reference| self.active.contains(reference));
         if wanted == self.rendered.contains(key) {
@@ -112,7 +123,7 @@ impl Engine {
             return;
         };
         if wanted {
-            self.rendered.insert(key.clone());
+            self.rendered.insert(op.key());
             add_out(&mut slot.out, &op, &coverage, window);
         } else {
             self.rendered.remove(key);
@@ -120,24 +131,61 @@ impl Engine {
         }
     }
 
-    /// Recompute which containers exist, and re-render every operation the answer moved.
+    /// Bring activation in line with the containers whose operations changed, and re-render
+    /// every operation the answer moved.
+    ///
+    /// A dynamic container is active when the container its owner operation writes is active and
+    /// renders that operation. Only a container whose operations changed can render a different
+    /// set of owners, and only a container whose activity changed can move its children's, so
+    /// the recomputation starts from the changed containers and follows the children whose
+    /// activity flips — never the whole field.
     pub(super) fn sync_activity(&mut self) {
-        let next = self.compute_active();
-        if next.len() == self.active.len() && next.iter().all(|id| self.active.contains(*id)) {
+        let mut pending: Vec<(String, bool)> = self
+            .activity_dirty
+            .drain()
+            .map(|container| (container, false))
+            .collect();
+        let mut evaluated: HashSet<String> = HashSet::new();
+        let mut changed: Vec<String> = Vec::new();
+        while let Some((container, flipped_below)) = pending.pop() {
+            if evaluated.contains(&container) {
+                continue;
+            }
+            let root = self.root_kinds.contains_key(&container);
+            let moved = self
+                .slots
+                .get_mut(&container)
+                .and_then(|slot| slot.raw.take_moved());
+            let mut activation = Activation {
+                creates: &self.creates,
+                op_container: &self.op_container,
+                slots: &self.slots,
+                active: &mut self.active,
+                changed: &mut changed,
+            };
+            let flipped = flipped_below || (!root && activation.settle(&container));
+            // The children to look at again: every child when the container's own activity just
+            // moved or it owns nothing it can index, otherwise the children of the owners whose
+            // rendering flipped since the last pass. A child whose create is gone is always
+            // looked at, so it goes dormant with it.
+            let moved = moved.filter(|_| !flipped && activation.active.contains(&container));
+            for child in self.owned.get(&container).into_iter().flatten() {
+                let follows = moved.as_ref().is_none_or(|moved| {
+                    activation
+                        .creates
+                        .get(child)
+                        .is_none_or(|record| moved.contains(record.owner.as_str()))
+                });
+                if follows && activation.settle(child) {
+                    evaluated.remove(child);
+                    pending.push((child.clone(), true));
+                }
+            }
+            evaluated.insert(container);
+        }
+        if changed.is_empty() {
             return;
         }
-        let mut changed: Vec<String> = next
-            .iter()
-            .filter(|id| !self.active.contains(**id))
-            .map(|id| (*id).to_owned())
-            .collect();
-        changed.extend(
-            self.active
-                .iter()
-                .filter(|id| !next.contains(id.as_str()))
-                .cloned(),
-        );
-        self.active = next.into_iter().map(str::to_owned).collect();
         let mut candidates: Vec<OpKey> = Vec::new();
         for container in &changed {
             if let Some(keys) = self.references.get(container) {
@@ -151,34 +199,19 @@ impl Engine {
         }
     }
 
-    fn compute_active(&self) -> HashSet<&str> {
-        let mut owners: HashMap<&str, Vec<(&str, &CreateRecord)>> = HashMap::new();
-        for (id, record) in &self.creates {
-            let Some(container) = self.op_container.get(&record.owner) else {
-                continue;
-            };
-            owners
-                .entry(container.as_str())
-                .or_default()
-                .push((id.as_str(), record));
-        }
-
-        let mut active: HashSet<&str> = self.root_kinds.keys().map(String::as_str).collect();
-        let mut pending: Vec<&str> = active.iter().copied().collect();
-        while let Some(container) = pending.pop() {
-            let Some(slot) = self.slots.get(container) else {
-                continue;
-            };
-            let Some(children) = owners.get(container) else {
-                continue;
-            };
-            for (id, record) in children {
-                if slot.raw.is_materialized(&record.owner) && active.insert(id) {
-                    pending.push(id);
-                }
-            }
-        }
-        active
+    /// The container a create's owner operation writes. The owner is published in the create's
+    /// own group — `wire.rs` derives it from exactly one publication there — so it is read off
+    /// that group whether or not it is bound yet; an owner named from another group is known
+    /// only once bound.
+    fn owner_container(&self, create: &OpRef, owner: &str) -> Option<String> {
+        create
+            .group
+            .operations
+            .iter()
+            .find(|operation| operation.id() == owner)
+            .and_then(Operation::container_id)
+            .or_else(|| self.op_container.get(owner).map(String::as_str))
+            .map(str::to_owned)
     }
 
     fn slot_kind(&self, container_id: &str, operation: &Operation) -> ContainerKind {
@@ -197,6 +230,61 @@ impl Engine {
 
     fn frozen_mark(&self, operation: &Operation) -> Option<Arc<MarkWindow>> {
         self.windows.get(operation.id()).cloned()
+    }
+}
+
+/// The containers an operation must find active to render. An ordered insert is a placement as
+/// well as a value: the element it introduces is the anchor of every element placed after it, so
+/// its value's container going dormant — which is what retracting the element does — must not
+/// take the placement out of the rendered order with it. The value is not read while the element
+/// is hidden, and a visible element's own container is materialized by that very insert.
+fn rendering_references(operation: &Operation) -> Vec<String> {
+    match operation {
+        Operation::SequenceInsert { container_id, .. }
+        | Operation::TreeInsert { container_id, .. } => vec![container_id.clone()],
+        _ => referenced_containers(operation),
+    }
+}
+
+/// The activity of dynamic containers, settled one at a time against the field's membership.
+struct Activation<'a> {
+    creates: &'a HashMap<String, CreateRecord>,
+    op_container: &'a HashMap<String, String>,
+    slots: &'a HashMap<String, Slot>,
+    active: &'a mut HashSet<String>,
+    changed: &'a mut Vec<String>,
+}
+
+impl Activation<'_> {
+    /// Bring one dynamic container's activity in line with its owner; whether it changed.
+    fn settle(&mut self, container: &str) -> bool {
+        let wanted = self.wanted(container);
+        if wanted == self.active.contains(container) {
+            return false;
+        }
+        if wanted {
+            self.active.insert(container.to_owned());
+        } else {
+            self.active.remove(container);
+        }
+        self.changed.push(container.to_owned());
+        true
+    }
+
+    /// Whether a dynamic container is active as the field stands: its owner operation is bound
+    /// into an active container that renders it.
+    fn wanted(&self, container: &str) -> bool {
+        let Some(record) = self.creates.get(container) else {
+            return false;
+        };
+        let Some(owner) = self.op_container.get(&record.owner) else {
+            return false;
+        };
+        self.active.contains(owner)
+            && self
+                .slots
+                .get(owner)
+                .is_some_and(|slot| slot.raw.is_materialized(&record.owner))
     }
 }
 

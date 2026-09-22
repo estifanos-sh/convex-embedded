@@ -557,7 +557,6 @@ impl<'a> MergeMaterializedReader<'a> {
             engine
                 .materialized()
                 .tree(container)
-                .map_err(engine_error)?
                 .ok_or_else(|| read_error("tree is not active"))?
                 .into_iter()
                 .find(|entry| entry.production_node_id.as_ref() == Some(&wanted))
@@ -608,7 +607,6 @@ impl<'a> MergeMaterializedReader<'a> {
             let entries = engine
                 .materialized()
                 .tree(container)
-                .map_err(engine_error)?
                 .ok_or_else(|| read_error("tree is not active"))?
                 .into_iter()
                 .filter(|entry| entry.production_parent_node_id.as_ref() == parent.as_ref())
@@ -635,9 +633,9 @@ impl<'a> MergeMaterializedReader<'a> {
                 .materialized()
                 .plain_text(container)
                 .ok_or_else(|| read_error("text is not active"))?
-                .into_iter()
+                .iter()
                 .find(|scalar| scalar.production_scalar_id.as_ref() == Some(&id))
-                .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
+                .map(|scalar| self.text_scalar(scalar).and_then(checked_result))
                 .transpose()
         })
     }
@@ -662,10 +660,8 @@ impl<'a> MergeMaterializedReader<'a> {
             let scalars = engine
                 .materialized()
                 .text(container)
-                .ok_or_else(|| read_error("text is not active"))?
-                .into_iter()
-                .skip(start)
-                .collect::<Vec<_>>();
+                .ok_or_else(|| read_error("text is not active"))?;
+            let scalars = &scalars[start.min(scalars.len())..];
             if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
                 return Err(read_error("page item bound is invalid"));
             }
@@ -847,7 +843,6 @@ impl<'a> MergeMaterializedReader<'a> {
                 let entries = engine
                     .materialized()
                     .tree(container)
-                    .map_err(engine_error)?
                     .ok_or_else(|| read_error("tree is not active"))?
                     .into_iter()
                     .filter(|entry| entry.production_parent_node_id.as_ref() == parent_id)
@@ -894,14 +889,15 @@ impl<'a> MergeMaterializedReader<'a> {
         let scalar = self.checked_scalar_selector(scalar)?;
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            let marks = engine
+            let scalars = engine
                 .materialized()
                 .text(container)
-                .ok_or_else(|| read_error("text is not active"))?
-                .into_iter()
+                .ok_or_else(|| read_error("text is not active"))?;
+            let marks = scalars
+                .iter()
                 .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
-                .map_or_else(Vec::new, |entry| entry.marks);
-            let marks = self.text_marks(engine, &marks)?;
+                .map_or(&[][..], |entry| entry.marks.as_slice());
+            let marks = self.text_marks(engine, marks)?;
             self.page(&format!("{selector}:text.mark.list"), marks, pagination)
         })
     }

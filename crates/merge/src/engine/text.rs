@@ -9,7 +9,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use serde_json::{json, Value};
@@ -149,12 +149,22 @@ pub(super) struct TextState {
     /// asking which of them it had seen.
     retractors: HashMap<String, Vec<OpRef>>,
     marks: BTreeMap<Priority, MarkEntry>,
+    /// The rendered scalars, derived once per state: a long text is read a page at a time, and
+    /// every page is the same walk until the next operation.
+    rendered: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
+    plain: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
 }
 
 impl TextState {
+    fn changed(&mut self) {
+        self.rendered = OnceLock::new();
+        self.plain = OnceLock::new();
+    }
+
     /// Fold one insertion into the order. This is the tier every read of the document depends on,
     /// and it is deliberately independent of visibility: a hidden group's scalars stay anchors.
     pub(super) fn insert(&mut self, op: &OpRef) {
+        self.changed();
         let Operation::TextInsert {
             id,
             after_scalar_id,
@@ -340,6 +350,7 @@ impl TextState {
     }
 
     pub(super) fn add(&mut self, op: &OpRef, window: Option<Arc<MarkWindow>>) {
+        self.changed();
         match op.operation() {
             Operation::TextInsert { id, .. } => {
                 self.visible_inserts.insert(id.clone());
@@ -370,6 +381,7 @@ impl TextState {
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
+        self.changed();
         match op.operation() {
             Operation::TextInsert { id, .. } => {
                 self.visible_inserts.remove(id);
@@ -395,6 +407,45 @@ impl TextState {
             }
             _ => {}
         }
+    }
+
+    /// Whether `id` is a scalar this state renders.
+    pub(super) fn is_visible_scalar(&self, id: &str) -> bool {
+        self.index
+            .get(id)
+            .is_some_and(|node| self.nodes[*node].linked && self.is_shown(*node))
+    }
+
+    /// The nearest rendered scalars either side of the run `first..=last`, walking the order the
+    /// run sits in whether or not the run itself renders: what an edit's neighbours are after it.
+    pub(super) fn visible_neighbours(
+        &self,
+        first: &str,
+        last: &str,
+    ) -> Option<(Option<&str>, Option<&str>)> {
+        let start = self.index.get(first).copied()?;
+        let end = self.index.get(last).copied()?;
+        if !self.nodes[start].linked || !self.nodes[end].linked {
+            return None;
+        }
+        let mut left = self.nodes[start].previous;
+        while let Some(node) = left {
+            if self.is_shown(node) {
+                break;
+            }
+            left = self.nodes[node].previous;
+        }
+        let mut right = self.nodes[end].next;
+        while let Some(node) = right {
+            if self.is_shown(node) {
+                break;
+            }
+            right = self.nodes[node].next;
+        }
+        Some((
+            left.map(|node| self.nodes[node].id.as_str()),
+            right.map(|node| self.nodes[node].id.as_str()),
+        ))
     }
 
     fn is_shown(&self, node: usize) -> bool {
@@ -490,7 +541,17 @@ impl TextState {
         json!({ "kind": "text", "text": text, "scalars": scalars, "marks": rendered })
     }
 
-    pub(super) fn scalars(&self) -> Vec<MaterializedTextScalar> {
+    pub(super) fn scalars(&self) -> Arc<Vec<MaterializedTextScalar>> {
+        Arc::clone(
+            self.rendered
+                .get_or_init(|| Arc::new(self.derive_scalars())),
+        )
+    }
+
+    fn derive_scalars(&self) -> Vec<MaterializedTextScalar> {
+        if self.marks.is_empty() {
+            return self.derive_plain_scalars();
+        }
         let order = self.order();
         let position: HashMap<&str, usize> = order
             .iter()
@@ -577,7 +638,14 @@ impl TextState {
         })
     }
 
-    pub(super) fn plain_scalars(&self) -> Vec<MaterializedTextScalar> {
+    pub(super) fn plain_scalars(&self) -> Arc<Vec<MaterializedTextScalar>> {
+        Arc::clone(
+            self.plain
+                .get_or_init(|| Arc::new(self.derive_plain_scalars())),
+        )
+    }
+
+    fn derive_plain_scalars(&self) -> Vec<MaterializedTextScalar> {
         let mut scalars = Vec::new();
         let mut cursor = self.head;
         while let Some(node) = cursor {

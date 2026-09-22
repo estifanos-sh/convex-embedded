@@ -307,3 +307,170 @@ fn replaying_a_history_costs_its_groups() {
         elapsed / u32::try_from(groups.len()).unwrap_or(u32::MAX)
     );
 }
+
+/// The operations that write one editor block: a node whose map owns the block's text.
+fn editor_block(
+    group_id: &str,
+    tree: &str,
+    anchor: Option<&str>,
+    ordinal: usize,
+    line: usize,
+) -> Vec<Operation> {
+    let map = format!("{group_id}:{ordinal}");
+    let insert = format!("{group_id}:{}", ordinal + 1);
+    let text = format!("{group_id}:{}", ordinal + 2);
+    vec![
+        Operation::ContainerCreate {
+            id: map.clone(),
+            kind: ContainerKind::Map,
+            owner: ContainerOwner {
+                operation_id: insert.clone(),
+                path: Vec::new(),
+            },
+        },
+        Operation::TreeInsert {
+            id: insert.clone(),
+            container_id: tree.to_owned(),
+            node_id: insert,
+            parent_node_id: None,
+            after_position_id: anchor.map(str::to_owned),
+            value: CanonicalValue::Container {
+                container_id: map.clone(),
+                kind: ContainerKind::Map,
+            },
+        },
+        Operation::ContainerCreate {
+            id: text.clone(),
+            kind: ContainerKind::Text,
+            owner: ContainerOwner {
+                operation_id: format!("{group_id}:{}", ordinal + 3),
+                path: Vec::new(),
+            },
+        },
+        Operation::MapAssign {
+            id: format!("{group_id}:{}", ordinal + 3),
+            container_id: map.clone(),
+            key: "content".to_owned(),
+            value: CanonicalValue::Container {
+                container_id: text.clone(),
+                kind: ContainerKind::Text,
+            },
+        },
+        Operation::MapAssign {
+            id: format!("{group_id}:{}", ordinal + 4),
+            container_id: map,
+            key: "type".to_owned(),
+            value: CanonicalValue::String {
+                value: "paragraph".to_owned(),
+            },
+        },
+        Operation::TextInsert {
+            id: format!("{group_id}:{}", ordinal + 5),
+            container_id: text,
+            after_scalar_id: None,
+            text: format!("line {line} of the pasted document"),
+        },
+    ]
+}
+
+/// The editor's document: a tree under the root whose nodes each own a map that owns a text,
+/// written `per_group` blocks at a time the way a paste lands.
+fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
+    let mut engine = engine();
+    let mut a = Writer {
+        actor: A,
+        counter: 0,
+    };
+    let mut history = Vec::new();
+    let actor = merge::bytes::hex(&A);
+    let first = format!("{actor}:0");
+    let tree = format!("{first}:0");
+    let mut operations = vec![
+        Operation::ContainerCreate {
+            id: tree.clone(),
+            kind: ContainerKind::Tree,
+            owner: ContainerOwner {
+                operation_id: format!("{first}:1"),
+                path: Vec::new(),
+            },
+        },
+        Operation::MapAssign {
+            id: format!("{first}:1"),
+            container_id: "root".to_owned(),
+            key: "blocks".to_owned(),
+            value: CanonicalValue::Container {
+                container_id: tree.clone(),
+                kind: ContainerKind::Tree,
+            },
+        },
+    ];
+    let mut anchor: Option<String> = None;
+    let mut written = 0;
+    let mut group_id = first.clone();
+    while written < blocks {
+        let block = editor_block(
+            &group_id,
+            &tree,
+            anchor.as_deref(),
+            operations.len(),
+            written,
+        );
+        let insert = block[1].id().to_owned();
+        operations.extend(block);
+        anchor = Some(insert);
+        written += 1;
+        if written % per_group == 0 || written == blocks {
+            let group = Group {
+                id: group_id.clone(),
+                actor_id: actor.clone(),
+                counter: a.counter.to_string(),
+                epoch: "1".to_owned(),
+                dependency_group_ids: Vec::new(),
+                context_root: engine.context_root(),
+                context: engine.context_leaves().unwrap_or_default(),
+                operations: std::mem::take(&mut operations),
+            };
+            engine.deliver(&group).expect("editor group");
+            history.push(group);
+            a.counter += 1;
+            group_id = format!("{actor}:{}", a.counter);
+        }
+    }
+    history
+}
+
+#[test]
+fn replaying_a_pasted_document_costs_its_blocks_not_their_square() {
+    let cost = |blocks: usize| {
+        let history = editor_history(blocks, 16);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let mut replay = self::engine();
+            for group in &history {
+                replay.deliver(group).expect("replay");
+            }
+            started.elapsed()
+        })
+        .join()
+        .expect("replay thread")
+    };
+    let small = cost(125);
+    let large = cost(500);
+    println!("editor replay: 125 blocks {small:?}, 500 blocks {large:?}");
+    assert!(
+        large < small * 8,
+        "replaying four times the blocks cost more than eight times as much: {small:?} vs {large:?}"
+    );
+}
+
+#[test]
+#[ignore = "a long replay to sample under a profiler"]
+fn profile_editor_replay() {
+    let history = editor_history(4_000, 16);
+    for _ in 0..2 {
+        let mut replay = self::engine();
+        for group in &history {
+            replay.deliver(group).expect("replay");
+        }
+    }
+}

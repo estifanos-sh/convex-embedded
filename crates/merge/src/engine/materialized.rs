@@ -1,6 +1,8 @@
 //! The materialized value of each active container, read off the folded state.
 
-use super::{Engine, EngineError, KindState, Slot};
+use std::sync::Arc;
+
+use super::{Engine, EngineError, KindState, Slot, TextState};
 use crate::protocol::{CanonicalValue, ContainerKind};
 use crate::token::{PositionAffinity, PositionAnchor, PositionKind, PositionTokenValue};
 use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
@@ -116,21 +118,17 @@ impl<'a> Materialized<'a> {
         Some(state.entries())
     }
 
-    pub fn tree(
-        self,
-        container_id: &str,
-    ) -> Result<Option<Vec<MaterializedTreeEntry>>, EngineError> {
-        let Some(slot) = self.slot(container_id, ContainerKind::Tree) else {
-            return Ok(None);
-        };
+    #[must_use]
+    pub fn tree(self, container_id: &str) -> Option<Vec<MaterializedTreeEntry>> {
+        let slot = self.slot(container_id, ContainerKind::Tree)?;
         let KindState::Tree(state) = &slot.out else {
             unreachable!("the slot kind was checked")
         };
-        state.entries().map(Some)
+        Some(state.entries())
     }
 
     #[must_use]
-    pub fn text(self, container_id: &str) -> Option<Vec<MaterializedTextScalar>> {
+    pub fn text(self, container_id: &str) -> Option<Arc<Vec<MaterializedTextScalar>>> {
         let slot = self.slot(container_id, ContainerKind::Text)?;
         let KindState::Text(state) = &slot.out else {
             unreachable!("the slot kind was checked")
@@ -139,12 +137,34 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
-    pub fn plain_text(self, container_id: &str) -> Option<Vec<MaterializedTextScalar>> {
+    pub fn plain_text(self, container_id: &str) -> Option<Arc<Vec<MaterializedTextScalar>>> {
+        Some(self.text_state(container_id)?.plain_scalars())
+    }
+
+    /// Whether `scalar` renders in `container_id` as this engine stands.
+    pub(super) fn text_scalar_visible(self, container_id: &str, scalar: &str) -> bool {
+        self.text_state(container_id)
+            .is_some_and(|state| state.is_visible_scalar(scalar))
+    }
+
+    /// The rendered scalars either side of the run `first..=last` in `container_id`, or `None`
+    /// when the run is not in the order.
+    pub(super) fn text_visible_neighbours(
+        self,
+        container_id: &str,
+        first: &str,
+        last: &str,
+    ) -> Option<(Option<&'a str>, Option<&'a str>)> {
+        self.text_state(container_id)?
+            .visible_neighbours(first, last)
+    }
+
+    fn text_state(self, container_id: &str) -> Option<&'a TextState> {
         let slot = self.slot(container_id, ContainerKind::Text)?;
         let KindState::Text(state) = &slot.out else {
             unreachable!("the slot kind was checked")
         };
-        Some(state.plain_scalars())
+        Some(state)
     }
 
     pub fn position_index(
@@ -175,7 +195,7 @@ impl<'a> Materialized<'a> {
             }
             (KindState::Tree(state), PositionKind::Tree, MaterializedPositionAnchor::End) => Some(
                 state
-                    .entries()?
+                    .entries()
                     .iter()
                     .filter(|entry| entry.parent_node_id.as_deref() == parent_node_id)
                     .count(),

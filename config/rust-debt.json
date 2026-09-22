@@ -16,10 +16,10 @@
     "unwrap": 1
   },
   "crates/merge/src/engine/bind.rs": {
-    "clone": 7
+    "clone": 6
   },
   "crates/merge/src/engine/change.rs": {
-    "clone": 43,
+    "clone": 40,
     "unwrap": 1
   },
   "crates/merge/src/engine/context.rs": {

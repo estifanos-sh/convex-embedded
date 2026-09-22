@@ -589,7 +589,7 @@ impl MergeField {
                 .materialized()
                 .plain_text(ROOT)
                 .unwrap_or_default()
-                .into_iter()
+                .iter()
                 .map(|scalar| {
                     let id = scalar.production_scalar_id.ok_or_else(|| {
                         StorageError::Unsatisfiable(

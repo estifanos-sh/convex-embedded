@@ -1,0 +1,202 @@
+{
+  "law": "sequence.stable-placement",
+  "name": "retracting an element whose value is a container keeps the element anchored after it",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "list",
+      "kind": "sequence"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:1:0",
+          "kind": "map",
+          "owner": {
+            "operationId": "alice:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "sequenceInsert",
+          "id": "alice:1:1",
+          "containerId": "list",
+          "elementId": "alice:1:1",
+          "afterPositionId": null,
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:2:0",
+          "kind": "map",
+          "owner": {
+            "operationId": "alice:2:1",
+            "path": []
+          }
+        },
+        {
+          "type": "sequenceInsert",
+          "id": "alice:2:1",
+          "containerId": "list",
+          "elementId": "alice:2:1",
+          "afterPositionId": "alice:1:1",
+          "value": {
+            "type": "container",
+            "containerId": "alice:2:0",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:3",
+      "actorId": "alice",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2"],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:3:0",
+          "kind": "map",
+          "owner": {
+            "operationId": "alice:3:1",
+            "path": []
+          }
+        },
+        {
+          "type": "sequenceInsert",
+          "id": "alice:3:1",
+          "containerId": "list",
+          "elementId": "alice:3:1",
+          "afterPositionId": "alice:2:1",
+          "value": {
+            "type": "container",
+            "containerId": "alice:3:0",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:4",
+      "actorId": "alice",
+      "counter": "4",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:3"],
+      "operations": [
+        {
+          "type": "sequenceRetract",
+          "id": "alice:4:0",
+          "containerId": "list",
+          "elementId": "alice:2:1"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2", "alice:3", "alice:4"],
+    ["alice:4", "alice:3", "alice:2", "alice:1"],
+    ["alice:1", "alice:3", "alice:2", "alice:4"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:1", "alice:2", "alice:3"],
+      "expected": {
+        "list": {
+          "kind": "sequence",
+          "elements": [
+            {
+              "id": "alice:1:1",
+              "value": {
+                "type": "container",
+                "containerId": "alice:1:0",
+                "kind": "map"
+              }
+            },
+            {
+              "id": "alice:2:1",
+              "value": {
+                "type": "container",
+                "containerId": "alice:2:0",
+                "kind": "map"
+              }
+            },
+            {
+              "id": "alice:3:1",
+              "value": {
+                "type": "container",
+                "containerId": "alice:3:0",
+                "kind": "map"
+              }
+            }
+          ]
+        },
+        "alice:1:0": {
+          "kind": "map",
+          "entries": []
+        },
+        "alice:2:0": {
+          "kind": "map",
+          "entries": []
+        },
+        "alice:3:0": {
+          "kind": "map",
+          "entries": []
+        }
+      }
+    }
+  ],
+  "expected": {
+    "list": {
+      "kind": "sequence",
+      "elements": [
+        {
+          "id": "alice:1:1",
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "map"
+          }
+        },
+        {
+          "id": "alice:3:1",
+          "value": {
+            "type": "container",
+            "containerId": "alice:3:0",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    "alice:1:0": {
+      "kind": "map",
+      "entries": []
+    },
+    "alice:3:0": {
+      "kind": "map",
+      "entries": []
+    }
+  }
+}

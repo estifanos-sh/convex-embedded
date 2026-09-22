@@ -555,8 +555,8 @@ fn assert_text_pagination(engine: &Engine, pagination: &TextPagination) {
     );
     assert_eq!(
         scalars
-            .into_iter()
-            .map(|scalar| scalar.scalar_id)
+            .iter()
+            .map(|scalar| scalar.scalar_id.clone())
             .collect::<Vec<_>>(),
         expected_scalars,
         "{}",
@@ -610,14 +610,13 @@ fn assert_positioned_list(engine: &Engine, read: &PositionedList) {
             .materialized()
             .text(&read.container_id)
             .expect("text is active")
-            .into_iter()
+            .iter()
             .skip(index)
-            .map(|entry| entry.scalar_id)
+            .map(|entry| entry.scalar_id.clone())
             .collect(),
         PositionKind::Tree => engine
             .materialized()
             .tree(&read.container_id)
-            .expect("tree materializes")
             .expect("tree is active")
             .into_iter()
             .filter(|entry| entry.parent_node_id == read.parent_node_id)
@@ -781,7 +780,6 @@ fn assert_tree_read(engine: &Engine, read: &Read) {
     let entries = engine
         .materialized()
         .tree(&read.container_id)
-        .expect("tree state is representable")
         .expect("active tree");
     match read.method.as_str() {
         "get" => {
@@ -820,7 +818,7 @@ fn assert_text_read(engine: &Engine, read: &Read) {
         "get" => {
             let scalar_id = read.selector["scalarId"].as_str().expect("scalar id");
             let scalar = scalars
-                .into_iter()
+                .iter()
                 .find(|scalar| scalar.scalar_id == scalar_id)
                 .expect("text scalar");
             assert_eq!(scalar.scalar_id, read.expected["scalarId"]);
@@ -828,28 +826,28 @@ fn assert_text_read(engine: &Engine, read: &Read) {
         }
         "list" => {
             let text: String = scalars.iter().map(|scalar| scalar.value).collect();
-            let ids: Vec<_> = scalars.into_iter().map(|scalar| scalar.scalar_id).collect();
+            let ids: Vec<_> = scalars.iter().map(|scalar| &scalar.scalar_id).collect();
             assert_eq!(text, read.expected["text"]);
             assert_eq!(
                 serde_json::to_value(ids).unwrap(),
                 read.expected["scalarIds"]
             );
         }
-        "mark.get" => assert_text_mark_get(scalars, read),
-        "mark.list" => assert_text_mark_list(scalars, read),
+        "mark.get" => assert_text_mark_get(&scalars, read),
+        "mark.list" => assert_text_mark_list(&scalars, read),
         method => panic!("unexecuted text read {method}"),
     }
 }
 
-fn assert_text_mark_get(scalars: Vec<merge::engine::MaterializedTextScalar>, read: &Read) {
+fn assert_text_mark_get(scalars: &[merge::engine::MaterializedTextScalar], read: &Read) {
     let scalar_id = read.selector["scalarId"].as_str().expect("scalar id");
     let key = read.selector["key"].as_str().expect("mark key");
     let mark = scalars
-        .into_iter()
+        .iter()
         .find(|scalar| scalar.scalar_id == scalar_id)
         .expect("text scalar")
         .marks
-        .into_iter()
+        .iter()
         .find(|mark| mark.key == key)
         .expect("text mark");
     assert_eq!(mark.key, read.expected["key"]);
@@ -857,15 +855,15 @@ fn assert_text_mark_get(scalars: Vec<merge::engine::MaterializedTextScalar>, rea
     assert_eq!(mark.value, canonical(&read.expected["value"]));
 }
 
-fn assert_text_mark_list(scalars: Vec<merge::engine::MaterializedTextScalar>, read: &Read) {
+fn assert_text_mark_list(scalars: &[merge::engine::MaterializedTextScalar], read: &Read) {
     let scalar_id = read.selector["scalarId"].as_str().expect("scalar id");
     let keys: Vec<_> = scalars
-        .into_iter()
+        .iter()
         .find(|scalar| scalar.scalar_id == scalar_id)
         .expect("text scalar")
         .marks
-        .into_iter()
-        .map(|mark| mark.key)
+        .iter()
+        .map(|mark| &mark.key)
         .collect();
     assert_eq!(serde_json::to_value(keys).unwrap(), read.expected["keys"]);
 }
@@ -909,11 +907,7 @@ fn every_registered_tree_cycle_keeps_a_real_selected_placement() {
                 epoch: scenario.epoch.clone(),
             });
             for tree_id in &tree_ids {
-                let Some(entries) = engine
-                    .materialized()
-                    .tree(tree_id)
-                    .expect("admitted tree has selected placements")
-                else {
+                let Some(entries) = engine.materialized().tree(tree_id) else {
                     continue;
                 };
                 for entry in entries {

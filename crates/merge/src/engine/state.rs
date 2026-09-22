@@ -4,7 +4,10 @@
 //! what does one more operation do, what does taking one back do, and what does the container hold
 //! now.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
 use num_bigint::BigInt;
 use serde_json::{json, Value};
@@ -18,19 +21,41 @@ use super::{
 #[derive(Default, Clone)]
 pub(super) struct RegisterState {
     candidates: BTreeMap<Priority, OpRef>,
+    /// Assignments whose winning flipped since activation last asked.
+    moved: HashSet<Arc<str>>,
 }
 
 impl RegisterState {
     pub(super) fn add(&mut self, op: &OpRef) {
+        let before = self.winner_id();
         self.candidates.insert(op.priority(), op.clone());
+        self.note_winner(before);
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
+        let before = self.winner_id();
         self.candidates.remove(&op.priority());
+        self.note_winner(before);
+    }
+
+    fn note_winner(&mut self, before: Option<Arc<str>>) {
+        let after = self.winner_id();
+        if before != after {
+            self.moved.extend(before);
+            self.moved.extend(after);
+        }
+    }
+
+    pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
+        std::mem::take(&mut self.moved)
     }
 
     fn winner(&self) -> Option<&OpRef> {
         self.candidates.values().next_back()
+    }
+
+    fn winner_id(&self) -> Option<Arc<str>> {
+        self.winner().map(|winner| Arc::from(winner.id()))
     }
 
     pub(super) fn is_materialized(&self, id: &str) -> bool {
@@ -105,6 +130,8 @@ pub(super) struct SetState {
     live: BTreeMap<String, BTreeSet<String>>,
     /// Every contribution by value, covered or not.
     held: BTreeMap<String, BTreeSet<String>>,
+    /// Contributions whose rendering flipped since activation last asked.
+    moved: HashSet<Arc<str>>,
 }
 
 impl SetState {
@@ -116,6 +143,7 @@ impl SetState {
                 self.held.entry(key.clone()).or_default().insert(id.clone());
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
                     self.live.entry(key).or_default().insert(id.clone());
+                    self.moved.insert(Arc::from(op.id()));
                 }
             }
             Operation::SetRetract { id, .. } => {
@@ -144,6 +172,7 @@ impl SetState {
                 drop_member(&mut self.held, &key, id);
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
                     drop_member(&mut self.live, &key, id);
+                    self.moved.insert(Arc::from(op.id()));
                 }
             }
             Operation::SetRetract { id, .. } => {
@@ -168,6 +197,10 @@ impl SetState {
         }
     }
 
+    pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
+        std::mem::take(&mut self.moved)
+    }
+
     fn unlist(&mut self, add_id: &str) {
         let Some(op) = self.adds.get(add_id) else {
             return;
@@ -176,6 +209,7 @@ impl SetState {
             return;
         };
         drop_member(&mut self.live, &canonical_key(value), add_id);
+        self.moved.insert(Arc::from(add_id));
     }
 
     fn relist(&mut self, add_id: &str) {
@@ -189,6 +223,7 @@ impl SetState {
             .entry(canonical_key(value))
             .or_default()
             .insert(add_id.to_owned());
+        self.moved.insert(Arc::from(add_id));
     }
 
     pub(super) fn is_materialized(&self, id: &str) -> bool {
@@ -260,6 +295,23 @@ struct KeyEntry {
     covered: BTreeMap<Priority, OpRef>,
 }
 
+impl KeyEntry {
+    fn winner(&self) -> Option<Arc<str>> {
+        self.live.last_key_value().map(|(_, op)| Arc::from(op.id()))
+    }
+}
+
+/// Change one key's entry, noting the assignments its winner moved off and onto.
+fn edit(entry: &mut KeyEntry, moved: &mut HashSet<Arc<str>>, edit: impl FnOnce(&mut KeyEntry)) {
+    let before = entry.winner();
+    edit(entry);
+    let after = entry.winner();
+    if before != after {
+        moved.extend(before);
+        moved.extend(after);
+    }
+}
+
 /// Last writer wins per key, with retraction coverage handled the same way the set handles it.
 #[derive(Default, Clone)]
 pub(super) struct MapState {
@@ -268,21 +320,30 @@ pub(super) struct MapState {
     retracts: HashMap<String, Vec<String>>,
     covered: HashMap<String, usize>,
     coverers: HashMap<String, Vec<OpRef>>,
+    /// Assignments whose winning flipped since activation last asked.
+    moved: HashSet<Arc<str>>,
 }
 
 impl MapState {
+    pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
+        std::mem::take(&mut self.moved)
+    }
+
     pub(super) fn add(&mut self, op: &OpRef, coverage: &[String]) {
         match op.operation() {
             Operation::MapAssign { id, key, .. } => {
                 let priority = op.priority();
                 self.assigns
                     .insert(id.clone(), (key.clone(), priority.clone()));
+                let live = self.covered.get(id).copied().unwrap_or(0) == 0;
                 let entry = self.keys.entry(key.clone()).or_default();
-                if self.covered.get(id).copied().unwrap_or(0) == 0 {
-                    entry.live.insert(priority, op.clone());
-                } else {
-                    entry.covered.insert(priority, op.clone());
-                }
+                edit(entry, &mut self.moved, |entry| {
+                    if live {
+                        entry.live.insert(priority, op.clone());
+                    } else {
+                        entry.covered.insert(priority, op.clone());
+                    }
+                });
             }
             Operation::MapRetract { id, .. } => {
                 self.retracts.insert(id.clone(), coverage.to_vec());
@@ -309,8 +370,10 @@ impl MapState {
                     return;
                 };
                 if let Some(entry) = self.keys.get_mut(&key) {
-                    entry.live.remove(&priority);
-                    entry.covered.remove(&priority);
+                    edit(entry, &mut self.moved, |entry| {
+                        entry.live.remove(&priority);
+                        entry.covered.remove(&priority);
+                    });
                     if entry.live.is_empty() && entry.covered.is_empty() {
                         self.keys.remove(&key);
                     }
@@ -345,17 +408,19 @@ impl MapState {
         let Some(entry) = self.keys.get_mut(&key) else {
             return;
         };
-        let moved = if into_live {
-            entry.covered.remove(&priority)
-        } else {
-            entry.live.remove(&priority)
-        };
-        let Some(op) = moved else { return };
-        if into_live {
-            entry.live.insert(priority, op);
-        } else {
-            entry.covered.insert(priority, op);
-        }
+        edit(entry, &mut self.moved, |entry| {
+            let moved = if into_live {
+                entry.covered.remove(&priority)
+            } else {
+                entry.live.remove(&priority)
+            };
+            let Some(op) = moved else { return };
+            if into_live {
+                entry.live.insert(priority, op);
+            } else {
+                entry.covered.insert(priority, op);
+            }
+        });
     }
 
     pub(super) fn is_materialized(&self, id: &str) -> bool {

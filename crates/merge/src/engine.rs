@@ -58,7 +58,6 @@ pub enum ContainerActivity {
 /// Why the engine refused a scenario rather than answering it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EngineError {
-    MissingTreePlacement(String),
     MissingProductionIdentity(String),
     UnknownPositionAnchor,
 }
@@ -66,12 +65,6 @@ pub enum EngineError {
 impl fmt::Display for EngineError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingTreePlacement(id) => {
-                write!(
-                    formatter,
-                    "rendered tree node {id} has no selected placement"
-                )
-            }
             Self::MissingProductionIdentity(id) => {
                 write!(
                     formatter,
@@ -314,6 +307,7 @@ impl KindState {
         }
     }
 
+    /// Whether `id` is an operation this container renders.
     fn is_materialized(&self, id: &str) -> bool {
         match self {
             Self::Register(state) => state.is_materialized(id),
@@ -322,6 +316,19 @@ impl KindState {
             Self::Sequence(state) => state.is_materialized(id),
             Self::Tree(state) => state.is_materialized(id),
             Self::Count(_) | Self::Text(_) => false,
+        }
+    }
+
+    /// The operations whose rendering flipped since activation last asked; a kind that owns
+    /// nothing answers `None`.
+    fn take_moved(&mut self) -> Option<HashSet<Arc<str>>> {
+        match self {
+            Self::Register(state) => Some(state.take_moved()),
+            Self::Set(state) => Some(state.take_moved()),
+            Self::Map(state) => Some(state.take_moved()),
+            Self::Sequence(state) => Some(state.take_moved()),
+            Self::Tree(state) => Some(state.take_moved()),
+            Self::Count(_) | Self::Text(_) => None,
         }
     }
 }
@@ -382,6 +389,11 @@ pub struct Engine {
     op_container: HashMap<String, String>,
     references: HashMap<String, HashSet<OpKey>>,
     active: HashSet<String>,
+    /// The dynamic containers each container's operations publish, by the owner's container. A
+    /// container whose create was taken back stays listed: activation reads it as dormant.
+    owned: HashMap<String, HashSet<String>>,
+    /// Containers whose operations changed since activation was last brought in line with them.
+    activity_dirty: HashSet<String>,
     admitted: HashSet<OpKey>,
     rendered: HashSet<OpKey>,
     chain_intact: bool,
@@ -419,6 +431,8 @@ impl Engine {
             op_container: HashMap::new(),
             references: HashMap::new(),
             active: HashSet::new(),
+            owned: HashMap::new(),
+            activity_dirty: HashSet::new(),
             admitted: HashSet::new(),
             rendered: HashSet::new(),
             chain_intact: true,

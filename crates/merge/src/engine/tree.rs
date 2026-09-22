@@ -14,18 +14,224 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value};
 
 use crate::token::PositionAffinity;
 
-use super::{EngineError, MaterializedTreeEntry, OpRef, Operation, Priority};
+use super::{MaterializedTreeEntry, OpRef, Operation, Priority};
 
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
 pub(super) struct TreeState {
     operations: BTreeMap<Priority, OpRef>,
+    /// The rendered entries, derived once per state: a page of one parent's children is asked
+    /// for per block a reader opens, and each answer is the same walk until the next operation.
+    rendered: OnceLock<Arc<Vec<MaterializedTreeEntry>>>,
+    membership: Membership,
+}
+
+/// Which nodes render, kept up to date as operations arrive rather than derived from the whole
+/// topology each time activation asks — a structural group per block would otherwise cost the
+/// document its square while it loads.
+///
+/// The walk in [`TreeState::topology`] decides two things per node: the placement it renders at
+/// (its highest-priority candidate, demoted only to break a cycle) and whether a retraction hides
+/// it or an ancestor. While every operation the container has ever counted is still counted, no
+/// anchor is missing and no placement has lost to a cycle, both are local: a node renders when it
+/// has an insert, is not retracted, and its selected parent renders. The moment that stops being
+/// true — a group hidden, a cycle formed, a placement for a node or anchor this state has never
+/// seen — membership falls back to the topology and stays there.
+#[derive(Default, Clone)]
+struct Membership {
+    fallen: bool,
+    /// Every node named so far, by id, as an index into `records`.
+    nodes: HashMap<String, usize>,
+    records: Vec<Node>,
+    /// The parent each placement operation places under: an anchor is a gap under that parent.
+    placements: HashMap<String, Parent>,
+    /// The insert operations of the rendered nodes.
+    visible: HashSet<Arc<str>>,
+    /// Insert operations whose node's rendering flipped since activation last asked.
+    moved: HashSet<Arc<str>>,
+    /// Once fallen, the rendered inserts the last derivation found.
+    derived: OnceLock<HashSet<Arc<str>>>,
+}
+
+#[derive(Default, Clone)]
+struct Node {
+    insert: Option<Arc<str>>,
+    /// Every placement by priority, each naming the parent it places under.
+    candidates: BTreeMap<Priority, Parent>,
+    /// Where the selected placement puts the node.
+    parent: Parent,
+    children: HashSet<usize>,
+    removed: bool,
+    rendered: bool,
+}
+
+/// Where a placement puts a node: at the top, under another node, or nowhere yet.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Parent {
+    #[default]
+    Unplaced,
+    Root,
+    Node(usize),
+}
+
+impl Membership {
+    /// Leave the incremental answer for the derived one. The first derivation is diffed against
+    /// the last incremental state, so nothing that flipped in between goes unreported.
+    fn fall(&mut self) {
+        if !self.fallen {
+            self.fallen = true;
+            self.derived = OnceLock::from(std::mem::take(&mut self.visible));
+        }
+    }
+
+    fn add(&mut self, op: &OpRef) {
+        if self.fallen {
+            return;
+        }
+        match op.operation() {
+            Operation::TreeInsert {
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            } => {
+                let Some(parent) =
+                    self.gap(parent_node_id.as_deref(), after_position_id.as_deref())
+                else {
+                    self.fall();
+                    return;
+                };
+                let node = self.node(node_id);
+                if self.records[node].insert.is_some() {
+                    self.fall();
+                    return;
+                }
+                self.records[node].insert = Some(Arc::from(op.id()));
+                self.place(op, node, parent);
+            }
+            Operation::TreeMove {
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            } => {
+                let Some(parent) =
+                    self.gap(parent_node_id.as_deref(), after_position_id.as_deref())
+                else {
+                    self.fall();
+                    return;
+                };
+                let Some(&node) = self.nodes.get(node_id) else {
+                    self.fall();
+                    return;
+                };
+                if self.records[node].insert.is_none() {
+                    self.fall();
+                    return;
+                }
+                self.place(op, node, parent);
+            }
+            Operation::TreeRetract { node_id, .. } => {
+                let node = self.node(node_id);
+                self.records[node].removed = true;
+                self.settle(node);
+            }
+            _ => {}
+        }
+    }
+
+    fn node(&mut self, id: &str) -> usize {
+        if let Some(&node) = self.nodes.get(id) {
+            return node;
+        }
+        self.records.push(Node::default());
+        let node = self.records.len() - 1;
+        self.nodes.insert(id.to_owned(), node);
+        node
+    }
+
+    /// The gap a placement names, as the parent it is under: `None` when the anchor is not a
+    /// placement this state holds under that same parent.
+    fn gap(&mut self, parent: Option<&str>, anchor: Option<&str>) -> Option<Parent> {
+        let parent = parent.map_or(Parent::Root, |parent| Parent::Node(self.node(parent)));
+        let anchored = anchor.is_none_or(|anchor| {
+            self.placements
+                .get(anchor)
+                .is_some_and(|under| *under == parent)
+        });
+        anchored.then_some(parent)
+    }
+
+    fn place(&mut self, op: &OpRef, node: usize, parent: Parent) {
+        self.placements.insert(op.id().to_owned(), parent);
+        self.records[node].candidates.insert(op.priority(), parent);
+        self.reselect(node);
+        if !self.fallen {
+            self.settle(node);
+        }
+    }
+
+    /// Select the node's highest-priority placement, moving it under that parent; a parent chain
+    /// that leads back to the node is a cycle the topology has to break.
+    fn reselect(&mut self, node: usize) {
+        let Some((_, &parent)) = self.records[node].candidates.last_key_value() else {
+            return;
+        };
+        let current = self.records[node].parent;
+        if current == parent {
+            return;
+        }
+        let mut cursor = parent;
+        while let Parent::Node(ancestor) = cursor {
+            if ancestor == node {
+                self.fall();
+                return;
+            }
+            cursor = self.records[ancestor].parent;
+        }
+        if let Parent::Node(previous) = current {
+            self.records[previous].children.remove(&node);
+        }
+        if let Parent::Node(parent) = parent {
+            self.records[parent].children.insert(node);
+        }
+        self.records[node].parent = parent;
+    }
+
+    /// Recompute whether `node` renders, and everything under it while the answer moves.
+    fn settle(&mut self, node: usize) {
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            let record = &self.records[node];
+            let rendered = record.insert.is_some()
+                && !record.removed
+                && match record.parent {
+                    Parent::Unplaced => false,
+                    Parent::Root => true,
+                    Parent::Node(parent) => self.records[parent].rendered,
+                };
+            if rendered == record.rendered {
+                continue;
+            }
+            if let Some(insert) = &record.insert {
+                if rendered {
+                    self.visible.insert(Arc::clone(insert));
+                } else {
+                    self.visible.remove(insert);
+                }
+                self.moved.insert(Arc::clone(insert));
+            }
+            pending.extend(record.children.iter().copied());
+            self.records[node].rendered = rendered;
+        }
+    }
 }
 
 /// One derived view of the container: which placement each node renders at, and the resulting
@@ -41,10 +247,42 @@ struct Topology<'a> {
 impl TreeState {
     pub(super) fn add(&mut self, op: &OpRef) {
         self.operations.insert(op.priority(), op.clone());
+        self.rendered = OnceLock::new();
+        self.membership.add(op);
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
         self.operations.remove(&op.priority());
+        self.rendered = OnceLock::new();
+        // An operation taken back can revive a runner-up placement that is itself an anchor;
+        // the topology is what takes that back exactly.
+        self.membership.fall();
+    }
+
+    /// Whether the insert `id` introduces a node that renders.
+    pub(super) fn is_materialized(&self, id: &str) -> bool {
+        if !self.membership.fallen {
+            return self.membership.visible.contains(id);
+        }
+        self.membership
+            .derived
+            .get_or_init(|| self.materialized())
+            .contains(id)
+    }
+
+    /// The inserts whose rendering flipped since the last time activation asked.
+    pub(super) fn take_moved(&mut self) -> HashSet<Arc<str>> {
+        if !self.membership.fallen {
+            return std::mem::take(&mut self.membership.moved);
+        }
+        let previous = self.membership.derived.take();
+        let current = self.materialized();
+        let moved = match previous {
+            Some(previous) => previous.symmetric_difference(&current).cloned().collect(),
+            None => current.iter().cloned().collect(),
+        };
+        self.membership.derived = OnceLock::from(current);
+        moved
     }
 
     pub(super) fn observe(&self) -> Value {
@@ -95,22 +333,32 @@ impl TreeState {
     }
 
     /// A rendered node's value is live, so an insert that published a container reference owns
-    /// that container for as long as its node is visible.
-    pub(super) fn is_materialized(&self, id: &str) -> bool {
+    /// that container for as long as its node is visible: the ids of every such insert, from one
+    /// derivation of the topology. Activation asks about every owner in the tree at once, and a
+    /// topology per question would cost the tree its square.
+    fn materialized(&self) -> HashSet<Arc<str>> {
         let topology = self.topology();
-        let mut pending: Vec<&str> = topology.roots.clone();
+        let mut ids = HashSet::new();
+        let mut pending = topology.roots;
         while let Some(node) = pending.pop() {
-            if topology.inserts.get(node).is_some_and(|op| op.id() == id) {
-                return true;
+            if let Some(op) = topology.inserts.get(node) {
+                ids.insert(Arc::from(op.id()));
             }
             if let Some(children) = topology.children.get(node) {
                 pending.extend(children.iter().copied());
             }
         }
-        false
+        ids
     }
 
-    pub(super) fn entries(&self) -> Result<Vec<MaterializedTreeEntry>, EngineError> {
+    pub(super) fn entries(&self) -> Vec<MaterializedTreeEntry> {
+        self.rendered
+            .get_or_init(|| Arc::new(self.derive_entries()))
+            .as_ref()
+            .clone()
+    }
+
+    fn derive_entries(&self) -> Vec<MaterializedTreeEntry> {
         let topology = self.topology();
         let mut entries = Vec::with_capacity(topology.inserts.len());
         let mut pending: Vec<(Option<&str>, &str)> = topology
@@ -126,12 +374,13 @@ impl TreeState {
             let Operation::TreeInsert { value, .. } = topology.inserts[node].operation() else {
                 unreachable!("a node is introduced by its insert")
             };
-            let position_id = topology
+            // A node whose every placement lost to cycle resolution stands at the top; the
+            // insert that introduced it is the placement it is addressed by there.
+            let placement = topology
                 .placements
                 .get(node)
-                .ok_or_else(|| EngineError::MissingTreePlacement(node.to_owned()))?
-                .id()
-                .to_owned();
+                .copied()
+                .unwrap_or(topology.inserts[node]);
             entries.push(MaterializedTreeEntry {
                 node_id: node.to_owned(),
                 production_node_id: topology.inserts[node]
@@ -143,14 +392,14 @@ impl TreeState {
                         .production_id()
                         .map(crate::NodeId::from_operation)
                 }),
-                position_id,
-                production_position_id: topology.placements[node]
+                position_id: placement.id().to_owned(),
+                production_position_id: placement
                     .production_id()
                     .map(crate::PositionId::from_operation),
                 value: value.clone(),
             });
         }
-        Ok(entries)
+        entries
     }
 
     pub(super) fn position_index(
