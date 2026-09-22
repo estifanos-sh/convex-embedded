@@ -56,7 +56,8 @@ type TableBinding = { ref: Token; rows: RowBinding[] };
 export type EditorTransaction = Pick<Transaction, "before" | "doc" | "docChanged">;
 
 export type EditorState = {
-  tree: Token;
+  /** The blocks tree, or `null` while the field has none: no device has written a block yet. */
+  tree: Token | null;
   blocks: Map<string, BlockBinding>;
   texts: Map<string, TextBinding>;
   tables: Map<string, TableBinding>;
@@ -284,11 +285,22 @@ async function readInline(field: EditorField, value: unknown, key: string, state
   return content;
 }
 
+function requiredTree(state: EditorState): Token {
+  if (state.tree === null) throw new Error("The editor has no blocks tree yet");
+  return state.tree;
+}
+
 export async function readEditor(
   field: EditorField,
 ): Promise<{ document: Block[]; state: EditorState }> {
   const root = await field.root.get({ key: "blocks" });
-  const treeRef = dynamic(root?.value, "tree");
+  if (root === null) {
+    return {
+      document: [],
+      state: { tree: null, blocks: new Map(), texts: new Map(), tables: new Map() },
+    };
+  }
+  const treeRef = dynamic(root.value, "tree");
   const state: EditorState = {
     tree: treeRef.id,
     blocks: new Map(),
@@ -307,7 +319,7 @@ type BlockNode = { id: Token; positionId: Token; value: unknown };
  * `state`.
  */
 function editorReader(field: EditorField, state: EditorState) {
-  const tree = () => handle(field, { id: state.tree, kind: "tree" }, "tree");
+  const tree = () => handle(field, { id: requiredTree(state), kind: "tree" }, "tree");
   const readMap = async (map: Handle<"map">) =>
     Object.fromEntries(
       (await pages((paginationOpts) => map.list({ paginationOpts }))).map((entry) => [
@@ -995,6 +1007,7 @@ export function authorEditorTransaction<RootSetMember>(
   after: EditorDocumentBlocks,
 ) {
   if (!transaction.docChanged) return;
+  const tree = requiredTree(state);
   const planned = new Map<string, { id: NodeTarget; positionId: Placement }>();
   const beforeOrders = siblingOrders(before);
   const afterOrders = siblingOrders(after);
@@ -1013,7 +1026,7 @@ export function authorEditorTransaction<RootSetMember>(
     const existing = state.blocks.get(id);
     const parent = entry.parent === null ? null : nodeOf(entry.parent);
     if (!existing) {
-      writeBlock(group, state.tree, parent, placementAfter(entry, id), entry.block, planned);
+      writeBlock(group, tree, parent, placementAfter(entry, id), entry.block, planned);
       continue;
     }
     const prior = before.get(id);
@@ -1026,7 +1039,7 @@ export function authorEditorTransaction<RootSetMember>(
     planned.set(
       id,
       group.tree.move({
-        target: state.tree,
+        target: tree,
         node: existing.id,
         parent,
         at: placementAfter(entry, id),
@@ -1036,7 +1049,7 @@ export function authorEditorTransaction<RootSetMember>(
   }
   for (const [id, entry] of before) {
     if (after.has(id) || (entry.parent !== null && !after.has(entry.parent))) continue;
-    group.tree.retract({ target: state.tree, node: required(state.blocks, id).id });
+    group.tree.retract({ target: tree, node: required(state.blocks, id).id });
   }
   for (const [id, entry] of after) {
     const old = before.get(id);

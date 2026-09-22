@@ -200,7 +200,7 @@ export async function openEditorBinding(
     }
     if (item.type === "text" || item.type === "textMark") dirtyTexts.add(container);
     else if (item.type === "map") dirtyMaps.add(container);
-    else if (item.type === "tree" && container === state.tree.key) {
+    else if (item.type === "tree" && container === state.tree?.key) {
       // A node that moved is removed from where it was and inserted where it is; one that
       // arrived is inserted; one that left is removed. Removing a node the page never had
       // removes nothing.
@@ -350,6 +350,11 @@ export async function openEditorBinding(
       trace({ kind: "refresh", replaced: false, localWrites });
       return;
     }
+    if (snapshot.state.tree === null) {
+      if (document === undefined) replace(initialDocument);
+      trace({ kind: "refresh", replaced: document === undefined, localWrites });
+      return;
+    }
     if (port.matches?.(snapshot.document)) {
       const current = port.current?.();
       if (current) {
@@ -397,17 +402,10 @@ export async function openEditorBinding(
   });
   try {
     trace({ kind: "phase", phase: "bind" });
-    if ((await field.root.get({ key: "blocks" })) === null) {
-      try {
-        await field.author((group) => {
-          initializeEditor(group, initialDocument);
-          return null;
-        });
-      } catch (cause) {
-        if ((await field.root.get({ key: "blocks" })) === null) throw cause;
-      }
-    }
-    trace({ kind: "phase", phase: "blocks" });
+    // A field with no blocks tree yet is an empty document: nothing is authored for opening it.
+    // Two devices opening a new document would otherwise each write a tree, and the register
+    // that names it keeps one; the other's first words would go with the tree that lost. The
+    // first local edit writes the tree with the document as it stands then.
     refreshRequested = false;
     await refresh();
     trace({ kind: "phase", phase: "refreshed" });
@@ -430,6 +428,23 @@ export async function openEditorBinding(
       const [before, after] = editorTransactionBlocks(transaction);
       if (!editorTransactionAuthors(before, after)) {
         trace({ kind: "commit-skipped" });
+        return;
+      }
+      if (state.tree === null) {
+        // The field still has no tree unless another device wrote one meanwhile; then this
+        // document is behind it and is replaced by the refresh the failure below runs.
+        if ((await field.root.get({ key: "blocks" })) !== null) {
+          throw new Error("Editor transaction is based on a document another device started");
+        }
+        await field.author((group) => {
+          initializeEditor(group, editorBlocksToDocument(after));
+          return null;
+        });
+        // The batches behind this one stand on the tree just written, closing or not.
+        state = (await readEditor(field)).state;
+        refreshRequested = false;
+        await refresh();
+        error = null;
         return;
       }
       const textTargets = editorTransactionTextTargets(state, before, after);

@@ -13,7 +13,7 @@ vi.mock("@blocknote/core", async (importOriginal) => {
   };
 });
 import { createEditorField } from "./editor.fixture";
-import { openEditorBinding, readEditor } from "./testkit/editor";
+import { openEditorBinding, openEmptyEditorBinding, readEditor } from "./testkit/editor";
 import { initializeEditor } from "../src/lib/editor";
 import {
   nativeEditorDocument,
@@ -90,26 +90,67 @@ test("a commit parses each transaction document once and shares both maps", asyn
   await editor.close();
 });
 
-test("opens when initialization committed before its response was lost", async () => {
+test("opening a field with no blocks tree authors nothing; the first edit writes the tree", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEmptyEditorBinding(await model.bind(), target, initial);
+  expect(model.publications()).toBe(0);
+  expect(target.editor().document[0].content[0].text).toBe("A🧪");
+  expect((await readEditor(model.field)).state.tree).toBeNull();
+
+  await binding.apply(target.editor().prosemirrorState.tr.insertText(" first", 4));
+  await binding.flush();
+  expect(model.publications()).toBe(1);
+  const snapshot = await readEditor(model.field);
+  expect(snapshot.state.tree).not.toBeNull();
+  expect(JSON.stringify(snapshot.document[0]?.content)).toContain("A first🧪");
+  expect(target.editor().document[0].content[0].text).toBe("A first🧪");
+  await binding.close();
+});
+
+test("a burst typed into a tree-less document and closed at once is written whole", async () => {
+  const model = createEditorField();
+  const target = port();
+  const binding = await openEmptyEditorBinding(await model.bind(), target, initial);
+  const first = target.editor().prosemirrorState.tr.insertText("1", 4);
+  const second = target.editor().prosemirrorState.apply(first).tr.insertText("2", 5);
+  const writes = [binding.apply(first), binding.apply(second)];
+  const closing = binding.close();
+  await Promise.all(writes);
+  await closing;
+  const snapshot = await readEditor(model.field);
+  expect(snapshot.state.tree).not.toBeNull();
+  expect(JSON.stringify(snapshot.document[0]?.content)).toContain("A12🧪");
+});
+
+test("an edit on a tree-less document another device started is rejected, not written over it", async () => {
   const model = createEditorField();
   const field = await model.bind();
-  let first = true;
-  const unreliable = {
+  let started = false;
+  const racing = {
     ...field,
-    author: async (...args: Parameters<typeof field.author>) => {
-      const result = await field.author(...args);
-      if (first) {
-        first = false;
-        throw new Error("ownership changed");
-      }
-      return result;
+    root: {
+      ...field.root,
+      get: async (args: { key: string }) => {
+        if (!started || args.key !== "blocks") return field.root.get(args);
+        started = false;
+        return {
+          key: "blocks",
+          operationId: { key: "op_theirs", bytes: new ArrayBuffer(25) },
+          value: { id: { key: "cc_theirs", bytes: new ArrayBuffer(25) }, kind: "tree" as const },
+        };
+      },
     },
-  } as typeof field;
-
+  };
   const target = port();
-  const binding = await openEditorBinding(unreliable, target, initial);
-
-  expect(target.editor().document[0].content[0].text).toBe("A🧪");
+  const binding = await openEmptyEditorBinding(racing, target, initial);
+  started = true;
+  const errors: string[] = [];
+  await binding
+    .apply(target.editor().prosemirrorState.tr.insertText(" mine", 4))
+    .catch((error: Error) => errors.push(error.message));
+  expect(errors).toEqual(["Editor transaction is based on a document another device started"]);
+  expect(model.publications()).toBe(0);
   await binding.close();
 });
 
