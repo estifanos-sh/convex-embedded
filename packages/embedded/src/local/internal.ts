@@ -41,8 +41,6 @@ export class Local<DataModel extends GenericDataModel = GenericDataModel> {
     registration("query", "public", definition);
   readonly mutation: LocalBuilder<"mutation", DataModel, "public"> = (definition) =>
     registration("mutation", "public", definition);
-  readonly internalQuery: LocalBuilder<"query", DataModel, "internal"> = (definition) =>
-    registration("query", "internal", definition);
   readonly internalMutation: LocalBuilder<"mutation", DataModel, "internal"> = (definition) =>
     registration("mutation", "internal", definition);
   readonly internalAction: LocalBuilder<"action", DataModel, "internal"> = (definition) =>

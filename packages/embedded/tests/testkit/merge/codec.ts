@@ -78,7 +78,7 @@ export function decodeOperation(bytes: Uint8Array): OperationResult {
   try {
     const reader = new ByteReader(bytes);
     const type = Authored.decode(reader).type;
-    if (!reader.exhausted) refuse("trailingBytes");
+    if (reader.rest.length > 0) refuse("trailingBytes");
     return { status: "valid", type };
   } catch (error) {
     if (error instanceof Refusal) {

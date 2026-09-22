@@ -2091,9 +2091,8 @@ describe("server surface", () => {
     expect(authedRequest).not.toHaveProperty("identityKey");
   });
 
-  test("rejects internal, foreign, and cyclic query targets", async () => {
+  test("rejects foreign and cyclic query targets", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const internal = embedded.replicated.internalQuery({ args: {}, handler: async () => null });
     const local = embedded.replicated.query({ args: {}, handler: async () => null });
     const context = (name: string, visibility: "public" | "internal") => ({
       db: {},
@@ -2114,9 +2113,6 @@ describe("server surface", () => {
     const handler = (registered: unknown) => (ctx: unknown, callArgs: unknown) =>
       fn.invoke(registered, ctx, callArgs);
 
-    await expect(
-      handler(internal)(context("documents:internal", "internal"), transport(installation)),
-    ).resolves.toMatchObject({ embeddedResult: "ineligible", reason: "internal" });
     await expect(
       handler(local)(context("documents:local", "public"), transport("components/other")),
     ).resolves.toMatchObject({ embeddedResult: "ineligible", reason: "foreign" });
@@ -2140,7 +2136,7 @@ describe("server surface", () => {
       component,
       manifest: {
         documents: {
-          child: { kind: "query", placement: "replicated", visibility: "internal" },
+          child: { kind: "query", placement: "replicated", visibility: "public" },
           parent: { kind: "query", placement: "replicated", visibility: "public" },
         },
       },
@@ -2164,7 +2160,7 @@ describe("server surface", () => {
       [childDocument._id, childDocument],
       [parentDocument._id, parentDocument],
     ]);
-    const child = embedded.replicated.internalQuery({
+    const child = embedded.replicated.query({
       merge: { documents: ["title"] },
       args: {},
       returns: v.any(),
@@ -2207,7 +2203,7 @@ describe("server surface", () => {
           return materializeOverlays((id) => documents.get(id), args);
         }
         if (path(reference) === "documents:child") {
-          return await registered(child)(context("documents:child", "internal"), args);
+          return await registered(child)(context("documents:child", "public"), args);
         }
         throw new Error("Unexpected nested query reference.");
       },

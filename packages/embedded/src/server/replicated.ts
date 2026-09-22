@@ -1,6 +1,5 @@
 import {
   internalMutationGeneric,
-  internalQueryGeneric,
   mutationGeneric,
   queryGeneric,
   type ArgsArrayForOptionalValidator,
@@ -102,8 +101,6 @@ type EmbeddedDocFunctions<
 export class Replicated<DataModel extends GenericDataModel> {
   readonly query: Builder<GenericQueryCtx<DataModel>, "query", "public"> = (definition) =>
     replicatedQuery(queryGeneric, this.installation, definition);
-  readonly internalQuery: Builder<GenericQueryCtx<DataModel>, "query", "internal"> = (definition) =>
-    replicatedQuery(internalQueryGeneric, this.installation, definition);
   readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>
     replicatedMutation(mutationGeneric, this.installation, definition);
   readonly internalMutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "internal"> = (

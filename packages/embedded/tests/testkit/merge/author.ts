@@ -298,7 +298,7 @@ export class GroupAuthor {
     if (this.operations.length >= 256) refuse("limitExceeded");
     const reader = new ByteReader(Authored.encode(operation));
     const copied = Authored.decode(reader);
-    if (!reader.exhausted) refuse("trailingBytes");
+    if (reader.rest.length > 0) refuse("trailingBytes");
     const id = concat(this.header.groupId, Uint8Array.of(this.operations.length));
     this.operations.push(copied);
     return id;

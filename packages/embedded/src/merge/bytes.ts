@@ -49,10 +49,6 @@ export class ByteReader {
     this.#bytes = bytes;
   }
 
-  get exhausted(): boolean {
-    return this.#at >= this.#bytes.length;
-  }
-
   /** Everything not yet read, as a view. */
   get rest(): Uint8Array {
     return this.#bytes.subarray(this.#at);

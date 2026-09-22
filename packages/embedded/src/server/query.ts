@@ -112,12 +112,7 @@ const transportResultValidator = v.union(
   }),
   v.object({
     embeddedResult: v.literal("ineligible"),
-    reason: v.union(
-      v.literal("foreign"),
-      v.literal("hosted"),
-      v.literal("internal"),
-      v.literal("cycle"),
-    ),
+    reason: v.union(v.literal("foreign"), v.literal("cycle")),
   }),
 );
 
@@ -171,7 +166,6 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         let stack: string[] = [];
         if (transport !== undefined) {
           const metadata = await ctx.meta.getFunctionMetadata();
-          if (transport.topLevel && metadata.visibility !== "public") return ineligible("internal");
           if (transport.stack.includes(metadata.name)) return ineligible("cycle");
           stack = [...transport.stack, metadata.name];
         }

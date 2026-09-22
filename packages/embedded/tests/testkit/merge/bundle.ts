@@ -149,7 +149,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
         if (error instanceof Refusal) refuse(`group:${error.code}`);
         throw error;
       }
-      if (!body.exhausted) refuse("group:trailingBytes");
+      if (body.rest.length > 0) refuse("group:trailingBytes");
       operations += prelude.operationCount;
       if (operations > MAX_OPERATIONS) refuse("limitExceeded");
 
@@ -169,7 +169,7 @@ export async function decodeBundle(frame: Uint8Array): Promise<BundleResult> {
         operations: prelude.operationCount,
       });
     }
-    if (!reader.exhausted) refuse("trailingBytes");
+    if (reader.rest.length > 0) refuse("trailingBytes");
 
     const fingerprint = await digest(concat(domain.BUNDLE_FINGERPRINT, u32(frame.length), frame));
     return { status: "valid", fingerprintHex: hex(fingerprint), members };
