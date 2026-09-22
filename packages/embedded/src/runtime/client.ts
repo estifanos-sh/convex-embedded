@@ -48,6 +48,7 @@ import {
   reportListenerError,
 } from "../lib/error";
 import { randomId } from "../lib/random";
+import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal } from "../lib/signal";
 import { Replication } from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -178,6 +179,8 @@ export interface EmbeddedStore {
 
 /** @internal */
 export interface EmbeddedClientOptions {
+  /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
+  otel?: OpenTelemetry;
   authState?: EmbeddedAuthState;
   hosted?: ConvexEmbeddedRemoteOptions;
   /** The device-only modules the client bundles; a setup action must be registered in them. */
@@ -325,6 +328,10 @@ export class EmbeddedClient {
     this.options = options;
     this.authState = options.authState ?? new EmbeddedAuthState();
     this.hosted = options.hosted;
+    if (options.otel) {
+      const mirror = new OtelMirror(options.otel);
+      this.tracer.subscribe((span) => mirror.span(span));
+    }
   }
 
   /**

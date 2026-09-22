@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
 
+import {
+  OtelMirror,
+  type OpenTelemetry,
+  type OtelContext,
+  type OtelSpan,
+} from "../../src/runtime/otel";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { reported } from "../testkit/runtime";
 
@@ -92,5 +98,79 @@ describe("trace", () => {
     );
     expect(seen).toEqual(["foreign"]);
     expect(errors).toHaveLength(1);
+  });
+});
+
+describe("OtelMirror", () => {
+  function fakeOtel() {
+    const started: Array<{ name: string; options: unknown; parent: OtelContext }> = [];
+    const calls: string[] = [];
+    const spans = new Map<string, OtelSpan>();
+    const tracer = {
+      startSpan(name: string, options: { startTime: number }, context: OtelContext) {
+        const span: OtelSpan = {
+          setAttributes: (attributes) => {
+            calls.push(`${name}.attributes:${JSON.stringify(attributes)}`);
+            return span;
+          },
+          addEvent: (event, attributes, at) => {
+            calls.push(`${name}.event:${event}:${JSON.stringify(attributes)}@${at}`);
+            return span;
+          },
+          setStatus: (status) => {
+            calls.push(`${name}.status:${status.code}:${status.message}`);
+            return span;
+          },
+          end: (at) => {
+            calls.push(`${name}.end@${at}`);
+          },
+        };
+        spans.set(name, span);
+        started.push({ name, options, parent: context });
+        return span;
+      },
+    };
+    const otel: OpenTelemetry = {
+      trace: {
+        getTracer: () => tracer,
+        setSpan: (_context, span) => ({ getValue: () => span }),
+      },
+      context: { active: () => ({ getValue: () => undefined }) },
+    };
+    return { calls, otel, spans, started };
+  }
+
+  test("starts one OTel span per trace span and ends it with attributes, events, and status", () => {
+    const { calls, otel, started } = fakeOtel();
+    const trace = new Trace("t");
+    const mirror = new OtelMirror(otel);
+    trace.subscribe((span) => mirror.span(span));
+    const live = trace.open("client.mutation", { function: "docs:save", args: undefined });
+    live.event("routed", { route: "local" });
+    trace.close(live, new Error("refused"));
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      name: "client.mutation",
+      options: { attributes: { function: "docs:save" } },
+    });
+    expect(calls).toEqual([
+      'client.mutation.attributes:{"function":"docs:save"}',
+      expect.stringMatching(/^client\.mutation\.event:routed:\{"route":"local"\}@\d+/),
+      "client.mutation.status:2:refused",
+      expect.stringMatching(/^client\.mutation\.end@\d+/),
+    ]);
+  });
+
+  test("parents a child under its still-open parent's context", () => {
+    const { otel, spans, started } = fakeOtel();
+    const trace = new Trace("t");
+    const mirror = new OtelMirror(otel);
+    trace.subscribe((span) => mirror.span(span));
+    const parent = trace.open("client.mutation", {});
+    const child = trace.open("runner.mutation", {}, parent.id);
+    trace.close(child);
+    trace.close(parent);
+    expect(started.map((entry) => entry.name)).toEqual(["client.mutation", "runner.mutation"]);
+    expect(started[1]?.parent.getValue(Symbol())).toBe(spans.get("client.mutation"));
   });
 });

@@ -1,3 +1,4 @@
+import type { OpenTelemetry } from "../runtime/otel";
 import { requireOptionalNativeModule } from "expo";
 import * as Crypto from "expo-crypto";
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
@@ -18,6 +19,8 @@ const DEFAULT_PATH = "convex-embedded.sqlite3";
 export interface ConvexEmbeddedClientOptions {
   /** Value sent in the Convex-Client request header when `url` enables replication. */
   convexClientHeader?: string;
+  /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
+  otel?: OpenTelemetry;
   /** SQLite database path. @defaultValue `"convex-embedded.sqlite3"` */
   path?: string;
   /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
@@ -56,6 +59,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
           : { url: options.url, convexClientHeader: options.convexClientHeader },
       localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
+      otel: options.otel,
       store: {
         manifest: embeddedManifest,
         modules,
