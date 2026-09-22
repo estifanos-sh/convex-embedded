@@ -404,6 +404,27 @@ impl PullLane {
             }
             Err(error) if error.is_transient() => Err(error),
             Err(error) => {
+                // A query that throws grants nothing: the rows its last value claimed are
+                // released, so a row deleted on the deployment leaves this device too instead of
+                // staying a member of a subscription that can no longer see it.
+                if !matches!(result, FunctionResult::Value(_)) {
+                    let released = self.prepare_write(
+                        session,
+                        pull::PullPage {
+                            members: Vec::new(),
+                            changes: Vec::new(),
+                            merge: Vec::new(),
+                            result: Some(pull::PullResult {
+                                skeleton: serde_json::Value::Null,
+                                rows: Vec::new(),
+                            }),
+                        },
+                        Vec::new(),
+                        result.clone(),
+                        subscription,
+                    )?;
+                    self.writes.stage(released);
+                }
                 self.record_failure(subscription, Some(result));
                 Ok(RemoteTick {
                     pull_diagnostics: 1,
@@ -688,9 +709,7 @@ impl PullLane {
         let paths = serde_json::to_vec(&codec::canonical_json(&rows)).map_err(|error| {
             RemoteError::Protocol(format!("result paths encode failed: {error}"))
         })?;
-        let mut digest_input = skeleton.clone();
-        digest_input.extend_from_slice(&paths);
-        let skeleton_hash = codec::sha256_hex(&digest_input);
+        let skeleton_hash = codec::sha256_hex(&[skeleton.as_slice(), paths.as_slice()].concat());
         let clock = projections
             .iter()
             .filter_map(|record| record.logical_clock)

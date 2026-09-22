@@ -398,6 +398,30 @@ fn merge_field_read(host: &host::StoreHost, request: &Request) -> BridgeResult<R
     Response::value(&result.map(storage::MergeMaterializedReadResult::into_json))
 }
 
+fn merge_field_read_batch(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+    let (at, requests_json): (model::MergeFieldRequest, Vec<String>) = wire::payload(request)?;
+    let requests = requests_json
+        .iter()
+        .map(|request| storage::MergeMaterializedReadRequest::from_json(request))
+        .collect::<Result<Vec<_>, _>>()?;
+    let answers = host.run(move |store| {
+        store
+            .merge()
+            .materialized()
+            .read_batch(&FieldAt::new(&at.table, &at.row_id, &at.field), requests)
+    })?;
+    let answers = answers
+        .into_iter()
+        .map(|answer| match answer {
+            Ok(result) => serde_json::json!({
+                "value": result.map(storage::MergeMaterializedReadResult::into_json)
+            }),
+            Err(error) => serde_json::json!({ "error": BridgeError::from(error).marker() }),
+        })
+        .collect::<Vec<_>>();
+    Response::value(&answers)
+}
+
 fn merge_field_author(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (request, plan): (storage::MergeFieldAuthorRequest, String) = wire::payload(request)?;
     let plan = storage::MergeAuthorPlan::from_json(&plan)?;

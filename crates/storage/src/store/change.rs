@@ -999,6 +999,7 @@ impl Txn<'_> {
                 ));
             }
             let (after, _) = self.merge_repository_hydrate(manifest)?;
+            self.merge_change_baseline_forget(at);
             self.driver.execute(
                 sql::merge_state::WRITE_CHANGE_AFTER_IMAGE,
                 vec![
@@ -1107,6 +1108,31 @@ impl Txn<'_> {
         &self,
         at: &FieldAt<'_>,
     ) -> Result<bool, StorageError> {
+        let key = (
+            at.table.to_owned(),
+            at.row_id.to_owned(),
+            at.field.to_owned(),
+        );
+        if let Some(active) = self.store().change_baseline_active.lock().get(&key) {
+            return Ok(*active);
+        }
+        let active = self.merge_change_baseline_scan(at)?;
+        self.store()
+            .change_baseline_active
+            .lock()
+            .insert(key, active);
+        Ok(active)
+    }
+
+    fn merge_change_baseline_forget(&self, at: &FieldAt<'_>) {
+        self.store().change_baseline_active.lock().remove(&(
+            at.table.to_owned(),
+            at.row_id.to_owned(),
+            at.field.to_owned(),
+        ));
+    }
+
+    fn merge_change_baseline_scan(&self, at: &FieldAt<'_>) -> Result<bool, StorageError> {
         let mut active = false;
         self.driver.run_rows(
             sql::merge_state::READ_CHANGE_BASELINE,
@@ -1217,6 +1243,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let floor = retained_floor(newest_version, &retained);
+        self.merge_change_baseline_forget(at);
         self.driver.execute(
             sql::merge_state::DELETE_CHANGE_VERSIONS_BEFORE,
             vec![

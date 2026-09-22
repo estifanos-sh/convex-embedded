@@ -106,6 +106,7 @@ export class FakeBinding implements NativeBinding {
       valueRead: undrawn("merge.valueRead"),
       fieldHas: undrawn("merge.fieldHas"),
       fieldRead: undrawn("merge.fieldRead"),
+      fieldReadBatch: undrawn("merge.fieldReadBatch"),
       fieldAuthor: undrawn("merge.fieldAuthor"),
       fieldVisibility: undrawn("merge.fieldVisibility"),
       ...this.drawn.merge?.(),

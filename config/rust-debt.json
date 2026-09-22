@@ -146,7 +146,7 @@
     "clone": 1
   },
   "crates/storage/src/field/author.rs": {
-    "clone": 16,
+    "clone": 13,
     "waiver": 1,
     "longFn": 1
   },

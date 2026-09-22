@@ -657,11 +657,11 @@ impl<'a> MergeMaterializedReader<'a> {
                 PositionKind::Text,
                 position,
             )?;
-            let scalars = engine
+            let rendered = engine
                 .materialized()
                 .text(container)
                 .ok_or_else(|| read_error("text is not active"))?;
-            let scalars = &scalars[start.min(scalars.len())..];
+            let scalars = &rendered[start.min(rendered.len())..];
             if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
                 return Err(read_error("page item bound is invalid"));
             }

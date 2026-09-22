@@ -123,6 +123,12 @@ export interface BindingMaterialization extends Omit<MergeRevisionSnapshot, "byt
   bytes: Uint8Array;
 }
 
+/** One answer of a batched field read: the read's JSON, absent when the field is, or its failure. */
+export interface BindingFieldReadAnswer {
+  value?: string | null;
+  error?: string | null;
+}
+
 /** The receiver table a Node, WASM, or mobile artifact exports: one receiver per port noun. */
 export interface NativeBinding {
   setup(schema: StoreSchema): Promise<void>;
@@ -205,6 +211,8 @@ export interface NativeMerge {
   valueRead(field: FieldRef, ops?: MergeOpShape[]): Promise<string | null>;
   fieldHas(field: FieldRef): Promise<boolean>;
   fieldRead(field: FieldRef, requestJson: string): Promise<string | null>;
+  /** Reads of one field answered together, in request order; each answers or fails on its own. */
+  fieldReadBatch(field: FieldRef, requestsJson: string[]): Promise<BindingFieldReadAnswer[]>;
   fieldAuthor(
     request: FieldRef & { kind: MergeFieldKind },
     plan: MergeAuthorPlan,

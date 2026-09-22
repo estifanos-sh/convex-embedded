@@ -495,6 +495,22 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
+    /// The token of a position this group captured, remembered so a later command of the group
+    /// may place at it.
+    fn position_token(
+        &mut self,
+        position: merge::GroupPosition,
+    ) -> Result<MergeToken, StorageError> {
+        let bytes = position
+            .encode_token(self.scope.lineage_key, self.scope.epoch)
+            .map_err(author_error)?;
+        self.positions.insert(bytes.clone(), position);
+        Ok(MergeToken {
+            key: PositionTokenValue::key(&bytes),
+            bytes,
+        })
+    }
+
     pub(crate) fn position_capture(
         &mut self,
         container: Option<&MergeToken>,
@@ -512,14 +528,7 @@ impl MergeFieldDraft {
             index,
             affinity,
         )?;
-        let bytes = position
-            .encode_token(self.scope.lineage_key, self.scope.epoch)
-            .map_err(author_error)?;
-        self.positions.insert(bytes.clone(), position);
-        Ok(MergeToken {
-            key: PositionTokenValue::key(&bytes),
-            bytes,
-        })
+        self.position_token(position)
     }
 
     fn position_end(
@@ -536,14 +545,7 @@ impl MergeFieldDraft {
             .inner
             .author
             .position_end(container.as_ref(), parent.as_ref(), kind)?;
-        let bytes = position
-            .encode_token(self.scope.lineage_key, self.scope.epoch)
-            .map_err(author_error)?;
-        self.positions.insert(bytes.clone(), position);
-        Ok(MergeToken {
-            key: PositionTokenValue::key(&bytes),
-            bytes,
-        })
+        self.position_token(position)
     }
 
     fn position_relative_id(
@@ -566,14 +568,7 @@ impl MergeFieldDraft {
             &position_id,
             affinity,
         )?;
-        let bytes = position
-            .encode_token(self.scope.lineage_key, self.scope.epoch)
-            .map_err(author_error)?;
-        self.positions.insert(bytes.clone(), position);
-        Ok(MergeToken {
-            key: PositionTokenValue::key(&bytes),
-            bytes,
-        })
+        self.position_token(position)
     }
 
     fn position_relative_scalar(
@@ -590,14 +585,7 @@ impl MergeFieldDraft {
             self.inner
                 .author
                 .position_relative_scalar(container.as_ref(), &scalar, affinity)?;
-        let bytes = position
-            .encode_token(self.scope.lineage_key, self.scope.epoch)
-            .map_err(author_error)?;
-        self.positions.insert(bytes.clone(), position);
-        Ok(MergeToken {
-            key: PositionTokenValue::key(&bytes),
-            bytes,
-        })
+        self.position_token(position)
     }
 
     pub(crate) fn tree_insert_at(

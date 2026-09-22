@@ -83,6 +83,7 @@ impl EmbeddedStore {
             merge_writer_staged: Guarded::new(Vec::new()),
             hydrated_field_staged: Guarded::new(Vec::new()),
             change_baseline_cache: Guarded::new(None),
+            change_baseline_active: Guarded::new(FxHashMap::default()),
             hydrations: std::sync::atomic::AtomicUsize::new(0),
             candidate_seed_source: Guarded::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),

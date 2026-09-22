@@ -139,6 +139,7 @@ impl Identity<'_> {
                 Ok(())
             })?;
             *txn.store().replica_id.lock() = Some(replica_id);
+            txn.store().change_baseline_active.lock().clear();
             txn.store().reset_commit_seq_cache(0);
             Ok(())
         })

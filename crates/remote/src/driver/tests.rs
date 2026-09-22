@@ -4422,6 +4422,28 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
         .as_deref()
         .is_some_and(|error| error.contains("Document not found")));
     assert_eq!(driver.pending_read().unwrap().refused, 1);
+    let released = driver
+        .subscriptions
+        .writes
+        .pending
+        .get(&key)
+        .expect("a throwing query stages the page that releases what it claimed");
+    match &released.write {
+        RemoteWrite::Page(page) => {
+            assert!(
+                page.members.is_empty(),
+                "a query that throws claims no rows"
+            );
+            let result = page
+                .result
+                .as_ref()
+                .expect("the result edges the last value held are released with the members");
+            assert_eq!(String::from_utf8_lossy(&result.paths), "[]");
+        }
+        RemoteWrite::SubscriptionDelete { .. } => panic!("the subscription itself stays"),
+    }
+    driver.subscriptions.writes.pending.clear();
+    driver.subscriptions.writes.order.clear();
 
     let rerun = driver.enqueue_result(thrown("b"), &key).await.unwrap();
     assert_eq!(
@@ -6139,6 +6161,61 @@ fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
         Some("b".repeat(64).as_str())
     );
     assert!(fetch.cursor.is_none() && fetch.effects.is_empty());
+}
+
+/// A device opening a field it has never held is sent the field's whole tail when nothing was
+/// folded yet: a window that starts at the first effect is the history, and the page is prepared
+/// from the result without a causal fetch. A window that follows a cursor, or a checkpoint the
+/// device would have to install, still fetches.
+#[test]
+fn a_never_held_field_whose_window_starts_at_the_beginning_is_admitted_inline() {
+    let store = documents_merge_store("remote-merge-never-held-window.db");
+    store
+        .remote()
+        .page()
+        .write(&documents_page_write("srv1"))
+        .unwrap();
+    let effect = |cursor: &str, byte: u8| pull::PullEffect {
+        effect_id: format!("effect-{cursor}"),
+        cursor: cursor.to_owned(),
+        bytes: vec![byte],
+        hash: crate::codec::sha256_hex(&[byte]),
+    };
+    let hosted = |after: Option<&str>| pull::PullMerge {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::MergeFieldKind::Text,
+        epoch: 0,
+        lazy: false,
+        checkpoint: None,
+        latest_cursor: Some("cursor-2".to_owned()),
+        recent: Some(pull::PullRecent {
+            after: after.map(str::to_owned),
+            effects: vec![effect("cursor-1", 1), effect("cursor-2", 2)],
+        }),
+    };
+    let driver = test_driver(
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+    );
+
+    let MergePlan::Inline(change) = plan(&driver, &hosted(None)).unwrap() else {
+        panic!("the whole history on the result needs no fetch");
+    };
+    assert_eq!(change.effects.len(), 2);
+    assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-2"));
+    assert!(!change.lazy);
+
+    assert!(
+        matches!(
+            plan(&driver, &hosted(Some("cursor-0"))).unwrap(),
+            MergePlan::Fetch(_)
+        ),
+        "a window that follows a cursor this device never reached is fetched from the start"
+    );
 }
 
 /// The newest effects ride on the pull result. A replica whose observation reaches the cursor the

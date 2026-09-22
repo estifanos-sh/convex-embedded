@@ -336,26 +336,33 @@ pub(super) fn plan(
     // the cursor that window follows, the window is exactly the tail it lacks, and the page is
     // prepared from the result alone — the common case while two editors type, where every
     // round trip saved is a keystroke's worth of latency.
+    // A field this replica has never held is in the same position when the window starts
+    // at the field's first effect and no checkpoint precedes it: the result is the whole
+    // history, and a device opening the field admits it without another round trip.
     if install_checkpoint.is_none() {
-        if let Some((local, recent)) = local.as_ref().zip(merge.recent.as_ref()) {
-            if local.epoch == merge.epoch && local.accepted_cursor >= recent.after {
-                let mut effects = Vec::new();
-                append_causal_effects(
-                    recent
-                        .effects
-                        .iter()
-                        .filter(|effect| Some(&effect.cursor) > local.accepted_cursor.as_ref())
-                        .cloned()
-                        .collect(),
-                    &mut effects,
-                )?;
-                return Ok(MergePlan::Inline(change(
-                    merge,
-                    None,
-                    effects,
-                    merge.latest_cursor.clone(),
-                )));
-            }
+        if let (Some(from), Some(recent)) =
+            (window_covers_from(local, merge), merge.recent.as_ref())
+        {
+            let accepted = match from {
+                WindowFrom::Accepted(cursor) => cursor,
+                WindowFrom::Beginning => None,
+            };
+            let mut effects = Vec::new();
+            append_causal_effects(
+                recent
+                    .effects
+                    .iter()
+                    .filter(|effect| Some(&effect.cursor) > accepted)
+                    .cloned()
+                    .collect(),
+                &mut effects,
+            )?;
+            return Ok(MergePlan::Inline(change(
+                merge,
+                None,
+                effects,
+                merge.latest_cursor.clone(),
+            )));
         }
     }
     let start = if install_checkpoint.is_some()
@@ -381,6 +388,28 @@ pub(super) fn plan(
         ordinal: 0,
         effects: Vec::new(),
     }))
+}
+
+/// Where a result's window picks up from, when it covers this replica: the replica's accepted
+/// cursor when the window follows it, or the field's first effect when a replica that never held
+/// the field is sent its whole history.
+enum WindowFrom<'a> {
+    Accepted(Option<&'a String>),
+    Beginning,
+}
+
+fn window_covers_from<'a>(
+    local: Option<&'a storage::MergeFieldManifest>,
+    merge: &pull::PullMerge,
+) -> Option<WindowFrom<'a>> {
+    let recent = merge.recent.as_ref()?;
+    match local {
+        Some(local) if local.epoch == merge.epoch && local.accepted_cursor >= recent.after => {
+            Some(WindowFrom::Accepted(local.accepted_cursor.as_ref()))
+        }
+        None if recent.after.is_none() && merge.checkpoint.is_none() => Some(WindowFrom::Beginning),
+        _ => None,
+    }
 }
 
 fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeRequestKey {

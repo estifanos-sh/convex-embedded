@@ -339,9 +339,28 @@ impl Materialized<'_> {
         at: &FieldAt<'_>,
         request: crate::MergeMaterializedReadRequest,
     ) -> Result<Option<crate::MergeMaterializedReadResult>, StorageError> {
+        self.read_batch(at, vec![request])?
+            .pop()
+            .unwrap_or_else(|| {
+                Err(StorageError::Unsatisfiable(
+                    "read answered nothing".to_owned(),
+                ))
+            })
+    }
+
+    /// Reads of one field answered together: the field is resolved and its engine found once,
+    /// and each request then answers or fails on its own. A document is read a block at a time,
+    /// and the resolution costs more than a block's read.
+    pub fn read_batch(
+        &self,
+        at: &FieldAt<'_>,
+        requests: Vec<crate::MergeMaterializedReadRequest>,
+    ) -> Result<Vec<Result<Option<crate::MergeMaterializedReadResult>, StorageError>>, StorageError>
+    {
         self.store.read(|txn| {
             FieldAt::decode(at)?;
             txn.atomic(|| {
+                let absent = || (0..requests.len()).map(|_| Ok(None)).collect();
                 let definition = txn.store().def(at.table)?;
                 let definition = definition
                     .merge_fields
@@ -357,14 +376,14 @@ impl Materialized<'_> {
                     manifest
                 } else {
                     if definition.optional {
-                        return Ok(None);
+                        return Ok(absent());
                     }
                     let Some(stored) = txn.doc_data_read(at.table, at.row_id)? else {
-                        return Ok(None);
+                        return Ok(absent());
                     };
                     let row = parse_json_row(&stored)?;
                     if read_json_path(&row, at.field).is_some() {
-                        return Ok(None);
+                        return Ok(absent());
                     }
                     txn.merge_lineage_ensure(at)?;
                     txn.ensure_merge_manifest_for(at, definition.kind)?
@@ -386,16 +405,18 @@ impl Materialized<'_> {
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
                 txn.merge_field_current_read(&manifest, |doc| {
-                    crate::field::MergeMaterializedReader::new(
+                    let reader = crate::field::MergeMaterializedReader::new(
                         doc,
                         definition.kind,
                         scope,
                         manifest.version,
                         cursor_key,
-                    )
-                    .execute(request)
+                    );
+                    Ok(requests
+                        .into_iter()
+                        .map(|request| reader.execute(request).map(Some))
+                        .collect())
                 })
-                .map(Some)
             })
         })
     }

@@ -64,6 +64,14 @@ pub struct JsMergeMaterialization {
     pub hash: String,
 }
 
+/// One answer of a batched field read: the read's JSON, absent when the field is, or the
+/// failure that answered it alone.
+#[napi(object)]
+pub struct JsMergeReadAnswer {
+    pub value: Option<String>,
+    pub error: Option<String>,
+}
+
 #[napi(object)]
 pub struct JsMergeToken {
     pub bytes: Uint8Array,
@@ -226,6 +234,41 @@ impl Merge {
                 .materialized()
                 .read(&field.at(), request)
                 .map(|result| result.map(storage::MergeMaterializedReadResult::into_json))
+        })
+    }
+
+    /// Reads of one field answered together, in request order; each answers or fails on its own.
+    #[napi]
+    pub fn field_read_batch(
+        &self,
+        env: Env,
+        field: JsMergeFieldRef,
+        requests_json: Vec<String>,
+    ) -> napi::Result<Reply<Vec<JsMergeReadAnswer>>> {
+        self.lane.run(env, move |store| {
+            let requests = requests_json
+                .iter()
+                .map(|request| MergeMaterializedReadRequest::from_json(request))
+                .collect::<Result<Vec<_>, _>>()?;
+            store
+                .merge()
+                .materialized()
+                .read_batch(&field.at(), requests)
+                .map(|answers| {
+                    answers
+                        .into_iter()
+                        .map(|answer| match answer {
+                            Ok(result) => JsMergeReadAnswer {
+                                value: result.map(storage::MergeMaterializedReadResult::into_json),
+                                error: None,
+                            },
+                            Err(error) => JsMergeReadAnswer {
+                                value: None,
+                                error: Some(crate::lane::storage_error(error).reason),
+                            },
+                        })
+                        .collect()
+                })
         })
     }
 

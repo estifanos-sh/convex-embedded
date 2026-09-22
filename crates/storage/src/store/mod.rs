@@ -260,6 +260,10 @@ pub struct EmbeddedStore {
     /// time.
     change_baseline_cache:
         Guarded<Option<(ChangeBaselineKey, Arc<Vec<merge::change::ChangeItem>>)>>,
+    /// Whether each field's journal holds a baseline, as the last scan of its retained versions
+    /// found it. Every commit asks; scanning the window each time would charge a keystroke the
+    /// window's length. An entry is dropped when the window is cut or a baseline is written.
+    change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
     /// Full hydrations performed, so a test can prove a path served from the cache.
     hydrations: std::sync::atomic::AtomicUsize,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,

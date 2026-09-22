@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use turso_core::{
     io::{FileId, FileSyncType},
-    Buffer, Clock, Completion, File, LimboError, MonotonicInstant, OpenFlags, Result,
-    WallClockInstant, IO,
+    Buffer, Clock, Completion, CompletionError, File, LimboError, MonotonicInstant, OpenFlags,
+    Result, WallClockInstant, IO,
 };
 
 #[derive(Debug, Default)]
@@ -108,7 +108,7 @@ impl File for OpfsFile {
         // live WASM memory owned by this completion and is valid for this synchronous call.
         let result =
             unsafe { opfs_read(self.handle, buffer.as_mut_ptr(), buffer.len(), offset(pos)?) };
-        c.complete(result);
+        settle(&c, result, "OPFS read failed");
         Ok(c)
     }
 
@@ -120,7 +120,7 @@ impl File for OpfsFile {
         // WASM memory synchronously before returning.
         let result =
             unsafe { opfs_write(self.handle, buffer.as_ptr(), buffer.len(), offset(pos)?) };
-        c.complete(result);
+        settle(&c, result, "OPFS write failed");
         Ok(c)
     }
 
@@ -128,7 +128,7 @@ impl File for OpfsFile {
         ensure_worker("sync")?;
         // SAFETY: The handle was returned by `opfs_get_file` for a registered OPFS file.
         let result = unsafe { opfs_sync(self.handle) };
-        c.complete(result);
+        settle(&c, result, "OPFS sync failed");
         Ok(c)
     }
 
@@ -158,8 +158,18 @@ impl File for OpfsFile {
         })?;
         // SAFETY: The handle was returned by `opfs_get_file` for a registered OPFS file.
         let result = unsafe { opfs_truncate(self.handle, len) };
-        c.complete(result);
+        settle(&c, result, "OPFS truncate failed");
         Ok(c)
+    }
+}
+
+/// The bridge reports a failed call as a negative count. Handing that to the completion as a
+/// count would have the pager assert on the byte total instead of failing the statement.
+fn settle(c: &Completion, result: i32, failure: &'static str) {
+    if result < 0 {
+        c.error(CompletionError::IOError(std::io::ErrorKind::Other, failure));
+    } else {
+        c.complete(result);
     }
 }
 
