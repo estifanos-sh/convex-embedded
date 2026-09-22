@@ -82,7 +82,7 @@ const initial = [
 test("a commit parses each transaction document once and shares both maps", async () => {
   const model = createEditorField();
   const target = port();
-  const editor = await openEditorBinding(model.bind(), target, initial);
+  const editor = await openEditorBinding(await model.bind(), target, initial);
   docToBlocksCalls.mockClear();
   await editor.apply(target.editor().prosemirrorState.tr.insertText("!", 3));
   await editor.flush();
@@ -92,7 +92,7 @@ test("a commit parses each transaction document once and shares both maps", asyn
 
 test("opens when initialization committed before its response was lost", async () => {
   const model = createEditorField();
-  const field = model.bind();
+  const field = await model.bind();
   let first = true;
   const unreliable = {
     ...field,
@@ -116,13 +116,13 @@ test("opens when initialization committed before its response was lost", async (
 test("typed editor text survives close and reopening the same field", async () => {
   const model = createEditorField();
   const firstPort = port();
-  const first = await openEditorBinding(model.bind(), firstPort, initial);
+  const first = await openEditorBinding(await model.bind(), firstPort, initial);
   expect(model.publications()).toBe(1);
   await first.apply(firstPort.editor().prosemirrorState.tr.insertText(" durable", 4));
   await first.flush();
   await first.close();
   const target = port();
-  const reopened = await openEditorBinding(model.bind(), target, initial);
+  const reopened = await openEditorBinding(await model.bind(), target, initial);
   expect(model.publications()).toBe(2);
   expect(target.editor().document[0].content[0].text).toBe("A durable🧪");
   await reopened.close();
@@ -130,13 +130,13 @@ test("typed editor text survives close and reopening the same field", async () =
 
 test("reopens malformed causal state without rendering a block identity twice", async () => {
   const model = createEditorField();
-  await model.bind().author((group) => {
+  (await model.bind()).author((group) => {
     initializeEditor(group as never, [initial[0], initial[0]]);
     return null;
   });
 
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, []);
+  const binding = await openEditorBinding(await model.bind(), target, []);
 
   expect(target.editor().document.map((block: { id: string }) => block.id)).toEqual(["p"]);
   await binding.close();
@@ -168,7 +168,7 @@ test("multiple BlockNote blocks reopen from causal state without the empty initi
     },
   ] as any;
   const source = port();
-  const first = await openEditorBinding(model.bind(), source, document);
+  const first = await openEditorBinding(await model.bind(), source, document);
   await first.flush();
   expect(model.logs.map(({ method }) => method)).toEqual(
     expect.arrayContaining(["tree.insert", "map.assign", "text.insert"]),
@@ -177,7 +177,7 @@ test("multiple BlockNote blocks reopen from causal state without the empty initi
   await first.close();
 
   const target = port();
-  const reopened = await openEditorBinding(model.bind(), target, []);
+  const reopened = await openEditorBinding(await model.bind(), target, []);
   expect(model.publications()).toBe(publications);
   expect(target.editor().document).toEqual(source.editor().document);
   await reopened.close();
@@ -186,7 +186,7 @@ test("multiple BlockNote blocks reopen from causal state without the empty initi
 test("editor status emits one notification per successful transaction transition", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const statuses: ReturnType<typeof binding.status>[] = [];
   binding.subscribe((status) => statuses.push(status));
 
@@ -208,7 +208,7 @@ test("editor status emits one notification per successful transaction transition
 test("editor status reports failure and recovery transitions without duplicates", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const statuses: ReturnType<typeof binding.status>[] = [];
   binding.subscribe((status) => statuses.push(status));
   const invalid = target
@@ -236,7 +236,7 @@ test("editor status reports failure and recovery transitions without duplicates"
 
 test("editor close emits one closed snapshot and retains its identity", async () => {
   const model = createEditorField();
-  const binding = await openEditorBinding(model.bind(), port(), initial);
+  const binding = await openEditorBinding(await model.bind(), port(), initial);
   const statuses: ReturnType<typeof binding.status>[] = [];
   binding.subscribe((status) => statuses.push(status));
 
@@ -250,7 +250,7 @@ test("editor close emits one closed snapshot and retains its identity", async ()
 
 test("editor status caches reads and retains identity for equivalent field emissions", async () => {
   const model = createEditorField();
-  const binding = await openEditorBinding(model.bind(), port(), initial);
+  const binding = await openEditorBinding(await model.bind(), port(), initial);
   const statuses: ReturnType<typeof binding.status>[] = [];
   binding.subscribe((status) => statuses.push(status));
   const statusReads = model.statusReads();
@@ -284,7 +284,7 @@ test("editor status caches reads and retains identity for equivalent field emiss
 test("local Unicode transactions publish once and remote refresh never authors", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const editor = target.editor();
   await binding.apply(editor.prosemirrorState.tr.insertText("é", 4));
   expect(model.publications()).toBe(2);
@@ -300,7 +300,7 @@ test("styled text is read from its runs' marks without a read per character", as
   const model = createEditorField();
   const text = "x".repeat(32);
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, [
+  const binding = await openEditorBinding(await model.bind(), target, [
     {
       ...initial[0],
       content: [
@@ -321,7 +321,7 @@ test("styled text is read from its runs' marks without a read per character", as
 test("a text edit refreshes only its causal text binding and keeps the mounted document", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const before = model.logs.length;
   const readsBefore = model.reads.length;
   const transaction = target.editor().prosemirrorState.tr.insertText("é", 4);
@@ -340,7 +340,7 @@ test("a text edit refreshes only its causal text binding and keeps the mounted d
 test("an invalidation during the optimized text reread schedules a committed full refresh", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const transaction = target.editor().prosemirrorState.tr.insertText("é", 4);
   target.commit(transaction.doc);
   const readsBefore = model.reads.length;
@@ -366,10 +366,10 @@ test("an invalidation during the optimized text reread schedules a committed ful
 test("committed remote invalidation rereads native state without writing it back", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const snapshot = await readEditor(model.field);
   const text = snapshot.state.texts.get("p")!;
-  await model.bind().author((group: any) => {
+  (await model.bind()).author((group: any) => {
     group.text.insert({
       target: text.ref,
       at: { type: "after", anchor: text.scalars[0] },
@@ -391,7 +391,7 @@ test("committed remote invalidation rereads native state without writing it back
 
 test("a remote text change read from the journal patches its block alone", async () => {
   const model = createEditorField();
-  const field = model.bind();
+  const field = await model.bind();
   let journal: any[] = [];
   const lists: (string | null)[] = [];
   const journaled = {
@@ -440,7 +440,7 @@ test("a remote text change read from the journal patches its block alone", async
 
 test("a remote block read from the journal is inserted where the tree places it", async () => {
   const model = createEditorField();
-  const field = model.bind();
+  const field = await model.bind();
   let journal: any[] = [];
   const journaled = {
     ...field,
@@ -531,7 +531,7 @@ test("a remote block read from the journal is inserted where the tree places it"
 test("a transaction callback failure restores committed content and reports the error", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const editor = target.editor();
   const invalid = editor.prosemirrorState.tr
     .setNodeMarkup(2, editor.pmSchema.nodes.heading, { level: 2 })
@@ -547,7 +547,7 @@ test("a transaction callback failure restores committed content and reports the 
 test("starts authoring immediately and keeps one blocked successor while coalescing input", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const deferred = model.deferNextTextList();
   const editor = target.editor();
   const first = editor.prosemirrorState.tr.insertText("1", 4);
@@ -573,7 +573,7 @@ test("starts authoring immediately and keeps one blocked successor while coalesc
 test("a zero hold preserves ordering without waiting for a timer", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial, { commitHoldMs: 0 });
+  const binding = await openEditorBinding(await model.bind(), target, initial, { commitHoldMs: 0 });
   try {
     const first = target.editor().prosemirrorState.tr.insertText("1", 4);
     await binding.apply(first);
@@ -590,7 +590,9 @@ test("continuous input authors immediately and coalesces successors behind a pen
   vi.useFakeTimers();
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial, { commitHoldMs: 250 });
+  const binding = await openEditorBinding(await model.bind(), target, initial, {
+    commitHoldMs: 250,
+  });
   try {
     const editor = target.editor();
     const first = editor.prosemirrorState.tr.insertText("1", 4);
@@ -621,7 +623,9 @@ test("a batch behind a push that never settles commits once the hold expires", a
   vi.useFakeTimers();
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial, { commitHoldMs: 250 });
+  const binding = await openEditorBinding(await model.bind(), target, initial, {
+    commitHoldMs: 250,
+  });
   try {
     const first = target.editor().prosemirrorState.tr.insertText("1", 4);
     await binding.apply(first);
@@ -641,7 +645,7 @@ test("a batch behind a push that never settles commits once the hold expires", a
 test("a transaction during structural refresh updates the authored block instead of inserting it twice", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const schema = target.editor().pmSchema;
   const inserted = schema.nodes.blockContainer.create(
     { id: "c" },
@@ -676,7 +680,7 @@ test("a transaction during structural refresh updates the authored block instead
 test("remote refresh waits for a local transaction burst and close drains it", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const first = target.editor().prosemirrorState.tr.insertText("1", 4);
   const second = target.editor().prosemirrorState.apply(first).tr.insertText("2", 5);
   const writes = [binding.apply(first)];
@@ -697,7 +701,7 @@ test("remote refresh waits for a local transaction burst and close drains it", a
 test("status-listener edits join the pending transaction burst", async () => {
   const model = createEditorField();
   const target = port();
-  const binding = await openEditorBinding(model.bind(), target, initial);
+  const binding = await openEditorBinding(await model.bind(), target, initial);
   const editor = target.editor();
   const first = editor.prosemirrorState.tr.insertText("1", 4);
   const second = editor.prosemirrorState.apply(first).tr.insertText("2", 5);

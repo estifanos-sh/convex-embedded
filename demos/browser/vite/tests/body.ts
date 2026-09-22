@@ -17,7 +17,7 @@ const initial: Parameters<typeof openBodyController>[0]["initial"] = [
 
 test("body controller opens once, forwards lifecycle, and rejects use after close", async () => {
   const model = createEditorField();
-  const field = model.bind();
+  const field = await model.bind();
   const close = vi.fn(() => field.close());
   const tracked = { ...field, close };
   const replacements: unknown[] = [];
@@ -177,7 +177,7 @@ test("a failed field open is terminal for its attempt without remaining busy", a
 
 test("body controller closes a field that resolves after release begins", async () => {
   const model = createEditorField();
-  const field = model.bind();
+  const field = await model.bind();
   const close = vi.fn(() => field.close());
   const tracked = { ...field, close };
   let resolve!: (field: typeof tracked) => void;

@@ -42,7 +42,7 @@ function replaceTable(editor: any, rows: any[]) {
 async function binding(initialContent: any[]) {
   const model = createEditorField();
   const target = port();
-  const editor = await openEditorBinding(model.bind(), target, initialContent);
+  const editor = await openEditorBinding(await model.bind(), target, initialContent);
   return { model, target, editor };
 }
 
@@ -183,7 +183,7 @@ test("text edits preserve start, middle, and end semantics with unchanged and ch
     ]);
     await editor.apply(edit(target.editor(), textStart(target.editor())));
     await editor.flush();
-    expect((await readEditor(model.bind())).document[0]!.content, name).toEqual(expected);
+    expect((await readEditor(await model.bind())).document[0]!.content, name).toEqual(expected);
     await editor.close();
   }
 });
@@ -199,7 +199,7 @@ test("retained mark reconciliation does not require scalar index lookup", async 
       children: [],
     },
   ]);
-  const snapshot = await readEditor(model.bind());
+  const snapshot = await readEditor(await model.bind());
   const current = snapshot.state.texts.get("p")!;
   const guardedScalars = [...current.scalars];
   Object.defineProperty(guardedScalars, "indexOf", {
@@ -218,12 +218,12 @@ test("retained mark reconciliation does not require scalar index lookup", async 
     .editor()
     .prosemirrorState.tr.insertText("!", textStart(target.editor()) + text.length / 2);
   const [before, after] = editorTransactionBlocks(transaction);
-  await model.bind().author((group: any) => {
+  (await model.bind()).author((group: any) => {
     authorEditorTransaction(group, state, transaction, before, after);
     return null;
   });
   await editor.flush();
-  expect((await readEditor(model.bind())).document[0]!.content).toEqual([
+  expect((await readEditor(await model.bind())).document[0]!.content).toEqual([
     {
       type: "text",
       text: `${text.slice(0, text.length / 2)}!${text.slice(text.length / 2)}`,
@@ -256,7 +256,7 @@ test("Unicode insertion, deletion, and mark changes roundtrip through one planne
   transaction = target.editor().prosemirrorState.tr.delete(4, 5);
   await editor.apply(transaction);
   await editor.flush();
-  const snapshot = await readEditor(model.bind());
+  const snapshot = await readEditor(await model.bind());
   expect(snapshot.document[0]!.content).toEqual([{ type: "text", text: "A🧪B", styles: {} }]);
   await editor.close();
 });
@@ -335,7 +335,7 @@ test("dependent block moves anchor to the placement created by the earlier move"
   model.logs.length = 0;
   await editor.apply(transaction);
   await editor.flush();
-  const snapshot = await readEditor(model.bind());
+  const snapshot = await readEditor(await model.bind());
   expect(snapshot.document.map((block) => block.id)).toEqual(["b", "c", "a"]);
   expect(model.logs.filter(({ method }) => method === "tree.move")).toHaveLength(2);
   await editor.close();
@@ -355,7 +355,7 @@ test("table row and cell changes rematerialize through the planned table tree", 
       children: [],
     },
   ]);
-  const before = await readEditor(model.bind());
+  const before = await readEditor(await model.bind());
   const firstRow = before.state.tables.get("table")!.rows[0]!;
   const firstCell = firstRow.cells[0]!;
   const schema = target.editor().pmSchema;
@@ -370,7 +370,7 @@ test("table row and cell changes rematerialize through the planned table tree", 
     target.editor().prosemirrorState.tr.insert(current.position + current.node.nodeSize - 1, row),
   );
   await editor.flush();
-  const snapshot = await readEditor(model.bind());
+  const snapshot = await readEditor(await model.bind());
   const content = snapshot.document[0]!.content as any;
   expect(content.rows).toHaveLength(2);
   expect(JSON.stringify(content)).toContain("two");
@@ -379,8 +379,8 @@ test("table row and cell changes rematerialize through the planned table tree", 
   expect(retained.id.key).toBe(firstRow.id.key);
   expect(retained.cells[0]!.id.key).toBe(firstCell.id.key);
   await editor.close();
-  const reopened = await openEditorBinding(model.bind(), port(), []);
-  const reread = await readEditor(model.bind());
+  const reopened = await openEditorBinding(await model.bind(), port(), []);
+  const reread = await readEditor(await model.bind());
   expect(JSON.stringify(reread.document[0]!.content)).toContain("two");
   await reopened.close();
 });
@@ -399,7 +399,7 @@ test("existing table cell text and marks keep the retained row and cell", async 
       children: [],
     },
   ]);
-  const before = await readEditor(model.bind());
+  const before = await readEditor(await model.bind());
   const row = before.state.tables.get("table")!.rows[0]!;
   const cell = row.cells[0]!;
   let textPosition = -1;
@@ -421,7 +421,7 @@ test("existing table cell text and marks keep the retained row and cell", async 
   });
   await editor.apply(transaction);
   await editor.flush();
-  const snapshot = await readEditor(model.bind());
+  const snapshot = await readEditor(await model.bind());
   const content = snapshot.document[0]!.content as any;
   expect(content.rows[0]!.cells[0]).toEqual({
     type: "tableCell",
@@ -474,7 +474,9 @@ test("mixed table reorder and edit rejects before publishing", async () => {
     "Ambiguous table row reorder",
   );
   expect(model.publications()).toBe(publications);
-  expect(JSON.stringify((await readEditor(model.bind())).document[0]!.content)).toContain("A");
+  expect(JSON.stringify((await readEditor(await model.bind())).document[0]!.content)).toContain(
+    "A",
+  );
   await editor.close();
 });
 
@@ -500,7 +502,7 @@ test("middle table rows and cells retain causal identities through insertion and
       children: [],
     },
   ]);
-  const before = await readEditor(model.bind());
+  const before = await readEditor(await model.bind());
   const tableState = before.state.tables.get("table")!;
   const firstRow = tableState.rows[0]!;
   const tailRow = tableState.rows[1]!;
@@ -520,7 +522,7 @@ test("middle table rows and cells retain causal identities through insertion and
   original.node.forEach((row: any) => rows.push(row));
   await editor.apply(replaceTable(target.editor(), [rows[0]!, middleRow, rows[1]!]));
   await editor.flush();
-  let snapshot = await readEditor(model.bind());
+  let snapshot = await readEditor(await model.bind());
   let content = snapshot.document[0]!.content as any;
   expect(content.rows.map((row: any) => JSON.stringify(row))).toEqual([
     expect.stringContaining("A"),
@@ -545,7 +547,7 @@ test("middle table rows and cells retain causal identities through insertion and
     replaceTable(target.editor(), [firstWithMiddleCell, insertedRows[1]!, insertedRows[2]!]),
   );
   await editor.flush();
-  snapshot = await readEditor(model.bind());
+  snapshot = await readEditor(await model.bind());
   retained = snapshot.state.tables.get("table")!;
   expect(retained.rows[0]!.cells[0]!.id.key).toBe(firstCell.id.key);
   expect(retained.rows[0]!.cells[2]!.id.key).toBe(lastCell.id.key);
@@ -567,7 +569,7 @@ test("middle table rows and cells retain causal identities through insertion and
   withoutCell.node.forEach((row: any) => withoutCellRows.push(row));
   await editor.apply(replaceTable(target.editor(), [withoutCellRows[0]!, withoutCellRows[2]!]));
   await editor.flush();
-  snapshot = await readEditor(model.bind());
+  snapshot = await readEditor(await model.bind());
   content = snapshot.document[0]!.content as any;
   expect(JSON.stringify(content)).not.toContain("middle");
   expect(JSON.stringify(content)).not.toContain('"B"');
@@ -603,7 +605,7 @@ test("table rows and cells move their retained causal identities across reopen",
       children: [],
     },
   ]);
-  const before = await readEditor(model.bind());
+  const before = await readEditor(await model.bind());
   const tableState = before.state.tables.get("table")!;
   const firstRow = tableState.rows[0]!;
   const tailRow = tableState.rows[1]!;
@@ -613,7 +615,7 @@ test("table rows and cells move their retained causal identities across reopen",
   current.node.forEach((row: any) => rows.push(row));
   await editor.apply(replaceTable(target.editor(), [rows[1]!, rows[0]!]));
   await editor.flush();
-  let snapshot = await readEditor(model.bind());
+  let snapshot = await readEditor(await model.bind());
   let retained = snapshot.state.tables.get("table")!;
   expect(retained.rows.map((row) => row.id.key)).toEqual([tailRow.id.key, firstRow.id.key]);
   current = table(target.editor());
@@ -629,7 +631,7 @@ test("table rows and cells move their retained causal identities across reopen",
   model.logs.length = 0;
   await editor.apply(replaceTable(target.editor(), [reorderedRows[0]!, reorderedFirst]));
   await editor.flush();
-  snapshot = await readEditor(model.bind());
+  snapshot = await readEditor(await model.bind());
   retained = snapshot.state.tables.get("table")!;
   expect(retained.rows[1]!.cells.map((cell) => cell.id.key)).toEqual([
     secondCell!.id.key,
@@ -638,8 +640,8 @@ test("table rows and cells move their retained causal identities across reopen",
   ]);
   expect(model.logs.filter(({ method }) => method === "tree.move")).toHaveLength(2);
   await editor.close();
-  const reopened = await openEditorBinding(model.bind(), port(), []);
-  const reread = await readEditor(model.bind());
+  const reopened = await openEditorBinding(await model.bind(), port(), []);
+  const reread = await readEditor(await model.bind());
   expect(JSON.stringify(reread.document[0]!.content)).toContain("tail");
   expect(JSON.stringify(reread.document[0]!.content)).toMatch(/B.*C.*A/);
   await reopened.close();

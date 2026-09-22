@@ -496,7 +496,9 @@ export async function openEditorBinding(
     clearTimeout(commitTimer);
     commitTimer = undefined;
   };
-  const submitTransactionBatch = (force = false) => {
+  // A function declaration: the status subscription above delivers its first value while this
+  // is still being set up, and a batch never exists that early.
+  function submitTransactionBatch(force = false) {
     const batch = transactionBatch;
     if (!batch || activeCommit) return;
     const wait = holdUntil - performance.now();
@@ -519,7 +521,7 @@ export async function openEditorBinding(
         activeCommit = false;
         submitTransactionBatch();
       });
-  };
+  }
   const flushCommits = async () => {
     submitTransactionBatch(true);
     while (true) {

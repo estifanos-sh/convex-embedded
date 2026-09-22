@@ -114,7 +114,7 @@ test("a mounted local edit refreshes bindings without replacing the ProseMirror 
   const h = editorHarness(vi.fn(async (transaction) => binding.apply(transaction)));
   let replacements = 0;
   binding = await openEditorBinding(
-    model.bind(),
+    await model.bind(),
     {
       current: () => h.view.state.doc,
       matches: (document) =>
@@ -147,7 +147,7 @@ test("remote non-paragraph endings create no view-only block and subsequent inse
     initialContent: [{ id: "heading", type: "heading", content: "remote" }],
   }).document;
   binding = await openEditorBinding(
-    model.bind(),
+    await model.bind(),
     { replace: (document) => replaceNativeEditorDocument(h.view, document) },
     document,
   );

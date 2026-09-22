@@ -1,18 +1,20 @@
-import {
-  Field,
-  type FieldBackend,
-  type FieldStatus,
-} from "../../../../packages/embedded/src/merge/binding";
-import type { MergeDocScope } from "../../../../packages/embedded/src/runtime/field";
+import type { FieldStatus } from "../../../../packages/embedded/src/merge/binding";
+import * as wire from "../../../../packages/embedded/src/merge/wire";
+import { Signal } from "../../../../packages/embedded/src/lib/signal";
+import { Field, type MergeDocScope } from "../../../../packages/embedded/src/runtime/field";
+import { Change, type Commit } from "../../../../packages/embedded/src/runtime/change";
+import type {
+  MergeAuthorExecution,
+  MergeFieldPort,
+} from "../../../../packages/embedded/src/storage/types";
 import type { EditorProjection } from "../src/lib/editor";
 import type { SourceEditorField } from "./testkit/editor";
 
 interface EditorFieldFixture {
-  bind(): SourceEditorField;
+  bind(): Promise<SourceEditorField>;
   checkpoint(): unknown;
   deferNextTextList(): { release(): void; started: Promise<void> };
   field: any;
-  group: any;
   invalidate(): void;
   logs: { method: string; args: any }[];
   publications(): number;
@@ -22,6 +24,13 @@ interface EditorFieldFixture {
   emitStatus(status: FieldStatus): void;
 }
 
+const address = { table: "documents", rowId: "documents:1", field: "body", kind: "doc" } as const;
+
+/**
+ * An in-memory document field behind the merge field port: the editor's plans run against plain
+ * maps, trees and character arrays, and reads come back in the reader's wire encoding, the way the
+ * native store answers them.
+ */
 export function createEditorField(): EditorFieldFixture {
   let ordinal = 0;
   const id = () => ({ key: String(++ordinal), bytes: new ArrayBuffer(77) });
@@ -211,7 +220,6 @@ export function createEditorField(): EditorFieldFixture {
   const model = {
     field,
     logs,
-    group: {} as any,
     checkpoint: () => structuredClone(stores),
     restore: (saved: typeof stores) =>
       saved.forEach((data, index) => {
@@ -222,8 +230,19 @@ export function createEditorField(): EditorFieldFixture {
         target.chars.splice(0, target.chars.length, ...data.chars);
       }),
   };
-  const listeners = new Set<Parameters<FieldBackend["subscribe"]>[0]>();
-  let fieldStatus: FieldStatus = { lifecycle: "ready", draft: false, error: null };
+  const commits = new Set<(commit: Commit) => void>();
+  const changeListeners = new Set<() => void>();
+  const statuses = new Set<Signal<FieldStatus>>();
+  let driven = false;
+  let version = 0;
+  // What the store announces once a group lands on the row, a task later the way the worker's
+  // commit reaches the page: every open field reads the manifest again and finds the version moved.
+  const committed = () => {
+    version++;
+    const change = new Change();
+    change.rows.set(address.table, new Map([[address.rowId, undefined]]));
+    for (const listener of commits) listener({ change, source: "local" });
+  };
   let fieldStatusReads = 0;
   let publications = 0;
   const target = (address: any) =>
@@ -300,7 +319,7 @@ export function createEditorField(): EditorFieldFixture {
     input.type === "externalScalar"
       ? input.selector
       : { operationId: tokenRef(input, slots), scalarOffset: input.scalarOffset };
-  const execute = async (plan: any) => {
+  const execute = async (plan: any): Promise<MergeAuthorExecution> => {
     const slots = new Map<number, any>();
     for (const command of plan.commands) {
       if (command.type === "containerCreate") {
@@ -371,41 +390,152 @@ export function createEditorField(): EditorFieldFixture {
       }
     }
     publications++;
-    for (const listener of listeners) listener({ type: "change" });
-    return { id: id(), result: null };
+    setTimeout(committed, 0);
+    const group = wire.Identity.encode(id());
+    return {
+      groupId: { bytes: Uint8Array.from(group.bytes), key: group.key },
+      result: null,
+      update: new Uint8Array(),
+    };
   };
-  const backend = (): FieldBackend<MergeDocScope<EditorProjection>> => ({
-    execute,
-    read: async ({ address, method, args }) => {
-      if (method === "activity") {
-        reads.push("container.get");
-        return address.ref !== null && handles.has(address.ref.id.key) ? "active" : null;
-      }
-      reads.push(method);
-      const handle = target(address);
-      return method.startsWith("mark.") ? handle.mark[method.slice(5)](args) : handle[method](args);
-    },
-    status: () => {
-      fieldStatusReads++;
-      return fieldStatus;
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    flush: async () => undefined,
-    close: async () => undefined,
-    changes: async () => ({ page: [], isDone: true, continueCursor: "" }),
-    cursor: async () => "cursor:now",
-    visibility: async () => {
-      throw new Error("Unused test operation");
-    },
+  // Reads leave the model in the reader's wire encoding: identities as byte arrays with their
+  // key, values tagged, so the field decodes them exactly as it decodes the native store's.
+  const encodeToken = (token: any) => wire.Identity.encode(token);
+  const encodeEntry = (entry: any) => ({
+    key: entry.key,
+    operationId: encodeToken(entry.operationId),
+    value: wire.FieldValue.encode(entry.value),
   });
+  const encodeNode = (node: any) => ({
+    id: encodeToken(node.id),
+    parentNodeId: node.parentNodeId ? encodeToken(node.parentNodeId) : null,
+    positionId: encodeToken(node.positionId),
+    value: wire.FieldValue.encode(node.value),
+  });
+  const encodeRun = (run: any) => ({
+    text: run.text,
+    scalarIds: run.scalarIds.map((scalar: any) => ({
+      ...encodeToken(scalar),
+      operationId: encodeToken(scalar.operationId),
+      scalarOffset: scalar.scalarOffset,
+    })),
+    marks: run.marks.map(encodeEntry),
+  });
+  const encodePage = (page: any, item: (value: any) => unknown) => ({
+    ...page,
+    page: page.page.map(item),
+  });
+  const encodeResult = (kind: string, method: string, result: any): unknown => {
+    if (method === "mark.list") return encodePage(result, encodeEntry);
+    if (kind === "map")
+      return method === "list"
+        ? encodePage(result, encodeEntry)
+        : result === null
+          ? null
+          : encodeEntry(result);
+    if (kind === "tree") return encodePage(result, encodeNode);
+    return encodePage(result, encodeRun);
+  };
+  const port: MergeFieldPort = {
+    manifest: {
+      read: async (at) => ({
+        ...at,
+        kind: "doc",
+        epoch: 0,
+        version,
+        frontier: new Uint8Array(),
+        acceptedFrontier: new Uint8Array(),
+        held: true,
+      }),
+    },
+    field: () => ({
+      has: async () => false,
+      read: async (encoded) => {
+        const { address, method, args } = JSON.parse(encoded);
+        if (method === "activity") {
+          reads.push("container.get");
+          return JSON.stringify(
+            address.ref !== null && handles.has(address.ref.id.key) ? "active" : null,
+          );
+        }
+        reads.push(method);
+        const handle = target(address);
+        const result = method.startsWith("mark.")
+          ? await handle.mark[method.slice(5)](args)
+          : await handle[method](args);
+        return JSON.stringify(encodeResult(address.kind, method, result));
+      },
+      author: async (_kind, plan) => execute(JSON.parse(plan)),
+      visibility: async () => {
+        throw new Error("Unused test operation");
+      },
+    }),
+    // No journal: the binding reads the document whole on every change, and a test about the
+    // journal stands its own pages in on the bound field.
+    change: {
+      list: async () => {
+        throw new Error("Unused test operation");
+      },
+      cursor: async () => {
+        throw new Error("Unused test operation");
+      },
+    },
+  };
   return {
     ...model,
-    bind: () => new Field<MergeDocScope<EditorProjection>, "map">(backend(), "map"),
+    // The opened field is handed out with a status and change feed the test can drive: a status
+    // emitted here stands in for the store's, and an invalidation for a remote commit it saw.
+    bind: async () => {
+      const opened = await Field.open<MergeDocScope<EditorProjection>, "map">(
+        port,
+        address,
+        async () => undefined,
+        {
+          committed: (listener) => {
+            commits.add(listener);
+            return () => {
+              commits.delete(listener);
+            };
+          },
+        },
+      );
+      const status = new Signal<FieldStatus>(opened.status.get());
+      // The field's own transitions are mirrored until a test emits a status of its own; from
+      // then on the test speaks for the store, and only the field's closing still comes through.
+      opened.status.subscribe({
+        listener: (next) => {
+          if (!driven) status.write(next);
+          else if (next.lifecycle !== status.get().lifecycle)
+            status.write({ ...status.get(), lifecycle: next.lifecycle });
+        },
+      });
+      statuses.add(status);
+      return {
+        ...opened,
+        change: {
+          ...opened.change,
+          subscribe: ({ listener }: { listener: () => void }) => {
+            changeListeners.add(listener);
+            const stop = opened.change.subscribe({ listener });
+            return () => {
+              changeListeners.delete(listener);
+              stop();
+            };
+          },
+        },
+        status: {
+          get: () => {
+            fieldStatusReads++;
+            return status.get();
+          },
+          subscribe: ({ listener }: { listener: (value: FieldStatus) => void }) => {
+            const stop = status.subscribe(listener);
+            listener(status.get());
+            return stop;
+          },
+        },
+      };
+    },
     deferNextTextList: () => {
       let resolveRelease!: () => void;
       let resolveStarted!: () => void;
@@ -418,11 +548,11 @@ export function createEditorField(): EditorFieldFixture {
     reads,
     statusReads: () => fieldStatusReads,
     emitStatus: (next) => {
-      fieldStatus = next;
-      for (const listener of listeners) listener({ type: "status", value: next });
+      driven = true;
+      for (const status of statuses) status.write(next);
     },
     invalidate: () => {
-      for (const listener of listeners) listener({ type: "change" });
+      for (const listener of changeListeners) listener();
     },
   };
 }
