@@ -5,11 +5,17 @@ type HostedBodyContainer = { id: unknown; kind: "text" };
 
 type HostedBodyScalar = { operationId: unknown; scalarOffset: number };
 
+/**
+ * `count` consecutive scalars one insertion wrote, from `scalarOffset`. Waits on main 663bd0a1
+ * (scalar selections spelled as runs) landing in the binding the page drives.
+ */
+type HostedBodyRun = HostedBodyScalar & { count: number };
+
 type HostedBodyText = {
   list(args: { paginationOpts: { cursor: string | null; numItems: number } }): Promise<{
     continueCursor: string;
     isDone: boolean;
-    page: Array<{ scalarIds: HostedBodyScalar[]; text: string }>;
+    page: Array<{ scalars: HostedBodyRun[]; text: string }>;
   }>;
 };
 
@@ -26,7 +32,7 @@ type HostedBodyField = {
       root: unknown;
       text: (() => unknown) & {
         insert(args: { at: unknown; target: unknown; text: string }): unknown;
-        retract(args: { scalarIds: HostedBodyScalar[]; target: unknown }): unknown;
+        retract(args: { scalars: HostedBodyRun[]; target: unknown }): unknown;
       };
     }) => Result,
   ): Promise<{ result: Result }>;
@@ -374,7 +380,12 @@ export async function installHostedDevicePage(
           const page = await opened.text.list({ paginationOpts: { cursor, numItems: 64 } });
           for (const run of page.page) {
             texts.push(run.text);
-            scalarIds.push(...run.scalarIds);
+            for (const span of run.scalars)
+              for (let index = 0; index < span.count; index++)
+                scalarIds.push({
+                  operationId: span.operationId,
+                  scalarOffset: span.scalarOffset + index,
+                });
           }
           cursor = page.isDone ? null : page.continueCursor;
         } while (cursor !== null);
@@ -527,7 +538,10 @@ export async function installHostedDevicePage(
           if (body.insert.length === 0 && removed.length === 0) return;
           await snapshot.field.author((group) => {
             if (removed.length > 0)
-              group.text.retract({ scalarIds: removed, target: snapshot.ref.id });
+              group.text.retract({
+                scalars: removed.map((scalar) => ({ ...scalar, count: 1 })),
+                target: snapshot.ref.id,
+              });
             if (body.insert.length > 0)
               group.text.insert({ at, target: snapshot.ref.id, text: body.insert });
             return null;

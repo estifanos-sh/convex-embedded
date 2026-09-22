@@ -42,10 +42,13 @@ const contentTypes: Record<string, string> = {
 
 /** One terminal settlement as the demo's own client traced it on a `remote.tick` span. */
 export interface DemoSettlement {
+  /** The deployment's message for a settlement that was not applied. */
+  cause?: string;
   code?: string;
   functionName: string;
   /** Milliseconds between dispatching the push and observing its verdict. */
   hostedMs?: number;
+  mutationId?: string;
   outcome: "applied" | "conflict" | "rejected";
 }
 
@@ -287,9 +290,11 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
           if (event.name !== "settled") continue;
           const attributes = event.attributes ?? {};
           probe.settlements.push({
+            cause: attributes.cause,
             code: attributes.code,
             functionName: attributes.function,
             hostedMs: attributes.hosted_ms,
+            mutationId: attributes.mutation,
             outcome: attributes.outcome,
           });
         }
@@ -375,14 +380,29 @@ export async function createDemoDocument(
   deployment: DemoDeployment,
   title: string,
 ): Promise<string> {
+  // A page that already shows a document has its title input enabled before the click; typing
+  // into it then renames that document. The new one is selected once the input reads its title
+  // and the list holds one more untitled row than before.
+  const before = await page.locator('button.documentRowSelect[title="Untitled"]').count();
   await page.locator('button[aria-label="Create document"]').click();
   const input = page.locator('input[aria-label="Document title"]');
   await input.waitFor({ state: "visible" });
   await page.waitForFunction(
-    () =>
-      (document.querySelector('input[aria-label="Document title"]') as HTMLInputElement | null)
-        ?.disabled === false,
-    null,
+    (previous) => {
+      const field = document.querySelector('input[aria-label="Document title"]');
+      const untitled = document.querySelectorAll(
+        'button.documentRowSelect[title="Untitled"]',
+      ).length;
+      const active = document.querySelector(".documentRow.active button.documentRowSelect");
+      return (
+        field instanceof HTMLInputElement &&
+        !field.disabled &&
+        field.value === "Untitled" &&
+        untitled > previous &&
+        active?.getAttribute("title") === "Untitled"
+      );
+    },
+    before,
     { timeout: 30_000 },
   );
   await writeDemoTitle(page, title);

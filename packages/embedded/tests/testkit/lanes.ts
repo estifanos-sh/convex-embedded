@@ -5,7 +5,7 @@ import { join } from "node:path";
 export const laneTestCounts = {
   browser: 38,
   bun: 5,
-  demo: 10,
+  demo: 21,
   remote: 39,
   webkit: 6,
 } as const;

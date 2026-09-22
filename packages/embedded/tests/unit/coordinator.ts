@@ -526,6 +526,103 @@ describe("browser deployment coordination", () => {
     await leader.close();
   });
 
+  // Authoring reserves a group counter and hands the encoded group back; nothing lands in the
+  // field until the runner applies it through its own replay-safe mutation, so a reservation the
+  // dead leader made and never answered is a permanent counter gap the protocol allows. An upload
+  // may have completed on the dead leader, so it is refused rather than run again.
+  // Waits on main 1bc73fc5 (merge.field.author admitted to REPLAY_SAFE) landing in src/runtime/runner.ts.
+  test("a leader change re-sends an unanswered group authoring and refuses an unanswered upload", async () => {
+    const channels = new ChannelBus();
+    const locks = new LockQueue();
+    const leaderResponses: WorkerResponse[] = [];
+    const followerResponses: WorkerResponse[] = [];
+    const authored: string[] = [];
+    const plan = '{"commands":[],"result":{"type":"null"}}';
+    const runtimeFor = (name: string) =>
+      withRemote({
+        runner: {
+          local: { configured: false },
+          changes: { subscribe: () => () => undefined },
+          merge: {
+            field: () =>
+              forged({
+                author: async () => {
+                  authored.push(name);
+                  if (name === "first-old") return await new Promise(() => undefined);
+                  return {
+                    groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
+                    result: null,
+                    update: Uint8Array.of(5),
+                  };
+                },
+              }),
+          },
+          upload: async () => await new Promise(() => undefined),
+        },
+        store: {
+          close: async () => undefined,
+          leader: { fence: { write: async () => String(++nextLeaderFence) } },
+        },
+      });
+    const old = coordinator("first-old", leaderResponses, {
+      channels,
+      locks,
+      openRuntime: async () => runtimeFor("first-old"),
+    });
+    const follower = coordinator("second", followerResponses, {
+      channels,
+      locks,
+      openRuntime: async () => runtimeFor("second"),
+    });
+    await old.start();
+    await follower.start();
+    expect(follower.state.kind).toBe("follower");
+
+    follower.handle({
+      args: [{ field: "body", rowId: "documents:1", table: "documents" }, "doc", plan],
+      id: 2,
+      op: "call",
+      path: "merge.field.author",
+      runnerId: "second",
+    });
+    follower.handle({
+      args: ["https://upload.example", new Blob(["bytes"])],
+      id: 3,
+      op: "call",
+      path: "upload",
+      runnerId: "second",
+    });
+    await waitUntil(() => authored.length === 1);
+    expect(authored).toEqual(["first-old"]);
+
+    await old.close();
+    const next = coordinator("first-new", [], {
+      channels,
+      locks,
+      openRuntime: async () => runtimeFor("first-new"),
+    });
+    await next.start();
+    await waitUntil(() => result(followerResponses, 2) !== undefined);
+    await waitUntil(() => result(followerResponses, 3) !== undefined);
+
+    expect(result(followerResponses, 2)?.error).toBeUndefined();
+    expect(authored).toEqual(["first-old", "first-new"]);
+    expect(result(followerResponses, 2)).toEqual({
+      id: 2,
+      op: "result",
+      result: {
+        groupId: { bytes: Uint8Array.of(3), key: "cg_group" },
+        result: null,
+        update: Uint8Array.of(5),
+      },
+    });
+    expect(result(followerResponses, 3)?.error?.name).toBe(
+      "ConvexEmbeddedOperationIndeterminateError",
+    );
+    await follower.close();
+    await next.close();
+  });
+
   test("browser field author executes one copied plan without a retained reservation", async () => {
     const responses: WorkerResponse[] = [];
     const opened: unknown[] = [];

@@ -554,7 +554,8 @@ describe("server surface", () => {
     expect(urls).toBe(0);
   });
 
-  test("does not allocate an upload URL for unauthenticated or malformed requests", async () => {
+  // Waits on main 1bc73fc5 (upload admits an unauthenticated runtime) landing in src/server/define.ts.
+  test("allocates an upload URL for an unauthenticated runtime and refuses a malformed request", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.upload, ctx, callArgs);
     let urls = 0;
@@ -577,24 +578,22 @@ describe("server surface", () => {
         contractId: CURRENT_WIRE_CONTRACT_ID,
       },
     };
-    await expect(handler(ctx, valid)).rejects.toThrow("UNAUTHENTICATED");
-    expect(urls).toBe(0);
+    // The wire pushes and pulls for an unauthenticated runtime; the blob its mutation staged is
+    // admitted the same way, and the mutation the server replays is what authorizes it.
+    await expect(handler(ctx, valid)).resolves.toEqual({ uploadUrl: "https://upload.example" });
+    expect(urls).toBe(1);
 
-    const authenticated = {
-      ...ctx,
-      auth: { getUserIdentity: async () => ({ tokenIdentifier: "user" }) },
-    };
     for (const request of [
       { ...valid, localStorageId: "" },
       { ...valid, sha256: "A".repeat(64) },
       { ...valid, size: -1 },
       { ...valid, size: 0.5 },
     ]) {
-      await expect(handler(authenticated, request)).rejects.toMatchObject({
+      await expect(handler(ctx, request)).rejects.toMatchObject({
         data: { code: "EMBEDDED_UPLOAD_INVALID" },
       });
     }
-    expect(urls).toBe(0);
+    expect(urls).toBe(1);
   });
 
   test("keeps query transport out of the authored TypeScript surface", () => {

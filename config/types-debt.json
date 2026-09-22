@@ -135,7 +135,7 @@
   },
   "packages/embedded/tests/browser/harness/demo.ts": {
     "asUnknown": 6,
-    "as": 18
+    "as": 17
   },
   "packages/embedded/tests/browser/harness/log.ts": {
     "as": 1

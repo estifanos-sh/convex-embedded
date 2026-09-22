@@ -63,7 +63,10 @@ export function decodeValue(bytes: Uint8Array): ValueResult {
 
 export type OperationRejection = ValueRejection | "scalarOffsetOverflow" | "trailingBytes";
 
-export type OperationMeter = ValueMeter | "referencedIdsPerOperation";
+export type OperationMeter =
+  | ValueMeter
+  | "referencedIdsPerOperation"
+  | "referencedScalarsPerOperation";
 
 export type OperationResult =
   | { readonly status: "valid"; readonly type: OperationType }

@@ -1117,6 +1117,50 @@ describe("the browser loop over the shared remote schedule", () => {
     expect(pulls).toBe(2);
   });
 
+  // A recurring failure is the state the page shows, with its message: a loop that read every
+  // failed turn as another restart left an unauthenticated runtime forever "starting".
+  test("a failure that recurs is reported with its message instead of another restart", async () => {
+    const frames: ConnectionFrame[] = [];
+    let pulls = 0;
+    const state = workerState({
+      frames,
+      connected: false,
+      pull: async () => {
+        pulls += 1;
+        throw new Error("UNAUTHENTICATED");
+      },
+    });
+    const failed = () =>
+      frames.filter(
+        (frame) =>
+          frame.replication?.status === "error" &&
+          frame.replication.error.message === "UNAUTHENTICATED",
+      ).length;
+
+    state.remote.loop();
+    const firstDeadline = getTimerTime() + 1_000;
+    while (failed() < 1) {
+      if (getTimerTime() >= firstDeadline) throw new Error("first pull did not fail");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    state.remote.network.write(true);
+    expect(frames.at(-1)).toEqual({ replication: { status: "starting" } });
+    const secondDeadline = getTimerTime() + 1_000;
+    while (failed() < 2) {
+      if (getTimerTime() >= secondDeadline) throw new Error("second failure was not reported");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(frames.at(-1)).toEqual({
+      replication: {
+        error: { code: "EMBEDDED_REPLICATION", message: "UNAUTHENTICATED" },
+        status: "error",
+      },
+    });
+    state.remote.stop();
+    expect(pulls).toBeGreaterThanOrEqual(2);
+  });
+
   test("sleeps while idle and wakes when the authorized query scope changes", async () => {
     let pulls = 0;
     const remote = {
