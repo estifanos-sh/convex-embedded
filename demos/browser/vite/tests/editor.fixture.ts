@@ -13,6 +13,7 @@ import type { SourceEditorField } from "./testkit/editor";
 interface EditorFieldFixture {
   bind(): Promise<SourceEditorField>;
   checkpoint(): unknown;
+  deferNextExecute(): { release(): void; started: Promise<void> };
   deferNextTextList(): { release(): void; started: Promise<void> };
   field: any;
   invalidate(): void;
@@ -36,9 +37,17 @@ export function createEditorField(): EditorFieldFixture {
   const id = () => ({ key: String(++ordinal), bytes: new ArrayBuffer(77) });
   const logs: { method: string; args: any }[] = [];
   const reads: string[] = [];
-  let deferredTextList:
-    | { release: Promise<void>; resolveRelease(): void; resolveStarted(): void }
-    | undefined;
+  type Deferral = { release: Promise<void>; resolveRelease(): void; resolveStarted(): void };
+  let deferredTextList: Deferral | undefined;
+  let deferredExecute: Deferral | undefined;
+  const deferral = (assign: (deferred: Deferral) => void) => {
+    let resolveRelease!: () => void;
+    let resolveStarted!: () => void;
+    const release = new Promise<void>((resolve) => (resolveRelease = resolve));
+    const started = new Promise<void>((resolve) => (resolveStarted = resolve));
+    assign({ release, resolveRelease, resolveStarted });
+    return { release: resolveRelease, started };
+  };
   const handles = new Map<string, any>();
   const stores: { entries: Map<string, any>; nodes: any[]; chars: any[] }[] = [];
   const make = (kind: string) => {
@@ -235,13 +244,20 @@ export function createEditorField(): EditorFieldFixture {
   const statuses = new Set<Signal<FieldStatus>>();
   let driven = false;
   let version = 0;
+  let announcing = false;
   // What the store announces once a group lands on the row, a task later the way the worker's
-  // commit reaches the page: every open field reads the manifest again and finds the version moved.
+  // commit reaches the page, and once for every group that landed by then: every open field
+  // reads the manifest again and finds the version moved.
   const committed = () => {
     version++;
-    const change = new Change();
-    change.rows.set(address.table, new Map([[address.rowId, undefined]]));
-    for (const listener of commits) listener({ change, source: "local" });
+    if (announcing) return;
+    announcing = true;
+    setTimeout(() => {
+      announcing = false;
+      const change = new Change();
+      change.rows.set(address.table, new Map([[address.rowId, undefined]]));
+      for (const listener of commits) listener({ change, source: "local" });
+    }, 0);
   };
   let fieldStatusReads = 0;
   let publications = 0;
@@ -320,6 +336,12 @@ export function createEditorField(): EditorFieldFixture {
       ? input.selector
       : { operationId: tokenRef(input, slots), scalarOffset: input.scalarOffset };
   const execute = async (plan: any): Promise<MergeAuthorExecution> => {
+    if (deferredExecute) {
+      const deferred = deferredExecute;
+      deferredExecute = undefined;
+      deferred.resolveStarted();
+      await deferred.release;
+    }
     const slots = new Map<number, any>();
     for (const command of plan.commands) {
       if (command.type === "containerCreate") {
@@ -390,13 +412,35 @@ export function createEditorField(): EditorFieldFixture {
       }
     }
     publications++;
-    setTimeout(committed, 0);
+    committed();
     const group = wire.Identity.encode(id());
     return {
       groupId: { bytes: Uint8Array.from(group.bytes), key: group.key },
-      result: null,
+      result: projected(plan.result, slots),
       update: new Uint8Array(),
     };
+  };
+  // The plan's projected result with each slot resolved to the identity the executor minted for
+  // it, as the native executor hands it back: tokens as byte arrays, primitives still tagged.
+  const projected = (input: any, slots: Map<number, any>): unknown => {
+    switch (input.type) {
+      case "object":
+        return Object.fromEntries(
+          input.entries.map((entry: any) => [entry.key, projected(entry.value, slots)]),
+        );
+      case "array":
+        return input.items.map((item: any) => projected(item, slots));
+      case "slot":
+        return wire.Identity.encode(
+          input.output === "position"
+            ? slots.get(input.slot)?.positionId
+            : slots.get(input.slot)?.id,
+        );
+      case "external":
+        return input.token;
+      default:
+        return input;
+    }
   };
   // Reads leave the model in the reader's wire encoding: identities as byte arrays with their
   // key, values tagged, so the field decodes them exactly as it decodes the native store's.
@@ -536,14 +580,8 @@ export function createEditorField(): EditorFieldFixture {
         },
       };
     },
-    deferNextTextList: () => {
-      let resolveRelease!: () => void;
-      let resolveStarted!: () => void;
-      const release = new Promise<void>((resolve) => (resolveRelease = resolve));
-      const started = new Promise<void>((resolve) => (resolveStarted = resolve));
-      deferredTextList = { release, resolveRelease, resolveStarted };
-      return { release: resolveRelease, started };
-    },
+    deferNextExecute: () => deferral((deferred) => (deferredExecute = deferred)),
+    deferNextTextList: () => deferral((deferred) => (deferredTextList = deferred)),
     publications: () => publications,
     reads,
     statusReads: () => fieldStatusReads,

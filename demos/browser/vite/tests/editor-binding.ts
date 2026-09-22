@@ -383,7 +383,7 @@ test("styled text is read from its runs' marks without a read per character", as
   await binding.close();
 });
 
-test("a text edit refreshes only its causal text binding and keeps the mounted document", async () => {
+test("a text edit binds the scalars its group wrote without reading the text back", async () => {
   const model = createEditorField();
   const target = port();
   const binding = await openEditorBinding(await model.bind(), target, initial);
@@ -397,19 +397,27 @@ test("a text edit refreshes only its causal text binding and keeps the mounted d
   await binding.flush();
 
   expect(model.logs.slice(before).map(({ method }) => method)).toEqual(["text.insert"]);
-  expect(model.reads.slice(readsBefore)).toEqual(["container.get", "list"]);
+  expect(model.reads.slice(readsBefore)).toEqual([]);
   expect(target.replacements()).toBe(1);
+
+  // The next edit anchors on the scalar the first one wrote, which only the bound result names.
+  const next = target.editor().prosemirrorState.apply(transaction).tr.insertText("!", 5);
+  target.commit(next.doc);
+  await binding.apply(next);
+  await binding.flush();
+  const snapshot = await readEditor(model.field);
+  expect(JSON.stringify(snapshot.document[0]?.content)).toContain("Aé!🧪");
   await binding.close();
 });
 
-test("an invalidation during the optimized text reread schedules a committed full refresh", async () => {
+test("an invalidation while a group is being authored schedules a committed full refresh", async () => {
   const model = createEditorField();
   const target = port();
   const binding = await openEditorBinding(await model.bind(), target, initial);
   const transaction = target.editor().prosemirrorState.tr.insertText("é", 4);
   target.commit(transaction.doc);
   const readsBefore = model.reads.length;
-  const deferred = model.deferNextTextList();
+  const deferred = model.deferNextExecute();
 
   const applying = binding.apply(transaction);
   const flushing = binding.flushCommits();
@@ -418,11 +426,15 @@ test("an invalidation during the optimized text reread schedules a committed ful
   deferred.release();
   await applying;
   await flushing;
+  // The store announces the groups that landed a task later; that announcement is handed over
+  // on the next scheduler turn.
+  await new Promise((resolve) => setTimeout(resolve, 10));
   await binding.flush();
 
+  // This field serves no journal, so each change is a full read of the document: one for the
+  // invalidation, once the group is in, and one for the store's announcement of the groups.
   const reads = model.reads.slice(readsBefore);
-  expect(reads.slice(0, 2)).toEqual(["container.get", "list"]);
-  expect(reads.filter((method) => method === "get")).toHaveLength(1);
+  expect(reads.filter((method) => method === "get")).toHaveLength(2);
   expect(reads.filter((method) => method === "mark.list")).toHaveLength(0);
   expect(target.current().textContent).toBe("Aé🧪");
   await binding.close();
@@ -613,7 +625,7 @@ test("starts authoring immediately and keeps one blocked successor while coalesc
   const model = createEditorField();
   const target = port();
   const binding = await openEditorBinding(await model.bind(), target, initial);
-  const deferred = model.deferNextTextList();
+  const deferred = model.deferNextExecute();
   const editor = target.editor();
   const first = editor.prosemirrorState.tr.insertText("1", 4);
   const afterFirst = editor.prosemirrorState.apply(first);
@@ -622,10 +634,10 @@ test("starts authoring immediately and keeps one blocked successor while coalesc
 
   const firstWrite = binding.apply(first);
   await deferred.started;
-  expect(model.publications()).toBe(2);
+  expect(model.publications()).toBe(1);
   const secondWrite = binding.apply(second);
   const thirdWrite = binding.apply(third);
-  expect(model.publications()).toBe(2);
+  expect(model.publications()).toBe(1);
 
   deferred.release();
   await Promise.all([firstWrite, secondWrite, thirdWrite]);

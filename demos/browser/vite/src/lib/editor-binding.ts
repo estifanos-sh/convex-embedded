@@ -15,7 +15,7 @@ import {
   readEditorSiblings,
   readEditorTexts,
   equalEditorStatus,
-  refreshEditorTextBindings,
+  spliceEditorTextBindings,
   type EditorField,
   type EditorProjection,
   type EditorState,
@@ -473,17 +473,16 @@ export async function openEditorBinding(
         // A later step stands on the blocks the previous one wrote, so it reads them back
         // first; the page is left alone until the whole change is in the field.
         if (index > 0) state = (await readEditor(field)).state;
-        await field.author((group) => {
-          authorEditorTransaction(group, state, transaction, from, to);
-          return null;
-        });
+        const { result } = await field.author((group) =>
+          authorEditorTransaction(group, state, transaction, from, to),
+        );
+        // The scalars this group wrote are what the next group anchors on, whether or not the
+        // refresh that follows patches anything: a refresh that finds nothing else to do, or is
+        // overtaken by more input, leaves the bindings as they are.
+        spliceEditorTextBindings(state, result);
       }
       trace({ kind: "phase", phase: "committed" });
       if (steps.length > 1) refreshRequested = true;
-      // The scalars this group wrote are what the next group anchors on, whether or not the
-      // refresh that follows patches anything: a refresh that finds nothing else to do, or is
-      // overtaken by more input, leaves the bindings as they are.
-      if (textTargets !== null) await refreshEditorTextBindings(field, state, textTargets);
       trace({ kind: "phase", phase: "rebound" });
       if (textTargets === null || refreshRequested) {
         refreshRequested = false;

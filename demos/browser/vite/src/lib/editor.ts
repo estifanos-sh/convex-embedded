@@ -42,6 +42,21 @@ type Placement = Token | ReturnType<PlanGroup["tree"]["insert"]>["positionId"];
 type MapPlanGroup<RootSetMember> = PlanGroup<"map", RootSetMember>;
 
 type TextBinding = { ref: Token; scalars: Scalar[] };
+/**
+ * What one group wrote into one text, as the plan reports it: the scalars it retracted at
+ * `prefix` and the write whose `count` scalars replaced them. `write` is a plan symbol while the
+ * plan is built and the write's operation token once the group is authored.
+ */
+export type TextWrite<Write = Token> = {
+  readonly key: string;
+  readonly prefix: number;
+  readonly removed: number;
+  readonly count: number;
+  readonly write: Write | null;
+};
+type PlannedTextWrite = TextWrite<ReturnType<MapPlanGroup<unknown>["text"]["insert"]>["id"]>;
+/** The result an editor group resolves to: the text it wrote, by binding key. */
+export type EditorGroupResult<Write = Token> = { readonly texts: readonly TextWrite<Write>[] };
 type BlockBinding = {
   id: Token;
   positionId: Token;
@@ -694,29 +709,13 @@ export async function readEditorTexts(
   return { contents, structural };
 }
 
-export async function refreshEditorTextBindings(
-  field: EditorField,
-  state: EditorState,
-  keys: readonly string[],
-): Promise<void> {
-  await Promise.all(
-    keys.map(async (key) => {
-      const binding = required(state.texts, key);
-      const text = await handle(field, { id: binding.ref, kind: "text" }, "text");
-      const runs = await pages((paginationOpts) => text.list({ paginationOpts }));
-      state.texts.set(key, {
-        ref: binding.ref,
-        scalars: runs.flatMap((run) => [...run.scalarIds]),
-      });
-    }),
-  );
-}
-
 function updateText<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
+  key: string,
   target: TextBinding,
   before: Inline | undefined,
   after: Inline | undefined,
+  writes: PlannedTextWrite[],
 ) {
   const old = inlineScalars(before);
   const next = inlineScalars(after);
@@ -733,6 +732,9 @@ function updateText<RootSetMember>(
   const removed = target.scalars.slice(prefix, old.length - suffix);
   if (removed.length) group.text.retract({ target: target.ref, scalarIds: removed });
   const inserted = next.slice(prefix, next.length - suffix);
+  if (removed.length && !inserted.length) {
+    writes.push({ key, prefix, removed: removed.length, count: 0, write: null });
+  }
   if (inserted.length) {
     const at =
       prefix < target.scalars.length
@@ -745,6 +747,7 @@ function updateText<RootSetMember>(
       at,
       text: inserted.map((entry) => entry.value).join(""),
     });
+    writes.push({ key, prefix, removed: removed.length, count: inserted.length, write: write.id });
     for (const key of marks) {
       for (let cursor = 0; cursor < inserted.length;) {
         const value = inserted[cursor]!.styles[key];
@@ -879,6 +882,7 @@ function updateTable<RootSetMember>(
   id: string,
   before: TableContent,
   after: TableContent,
+  writes: PlannedTextWrite[],
 ) {
   const block = required(state.blocks, id);
   const table = required(state.tables, id);
@@ -935,7 +939,14 @@ function updateTable<RootSetMember>(
       const oldCell = oldRow.cells[oldCellIndex]!;
       const nextCell = nextRow.cells[cellIndex]!;
       const cell = row.cells[oldCellIndex]!;
-      updateText(group, cell.text, inlineCell(oldCell), inlineCell(nextCell));
+      updateText(
+        group,
+        `${id}/row/${oldIndex}/cell/${oldCellIndex}`,
+        cell.text,
+        inlineCell(oldCell),
+        inlineCell(nextCell),
+        writes,
+      );
       const oldStyled = !Array.isArray(oldCell);
       const nextStyled = !Array.isArray(nextCell);
       const oldProps = (oldStyled ? oldCell.props : {}) as Record<
@@ -1005,8 +1016,9 @@ export function authorEditorTransaction<RootSetMember>(
   transaction: EditorTransaction,
   before: EditorDocumentBlocks,
   after: EditorDocumentBlocks,
-) {
-  if (!transaction.docChanged) return;
+): EditorGroupResult<PlannedTextWrite["write"]> {
+  const writes: PlannedTextWrite[] = [];
+  if (!transaction.docChanged) return { texts: writes };
   const tree = requiredTree(state);
   const planned = new Map<string, { id: NodeTarget; positionId: Placement }>();
   const beforeOrders = siblingOrders(before);
@@ -1071,7 +1083,14 @@ export function authorEditorTransaction<RootSetMember>(
         });
     }
     if (Array.isArray(old.block.content) && Array.isArray(entry.block.content))
-      updateText(group, required(state.texts, id), old.block.content, entry.block.content);
+      updateText(
+        group,
+        id,
+        required(state.texts, id),
+        old.block.content,
+        entry.block.content,
+        writes,
+      );
     else if (
       (old.block.content as { type?: string } | undefined)?.type === "tableContent" &&
       (entry.block.content as { type?: string } | undefined)?.type === "tableContent"
@@ -1082,8 +1101,30 @@ export function authorEditorTransaction<RootSetMember>(
         id,
         old.block.content as TableContent,
         entry.block.content as TableContent,
+        writes,
       );
     else if (JSON.stringify(old.block.content) !== JSON.stringify(entry.block.content))
       replaceContent(group, binding.map, entry.block);
+  }
+  return { texts: writes };
+}
+
+/**
+ * Bind the scalars an authored group wrote, from its result: the retracted scalars leave the
+ * binding and the write's scalars take their place, each addressed by the write's operation and
+ * its offset — what a read of the text would hand back, without reading it.
+ */
+export function spliceEditorTextBindings(state: EditorState, result: EditorGroupResult): void {
+  for (const { key, prefix, removed, count, write } of result.texts) {
+    const binding = state.texts.get(key);
+    if (!binding) continue;
+    const inserted =
+      write === null
+        ? []
+        : Array.from({ length: count }, (_, offset) => ({
+            operationId: write,
+            scalarOffset: offset,
+          }));
+    binding.scalars.splice(prefix, removed, ...inserted);
   }
 }
