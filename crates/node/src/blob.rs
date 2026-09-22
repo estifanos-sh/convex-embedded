@@ -22,18 +22,4 @@ impl Blob {
                 .map(|bytes| bytes.map(Uint8Array::from))
         })
     }
-
-    #[napi]
-    pub fn write(&self, env: Env, key: String, bytes: Uint8Array) -> napi::Result<Reply<()>> {
-        // Copied here, on the JS thread: the array's drop glue may not run on the storage thread.
-        let owned = bytes.to_vec();
-        drop(bytes);
-        self.lane
-            .run(env, move |store| store.blob().write(&key, owned))
-    }
-
-    #[napi]
-    pub fn delete(&self, env: Env, key: String) -> napi::Result<Reply<()>> {
-        self.lane.run(env, move |store| store.blob().delete(&key))
-    }
 }

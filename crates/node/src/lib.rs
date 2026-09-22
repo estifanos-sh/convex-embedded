@@ -10,7 +10,6 @@
 pub mod batch;
 pub mod blob;
 pub mod clock;
-pub mod debug;
 pub mod doc;
 pub mod fence;
 pub mod file;
@@ -42,7 +41,6 @@ use storage::EmbeddedStore;
 use crate::batch::{JsCommitOptions, JsCommitResult, JsWriteBatch};
 use crate::blob::Blob;
 use crate::clock::Clock;
-use crate::debug::Debug;
 use crate::doc::Doc;
 use crate::fence::Fence;
 use crate::file::File;
@@ -243,14 +241,6 @@ impl Store {
     #[must_use]
     pub fn fence(&self) -> Fence {
         Fence {
-            lane: Lane::clone(&self.lane),
-        }
-    }
-
-    #[napi]
-    #[must_use]
-    pub fn debug(&self) -> Debug {
-        Debug {
             lane: Lane::clone(&self.lane),
         }
     }

@@ -6,7 +6,6 @@ import type {
   CountSpec,
   DocPage,
   IdMapping,
-  KeyPage,
   ReadSpec,
   RemoteScope,
   RemoteSurface,
@@ -96,19 +95,6 @@ export class RetainedResultStore implements RuntimeStorage {
 
   readonly merge = emptyMergeStorage();
 
-  readonly key = {
-    page: {
-      read: (spec: ReadSpec): Promise<KeyPage> => {
-        const rows = this.rows(spec);
-        return Promise.resolve({
-          cursor: null,
-          ids: rows.map((row) => row._id),
-          creationTimes: rows.map((row) => row._creationTime),
-        });
-      },
-    },
-  };
-
   readonly clock = { read: (): number => this.time++ };
 
   readonly id = {
@@ -178,7 +164,6 @@ export function resultReader(
       base: { read: (_table: string, id: string) => Promise.resolve(bases.get(id)) },
     },
     merge: emptyMergeStorage(),
-    key: { page: { read: () => Promise.resolve({ cursor: null, ids: [], creationTimes: [] }) } },
     id: {
       write: () => Promise.resolve(),
       read: () => Promise.resolve(undefined),
@@ -195,7 +180,6 @@ export function resultReader(
             })),
           ),
       },
-      delete: () => Promise.resolve(),
     },
   };
 }

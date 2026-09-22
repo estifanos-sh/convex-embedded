@@ -1,14 +1,12 @@
-//! The merge receiver: one collaborative field's manifest, checkpoints, effects, changes, and
-//! authored groups.
+//! The merge receiver: one collaborative field's manifest, changes, and authored groups.
 
 use napi::bindgen_prelude::Uint8Array;
 use napi::Env;
 use napi_derive::napi;
 use storage::{
-    FieldAt, MergeCheckpoint, MergeEffectCursor, MergeEffectPage, MergeEffectRecord,
-    MergeFieldAuthorRequest, MergeFieldKind, MergeFieldManifest, MergeMaterialization,
-    MergeMaterializedReadRequest, MergeObservation, MergeProjectedValue, MergeToken,
-    MergeVisibilityGroup, StorageError,
+    FieldAt, MergeFieldAuthorRequest, MergeFieldKind, MergeFieldManifest, MergeMaterialization,
+    MergeMaterializedReadRequest, MergeProjectedValue, MergeToken, MergeVisibilityGroup,
+    StorageError,
 };
 
 use crate::batch::JsMergeOp;
@@ -19,39 +17,6 @@ pub struct JsMergeFieldRef {
     pub table: String,
     pub row_id: String,
     pub field: String,
-}
-
-#[napi(object)]
-pub struct JsMergeCheckpointRef {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub epoch: i64,
-}
-
-#[napi(object)]
-pub struct JsMergeEffectRef {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub effect_id: String,
-}
-
-#[napi(object)]
-pub struct JsMergeEffectCursor {
-    pub created_time: i64,
-    pub effect_id: String,
-    pub cursor: String,
-}
-
-#[napi(object)]
-pub struct JsMergeEffectPageRead {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub epoch: i64,
-    pub cursor: Option<JsMergeEffectCursor>,
-    pub limit: i64,
 }
 
 #[napi(object)]
@@ -73,43 +38,6 @@ pub struct JsMergeManifest {
 pub struct JsMergeManifestCheckpoint {
     pub hash: String,
     pub through_cursor: Option<String>,
-}
-
-#[napi(object)]
-pub struct JsMergeCheckpoint {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: String,
-    pub epoch: i64,
-    pub hash: String,
-    pub through_cursor: Option<String>,
-    pub created_time: i64,
-    pub bytes: Uint8Array,
-}
-
-#[napi(object)]
-pub struct JsMergeEffect {
-    pub effect_id: String,
-    pub actor_id: Option<String>,
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub kind: String,
-    pub epoch: i64,
-    pub hash: String,
-    pub intent_json: Option<String>,
-    pub status: String,
-    pub cursor: Option<String>,
-    pub created_time: i64,
-    pub bytes: Uint8Array,
-}
-
-#[napi(object)]
-pub struct JsMergeEffectPage {
-    pub entries: Vec<JsMergeEffect>,
-    pub cursor: Option<JsMergeEffectCursor>,
-    pub is_done: bool,
 }
 
 #[napi(object)]
@@ -203,65 +131,6 @@ impl Merge {
     }
 
     #[napi]
-    pub fn checkpoint_read(
-        &self,
-        env: Env,
-        field: JsMergeCheckpointRef,
-    ) -> napi::Result<Reply<Option<JsMergeCheckpoint>>> {
-        self.lane.run(env, move |store| {
-            store
-                .merge()
-                .checkpoint()
-                .read(
-                    &FieldAt::new(&field.table, &field.row_id, &field.field),
-                    field.epoch,
-                )
-                .map(|value| value.map(JsMergeCheckpoint::encode))
-        })
-    }
-
-    #[napi]
-    pub fn effect_read(
-        &self,
-        env: Env,
-        field: JsMergeEffectRef,
-    ) -> napi::Result<Reply<Option<JsMergeEffect>>> {
-        self.lane.run(env, move |store| {
-            store
-                .merge()
-                .effect()
-                .read(
-                    &FieldAt::new(&field.table, &field.row_id, &field.field),
-                    &field.effect_id,
-                )
-                .map(|value| value.map(JsMergeEffect::encode))
-        })
-    }
-
-    #[napi]
-    pub fn effect_page_read(
-        &self,
-        env: Env,
-        request: JsMergeEffectPageRead,
-    ) -> napi::Result<Reply<JsMergeEffectPage>> {
-        let limit = usize::try_from(request.limit)
-            .map_err(|_| napi::Error::from_reason("merge effect page limit must be nonnegative"))?;
-        let cursor = request.cursor.map(JsMergeEffectCursor::decode);
-        self.lane.run(env, move |store| {
-            store
-                .merge()
-                .effect()
-                .list_after(
-                    &FieldAt::new(&request.table, &request.row_id, &request.field),
-                    request.epoch,
-                    cursor.as_ref(),
-                    limit,
-                )
-                .map(JsMergeEffectPage::encode)
-        })
-    }
-
-    #[napi]
     pub fn change_cursor(&self, env: Env, field: JsMergeFieldRef) -> napi::Result<Reply<String>> {
         self.lane
             .run(env, move |store| store.merge().change().cursor(&field.at()))
@@ -333,21 +202,6 @@ impl Merge {
                 .value()
                 .read(&field.at(), &ops)
                 .map(|value| value.map(MergeProjectedValue::into_json))
-        })
-    }
-
-    #[napi]
-    pub fn observation_read(
-        &self,
-        env: Env,
-        field: JsMergeFieldRef,
-    ) -> napi::Result<Reply<Option<String>>> {
-        self.lane.run(env, move |store| {
-            store
-                .merge()
-                .observation()
-                .read(&field.at())
-                .map(|value| value.map(MergeObservation::into_json))
         })
     }
 
@@ -479,74 +333,6 @@ impl JsMergeManifest {
                     through_cursor: checkpoint.through_cursor,
                 }),
             held: value.held,
-        }
-    }
-}
-
-impl JsMergeCheckpoint {
-    pub(crate) fn encode(value: MergeCheckpoint) -> Self {
-        JsMergeCheckpoint {
-            table: value.table,
-            row_id: value.row_id,
-            field: value.field,
-            kind: value.kind.as_wire().to_owned(),
-            epoch: value.epoch,
-            hash: value.hash,
-            through_cursor: value.through_cursor,
-            created_time: value.created_time,
-            bytes: value.bytes.into(),
-        }
-    }
-}
-
-impl JsMergeEffect {
-    pub(crate) fn encode(value: MergeEffectRecord) -> Self {
-        JsMergeEffect {
-            effect_id: value.effect_id,
-            actor_id: value.actor_id,
-            table: value.table,
-            row_id: value.row_id,
-            field: value.field,
-            kind: value.kind.as_wire().to_owned(),
-            epoch: value.epoch,
-            hash: value.hash,
-            intent_json: value.intent.map(|intent| intent.to_string()),
-            status: value.status.as_wire().to_owned(),
-            cursor: value.append_cursor,
-            created_time: value.created_time,
-            bytes: value.payload.into(),
-        }
-    }
-}
-
-impl JsMergeEffectCursor {
-    pub(crate) fn encode(value: MergeEffectCursor) -> Self {
-        JsMergeEffectCursor {
-            created_time: value.created_time,
-            effect_id: value.effect_id,
-            cursor: value.cursor,
-        }
-    }
-
-    pub(crate) fn decode(self) -> MergeEffectCursor {
-        MergeEffectCursor {
-            created_time: self.created_time,
-            effect_id: self.effect_id,
-            cursor: self.cursor,
-        }
-    }
-}
-
-impl JsMergeEffectPage {
-    pub(crate) fn encode(value: MergeEffectPage) -> Self {
-        JsMergeEffectPage {
-            entries: value
-                .entries
-                .into_iter()
-                .map(JsMergeEffect::encode)
-                .collect(),
-            cursor: value.cursor.map(JsMergeEffectCursor::encode),
-            is_done: value.is_done,
         }
     }
 }

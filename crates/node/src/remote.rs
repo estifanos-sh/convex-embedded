@@ -154,12 +154,6 @@ pub struct JsRemoteTick {
     pub pending: Option<JsRemotePending>,
 }
 
-#[napi(object)]
-pub struct JsRemoteDocPush {
-    pub state: String,
-    pub tick: JsRemoteTick,
-}
-
 mod browser;
 mod store;
 
@@ -253,22 +247,6 @@ impl Remote {
     }
 
     #[napi]
-    pub fn doc_push(&self, env: Env) -> napi::Result<JsObject> {
-        let remote = self.resident()?;
-        execute_boxed_future(
-            env,
-            async move {
-                remote
-                    .doc_push()
-                    .await
-                    .map(JsRemoteDocPush::encode)
-                    .map_err(remote_error)
-            }
-            .boxed(),
-        )
-    }
-
-    #[napi]
     pub fn scope_write(&self, env: Env, scope_json: String) -> napi::Result<JsObject> {
         let remote = self.resident()?;
         execute_boxed_future(
@@ -323,10 +301,6 @@ impl Resident {
 
     async fn identity(&self) -> RemoteResult<String> {
         self.client.identity().await
-    }
-
-    async fn doc_push(&self) -> RemoteResult<remote::driver::RemoteDocPush> {
-        self.client.doc_push().await
     }
 
     async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
@@ -414,10 +388,6 @@ impl Resident {
 
     async fn identity(&self) -> RemoteResult<String> {
         self.handle()?.identity().await
-    }
-
-    async fn doc_push(&self) -> RemoteResult<remote::driver::RemoteDocPush> {
-        self.handle()?.doc_push().await
     }
 
     async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
@@ -652,19 +622,6 @@ impl JsRemoteMutationSettlement {
                 .map(JsReroot::encode)
                 .collect(),
             hosted_ms: ms(settlement.hosted_ms),
-        }
-    }
-}
-
-impl JsRemoteDocPush {
-    pub(crate) fn encode(pushed: remote::driver::RemoteDocPush) -> Self {
-        JsRemoteDocPush {
-            state: match pushed.state {
-                remote::driver::RemoteDocPushState::Blocked => "blocked",
-                remote::driver::RemoteDocPushState::Settled => "settled",
-            }
-            .to_owned(),
-            tick: JsRemoteTick::encode(pushed.tick),
         }
     }
 }

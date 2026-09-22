@@ -1,9 +1,11 @@
 import { describe, expect, test, vi } from "vitest";
 
+import { encodeRequest } from "../../src/expo/codec";
 import { decodeRequest } from "../testkit/mobile";
 import { ExpoCrypto } from "../../src/expo/crypto";
 import { ExpoRuntime, type NativeModule, type NativeStoreObject } from "../../src/expo/runtime";
 import { ExpoBinding } from "../../src/expo/store";
+import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { at, forged } from "../testkit/value";
 import {
@@ -12,7 +14,221 @@ import {
 } from "../../src/expo/contract";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
+const address = { table: "notes", rowId: "note-1", field: "body" };
+
 describe("Expo native bridge", () => {
+  test("carries manifest and materialized reads as their receiver paths", async () => {
+    const requests: ReturnType<typeof decodeRequest>[] = [];
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        const request = decodeRequest(bytes);
+        requests.push(request);
+        if (request.operation === "merge.manifestRead")
+          return response(
+            JSON.stringify({
+              ...address,
+              kind: "text",
+              epoch: 7,
+              version: 9,
+              frontier: { $buffer: 0 },
+              acceptedFrontier: { $buffer: 1 },
+              held: true,
+            }),
+            [new Uint8Array([1]), new Uint8Array([2])],
+          );
+        if (request.operation === "merge.fieldRead") return response('"0"', []);
+        return response("null", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const store = new Store(new NativeStore(new ExpoBinding(native)));
+    const requestJson = JSON.stringify({
+      address: { kind: "text", ref: null },
+      method: "position.capture",
+      args: { index: "9007199254740993", affinity: "right" },
+    });
+
+    await expect(store.merge.manifest.read(address)).resolves.toMatchObject({
+      epoch: 7,
+      version: 9,
+      held: true,
+      frontier: new Uint8Array([1]),
+    });
+    await expect(store.merge.field(address).read(requestJson)).resolves.toBe("0");
+    expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
+      { operation: "merge.manifestRead", json: `[${JSON.stringify(address)}]` },
+      { operation: "merge.fieldRead", json: JSON.stringify([address, requestJson]) },
+    ]);
+  });
+
+  test("field author executes one opaque command plan", async () => {
+    const operations: string[] = [];
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        const request = decodeRequest(bytes);
+        operations.push(request.operation);
+        if (request.operation === "merge.fieldAuthor")
+          return response(
+            '{"groupId":{"bytes":{"$buffer":0},"key":"cg_private"},"result":"{\\"id\\":{\\"bytes\\":[9],\\"key\\":\\"ci_write\\"}}","update":{"$buffer":1}}',
+            [new Uint8Array([3]), new Uint8Array([4, 5])],
+          );
+        return response("null", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const executed = await new NativeStore(new ExpoBinding(native)).merge
+      .field(address)
+      .author("doc", '{"commands":[],"result":{"type":"null"}}');
+    expect(executed).toEqual({
+      groupId: { bytes: new Uint8Array([3]), key: "cg_private" },
+      result: { id: { bytes: [9], key: "ci_write" } },
+      update: new Uint8Array([4, 5]),
+    });
+    expect(operations).toEqual(["merge.fieldAuthor"]);
+  });
+
+  test("visibility encoding returns causal tokens and a private frame", async () => {
+    const requests: ReturnType<typeof decodeRequest>[] = [];
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        requests.push(decodeRequest(bytes));
+        return response(
+          '{"groupId":{"bytes":{"$buffer":0},"key":"cg_visibility"},"operationId":{"bytes":{"$buffer":1},"key":"ci_visibility"},"update":{"$buffer":2}}',
+          [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3, 4])],
+        );
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const target = { bytes: new Uint8Array([9]), key: "cg_target" };
+
+    await expect(
+      new NativeStore(new ExpoBinding(native)).merge
+        .field(address)
+        .visibility("doc", target, false),
+    ).resolves.toEqual({
+      groupId: { bytes: new Uint8Array([1]), key: "cg_visibility" },
+      operationId: { bytes: new Uint8Array([2]), key: "ci_visibility" },
+      update: new Uint8Array([3, 4]),
+    });
+    expect(requests[0]?.operation).toBe("merge.fieldVisibility");
+    expect(requests[0]?.json).toBe(
+      JSON.stringify([
+        { ...address, kind: "doc" },
+        { bytes: { $buffer: 0 }, key: "cg_target" },
+        false,
+      ]),
+    );
+  });
+
+  test("forwards durable setup completion through the exact-contract native bridge", async () => {
+    const { native, requests } = recordingNative();
+
+    await new ExpoBinding(native).migration().complete(7);
+
+    expect(requests).toEqual([
+      {
+        bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
+        buffers: [],
+        json: "[7]",
+        operation: "migration.complete",
+      },
+    ]);
+  });
+
+  test("preserves bounded queue-policy completion booleans", async () => {
+    const native: NativeStoreObject = {
+      call: async (bytes) => {
+        const request = decodeRequest(bytes);
+        return response(request.json.includes("false") ? "false" : "true", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    };
+    const migration = new ExpoBinding(native).migration();
+
+    await expect(
+      migration.policyWrite(7, JSON.stringify({ collectComplete: false, thresholds: [] })),
+    ).resolves.toBe(false);
+    await expect(
+      migration.policyWrite(7, JSON.stringify({ collectComplete: true, thresholds: [] })),
+    ).resolves.toBe(true);
+  });
+
+  test("encodes positional arguments, bytes, and exact integers", () => {
+    const request = decodeRequest(
+      encodeRequest("file.write", ["file", new Uint8Array([1, 2, 3]), 9_007_199_254_740_993n]),
+    );
+
+    expect(request).toEqual({
+      buffers: [new Uint8Array([1, 2, 3])],
+      json: '["file",{"$buffer":0},{"$integer":"9007199254740993"}]',
+      operation: "file.write",
+      bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
+    });
+  });
+
+  test("passes change journal pages as bounded cursor reads", async () => {
+    const { native, requests } = recordingNative();
+
+    await new NativeStore(new ExpoBinding(native)).merge.change.list(address, {
+      limit: 1,
+      cursor: "sealed-change",
+    });
+
+    expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
+      {
+        operation: "merge.changeList",
+        json: '[{"table":"notes","rowId":"note-1","field":"body","limit":1,"cursor":"sealed-change"}]',
+      },
+    ]);
+  });
+
+  test("commits a one-document write as a batch: the bridge has no fast path", async () => {
+    const { native, requests } = recordingNative();
+    const store = new NativeStore(new ExpoBinding(native));
+
+    await expect(
+      store.doc.commit(
+        {
+          fresh: true,
+          docWrite: {
+            table: "notes",
+            id: "note-1",
+            data: { title: "t" },
+            cols: {},
+            creationTime: 1,
+          },
+        },
+        { changes: "omit", mutation: "none", source: "local" },
+      ),
+    ).resolves.toEqual({ changedTables: ["notes"], changes: [], commitSeq: 1 });
+    expect(requests.map(({ operation }) => operation)).toEqual(["commit"]);
+    expect(JSON.parse(requests[0]?.json ?? "")).toMatchObject([
+      {
+        docWrites: [{ table: "notes", id: "note-1", data: '{"title":"t"}' }],
+        freshIds: [{ id: "note-1" }],
+      },
+      { includeChanges: false, source: "local" },
+    ]);
+  });
+
+  test("preserves every special float bit pattern through JSON", () => {
+    const request = decodeRequest(encodeRequest("commit", [Number.NaN, Infinity, -Infinity, -0]));
+    expect(JSON.parse(request.json)).toEqual([
+      { $float: "7ff8000000000000" },
+      { $float: "7ff0000000000000" },
+      { $float: "fff0000000000000" },
+      { $float: "8000000000000000" },
+    ]);
+  });
+
   test("admits the linked module and rejects a missing or stale one", async () => {
     const opened: string[] = [];
     const native = module();
@@ -192,6 +408,30 @@ function module(bridgeContractId: string = CURRENT_MOBILE_BRIDGE_CONTRACT_ID): N
     storageBindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
     wireContractId: () => CURRENT_WIRE_CONTRACT_ID,
     open: vi.fn(),
+  };
+}
+
+function recordingNative(): {
+  native: NativeStoreObject;
+  requests: ReturnType<typeof decodeRequest>[];
+} {
+  const requests: ReturnType<typeof decodeRequest>[] = [];
+  return {
+    native: {
+      call: async (bytes) => {
+        const request = decodeRequest(bytes);
+        requests.push(request);
+        if (request.operation === "commit")
+          return response('{"changedTables":["notes"],"changes":[],"commitSeq":1}', []);
+        if (request.operation === "merge.changeList")
+          return response('{"page":[],"isDone":true,"continueCursor":""}', []);
+        return response("null", []);
+      },
+      clockRead: () => 0,
+      close: async () => undefined,
+      release: () => undefined,
+    },
+    requests,
   };
 }
 

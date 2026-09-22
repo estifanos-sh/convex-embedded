@@ -1238,7 +1238,6 @@ function fakeRemote(overrides: Partial<RemoteSurface>): RemoteSurface {
     start: async () => undefined,
     close: async () => undefined,
     pull: async () => emptyRemoteTick(),
-    doc: { push: async () => ({ state: "settled" as const, tick: emptyRemoteTick() }) },
     scope: { write: async () => undefined },
     identity: async () => ({ identity: null, contractId: CURRENT_WIRE_CONTRACT_ID }),
     ...overrides,

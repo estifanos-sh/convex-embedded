@@ -31,7 +31,6 @@ import type { Span } from "../../src/runtime/trace";
 import type {
   CommitOptions,
   CountSpec,
-  KeyPage,
   IdMapping,
   MutationCall,
   MutationRecord,
@@ -679,7 +678,6 @@ function scopeRecordingRemote(scopes: RemoteScope[]): RemoteSurface {
     close: async () => undefined,
     start: async () => undefined,
     pull: () => Promise.reject(new Error("scope-recording remote does not pull")),
-    doc: { push: () => Promise.reject(new Error("scope-recording remote does not push")) },
     identity: () => Promise.reject(new Error("scope-recording remote has no identity")),
     scope: {
       write: async (scope) => {
@@ -755,19 +753,6 @@ class FakeStorage implements RuntimeStorage {
   setMergeCursor(table: string, rowId: string, field: string, cursor: string): void {
     this.acceptedMergeCursors.set(`${table}\0${rowId}\0${field}`, cursor);
   }
-
-  readonly key = {
-    page: {
-      read: (spec: ReadSpec): Promise<KeyPage> => {
-        const rows = this.rows(spec);
-        return Promise.resolve({
-          cursor: null,
-          ids: rows.map((doc) => doc._id),
-          creationTimes: rows.map((doc) => doc._creationTime),
-        });
-      },
-    },
-  };
 
   readonly clock = {
     read: (): number => this.now++,

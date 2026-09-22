@@ -664,63 +664,6 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("completes a claimed upload through the atomic mapping path", async () => {
-    const store = await open(tmp("native_upload_complete.db"));
-    await store.setup(schema);
-    await store.upload.write({
-      contentType: "text/plain",
-      createdTime: 10,
-      localStorageId: "_storage|local",
-      sha256: "sha256:abc",
-      size: 3,
-      state: "pending",
-      updatedTime: 10,
-    });
-    await store.id.write({
-      createdTime: 10,
-      localId: "_storage|local",
-      mapping: "local",
-      table: "_storage",
-      updatedTime: 10,
-    });
-
-    expect(
-      await store.upload.lease.write({
-        lease: "claimed",
-        owner: "remote",
-        nowMs: 20,
-        leaseUntil: 120,
-      }),
-    ).toMatchObject({
-      localStorageId: "_storage|local",
-      owner: "remote",
-      state: "claimed",
-    });
-    await expect(
-      store.upload.complete("_storage|local", "other", "_storage|server", 30),
-    ).resolves.toBe(false);
-
-    await expect(
-      store.upload.complete("_storage|local", "remote", "_storage|server", 30),
-    ).resolves.toBe(true);
-
-    expect(await store.upload.read()).toEqual([]);
-    expect(await store.id.read("_storage", "_storage|local")).toMatchObject({
-      convexId: "_storage|server",
-      localId: "_storage|local",
-      mapping: "mapped",
-      table: "_storage",
-    });
-    expect(await store.id.read("_storage", "_storage|local")).toMatchObject({
-      createdTime: 10,
-      updatedTime: 30,
-    });
-    await expect(
-      store.upload.lease.write(forged({ lease: "pending", owner: "remote", nowMs: 40 })),
-    ).rejects.toThrow("invalid upload lease pending command payload");
-    await store.close();
-  });
-
   test("binds fresh params per call instead of reusing the cached plan", async () => {
     const store = await open(tmp("native_cache.db"));
     await store.setup(schema);

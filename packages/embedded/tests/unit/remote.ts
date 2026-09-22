@@ -66,7 +66,6 @@ function workerState(
           close: async () => undefined,
           start: async () => undefined,
           pull: overrides.pull ?? (async () => tick({ pullAttempted: 0 })),
-          doc: { push: () => Promise.reject(new Error("worker remote double does not push")) },
           identity: () => Promise.reject(new Error("worker remote double has no identity")),
           scope: { write: async () => undefined },
         },

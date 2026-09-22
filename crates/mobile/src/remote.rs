@@ -233,10 +233,6 @@ impl RemoteHost {
         block_on(self.client.identity())
     }
 
-    pub(crate) fn doc_push(&self) -> BridgeResult<serde_json::Value> {
-        block_on(self.client.doc_push()).map(|pushed| serde_json::json!(pushed))
-    }
-
     pub(crate) fn scope_write(&self, json: &str) -> BridgeResult<()> {
         let scope = RemoteScope::decode(json).map_err(remote_error)?;
         block_on(self.client.scope_write(scope))

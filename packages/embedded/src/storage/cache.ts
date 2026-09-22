@@ -8,14 +8,13 @@ import type {
   ColValue,
   CountSpec,
   DocPage,
-  KeyPage,
   ReadSpec,
   StoreSchema,
   StoredDoc,
   TableDef,
 } from "./types";
 
-type ReadCacheKind = "count" | "doc" | "key" | "page";
+type ReadCacheKind = "count" | "doc" | "page";
 
 /** What the cache holds and how reads fared against it: what a bench reports. */
 export interface ReadCacheStats {
@@ -209,17 +208,16 @@ class CacheStore<T> {
 /**
  * What the store answered until a change reached it. A change is applied as the runtime sees it:
  * a table changed wholesale drops everything of it; a changed row drops its document, every count
- * and key page of its table, and every page it can appear in, and its after image, when known,
+ * of its table, and every page it can appear in, and its after image, when known,
  * becomes the cached document.
  */
 export class ReadCache {
   private bytes = 0;
   private readonly count = new CacheStore<number | null>();
   private readonly doc = new CacheStore<StoredDoc | undefined>();
-  private readonly key = new CacheStore<KeyPage>();
   private readonly page = new CacheStore<DocPage>();
-  private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
-  private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
+  private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, page: 0 };
+  private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, page: 0 };
   private schema: StoreSchema | undefined;
   private cleared = 0;
   private readonly epochs = new Map<string, number>();
@@ -235,10 +233,6 @@ export class ReadCache {
 
   pageSlot(spec: ReadSpec): CacheSlot {
     return this.slot("page", spec.table, cacheKey(spec));
-  }
-
-  keySlot(spec: ReadSpec): CacheSlot {
-    return this.slot("key", spec.table, cacheKey(spec));
   }
 
   countSlot(spec: CountSpec): CacheSlot {
@@ -262,15 +256,6 @@ export class ReadCache {
     return this.write(this.page, slot, value, this.window(spec, value));
   }
 
-  readKey(slot: CacheSlot): KeyPage | undefined {
-    const lookup = this.get(this.key, slot);
-    return lookup.found ? lookup.value : undefined;
-  }
-
-  writeKey(slot: CacheSlot, value: KeyPage): KeyPage {
-    return this.write(this.key, slot, value);
-  }
-
   readCount(slot: CacheSlot): CacheLookup<number | null> {
     return this.get(this.count, slot);
   }
@@ -284,14 +269,12 @@ export class ReadCache {
       this.epochs.set(table, this.epoch(table) + 1);
       this.dropTable(this.count, table);
       this.dropTable(this.doc, table);
-      this.dropTable(this.key, table);
       this.dropTable(this.page, table);
     }
     for (const [table, rows] of change.rows) {
       if (change.tables.has(table)) continue;
       this.epochs.set(table, this.epoch(table) + 1);
       this.dropTable(this.count, table);
-      this.dropTable(this.key, table);
       for (const [key, entry] of [...(this.page.in(table) ?? [])]) {
         const survives = [...rows].every(
           ([id, doc]) =>
@@ -311,7 +294,6 @@ export class ReadCache {
     this.bytes = 0;
     this.count.clear();
     this.doc.clear();
-    this.key.clear();
     this.page.clear();
     this.epochs.clear();
     this.cleared += 1;
@@ -323,7 +305,6 @@ export class ReadCache {
       entries: {
         count: this.count.size,
         doc: this.doc.size,
-        key: this.key.size,
         page: this.page.size,
       },
       hits: { ...this.hits },
@@ -405,12 +386,7 @@ export class ReadCache {
 
   private evict(): void {
     while (this.bytes > READ_CACHE_LIMIT_BYTES) {
-      if (
-        !this.evictOne(this.page) &&
-        !this.evictOne(this.key) &&
-        !this.evictOne(this.count) &&
-        !this.evictOne(this.doc)
-      )
+      if (!this.evictOne(this.page) && !this.evictOne(this.count) && !this.evictOne(this.doc))
         return;
     }
   }

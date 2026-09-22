@@ -9,7 +9,6 @@ import {
   Doc,
   Execution,
   Json,
-  Keys,
   Mapping,
   Materialization,
   Op,
@@ -26,17 +25,12 @@ import {
 import type {
   CommitOptions,
   CommitResult,
-  DirtyHeadDebug,
   FieldRef,
   FileMetadata,
   FileStore,
   MergeAuthorPlan,
   MergeChangePage,
   MergeChangePageRequest,
-  MergeCheckpoint,
-  MergeEffect,
-  MergeEffectPage,
-  MergeEffectPageRead,
   MergeField,
   MergeFieldKind,
   MergeManifest,
@@ -47,14 +41,11 @@ import type {
   MutationRecord,
   OneDocWriteCommit,
   PendingUpload,
-  RemoteDocDebug,
-  RemoteDocPushWire,
   RemoteStartOptions,
   RemoteTick,
   ResultEntry,
   ScheduledJob,
   StoreSchema,
-  UploadLeaseWrite,
   WriteBatch,
 } from "./types";
 
@@ -155,7 +146,6 @@ export interface NativeBinding {
   schedule(): NativeSchedule;
   remote(): NativeRemote;
   fence(): NativeFence;
-  debug(): NativeDebug;
 }
 
 export interface NativeClock {
@@ -197,7 +187,6 @@ export interface NativeDoc {
   localFieldsRead(table: string, id: string): Promise<string>;
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpecShape): Promise<BindingPage>;
-  keysRead(spec: ReadSpecShape): Promise<BindingPage>;
   countRead(spec: CountSpecShape): Promise<number | null>;
   baseRead(table: string, id: string): Promise<string | null>;
   /** The one-document fast path; an artifact without it commits the write as a batch. */
@@ -206,9 +195,6 @@ export interface NativeDoc {
 
 export interface NativeMerge {
   manifestRead(field: FieldRef): Promise<MergeManifest | null>;
-  checkpointRead(field: FieldRef & { epoch: number }): Promise<MergeCheckpoint | null>;
-  effectRead(field: FieldRef & { effectId: string }): Promise<MergeEffect | null>;
-  effectPageRead(request: MergeEffectPageRead): Promise<MergeEffectPage>;
   changeCursor(field: FieldRef): Promise<string>;
   changeList(request: FieldRef & MergeChangePageRequest): Promise<MergeChangePage>;
   materializationRead(
@@ -217,7 +203,6 @@ export interface NativeMerge {
     ops?: MergeOpShape[],
   ): Promise<BindingMaterialization[]>;
   valueRead(field: FieldRef, ops?: MergeOpShape[]): Promise<string | null>;
-  observationRead(field: FieldRef): Promise<string | null>;
   fieldHas(field: FieldRef): Promise<boolean>;
   fieldRead(field: FieldRef, requestJson: string): Promise<string | null>;
   fieldAuthor(
@@ -242,8 +227,6 @@ export interface NativeWal {
 
 export interface NativeBlob {
   read(key: string): Promise<Uint8Array | null>;
-  write(key: string, bytes: Uint8Array): Promise<void>;
-  delete(key: string): Promise<void>;
 }
 
 export interface NativeResult {
@@ -256,27 +239,16 @@ export interface NativeId {
   write(mapping: BindingIdMapping): Promise<void>;
   read(table: string, localId: string): Promise<BindingIdMapping | null>;
   list(table: string): Promise<BindingIdMapping[]>;
-  delete(table: string, localId: string): Promise<void>;
 }
 
 export interface NativeFile {
   write(input: FileStore): Promise<void>;
-  metaWrite(metadata: FileMetadata): Promise<void>;
   read(storageId: string): Promise<FileMetadata | null>;
   delete(storageId: string): Promise<void>;
 }
 
 export interface NativeUpload {
-  write(upload: PendingUpload): Promise<void>;
   list(): Promise<PendingUpload[]>;
-  leaseWrite(args: UploadLeaseWrite): Promise<PendingUpload | null>;
-  complete(
-    localStorageId: string,
-    owner: string,
-    convexId: string,
-    nowMs: number,
-  ): Promise<boolean>;
-  delete(localStorageId: string): Promise<void>;
 }
 
 export interface NativeSchedule {
@@ -294,19 +266,11 @@ export interface NativeRemote {
   close(): Promise<void>;
   pull(localProgress: boolean): Promise<RemoteTick>;
   identity(): Promise<string>;
-  docPush(): Promise<RemoteDocPushWire>;
   scopeWrite(scopeJson: string): Promise<void> | void;
 }
 
 export interface NativeFence {
   write(): Promise<string>;
-}
-
-export interface NativeDebug {
-  headsRead(): Promise<DirtyHeadDebug[]>;
-  docRead(table: string, localId: string): Promise<RemoteDocDebug | null>;
-  cursorRead(subscription: string): Promise<string | null>;
-  memberRead(subscription: string): Promise<string>;
 }
 
 export interface NativeArtifactStore {
@@ -324,7 +288,6 @@ export class NativeStore implements StoreBinding {
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
   readonly local: StoreBinding["local"];
-  readonly key: StoreBinding["key"];
   readonly merge: StoreBinding["merge"];
   readonly ledger: StoreBinding["ledger"];
   readonly wal: StoreBinding["wal"];
@@ -336,7 +299,6 @@ export class NativeStore implements StoreBinding {
   readonly schedule: StoreBinding["schedule"];
   readonly remote: StoreBinding["remote"];
   readonly leader: StoreBinding["leader"];
-  readonly debug: StoreBinding["debug"];
 
   constructor(protected readonly native: NativeBinding) {
     const identity = native.identity();
@@ -352,7 +314,6 @@ export class NativeStore implements StoreBinding {
     const upload = native.upload();
     const schedule = native.schedule();
     const remote = native.remote();
-    const debug = native.debug();
 
     this.clock = native.clock();
     this.identity = {
@@ -397,18 +358,8 @@ export class NativeStore implements StoreBinding {
     this.local = {
       fields: { read: async (table, id) => Doc.fields(await doc.localFieldsRead(table, id)) },
     };
-    this.key = {
-      page: { read: async (spec) => Keys.decode(await doc.keysRead(Spec.encode(spec))) },
-    };
     this.merge = {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
-      checkpoint: {
-        read: async (at, epoch) => maybe(await merge.checkpointRead({ ...at, epoch })),
-      },
-      effect: {
-        read: async (at, effectId) => maybe(await merge.effectRead({ ...at, effectId })),
-        page: { read: async (request) => merge.effectPageRead(request) },
-      },
       materialize: {
         read: async (table, rowId, ops) =>
           Materialization.decode(
@@ -419,7 +370,6 @@ export class NativeStore implements StoreBinding {
             ),
           ),
       },
-      observation: { read: async (at) => Json.maybe(await merge.observationRead(at)) },
       value: {
         read: async (at, ops) =>
           Json.value(
@@ -450,22 +400,13 @@ export class NativeStore implements StoreBinding {
         return mapping === null ? undefined : Mapping.decode(mapping);
       },
       page: { read: async (table) => (await id.list(table)).map((entry) => Mapping.decode(entry)) },
-      delete: async (table, localId) => id.delete(table, localId),
     };
     this.file = {
       write: async (input) => file.write(input),
-      meta: { write: async (metadata) => file.metaWrite(metadata) },
       read: async (storageId) => maybe(await file.read(storageId)),
       delete: async (storageId) => file.delete(storageId),
     };
-    this.upload = {
-      write: async (pending) => upload.write(pending),
-      read: async () => upload.list(),
-      lease: { write: async (args) => maybe(await upload.leaseWrite(args)) },
-      complete: async (localStorageId, owner, convexId, nowMs) =>
-        upload.complete(localStorageId, owner, convexId, nowMs),
-      delete: async (localStorageId) => upload.delete(localStorageId),
-    };
+    this.upload = { read: async () => upload.list() };
     this.schedule = {
       write: async (job) => schedule.write(job),
       read: async () => schedule.list(),
@@ -488,16 +429,9 @@ export class NativeStore implements StoreBinding {
       close: async () => remote.close(),
       pull: async (localProgress) => remote.pull(localProgress),
       identity: async () => Json.decode(await remote.identity()),
-      doc: { push: async () => remote.docPush() },
       scope: { write: (scope) => Promise.resolve(remote.scopeWrite(JSON.stringify(scope))) },
     };
     this.leader = { fence: native.fence() };
-    this.debug = {
-      heads: { read: async () => debug.headsRead() },
-      doc: { read: async (table, localId) => maybe(await debug.docRead(table, localId)) },
-      cursor: { read: async (subscription) => maybe(await debug.cursorRead(subscription)) },
-      member: { read: async (subscription) => Json.decode(await debug.memberRead(subscription)) },
-    };
   }
 
   static async open(

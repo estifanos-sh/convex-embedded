@@ -20,9 +20,7 @@ pub use ffi::{
 use std::collections::BTreeMap;
 
 use storage::FieldAt;
-use storage::{
-    CommitResult, DirtyHeadDebug, MergeMaterialization, ResultEntry, RowHead, ScheduledJob,
-};
+use storage::{CommitResult, MergeMaterialization, ResultEntry, ScheduledJob};
 use thiserror::Error;
 
 use crate::wire::{Request, Response};
@@ -326,11 +324,6 @@ fn doc_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Resp
     page_response(host.run(move |store| store.doc().page().read(&spec))?)
 }
 
-fn doc_keys_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
-    page_response(host.run(move |store| store.doc().keys().read(&spec))?)
-}
-
 fn doc_count_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (spec,): (storage::CountSpec,) = wire::payload(request)?;
     let count = host.run(move |store| store.doc().count().read(&spec))?;
@@ -360,46 +353,6 @@ fn merge_manifest_read(host: &host::StoreHost, request: &Request) -> BridgeResul
     manifest_response(manifest)
 }
 
-fn merge_checkpoint_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (at,): (model::MergeCheckpointRequest,) = wire::payload(request)?;
-    let checkpoint = host.run(move |store| {
-        store
-            .merge()
-            .checkpoint()
-            .read(&FieldAt::new(&at.table, &at.row_id, &at.field), at.epoch)
-    })?;
-    checkpoint_response(checkpoint)
-}
-
-fn merge_effect_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (at,): (model::MergeEffectRequest,) = wire::payload(request)?;
-    let effect = host.run(move |store| {
-        store.merge().effect().read(
-            &FieldAt::new(&at.table, &at.row_id, &at.field),
-            &at.effect_id,
-        )
-    })?;
-    effect_response(effect)
-}
-
-fn merge_effect_page_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (value,): (model::MergeEffectPageRequest,) = wire::payload(request)?;
-    let cursor = value.cursor.map(|cursor| storage::MergeEffectCursor {
-        created_time: cursor.created_time,
-        effect_id: cursor.effect_id,
-        cursor: cursor.cursor,
-    });
-    let page = host.run(move |store| {
-        store.merge().effect().list_after(
-            &FieldAt::new(&value.table, &value.row_id, &value.field),
-            value.epoch,
-            cursor.as_ref(),
-            value.limit,
-        )
-    })?;
-    effect_page_response(page)
-}
-
 fn merge_materialization_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (table, row_id, ops): (String, String, Option<Vec<storage::MergeOp>>) =
         wire::payload(request)?;
@@ -407,17 +360,6 @@ fn merge_materialization_read(host: &host::StoreHost, request: &Request) -> Brid
     let values =
         host.run(move |store| store.merge().materialization().read(&table, &row_id, &ops))?;
     materialization_response(values)
-}
-
-fn merge_observation_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (at,): (model::MergeFieldRequest,) = wire::payload(request)?;
-    let value = host.run(move |store| {
-        store
-            .merge()
-            .observation()
-            .read(&FieldAt::new(&at.table, &at.row_id, &at.field))
-    })?;
-    Response::value(&merge_observation_json(value))
 }
 
 fn merge_value_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -548,18 +490,6 @@ fn blob_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response
     ))
 }
 
-fn blob_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (key, bytes): (String, Vec<u8>) = wire::payload(request)?;
-    host.run(move |store| store.blob().write(&key, bytes))?;
-    unit()
-}
-
-fn blob_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (key,): (String,) = wire::payload(request)?;
-    host.run(move |store| store.blob().delete(&key))?;
-    unit()
-}
-
 fn result_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key,): (String,) = wire::payload(request)?;
     result_response(host.run(move |store| store.result().read(&key))?)
@@ -600,21 +530,9 @@ fn id_list(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> 
     )
 }
 
-fn id_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (table, local_id): (String, String) = wire::payload(request)?;
-    host.run(move |store| store.id().delete(&table, &local_id))?;
-    unit()
-}
-
 fn file_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (input,): (storage::FileStore,) = wire::payload(request)?;
     host.run(move |store| store.file().write(&input))?;
-    unit()
-}
-
-fn file_meta_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (metadata,): (storage::FileMetadata,) = wire::payload(request)?;
-    host.run(move |store| store.file().meta().write(&metadata))?;
     unit()
 }
 
@@ -630,13 +548,6 @@ fn file_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Respon
     unit()
 }
 
-fn upload_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (upload,): (model::PendingUpload,) = wire::payload(request)?;
-    let upload = upload.decode()?;
-    host.run(move |store| store.upload().write(&upload))?;
-    unit()
-}
-
 fn upload_list(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
     let values = host.run(|store| store.upload().list())?;
     Response::value(
@@ -645,30 +556,6 @@ fn upload_list(host: &host::StoreHost, _request: &Request) -> BridgeResult<Respo
             .map(model::PendingUpload::encode)
             .collect::<Vec<_>>(),
     )
-}
-
-fn upload_lease_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (lease,): (model::UploadLeaseWrite,) = wire::payload(request)?;
-    let lease = lease.decode()?;
-    let value = host.run(move |store| store.upload().lease().write(lease))?;
-    Response::value(&value.map(model::PendingUpload::encode))
-}
-
-fn upload_complete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (local_storage_id, owner, convex_id, now_ms): (String, String, String, i64) =
-        wire::payload(request)?;
-    let value = host.run(move |store| {
-        store
-            .upload()
-            .complete(&local_storage_id, &owner, &convex_id, now_ms)
-    })?;
-    Response::value(&value)
-}
-
-fn upload_delete(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (local_storage_id,): (String,) = wire::payload(request)?;
-    host.run(move |store| store.upload().delete(&local_storage_id))?;
-    unit()
 }
 
 fn schedule_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
@@ -753,10 +640,6 @@ fn remote_identity(host: &host::StoreHost, _request: &Request) -> BridgeResult<R
     Response::value(&host.remote_identity()?)
 }
 
-fn remote_doc_push(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    Response::value(&host.remote_doc_push()?)
-}
-
 fn remote_scope_write(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (scope,): (String,) = wire::payload(request)?;
     host.remote_scope_write(&scope)?;
@@ -768,45 +651,8 @@ fn remote_close(host: &host::StoreHost, _request: &Request) -> BridgeResult<Resp
     unit()
 }
 
-fn debug_heads_read(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    let values = host.run(|store| store.probe().dirty_heads())?;
-    Response::value(&values.iter().map(dirty_head).collect::<Vec<_>>())
-}
-
-fn debug_doc_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (table, local_id): (String, String) = wire::payload(request)?;
-    let value = host.run(move |store| store.remote().doc().read(&table, &local_id))?;
-    Response::value(&value.as_ref().map(remote_doc))
-}
-
-fn debug_cursor_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (subscription,): (String,) = wire::payload(request)?;
-    let value = host.run(move |store| store.remote().cursor().read(&subscription))?;
-    Response::value(&value)
-}
-
-fn debug_member_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
-    let (subscription,): (String,) = wire::payload(request)?;
-    let value = host.run(move |store| store.remote().member().list(&subscription))?;
-    Response::value(&serde_json::to_string(
-        &value
-            .iter()
-            .map(|member| {
-                serde_json::json!({
-                    "table": member.table,
-                    "serverDocumentId": member.server_document_id,
-                })
-            })
-            .collect::<Vec<_>>(),
-    )?)
-}
-
 fn merge_value_json(value: Option<storage::MergeProjectedValue>) -> Option<String> {
     value.map(storage::MergeProjectedValue::into_json)
-}
-
-fn merge_observation_json(value: Option<storage::MergeObservation>) -> Option<String> {
-    value.map(storage::MergeObservation::into_json)
 }
 
 /// A hand-built object with its absent members removed, as the artifact omits an absent field.
@@ -900,78 +746,6 @@ fn manifest_response(value: Option<storage::MergeFieldManifest>) -> BridgeResult
     Response::with_buffers(&json, vec![value.frontier, value.accepted_frontier])
 }
 
-fn checkpoint_response(value: Option<storage::MergeCheckpoint>) -> BridgeResult<Response> {
-    let Some(value) = value else {
-        return Response::value(&Option::<()>::None);
-    };
-    Response::with_buffers(
-        &present(serde_json::json!({
-            "table": value.table,
-            "rowId": value.row_id,
-            "field": value.field,
-            "kind": value.kind.as_wire(),
-            "epoch": value.epoch,
-            "hash": value.hash,
-            "throughCursor": value.through_cursor,
-            "createdTime": value.created_time,
-            "bytes": {"$buffer": 0},
-        })),
-        vec![value.bytes],
-    )
-}
-
-fn effect_json(value: &storage::MergeEffectRecord, buffer: usize) -> serde_json::Value {
-    present(serde_json::json!({
-        "effectId": value.effect_id,
-        "actorId": value.actor_id,
-        "table": value.table,
-        "rowId": value.row_id,
-        "field": value.field,
-        "kind": value.kind.as_wire(),
-        "epoch": value.epoch,
-        "hash": value.hash,
-        "intentJson": value.intent.as_ref().map(ToString::to_string),
-        "status": value.status.as_wire(),
-        "cursor": value.append_cursor,
-        "createdTime": value.created_time,
-        "bytes": {"$buffer": buffer},
-    }))
-}
-
-fn effect_response(value: Option<storage::MergeEffectRecord>) -> BridgeResult<Response> {
-    let Some(value) = value else {
-        return Response::value(&Option::<()>::None);
-    };
-    let json = effect_json(&value, 0);
-    Response::with_buffers(&json, vec![value.payload])
-}
-
-fn effect_page_response(page: storage::MergeEffectPage) -> BridgeResult<Response> {
-    let mut buffers = Vec::with_capacity(page.entries.len());
-    let entries = page
-        .entries
-        .into_iter()
-        .enumerate()
-        .map(|(index, effect)| {
-            let json = effect_json(&effect, index);
-            buffers.push(effect.payload);
-            json
-        })
-        .collect::<Vec<_>>();
-    Response::with_buffers(
-        &present(serde_json::json!({
-            "entries": entries,
-            "cursor": page.cursor.map(|cursor| serde_json::json!({
-                "createdTime": cursor.created_time,
-                "effectId": cursor.effect_id,
-                "cursor": cursor.cursor,
-            })),
-            "isDone": page.is_done,
-        })),
-        buffers,
-    )
-}
-
 fn result_response(value: Option<ResultEntry>) -> BridgeResult<Response> {
     let Some(value) = value else {
         return Response::value(&Option::<()>::None);
@@ -988,26 +762,6 @@ fn result_response(value: Option<ResultEntry>) -> BridgeResult<Response> {
         "clock": value.clock,
     });
     Response::with_buffers(&json, vec![value.skeleton, value.paths])
-}
-
-fn dirty_head(value: &DirtyHeadDebug) -> serde_json::Value {
-    present(serde_json::json!({
-        "table": value.row.table, "id": value.row.document_id, "op": value.op.as_str(),
-        "firstCommitSeq": value.first_commit_seq, "updatedCommitSeq": value.updated_commit_seq,
-        "createdTime": value.created_time, "updatedTime": value.updated_time,
-        "serverDocumentId": value.server_document_id, "baseProjectionHash": value.base_projection_hash,
-        "baseRootId": value.base_root_id, "baseNodeId": value.base_node_id, "logicalClock": value.logical_clock,
-    }))
-}
-
-fn remote_doc(value: &RowHead) -> serde_json::Value {
-    present(serde_json::json!({
-        "table": value.table, "localDocumentId": value.local_document_id,
-        "currentRevId": value.current_rev_id, "serverDocumentId": value.server_document_id,
-        "projectionHash": value.projection_hash, "currentRootId": value.current_root_id,
-        "currentNodeId": value.current_node_id, "serverBase": value.server_base,
-        "logicalClock": value.logical_clock, "updatedTime": value.updated_time,
-    }))
 }
 
 fn origin_page_json(page: &storage::OriginPage) -> BridgeResult<String> {
@@ -1088,19 +842,6 @@ mod tests {
         assert_eq!(encoded.matches("\"id\":").count(), 2048);
         assert!(encoded.contains("generated:0"));
         assert!(encoded.contains("generated:2047"));
-
-        let mut table = serde_json::Map::new();
-        table.insert("generated".to_owned(), deep_tree(2048));
-        let observation = super::merge_observation_json(Some(storage::MergeObservation {
-            kind: storage::MergeFieldKind::Doc,
-            epoch: 7,
-            version: 11,
-            observation: serde_json::Value::Object(table),
-        }))
-        .expect("observation exists");
-        assert_eq!(observation.matches("\"id\":").count(), 2048);
-        assert!(observation.contains("\"epoch\":7"));
-        assert!(observation.contains("\"version\":11"));
     }
 
     fn request(operation: &str, args: &serde_json::Value, buffers: Vec<Vec<u8>>) -> Vec<u8> {
@@ -1129,15 +870,19 @@ mod tests {
             }],
         }]);
         assert!(decode_response(&request_bytes(handle, &request("setup", &schema, vec![]))).ok);
+        let metadata = serde_json::json!({
+            "storageId": "_storage|key", "sha256": "0".repeat(64), "size": 3,
+            "createdTime": 1, "updatedTime": 1,
+        });
         let write = request(
-            "blob.write",
-            &serde_json::json!(["key", {"$buffer": 0}]),
+            "file.write",
+            &serde_json::json!([{ "bytes": {"$buffer": 0}, "metadata": metadata }]),
             vec![vec![1, 2, 3]],
         );
         assert!(decode_response(&request_bytes(handle, &write)).ok);
         let read = decode_response(&request_bytes(
             handle,
-            &request("blob.read", &serde_json::json!(["key"]), vec![]),
+            &request("blob.read", &serde_json::json!(["_storage|key"]), vec![]),
         ));
         assert!(read.ok);
         assert_eq!(read.buffers, [vec![1, 2, 3]]);

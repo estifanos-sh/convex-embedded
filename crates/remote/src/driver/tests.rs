@@ -65,12 +65,6 @@ impl RemoteDriver {
         self.pushes.dispatch(&mut self.session).await
     }
 
-    async fn ensure_live(&mut self) -> RemoteResult<RemoteTick> {
-        self.subscriptions
-            .ensure_live(&mut self.session, &mut self.pushes)
-            .await
-    }
-
     async fn receive_once(&mut self, timeout: Duration) -> RemoteResult<RemoteTick> {
         self.session.receive_once(&mut self.pushes, timeout).await
     }
@@ -1481,16 +1475,19 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
         crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
     driver.session.connected = true;
-    let pushed = driver.doc_push().await.unwrap();
+    let pushed = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
     assert_eq!(
-        pushed.tick.pending,
+        pushed.pending,
         Some(RemotePending {
             inflight: 1,
             mutations: 1,
             ..RemotePending::default()
         })
     );
-    assert_eq!(pushed.tick.push_attempted, 1);
+    assert_eq!(pushed.push_attempted, 1);
 
     let tick = driver
         .pull_ready_interruptible(false, || false)
@@ -1560,8 +1557,11 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
         crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
     driver.session.connected = true;
-    let pushed = driver.doc_push().await.unwrap();
-    assert_eq!(pushed.tick.push_attempted, 1);
+    let pushed = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(pushed.push_attempted, 1);
     trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1615,8 +1615,11 @@ async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
         crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
     driver.session.connected = true;
-    let pushed = driver.doc_push().await.unwrap();
-    assert_eq!(pushed.tick.push_attempted, 1);
+    let pushed = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(pushed.push_attempted, 1);
     clock.advance(40);
 
     let tick = driver
@@ -1811,11 +1814,14 @@ async fn replay_lane_dispatches_ready_prefix_before_any_response() {
     let mut driver = test_driver(store, transport);
     driver.session.connected = true;
 
-    let pushed = driver.doc_push().await.unwrap();
+    let pushed = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
 
-    assert_eq!(pushed.tick.push_attempted, 2);
+    assert_eq!(pushed.push_attempted, 2);
     assert_eq!(
-        pushed.tick.pending,
+        pushed.pending,
         Some(RemotePending {
             inflight: 2,
             mutations: 2,
@@ -1857,180 +1863,6 @@ async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
     let resumed = driver.push_after_remote_write(&mut || false).await.unwrap();
 
     assert_eq!(resumed.push_attempted, 1);
-}
-
-#[tokio::test]
-#[allow(clippy::too_many_lines)]
-async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_rebase() {
-    let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = documents_merge_store("remote-rebase-yield.db");
-    let first = Value::try_from(serde_json::json!({
-        "members": [{ "table": "documents", "rowId": "srv1" }],
-        "changes": [{
-            "op": "put",
-            "table": "documents",
-            "rowId": "srv1",
-            "plainHash": "plain:first",
-            "fields": { "title": "first" },
-        }],
-        "merge": [],
-    }))
-    .unwrap();
-    {
-        let mut state = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.query_results.push_back(first);
-        state.state_version = Some(StateVersion::initial());
-    }
-    store
-        .remote()
-        .envelope()
-        .write("edit", 1, &replay_envelope_json("edit", 1), 1)
-        .unwrap();
-    let mut driver = test_driver(Arc::clone(&store), transport);
-    driver.session.connected = true;
-    driver
-        .scope_write(RemoteScope {
-            subscriptions: vec![RemoteSubscription {
-                pull_fn: "documents:read".to_owned(),
-                pull_args: serde_json::json!({}),
-                result_cache_key: String::new(),
-                cursor: None,
-            }],
-        })
-        .unwrap();
-    driver.ensure_live().await.unwrap();
-    driver
-        .drive_remote_write(WriteAdmission::Next)
-        .await
-        .unwrap();
-
-    let initial = driver.doc_push().await.unwrap();
-    assert_eq!(initial.tick.push_attempted, 1);
-
-    let second = Value::try_from(serde_json::json!({
-        "members": [{ "table": "documents", "rowId": "srv1" }],
-        "changes": [{
-            "op": "put",
-            "table": "documents",
-            "rowId": "srv1",
-            "plainHash": "plain:second",
-            "fields": { "title": "authoritative" },
-        }],
-        "merge": [],
-    }))
-    .unwrap();
-    let (request_id, query_id, start_version) = {
-        let state = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let request_id = state
-            .sent
-            .iter()
-            .find_map(|message| match message {
-                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
-                _ => None,
-            })
-            .expect("the first replay emitted a mutation");
-        let query_id = state
-            .sent
-            .iter()
-            .find_map(|message| match message {
-                ClientMessage::ModifyQuerySet { modifications, .. } => modifications
-                    .iter()
-                    .find_map(|modification| match modification {
-                        QuerySetModification::Add(query) => Some(query.query_id),
-                        QuerySetModification::Remove { .. } => None,
-                    }),
-                _ => None,
-            })
-            .expect("the scope emitted a live query");
-        (
-            request_id,
-            query_id,
-            state
-                .state_version
-                .expect("the initial query transition has a version"),
-        )
-    };
-    let end_version = StateVersion {
-        ts: start_version
-            .ts
-            .succ()
-            .expect("the test timestamp should advance"),
-        ..start_version
-    };
-    {
-        let mut state = trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.events.extend([
-            TransportEvent::ServerMessage(ServerMessage::MutationResponse {
-                request_id,
-                result: rebase_push_result("edit").into(),
-                ts: Some(end_version.ts),
-                log_lines: LogLinesMessage(Vec::new()),
-            }),
-            TransportEvent::ServerMessage(ServerMessage::Transition {
-                start_version,
-                end_version,
-                modifications: vec![StateModification::QueryUpdated {
-                    query_id,
-                    value: second,
-                    log_lines: LogLinesMessage(Vec::new()),
-                    journal: None,
-                }],
-                client_clock_skew: None,
-                server_ts: None,
-            }),
-        ]);
-        state.state_version = Some(end_version);
-    }
-
-    driver.receive_once(Duration::ZERO).await.unwrap();
-    assert!(
-        driver.pushes.replay.is_waiting_for_remote_write(),
-        "the rebase verdict settles on its response, before the covering transition"
-    );
-    driver.receive_once(Duration::ZERO).await.unwrap();
-    assert!(driver.pushes.replay.is_waiting_for_remote_write());
-    assert!(
-        driver.subscriptions.writes.pending.is_empty(),
-        "the actor yield happens after ingress but before the changed result is queued"
-    );
-
-    let pushed = driver.doc_push().await.unwrap();
-
-    assert_eq!(pushed.tick.push_attempted, 1);
-    assert!(!driver.pushes.replay.is_waiting_for_remote_write());
-    assert_eq!(driver.pushes.inflight.len(), 1);
-    let page = store
-        .doc()
-        .page()
-        .read(&storage::ReadSpec {
-            table: "documents".to_owned(),
-            ..storage::ReadSpec::default()
-        })
-        .unwrap();
-    assert_eq!(
-        storage::testkit::parse_docs(&page)[0]["title"],
-        "authoritative",
-        "the changed subscription is durably projected before replay resumes"
-    );
-    assert_eq!(
-        trace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .sent
-            .iter()
-            .filter(|message| matches!(message, ClientMessage::Mutation { .. }))
-            .count(),
-        2
-    );
 }
 
 #[test]
@@ -2538,13 +2370,16 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
         "hosted state stopped moving, so no page write is or can be queued"
     );
 
-    let pushed = driver.doc_push().await.unwrap();
+    let pushed = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
 
     assert!(
         !driver.pushes.replay.is_waiting_for_remote_write(),
         "an unsatisfiable rebase wait releases instead of pinning the push lane"
     );
-    assert_eq!(pushed.tick.push_attempted, 1);
+    assert_eq!(pushed.push_attempted, 1);
     assert_eq!(sent_mutation_frames(&trace), 1);
     assert_eq!(driver.pushes.inflight.len(), 1);
 }
@@ -2971,92 +2806,6 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
     assert!(driver.subscriptions.writes.active.is_none());
     assert_eq!(tick.push_accepted, 2);
     assert_eq!(tick.pull_snapshots, 1);
-}
-
-#[tokio::test]
-async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write() {
-    let trace = Arc::new(Mutex::new(TransportTrace {
-        auto_respond_to_mutations: true,
-        mutation_settlements: VecDeque::from([applied_push_result("foreground")]),
-        ..TransportTrace::default()
-    }));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
-    let store = test_store("remote-foreground-priority.db");
-    store
-        .remote()
-        .envelope()
-        .write("foreground", 1, &replay_envelope_json("foreground", 1), 1)
-        .unwrap();
-    let mut driver = test_driver(store, transport);
-    driver.session.connected = true;
-    let actor_trace = Arc::clone(&driver.session.actor_trace);
-
-    let remote_write_release = Arc::new(Notify::new());
-    let release = Arc::clone(&remote_write_release);
-    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
-        future: Box::pin(async move {
-            release.notified().await;
-            Ok(empty_pull_result())
-        }),
-        pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
-        subscription: "active".to_owned(),
-    });
-    driver.subscriptions.writes.stage(PendingRemoteWrite {
-        pull_changes: 0,
-        result: Some(FunctionResult::Value(Value::Null)),
-        subscription: "queued".to_owned(),
-        write: empty_remote_write("queued"),
-    });
-
-    let (commands, receiver) = mpsc::channel(2);
-    driver.commands = receiver;
-    let task = tokio::spawn(driver.run(|_| {}));
-
-    let (doc_response, doc_completed) = oneshot::channel();
-    commands
-        .send(RemoteCommand::DocPush {
-            response: doc_response,
-        })
-        .await
-        .unwrap();
-    let (scope_response, scope_acked) = oneshot::channel();
-    commands
-        .send(RemoteCommand::ScopeWrite {
-            scope: RemoteScope::default(),
-            response: scope_response,
-        })
-        .await
-        .unwrap();
-    scope_acked.await.unwrap().unwrap();
-
-    remote_write_release.notify_one();
-
-    wait_for_actor_trace(
-        &actor_trace,
-        &[
-            "remote_write",
-            "mutation_response",
-            "settlement",
-            "transition",
-            "remote_write",
-        ],
-        "the deferred foreground DocPush did not settle before the next queued remote write",
-    )
-    .await;
-
-    doc_completed.await.unwrap().unwrap();
-    assert_eq!(sent_mutation_frames(&trace), 1);
-
-    let (response, closed) = oneshot::channel();
-    commands
-        .send(RemoteCommand::Close { response })
-        .await
-        .unwrap();
-    closed.await.unwrap().unwrap();
-    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -5271,10 +5020,13 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
     };
     let mut driver = test_driver(store, transport);
     driver.session.connected = true;
-    let pushed = driver.doc_push().await.unwrap();
-    assert_eq!(pushed.tick.push_attempted, 1, "the replay is inflight");
+    let pushed = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(pushed.push_attempted, 1, "the replay is inflight");
     assert_eq!(
-        pushed.tick.push_accepted, 0,
+        pushed.push_accepted, 0,
         "its response has not been read yet",
     );
 

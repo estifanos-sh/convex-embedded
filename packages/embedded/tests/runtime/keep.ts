@@ -190,31 +190,24 @@ async function durable<T>(path: string, read: (store: NativeBinding) => Promise<
   }
 }
 
-/** The bytes of every stored causal effect of one field, oldest first. */
-async function effects(store: NativeBinding, rowId: string, field: string): Promise<number[][]> {
-  const merge = store.merge();
-  const manifest = await merge.manifestRead({ table: "documents", rowId, field });
-  if (manifest === null || manifest === undefined) return [];
-  const page = await merge.effectPageRead({
-    table: "documents",
-    rowId,
-    field,
-    epoch: Number(manifest.epoch),
-    limit: 4_096,
-  });
-  return page.entries.map((entry) => [...entry.bytes]);
-}
-
 describe("a merge field the target schema no longer declares", () => {
-  test("the field's causal state stays durable through the generation that dropped it", async () => {
-    const path = temporaryPath("keep_dropped_dormant");
+  test("a schema that stops declaring the field opens the store rather than refusing", async () => {
+    const path = temporaryPath("keep_dropped_opens");
     try {
-      const id = await authored(path);
-      const before = await durable(path, (store) => effects(store, id, "body"));
-      expect(before.length).toBeGreaterThan(0);
+      await authored(path);
+      const upgraded = client(path, droppedSchema, droppedModules);
+      try {
+        await expect(upgraded.open()).resolves.toBeUndefined();
+      } finally {
+        await upgraded.close();
+      }
 
-      await opened(path, droppedSchema, droppedModules, rows);
-      expect(await durable(path, (store) => effects(store, id, "body"))).toEqual(before);
+      const demotion = client(path, demotedSchema, demotedModules);
+      try {
+        await expect(demotion.open()).resolves.toBeUndefined();
+      } finally {
+        await demotion.close();
+      }
     } finally {
       rmSync(path, { force: true });
     }
@@ -291,28 +284,54 @@ describe("a plain field that becomes a merge field", () => {
       rmSync(path, { force: true });
     }
   });
+});
 
-  // The byte-identical half of the law, checked on the seeding path that is still reachable: a
-  // plain value written into a declared merge field. Two devices author the same value and their
-  // seed effects must agree byte for byte, because a seed authored under a device-specific peer
-  // would merge as a second copy of the text rather than as the same one.
-  test("two devices seed the same value byte-identically", async () => {
-    const paths = [temporaryPath("keep_seed_device_a"), temporaryPath("keep_seed_device_b")];
-    try {
-      const seeds: Array<number[] | undefined> = [];
-      for (const path of paths) {
-        const id = await opened(path, textSchema, textModules, (open) =>
-          open.mutation(create, {
-            body: "history",
-            title: "one",
-          }),
-        );
-        seeds.push((await durable(path, (store) => effects(store, id, "body")))[0]);
+describe("a runtime nobody asked to maintain anything", () => {
+  const edits = 64;
+  const chunk = "x".repeat(1_024);
+
+  /**
+   * Authors one document and `edits` further operations on its merge field, then reopens the store.
+   * The reopen matters: a startup sweep is the other place a background heuristic would run.
+   */
+  async function load(path: string): Promise<string> {
+    const id = await opened(path, textSchema, textModules, async (open) => {
+      const rowId = await open.mutation(create, {
+        body: "history",
+        title: "one",
+      });
+      for (let index = 0; index < edits; index += 1) {
+        await open.mutation(splice, { id: rowId, index: 0, insert: chunk });
       }
-      // The two fallbacks differ so that a pair of missing seeds fails rather than agrees.
-      expect(seeds[0] ?? null).toEqual(seeds[1] ?? undefined);
+      return rowId;
+    });
+    await opened(path, textSchema, textModules, rows);
+    return id;
+  }
+
+  test("the authored text is whole after the same load", async () => {
+    const path = temporaryPath("keep_no_removal_value");
+    try {
+      await load(path);
+      const body = await opened(
+        path,
+        textSchema,
+        textModules,
+        async (open) => (await rows(open))[0]?.body,
+      );
+      expect(body).toBe(`${chunk.repeat(edits)}history`);
     } finally {
-      for (const path of paths) rmSync(path, { force: true });
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("a runtime the application never scheduled against schedules nothing", async () => {
+    const path = temporaryPath("keep_no_schedule");
+    try {
+      await load(path);
+      expect(await durable(path, (store) => store.schedule().list())).toEqual([]);
+    } finally {
+      rmSync(path, { force: true });
     }
   });
 });

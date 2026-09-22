@@ -36,7 +36,6 @@ function fractionalStore(): RuntimeStorageWriter {
     },
     merge: emptyMergeStorage(),
     id: idStorage(new Map()),
-    key: { page: { read: async () => ({ ids: [], creationTimes: [], cursor: null }) } },
   };
 }
 

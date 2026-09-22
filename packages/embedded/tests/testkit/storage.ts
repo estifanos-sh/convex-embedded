@@ -72,13 +72,7 @@ export function mutationStorage(
 export function emptyMergeStorage() {
   return {
     manifest: { read: () => Promise.resolve(undefined) },
-    checkpoint: { read: () => Promise.resolve(undefined) },
-    effect: {
-      read: () => Promise.resolve(undefined),
-      page: { read: () => Promise.resolve({ entries: [], isDone: true }) },
-    },
     materialize: { read: () => Promise.resolve([]) },
-    observation: { read: () => Promise.resolve(undefined) },
     value: { read: () => Promise.resolve(undefined) },
   };
 }

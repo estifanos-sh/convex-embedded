@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use storage::{StoreSchema, UploadLease};
+use storage::StoreSchema;
 
 use crate::{BridgeError, BridgeResult};
 
@@ -15,49 +15,12 @@ pub(crate) struct MergeFieldRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MergeEffectPageRequest {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub epoch: i64,
-    pub cursor: Option<MergeEffectCursor>,
-    pub limit: usize,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MergeCheckpointRequest {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub epoch: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MergeEffectRequest {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub effect_id: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MergeChangePageRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub limit: usize,
     pub cursor: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct MergeEffectCursor {
-    pub created_time: i64,
-    pub effect_id: String,
-    pub cursor: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,7 +64,7 @@ pub(crate) struct CommitOptions {
     pub include_changes: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PendingUpload {
     pub local_storage_id: String,
@@ -116,16 +79,6 @@ pub(crate) struct PendingUpload {
     pub lease_until: Option<i64>,
     pub created_time: i64,
     pub updated_time: i64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct UploadLeaseWrite {
-    pub lease: String,
-    pub local_storage_id: Option<String>,
-    pub owner: String,
-    pub now_ms: i64,
-    pub lease_until: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -207,54 +160,6 @@ impl CommitOptions {
             push.after_images_commit_ts = value.push_after_images_commit_ts.unwrap_or(false);
         }
         Ok(options)
-    }
-}
-
-impl PendingUpload {
-    pub(crate) fn decode(self) -> BridgeResult<storage::PendingUpload> {
-        let value = self;
-        let lease =
-            UploadLease::decode(&value.state, value.owner, value.lease_until).ok_or_else(|| {
-                BridgeError::Protocol(format!("invalid upload state {}", value.state))
-            })?;
-        Ok(storage::PendingUpload {
-            local_storage_id: value.local_storage_id,
-            sha256: value.sha256,
-            size: value.size,
-            content_type: value.content_type,
-            lease,
-            created_time: value.created_time,
-            updated_time: value.updated_time,
-        })
-    }
-}
-
-impl UploadLeaseWrite {
-    pub(crate) fn decode(self) -> BridgeResult<storage::UploadLeaseWrite> {
-        let value = self;
-        match (
-            value.lease.as_str(),
-            value.local_storage_id,
-            value.lease_until,
-        ) {
-            ("claimed", local_storage_id, Some(lease_until)) => {
-                Ok(storage::UploadLeaseWrite::Claimed {
-                    local_storage_id,
-                    owner: value.owner,
-                    now_ms: value.now_ms,
-                    lease_until,
-                })
-            }
-            ("pending", Some(local_storage_id), None) => Ok(storage::UploadLeaseWrite::Pending {
-                local_storage_id,
-                owner: value.owner,
-                now_ms: value.now_ms,
-            }),
-            _ => Err(BridgeError::Protocol(format!(
-                "invalid upload lease {}",
-                value.lease
-            ))),
-        }
     }
 }
 
@@ -419,26 +324,7 @@ mod round_trip_tests {
     }
 
     #[test]
-    fn every_upload_lease_and_job_state_crosses_the_bridge_whole() {
-        for lease in [
-            storage::UploadLease::Pending,
-            storage::UploadLease::Claimed {
-                owner: "runner".to_owned(),
-                lease_until: 99,
-            },
-        ] {
-            let value = storage::PendingUpload {
-                local_storage_id: "_storage|local".to_owned(),
-                sha256: "1".repeat(64),
-                size: 1 << 40,
-                content_type: Some("image/png".to_owned()),
-                lease,
-                created_time: 3,
-                updated_time: 4,
-            };
-            let back: super::PendingUpload = crossed(&super::PendingUpload::encode(value.clone()));
-            assert_eq!(back.decode().unwrap(), value);
-        }
+    fn every_job_state_crosses_the_bridge_whole() {
         for state in [
             storage::ScheduledState::Pending,
             storage::ScheduledState::Running { lease_until: 7 },

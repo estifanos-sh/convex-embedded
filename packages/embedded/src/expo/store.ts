@@ -4,7 +4,6 @@ import type {
   NativeBinding,
   NativeBlob,
   NativeClock,
-  NativeDebug,
   NativeDoc,
   NativeFence,
   NativeFile,
@@ -117,7 +116,6 @@ export class ExpoBinding implements NativeBinding {
       localFieldsRead: (table, id) => this.invoke("doc.localFieldsRead", [table, id]),
       versionRead: (table, id) => this.invoke("doc.versionRead", [table, id]),
       pageRead: (spec) => this.invoke("doc.pageRead", [spec]),
-      keysRead: (spec) => this.invoke("doc.keysRead", [spec]),
       countRead: (spec) => this.invoke("doc.countRead", [spec]),
       baseRead: (table, id) => this.invoke("doc.baseRead", [table, id]),
     };
@@ -126,15 +124,11 @@ export class ExpoBinding implements NativeBinding {
   merge(): NativeMerge {
     return {
       manifestRead: (field) => this.invoke("merge.manifestRead", [field]),
-      checkpointRead: (field) => this.invoke("merge.checkpointRead", [field]),
-      effectRead: (field) => this.invoke("merge.effectRead", [field]),
-      effectPageRead: (request) => this.invoke("merge.effectPageRead", [request]),
       changeCursor: (field) => this.invoke("merge.changeCursor", [field]),
       changeList: (request) => this.invoke("merge.changeList", [request]),
       materializationRead: (table, rowId, ops) =>
         this.invoke("merge.materializationRead", [table, rowId, ops]),
       valueRead: (field, ops) => this.invoke("merge.valueRead", [field, ops]),
-      observationRead: (field) => this.invoke("merge.observationRead", [field]),
       fieldHas: (field) => this.invoke("merge.fieldHas", [field]),
       fieldRead: (field, requestJson) => this.invoke("merge.fieldRead", [field, requestJson]),
       fieldAuthor: (request, plan) => this.invoke("merge.fieldAuthor", [request, plan]),
@@ -153,11 +147,7 @@ export class ExpoBinding implements NativeBinding {
   }
 
   blob(): NativeBlob {
-    return {
-      read: (key) => this.invoke("blob.read", [key]),
-      write: (key, bytes) => this.invoke("blob.write", [key, bytes]),
-      delete: (key) => this.invoke("blob.delete", [key]),
-    };
+    return { read: (key) => this.invoke("blob.read", [key]) };
   }
 
   result(): NativeResult {
@@ -173,28 +163,19 @@ export class ExpoBinding implements NativeBinding {
       write: (mapping) => this.invoke("id.write", [mapping]),
       read: (table, localId) => this.invoke("id.read", [table, localId]),
       list: (table) => this.invoke("id.list", [table]),
-      delete: (table, localId) => this.invoke("id.delete", [table, localId]),
     };
   }
 
   file(): NativeFile {
     return {
       write: (input) => this.invoke("file.write", [input]),
-      metaWrite: (metadata) => this.invoke("file.metaWrite", [metadata]),
       read: (storageId) => this.invoke("file.read", [storageId]),
       delete: (storageId) => this.invoke("file.delete", [storageId]),
     };
   }
 
   upload(): NativeUpload {
-    return {
-      write: (upload) => this.invoke("upload.write", [upload]),
-      list: () => this.invoke("upload.list", []),
-      leaseWrite: (args) => this.invoke("upload.leaseWrite", [args]),
-      complete: (localStorageId, owner, convexId, nowMs) =>
-        this.invoke("upload.complete", [localStorageId, owner, convexId, nowMs]),
-      delete: (localStorageId) => this.invoke("upload.delete", [localStorageId]),
-    };
+    return { list: () => this.invoke("upload.list", []) };
   }
 
   schedule(): NativeSchedule {
@@ -217,15 +198,6 @@ export class ExpoBinding implements NativeBinding {
     return {
       write: () =>
         Promise.reject(new Error("Convex Embedded Expo storage does not fence a leader.")),
-    };
-  }
-
-  debug(): NativeDebug {
-    return {
-      headsRead: () => this.invoke("debug.headsRead", []),
-      docRead: (table, localId) => this.invoke("debug.docRead", [table, localId]),
-      cursorRead: (subscription) => this.invoke("debug.cursorRead", [subscription]),
-      memberRead: (subscription) => this.invoke("debug.memberRead", [subscription]),
     };
   }
 
@@ -293,10 +265,6 @@ class ExpoRemote implements NativeRemote {
 
   identity(): Promise<string> {
     return this.invoke("remote.identity", []);
-  }
-
-  docPush(): ReturnType<NativeRemote["docPush"]> {
-    return this.invoke("remote.docPush", []);
   }
 
   scopeWrite(scopeJson: string): Promise<void> {

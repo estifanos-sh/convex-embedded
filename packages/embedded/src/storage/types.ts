@@ -258,12 +258,6 @@ export interface DocPage {
   deviceFields?: Record<string, Record<string, unknown>>;
 }
 
-export interface KeyPage {
-  ids: string[];
-  creationTimes: number[];
-  cursor: string | null;
-}
-
 export interface DeleteResult {
   commitsDeleted: number;
   mutationsDeleted: number;
@@ -282,34 +276,6 @@ export type IdMapping = IdMappingBase &
     | { mapping: "mapped"; convexId: string }
     | { mapping: "deleted"; convexId?: string }
   );
-
-export interface DirtyHeadDebug {
-  table: string;
-  id: string;
-  op: "write" | "delete";
-  firstCommitSeq: number;
-  updatedCommitSeq: number;
-  createdTime: number;
-  updatedTime: number;
-  serverDocumentId?: string;
-  baseProjectionHash?: string;
-  baseRootId?: string;
-  baseNodeId?: string;
-  logicalClock: number;
-}
-
-export interface RemoteDocDebug {
-  table: string;
-  localDocumentId: string;
-  currentRevId: string;
-  serverDocumentId: string;
-  projectionHash: string;
-  currentRootId?: string;
-  currentNodeId?: string;
-  serverBase?: string;
-  logicalClock: number;
-  updatedTime: number;
-}
 
 export interface FileMetadata {
   storageId: string;
@@ -401,73 +367,11 @@ export interface MergeManifest {
   held: boolean;
 }
 
-export interface MergeObservation {
-  kind: MergeFieldKind;
-  epoch: number;
-  version: number;
-  observation: Readonly<Record<string, unknown>>;
-}
-
-export interface MergeCheckpoint {
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-  epoch: number;
-  hash: string;
-  throughCursor?: string;
-  createdTime: number;
-  bytes: Uint8Array;
-}
-
-export interface MergeEffect {
-  effectId: string;
-  actorId?: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: MergeFieldKind;
-  epoch: number;
-  hash: string;
-  intentJson?: string;
-  status: "pending" | "accepted" | "applied" | "rejected";
-  cursor?: string;
-  createdTime: number;
-  bytes: Uint8Array;
-}
-
-export interface MergeEffectCursor {
-  createdTime: number;
-  effectId: string;
-  cursor: string;
-}
-
-export interface MergeEffectPageRead {
-  table: string;
-  rowId: string;
-  field: string;
-  epoch: number;
-  cursor?: MergeEffectCursor;
-  limit: number;
-}
-
-export interface MergeEffectPage {
-  entries: MergeEffect[];
-  cursor?: MergeEffectCursor;
-  isDone: boolean;
-}
-
 export interface MergeReads {
   manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
-  checkpoint: { read(at: FieldRef, epoch: number): Promise<MergeCheckpoint | undefined> };
-  effect: {
-    read(at: FieldRef, effectId: string): Promise<MergeEffect | undefined>;
-    page: { read(request: MergeEffectPageRead): Promise<MergeEffectPage> };
-  };
   materialize: {
     read(table: string, rowId: string, ops?: MergeOp[]): Promise<MergeRevisionSnapshot[]>;
   };
-  observation: { read(at: FieldRef): Promise<MergeObservation | undefined> };
   value: { read(at: FieldRef, ops?: MergeOp[]): Promise<unknown> };
 }
 
@@ -518,10 +422,6 @@ export interface ResultSurface {
   delete(key: string): Promise<void>;
 }
 
-export interface KeySurface {
-  page: { read(spec: ReadSpec): Promise<KeyPage> };
-}
-
 export interface MutationSurface {
   write(call: MutationCall, options?: { fresh?: boolean }): Promise<MutationRecord>;
   fail(mutationId: string, error: string): Promise<void>;
@@ -539,54 +439,22 @@ export interface LedgerSurface {
 
 export interface BlobSurface {
   read(key: string): Promise<Uint8Array | null>;
-  write(key: string, bytes: Uint8Array): Promise<void>;
-  delete(key: string): Promise<void>;
 }
 
 export interface IdSurface {
   write(mapping: IdMapping): Promise<void>;
   read(table: string, localId: string): Promise<IdMapping | undefined>;
   page: { read(table: string): Promise<IdMapping[]> };
-  delete(table: string, localId: string): Promise<void>;
 }
 
 export interface FileSurface {
   write(input: FileStore): Promise<void>;
-  meta: { write(metadata: FileMetadata): Promise<void> };
   read(storageId: string): Promise<FileMetadata | undefined>;
   delete(storageId: string): Promise<void>;
 }
 
-export type UploadLeaseWrite =
-  | {
-      lease: "claimed";
-      localStorageId?: string;
-      owner: string;
-      nowMs: number;
-      leaseUntil: number;
-    }
-  | {
-      lease: "pending";
-      localStorageId: string;
-      owner: string;
-      nowMs: number;
-    };
-
-export interface UploadLeaseSurface {
-  write(args: UploadLeaseWrite): Promise<PendingUpload | undefined>;
-}
-
 export interface UploadSurface {
-  write(upload: PendingUpload): Promise<void>;
   read(): Promise<PendingUpload[]>;
-  lease: UploadLeaseSurface;
-  complete(
-    localStorageId: string,
-    owner: string,
-    convexId: string,
-    nowMs: number,
-  ): Promise<boolean>;
-  delete(localStorageId: string): Promise<void>;
 }
 
 export interface ScheduleSurface {
@@ -621,9 +489,6 @@ export interface RemoteSurface {
   close(): Promise<void>;
   pull(localProgress: boolean): Promise<RemoteTick>;
   identity(): Promise<RemoteIdentity>;
-  doc: {
-    push(): Promise<RemoteDocPushWire>;
-  };
   scope: { write(scope: RemoteScope): Promise<void> };
 }
 
@@ -637,11 +502,6 @@ export interface RemoteIdentity {
   identity: UserIdentity | null;
   identityKey?: string;
   contractId: string;
-}
-
-export interface RemoteDocPushWire {
-  state: "blocked" | "settled";
-  tick: RemoteTick;
 }
 
 export interface RemoteTick {
@@ -812,7 +672,6 @@ export interface RuntimeStorage {
   /** A store without the field slice opens no collaborative field handles. */
   readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "change">>;
   readonly local?: LocalSurface;
-  readonly key: KeySurface;
   readonly clock: ClockSurface;
   readonly id: IdSurface;
   readonly result?: ResultSurface;
@@ -823,7 +682,7 @@ export interface RuntimeStorage {
 
 export type RuntimeStorageReader = Pick<
   RuntimeStorage,
-  "capabilities" | "doc" | "merge" | "local" | "key" | "id" | "result" | "remote"
+  "capabilities" | "doc" | "merge" | "local" | "id" | "result" | "remote"
 >;
 
 export type RuntimeStorageWriter = RuntimeStorage;

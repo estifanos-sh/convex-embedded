@@ -11,7 +11,6 @@ import type {
   CountSpec,
   DocPage,
   IdMapping,
-  KeyPage,
   MergeAuthorExecution,
   MergeFieldKind,
   MergeOp,
@@ -278,13 +277,6 @@ export const Page = {
             ),
           }),
     };
-  },
-};
-
-export const Keys = {
-  decode(page: BindingPage): KeyPage {
-    const keys: { ids: string[]; cts: number[] } = Json.decode(page.text);
-    return { ids: keys.ids, creationTimes: keys.cts, cursor: page.cursor ?? null };
   },
 };
 

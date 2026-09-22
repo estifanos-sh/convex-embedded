@@ -90,8 +90,6 @@ describe("storage binding parity corpus", () => {
       },
       merge: () => ({
         manifestRead: async () => hydrate(corpus.merge.manifest),
-        effectRead: async () => hydrate(corpus.merge.effect),
-        effectPageRead: async () => ({ entries: [hydrate(corpus.merge.effect)], isDone: true }),
         materializationRead: async () => hydrate(corpus.merge.materialization),
       }),
     });
@@ -141,11 +139,6 @@ describe("storage binding parity corpus", () => {
     await expect(binding.merge.manifest.read(field)).resolves.toMatchObject({
       epoch: 2,
       frontier: Uint8Array.from([1, 2]),
-    });
-    await expect(binding.merge.effect.read(field, "effect:1")).resolves.toMatchObject({
-      effectId: "effect:1",
-      createdTime: 3,
-      bytes: Uint8Array.from([1, 2, 3]),
     });
     const [materialized] = await binding.merge.materialize.read("documents", "documents:1");
     expect(materialized).toMatchObject({ field: "body", hash: "materialized:1" });

@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     config::RemoteConfig,
-    driver::{RemoteDocPush, RemoteDriver, RemoteHandle, RemoteScope},
+    driver::{RemoteDriver, RemoteHandle, RemoteScope},
     store::{RemoteStore, SystemClock},
     transport::WebSocketTransport,
     upload::HttpRemoteUploader,
@@ -79,10 +79,6 @@ impl RemoteClient {
 
     pub async fn pull(&self) -> RemoteResult<RemoteTick> {
         self.running()?.pull_once().await
-    }
-
-    pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
-        self.running()?.doc_push().await
     }
 
     pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {

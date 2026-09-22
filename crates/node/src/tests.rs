@@ -11,7 +11,7 @@ use crate::batch::{
 };
 use crate::id::JsIdMapping;
 use crate::lane::Job;
-use crate::merge::{JsMergeEffect, JsMergeManifest, JsMergeMaterialization};
+use crate::merge::{JsMergeManifest, JsMergeMaterialization};
 use crate::remote::JsRemoteTick;
 use crate::remote::LaneStore;
 use crate::schedule::JsScheduledJob;
@@ -847,7 +847,6 @@ fn storage_binding_parity_corpus_reaches_the_shared_napi_converters() {
     assert_storage_input_converters(&corpus);
     assert_commit_result_converter(&corpus);
     assert_manifest_converter(&corpus);
-    assert_effect_converter(&corpus);
     assert_materialization_converter(&corpus);
 }
 
@@ -981,49 +980,6 @@ fn assert_manifest_converter(corpus: &serde_json::Value) {
             .map(|checkpoint| checkpoint.hash)
             .as_deref(),
         corpus["merge"]["manifest"]["checkpoint"]["hash"].as_str()
-    );
-}
-
-fn assert_effect_converter(corpus: &serde_json::Value) {
-    let intent = corpus["merge"]["effect"]["intentJson"]
-        .as_str()
-        .expect("effect intent JSON");
-    let effect = JsMergeEffect::encode(storage::MergeEffectRecord {
-        effect_id: "effect:1".to_owned(),
-        actor_id: None,
-        table: "documents".to_owned(),
-        row_id: "documents:1".to_owned(),
-        field: "body".to_owned(),
-        kind: storage::MergeFieldKind::Text,
-        epoch: 2,
-        payload: vec![1, 2, 3],
-        hash: "hash:1".to_owned(),
-        intent: Some(serde_json::from_str(intent).expect("effect intent is JSON")),
-        status: storage::MergeEffectStatus::Applied,
-        append_cursor: None,
-        created_time: 3,
-    });
-    assert_eq!(effect.table, "documents");
-    assert_eq!(effect.row_id, "documents:1");
-    assert_eq!(effect.field, "body");
-    assert_eq!(effect.actor_id, None);
-    assert_eq!(
-        effect.status,
-        corpus["merge"]["effect"]["status"]
-            .as_str()
-            .expect("effect status")
-    );
-    assert_eq!(effect.bytes.to_vec(), [1, 2, 3]);
-    assert_eq!(effect.created_time, 3);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(
-            effect
-                .intent_json
-                .as_deref()
-                .expect("native effect intent JSON"),
-        )
-        .expect("native effect intent is JSON"),
-        serde_json::from_str::<serde_json::Value>(intent).expect("fixture effect intent is JSON")
     );
 }
 

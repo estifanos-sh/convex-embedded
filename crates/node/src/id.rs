@@ -53,14 +53,7 @@ impl Id {
                 .map(|rows| rows.into_iter().map(JsIdMapping::encode).collect())
         })
     }
-
-    #[napi]
-    pub fn delete(&self, env: Env, table: String, local_id: String) -> napi::Result<Reply<()>> {
-        self.lane
-            .run(env, move |store| store.id().delete(&table, &local_id))
-    }
 }
-
 impl JsIdMapping {
     pub(crate) fn decode(self) -> napi::Result<IdMapping> {
         let content = IdMappingContent::decode(&self.state, self.convex_id).ok_or_else(|| {

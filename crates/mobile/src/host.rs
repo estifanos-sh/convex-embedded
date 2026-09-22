@@ -152,10 +152,6 @@ impl StoreHost {
         self.with_remote(|remote| remote.identity())
     }
 
-    pub(crate) fn remote_doc_push(&self) -> BridgeResult<serde_json::Value> {
-        self.with_remote(|remote| remote.doc_push())
-    }
-
     pub(crate) fn remote_scope_write(&self, scope: &str) -> BridgeResult<()> {
         self.with_remote(|remote| remote.scope_write(scope))
     }

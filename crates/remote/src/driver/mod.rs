@@ -52,19 +52,6 @@ const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_
 const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RemoteDocPushState {
-    Blocked,
-    Settled,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct RemoteDocPush {
-    pub state: RemoteDocPushState,
-    pub tick: RemoteTick,
-}
-
 /// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to
 /// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
 /// client publishes exact query descriptors rather than a client-computed range.
@@ -126,9 +113,6 @@ pub(crate) enum RemoteCommand {
         local_progress: bool,
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
     },
-    DocPush {
-        response: oneshot::Sender<RemoteResult<RemoteDocPush>>,
-    },
     ScopeWrite {
         scope: RemoteScope,
         response: oneshot::Sender<RemoteResult<()>>,
@@ -167,11 +151,6 @@ impl RemoteHandle {
             response,
         })
         .await
-    }
-
-    pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
-        self.request(|response| RemoteCommand::DocPush { response })
-            .await
     }
 
     pub async fn identity(&self) -> RemoteResult<String> {
@@ -229,8 +208,8 @@ impl RemoteHandle {
 enum WriteAdmission {
     /// The next queued write starts as soon as the lane is free.
     Next,
-    /// A foreground replay is waiting behind the active write. Finish it and stop: otherwise the
-    /// whole queued remote-write backlog drains first and the deferred `DocPush` starves behind it.
+    /// A replay is waiting behind the active write. Finish it and stop: otherwise the whole
+    /// queued remote-write backlog drains first and the replay starves behind it.
     ActiveOnly,
 }
 
@@ -361,9 +340,9 @@ impl RemoteDriver {
 
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
 
-        // This is the host path a browser uses, and it never sends `DocPush`. Release the rebase
-        // wait here as well, then resume the retained envelope in the same turn: otherwise a wait
-        // whose witness can no longer move leaves `pending.mutations` climbing with no settlement.
+        // Release the rebase wait here as well, then resume the retained envelope in the same
+        // turn: otherwise a wait whose witness can no longer move leaves `pending.mutations`
+        // climbing with no settlement.
         if self.pushes.replay.is_waiting_for_remote_write() {
             self.release_unsatisfiable_rebase_wait();
             if !should_yield() && !self.pushes.replay.is_waiting_for_remote_write() {
@@ -438,8 +417,7 @@ impl RemoteDriver {
         let mut tick = RemoteTick::default();
         // The wait only ever clears on a completed page write, and a page write is only queued for
         // a subscription result that differs from the one already observed. Waiting longer cannot
-        // produce one, so a host that drives replication without `doc_push` (every browser host
-        // does) must still be able to conclude the wait is unsatisfiable here.
+        // produce one, so the pull must be able to conclude the wait is unsatisfiable here.
         self.release_unsatisfiable_rebase_wait();
         if self.pushes.replay.is_waiting_for_remote_write() {
             return Ok(tick);
@@ -471,36 +449,6 @@ impl RemoteDriver {
         if !has_ingress {
             self.pushes.replay = self.pushes.replay.release_remote_write_wait();
         }
-    }
-
-    /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
-    pub(crate) async fn doc_push(&mut self) -> RemoteResult<RemoteDocPush> {
-        let mut tick = RemoteTick::default();
-        // A browser pull may yield to this foreground request immediately after consuming the
-        // rebase settlement, before it queues the changed subscription result. Reconcile that
-        // deferred result here. Otherwise every later pull can observe only a transport timeout
-        // while the rebase wait permanently rejects the retained envelope.
-        if self.pushes.replay.is_waiting_for_remote_write() {
-            tick.merge(self.queue_changed_results(WriteAdmission::Next).await?);
-            tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
-            self.release_unsatisfiable_rebase_wait();
-        }
-        if self.pushes.replay.is_waiting_for_remote_write() {
-            self.tick_release(&mut tick)?;
-            return Ok(RemoteDocPush {
-                state: RemoteDocPushState::Blocked,
-                tick,
-            });
-        }
-        tick.merge(self.finish_active_write_before_replay().await?);
-        tick.merge(self.pushes.dispatch(&mut self.session).await?);
-        self.tick_release(&mut tick)?;
-        let state = if PushLane::queued_mutations(&self.session)? == 0 {
-            RemoteDocPushState::Settled
-        } else {
-            RemoteDocPushState::Blocked
-        };
-        Ok(RemoteDocPush { state, tick })
     }
 
     async fn finish_active_write_before_replay(&mut self) -> RemoteResult<RemoteTick> {
@@ -920,9 +868,6 @@ impl RemoteDriver {
                     .pull_ready_interruptible(local_progress, || !commands.is_empty())
                     .await;
                 response.send(result).ok();
-            }
-            RemoteCommand::DocPush { response } => {
-                response.send(self.doc_push().await).ok();
             }
             RemoteCommand::ScopeWrite { scope, response } => {
                 response.send(self.scope_write(scope)).ok();

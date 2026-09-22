@@ -259,15 +259,6 @@ describe("native storage conformance", () => {
       ],
       deletes: [],
     });
-    const page = await store.key.page.read({
-      table: "issues",
-      index: "by_status",
-      bounds: [{ kind: "eq", value: "open" }],
-      order: "asc",
-    });
-    expect(page.ids).toEqual(["a", "b"]);
-    expect(page.creationTimes[0]).toBeGreaterThan(0);
-    expect(page.cursor).toBeNull();
     await store.close();
   });
 
@@ -336,11 +327,6 @@ describe("native storage conformance", () => {
     expect(next.commitSeq).toBe(4);
 
     expect(await store.blob.read("missing")).toBeNull();
-    const bytes = new Uint8Array([0, 1, 2, 250, 255]);
-    await store.blob.write("frame", bytes);
-    expect(Array.from((await store.blob.read("frame")) ?? [])).toEqual([0, 1, 2, 250, 255]);
-    await store.blob.delete("frame");
-    expect(await store.blob.read("frame")).toBeNull();
     await store.close();
   });
 

@@ -26,7 +26,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
 
   readonly identity: StoreBinding["identity"];
   readonly doc: StoreBinding["doc"];
-  readonly key: StoreBinding["key"];
   readonly remote: StoreBinding["remote"];
 
   constructor(readonly binding: B) {
@@ -87,16 +86,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
         return result;
       },
     };
-    this.key = {
-      page: {
-        read: async (spec) => {
-          const slot = this.readCache.keySlot(spec);
-          const cached = this.readCache.readKey(slot);
-          if (cached) return cached;
-          return this.readCache.writeKey(slot, await binding.key.page.read(spec));
-        },
-      },
-    };
     this.remote = {
       start: (options) => this.startRemote(options),
       close: async () => {
@@ -111,12 +100,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
         const accepted = await binding.remote.identity();
         this.readCache.clear();
         return accepted;
-      },
-      doc: {
-        push: async () => {
-          const pushed = await binding.remote.doc.push();
-          return { ...pushed, tick: this.observe(pushed.tick) };
-        },
       },
       scope: binding.remote.scope,
     };
@@ -145,7 +128,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
     this.upload = binding.upload;
     this.schedule = binding.schedule;
     this.leader = binding.leader;
-    this.debug = binding.debug;
   }
 
   readonly clock: StoreBinding["clock"];
@@ -163,7 +145,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
   readonly upload: StoreBinding["upload"];
   readonly schedule: StoreBinding["schedule"];
   readonly leader: StoreBinding["leader"];
-  readonly debug: StoreBinding["debug"];
 
   async setup(schema: StoreSchema): Promise<void> {
     await this.binding.setup(schema);

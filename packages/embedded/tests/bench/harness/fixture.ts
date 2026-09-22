@@ -27,7 +27,6 @@ import type {
   CountSpec,
   DocPage,
   IdMapping,
-  KeyPage,
   MutationRecord,
   RuntimeStorage,
   ReadSpec,
@@ -375,19 +374,6 @@ export class BenchStorage implements RuntimeStorage {
   };
 
   readonly merge = emptyMergeStorage();
-
-  readonly key = {
-    page: {
-      read: (spec: ReadSpec): Promise<KeyPage> => {
-        const page = this.page(spec);
-        return Promise.resolve({
-          creationTimes: page.rows.map((doc) => doc._creationTime),
-          cursor: page.cursor,
-          ids: page.rows.map((doc) => doc._id),
-        });
-      },
-    },
-  };
 
   readonly mutation = mutationStorage(this.mutations);
 

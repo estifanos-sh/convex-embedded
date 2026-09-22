@@ -7,16 +7,13 @@ import type {
   ClockSurface,
   CommitOptions,
   CommitResult,
-  DirtyHeadDebug,
   DocSurface,
   FileSurface,
   IdSurface,
-  KeySurface,
   LedgerSurface,
   LocalSurface,
   MergeSurface,
   MutationSurface,
-  RemoteDocDebug,
   RemoteSurface,
   ResultSurface,
   RuntimeStorageCapabilities,
@@ -43,7 +40,6 @@ export interface StoreBinding {
   readonly mutation: MutationSurface;
   readonly doc: Required<DocSurface>;
   readonly local: LocalSurface;
-  readonly key: KeySurface;
   readonly merge: MergeSurface;
   readonly ledger: LedgerSurface;
   readonly wal: WalSurface;
@@ -55,7 +51,6 @@ export interface StoreBinding {
   readonly schedule: ScheduleSurface;
   readonly remote: RemoteSurface;
   readonly leader: LeaderSurface;
-  readonly debug: DebugSurface;
 }
 
 export interface IdentitySurface {
@@ -88,15 +83,6 @@ export interface OriginSurface {
 
 export interface LeaderSurface {
   fence: { write(): Promise<string> };
-}
-
-export interface DebugSurface {
-  heads: { read(): Promise<DirtyHeadDebug[]> };
-  doc: { read(table: string, localId: string): Promise<RemoteDocDebug | undefined> };
-  cursor: { read(subscription: string): Promise<string | undefined> };
-  member: {
-    read(subscription: string): Promise<Array<{ serverDocumentId: string; table: string }>>;
-  };
 }
 
 type Leaf = Promise<unknown> | number | boolean | string | void;

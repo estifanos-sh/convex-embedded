@@ -1,5 +1,4 @@
 import type {
-  RemoteDocPushWire,
   RemoteIdentity,
   RemoteScope,
   RemoteStartOptions,
@@ -43,7 +42,6 @@ export function emptyRemoteTick(): RemoteTick {
 
 /** A remote surface that starts, closes, and settles silently; pulls answer the queued ticks. */
 export class FakeRemote implements RemoteSurface {
-  readonly doc: RemoteSurface["doc"];
   readonly scope: RemoteSurface["scope"];
   start: RemoteSurface["start"];
   close: RemoteSurface["close"];
@@ -57,9 +55,6 @@ export class FakeRemote implements RemoteSurface {
     this.identity =
       drawn.identity ??
       (async (): Promise<RemoteIdentity> => ({ identity: null, contractId: "test" }));
-    this.doc = drawn.doc ?? {
-      push: async (): Promise<RemoteDocPushWire> => ({ state: "settled", tick: emptyRemoteTick() }),
-    };
     this.scope = drawn.scope ?? { write: async (_scope: RemoteScope) => undefined };
   }
 }

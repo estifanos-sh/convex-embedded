@@ -2,7 +2,6 @@ import type {
   NativeBinding,
   NativeBlob,
   NativeClock,
-  NativeDebug,
   NativeDoc,
   NativeFence,
   NativeFile,
@@ -92,7 +91,6 @@ export class FakeBinding implements NativeBinding {
       localFieldsRead: undrawn("doc.localFieldsRead"),
       versionRead: undrawn("doc.versionRead"),
       pageRead: undrawn("doc.pageRead"),
-      keysRead: undrawn("doc.keysRead"),
       countRead: undrawn("doc.countRead"),
       baseRead: undrawn("doc.baseRead"),
       ...this.drawn.doc?.(),
@@ -102,14 +100,10 @@ export class FakeBinding implements NativeBinding {
   merge(): NativeMerge {
     return {
       manifestRead: undrawn("merge.manifestRead"),
-      checkpointRead: undrawn("merge.checkpointRead"),
-      effectRead: undrawn("merge.effectRead"),
-      effectPageRead: undrawn("merge.effectPageRead"),
       changeCursor: undrawn("merge.changeCursor"),
       changeList: undrawn("merge.changeList"),
       materializationRead: undrawn("merge.materializationRead"),
       valueRead: undrawn("merge.valueRead"),
-      observationRead: undrawn("merge.observationRead"),
       fieldHas: undrawn("merge.fieldHas"),
       fieldRead: undrawn("merge.fieldRead"),
       fieldAuthor: undrawn("merge.fieldAuthor"),
@@ -133,8 +127,6 @@ export class FakeBinding implements NativeBinding {
   blob(): NativeBlob {
     return {
       read: undrawn("blob.read"),
-      write: undrawn("blob.write"),
-      delete: undrawn("blob.delete"),
       ...this.drawn.blob?.(),
     };
   }
@@ -153,7 +145,6 @@ export class FakeBinding implements NativeBinding {
       write: undrawn("id.write"),
       read: undrawn("id.read"),
       list: undrawn("id.list"),
-      delete: undrawn("id.delete"),
       ...this.drawn.id?.(),
     };
   }
@@ -161,7 +152,6 @@ export class FakeBinding implements NativeBinding {
   file(): NativeFile {
     return {
       write: undrawn("file.write"),
-      metaWrite: undrawn("file.metaWrite"),
       read: undrawn("file.read"),
       delete: undrawn("file.delete"),
       ...this.drawn.file?.(),
@@ -170,11 +160,7 @@ export class FakeBinding implements NativeBinding {
 
   upload(): NativeUpload {
     return {
-      write: undrawn("upload.write"),
       list: undrawn("upload.list"),
-      leaseWrite: undrawn("upload.leaseWrite"),
-      complete: undrawn("upload.complete"),
-      delete: undrawn("upload.delete"),
       ...this.drawn.upload?.(),
     };
   }
@@ -198,7 +184,6 @@ export class FakeBinding implements NativeBinding {
       close: undrawn("remote.close"),
       pull: undrawn("remote.pull"),
       identity: undrawn("remote.identity"),
-      docPush: undrawn("remote.docPush"),
       scopeWrite: undrawn("remote.scopeWrite"),
       ...this.drawn.remote?.(),
     };
@@ -206,15 +191,5 @@ export class FakeBinding implements NativeBinding {
 
   fence(): NativeFence {
     return { write: undrawn("fence.write"), ...this.drawn.fence?.() };
-  }
-
-  debug(): NativeDebug {
-    return {
-      headsRead: undrawn("debug.headsRead"),
-      docRead: undrawn("debug.docRead"),
-      cursorRead: undrawn("debug.cursorRead"),
-      memberRead: undrawn("debug.memberRead"),
-      ...this.drawn.debug?.(),
-    };
   }
 }

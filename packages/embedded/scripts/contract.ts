@@ -312,7 +312,6 @@ function storageSurface(): unknown {
           "NativeSchedule",
           "NativeRemote",
           "NativeFence",
-          "NativeDebug",
         ],
       },
       { file: "packages/embedded/src/browser/store.ts", names: ["WasmRemote", "WasmBinding"] },

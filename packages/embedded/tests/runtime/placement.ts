@@ -312,7 +312,6 @@ describe("device-only function modules", () => {
           },
           start: async () => undefined,
           pull: () => Promise.reject(new Error("placement remote does not pull")),
-          doc: { push: () => Promise.reject(new Error("placement remote does not push")) },
           scope: { write: async () => undefined },
         },
       };
@@ -472,8 +471,5 @@ function fakeStore(): RuntimeStorageWriter {
     },
     merge: emptyMergeStorage(),
     id: idStorage(new Map()),
-    key: {
-      page: { read: async () => ({ ids: [], creationTimes: [], cursor: null }) },
-    },
   };
 }

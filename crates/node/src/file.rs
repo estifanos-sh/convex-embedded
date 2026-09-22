@@ -38,13 +38,6 @@ impl File {
     }
 
     #[napi]
-    pub fn meta_write(&self, env: Env, metadata: JsFileMetadata) -> napi::Result<Reply<()>> {
-        let metadata = metadata.decode();
-        self.lane
-            .run(env, move |store| store.file().meta().write(&metadata))
-    }
-
-    #[napi]
     pub fn read(
         &self,
         env: Env,

@@ -43,7 +43,6 @@ export class FakeStore extends Store<FakeWasmStore> {
     Object.assign(this.mutation, drawn.mutation);
     Object.assign(this.doc, drawn.doc);
     Object.assign(this.local, drawn.local);
-    Object.assign(this.key, drawn.key);
     Object.assign(this.merge, drawn.merge);
     Object.assign(this.ledger, drawn.ledger);
     Object.assign(this.wal, drawn.wal);
@@ -55,6 +54,5 @@ export class FakeStore extends Store<FakeWasmStore> {
     Object.assign(this.schedule, drawn.schedule);
     Object.assign(this.remote, drawn.remote);
     Object.assign(this.leader, drawn.leader);
-    Object.assign(this.debug, drawn.debug);
   }
 }

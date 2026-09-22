@@ -99,14 +99,6 @@ impl Doc {
     }
 
     #[napi]
-    pub fn keys_read(&self, env: Env, spec: JsReadSpec) -> napi::Result<Reply<JsPage>> {
-        let spec = spec.decode()?;
-        self.lane.run(env, move |store| {
-            store.doc().keys().read(&spec).and_then(JsPage::encode)
-        })
-    }
-
-    #[napi]
     pub fn count_read(&self, env: Env, spec: JsCountSpec) -> napi::Result<Reply<Option<i64>>> {
         let spec = spec.decode()?;
         self.lane
