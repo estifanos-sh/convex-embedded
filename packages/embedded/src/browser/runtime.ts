@@ -10,7 +10,7 @@ import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { record, text } from "../lib/record";
 import { validateLocalSetup } from "../local/internal";
-import { WasmArtifact, type PthreadRegistry, type WasmSource } from "./artifact";
+import { WasmArtifact, type WasmSource } from "./artifact";
 import type { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Store } from "../storage/store";
@@ -77,7 +77,7 @@ export class Worker {
     readonly opfs: Opfs,
     readonly runner: Runner,
     readonly store: Store<WasmStore>,
-    readonly pthreads?: PthreadRegistry,
+    readonly wasm?: Pick<WasmArtifact, "pthreads" | "stderr">,
   ) {
     this.remote = new WorkerRemote(this);
   }
@@ -178,7 +178,7 @@ export class Worker {
     }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
     const opfs = new Opfs(phase);
     let store: Store<WasmStore> | undefined;
-    let pthreads: PthreadRegistry | undefined;
+    let artifact: WasmArtifact | undefined;
     try {
       let storagePath = options.storagePath;
       if (!storagePath.startsWith(":memory:")) {
@@ -195,7 +195,7 @@ export class Worker {
       }
       phase("worker:wasm:load:start");
       const wasm = await WasmArtifact.open(options.wasm, { debug: phase, opfs });
-      pthreads = wasm.pthreads;
+      artifact = wasm;
       phase("worker:store:open:start");
       const opened = new Store(
         await WasmStore.open(
@@ -242,7 +242,7 @@ export class Worker {
       opening.event("ready");
       trace.close(opening);
       page()?.frame({ local: { persistence, status: "ready" } });
-      worker = new Worker(trace, options.page, opfs, runner, opened, pthreads);
+      worker = new Worker(trace, options.page, opfs, runner, opened, artifact);
       return worker;
     } catch (error) {
       clearTimeout(slowOpenTimer);
@@ -281,7 +281,7 @@ export class Worker {
     try {
       if (!abandoned) await this.store.close();
     } finally {
-      this.pthreads?.close();
+      this.wasm?.pthreads.close();
       this.opfs.close();
     }
   }

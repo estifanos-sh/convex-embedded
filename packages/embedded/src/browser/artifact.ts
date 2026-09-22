@@ -64,25 +64,39 @@ export interface WasmOpenOptions {
 
 const MEMORY_HEADROOM_PAGES = 256;
 const MAX_MEMORY_PAGES = 8192;
+const STDERR_LINES = 8;
 
 /**
  * The packaged WASM store instantiated in this worker. Its pthreads are the threads that
- * instance spawned; they outlive nothing but the artifact.
+ * instance spawned; they outlive nothing but the artifact. `stderr` is what the instance last
+ * wrote there — a Rust panic's message, when there was one — so a trap or a wedge can name its
+ * cause.
  */
 export class WasmArtifact {
   constructor(
     readonly module: ArtifactModule,
     readonly pthreads: PthreadRegistry,
+    private readonly lines: readonly string[],
   ) {}
+
+  get stderr(): string {
+    return this.lines.join("\n");
+  }
 
   static async open(source: WasmSource = {}, options: WasmOpenOptions = {}): Promise<WasmArtifact> {
     const pthreads = new PthreadRegistry();
+    const lines: string[] = [];
     options.debug?.("worker:wasm:instantiate:start");
-    const napiModule = await instantiate(source, pthreads, options);
+    const napiModule = await instantiate(source, pthreads, options, (line) => {
+      lines.push(line);
+      if (lines.length > STDERR_LINES) lines.shift();
+      console.error(line);
+    });
     options.debug?.("worker:wasm:instantiate:done");
     return new WasmArtifact(
       Artifact.decode(napiModule.exports, "browser WASM artifact").module,
       pthreads,
+      lines,
     );
   }
 }
@@ -91,6 +105,7 @@ async function instantiate(
   source: WasmSource,
   pthreads: PthreadRegistry,
   { debug, opfs }: WasmOpenOptions,
+  stderr: (line: string) => void,
 ): Promise<NapiModule> {
   if (record(globalThis)?.crossOriginIsolated !== true) {
     throw new Error(
@@ -98,7 +113,10 @@ async function instantiate(
     );
   }
   const context = getDefaultContext();
-  const wasi = new WASI({ version: "preview1" });
+  const wasi = new WASI({
+    version: "preview1",
+    printErr: (...args: unknown[]) => stderr(args.map(String).join(" ")),
+  });
   const program = await resolveWasmProgram(source, debug);
   const initial = Math.min(program.initialPages, MAX_MEMORY_PAGES);
   debug?.("worker:wasm:memory", {

@@ -31,6 +31,7 @@ import {
 import type { Worker } from "./runtime";
 
 const INPUT_ERROR = "websocket transport input limit exceeded";
+const START_DELAY_MS = 500;
 
 /**
  * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
@@ -174,7 +175,11 @@ export class WorkerRemote {
         if (this.stale(eventGeneration)) return;
         const terminal = remoteDeploymentMismatch(error);
         const nextRunIn = terminal || this.networkOnline === false ? undefined : this.schedule();
-        const status = terminal ? "error" : this.networkOnline === false ? "offline" : "starting";
+        const status = terminal
+          ? "error"
+          : this.networkOnline === false
+            ? "offline"
+            : this.retryStatus(nextRunIn);
         this.emit(status, {
           attempt: this.startAttempt,
           error,
@@ -286,7 +291,16 @@ export class WorkerRemote {
       return;
     }
     const nextRunIn = this.schedule();
-    this.emit(this.networkOnline === false ? "offline" : "starting", { error, nextRunIn });
+    this.emit(this.networkOnline === false ? "offline" : this.retryStatus(nextRunIn), {
+      error,
+      nextRunIn,
+    });
+  }
+
+  // A failed turn that retries after the base delay reads as a restart. One that keeps failing
+  // has doubled its delay; then the failure is the state, and its message is what a page shows.
+  private retryStatus(nextRunIn: number | undefined): RemoteStatus {
+    return nextRunIn !== undefined && nextRunIn >= 2 * START_DELAY_MS ? "error" : "starting";
   }
 
   private schedule(): number | undefined {
@@ -297,7 +311,9 @@ export class WorkerRemote {
     const attempt = ++this.startAttempt;
     const immediate = this.startImmediate;
     this.startImmediate = false;
-    const delayMs = immediate ? 0 : Math.min(30_000, 500 * 2 ** Math.min(attempt - 1, 6));
+    const delayMs = immediate
+      ? 0
+      : Math.min(30_000, START_DELAY_MS * 2 ** Math.min(attempt - 1, 6));
     this.startTimer = setTimeout(() => {
       this.startTimer = undefined;
       void this.ensure(attached.init, attached.post);

@@ -164,15 +164,20 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 /**
  * The paths a new owner may run again after the old one may already have run them. A mutation
  * carries its own id and replays through the ledger; `route` replays only for a query, which its
- * caller decides; the rest have side effects the ledger does not fence.
+ * caller decides; the rest have side effects the ledger does not fence. Authoring reserves a
+ * group counter and hands the encoded group back; nothing lands in the field until the runner
+ * applies it through its own replay-safe mutation, and a reservation the dead owner made and
+ * never answered is a permanent counter gap, which the protocol allows.
  */
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
   "identity.write",
   "merge.change.cursor",
   "merge.change.list",
+  "merge.field.author",
   "merge.field.has",
   "merge.field.read",
+  "merge.field.visibility",
   "merge.manifest.read",
   "mutation",
   "query",

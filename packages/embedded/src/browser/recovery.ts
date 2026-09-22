@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
 import type { Worker } from "./runtime";
@@ -32,12 +33,38 @@ type RecoveryState =
 
 const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
 
+const WASM_TRAP = /unreachable|out of bounds|null function|indirect call|panicked|RuntimeError/i;
+
+interface TrapScope {
+  addEventListener?: (type: string, listener: (event: unknown) => void) => void;
+  removeEventListener?: (type: string, listener: (event: unknown) => void) => void;
+}
+
+/** The wasm trap an event on the worker global carries, if it is one. */
+function trap(candidate: unknown): Error | undefined {
+  const error =
+    candidate instanceof Error
+      ? candidate
+      : typeof candidate === "string"
+        ? new Error(candidate)
+        : undefined;
+  if (error === undefined) return undefined;
+  const runtimeError = record(Reflect.get(globalThis, "WebAssembly"))?.RuntimeError;
+  const isRuntimeError = typeof runtimeError === "function" && error instanceof runtimeError;
+  return isRuntimeError || WASM_TRAP.test(error.message) ? error : undefined;
+}
+
 /**
  * One store instance's supervisor. `idle` holds no lane; `armed` polls while any lane is held;
  * `suspect` has told one wedge and stays quiet until that lane retries. A wedge behind a silent
  * transport reconnects once; any other wedge fails the page's local connection, abandons the
  * instance through `abandon`, and closes the recovery. WAL checkpoints pace behind local
  * activity while the remote is quiet.
+ *
+ * A Rust panic traps the wasm instance: the job that panicked never reports back, and the lanes
+ * would read the silence as a wedge twenty seconds later. The trap surfaces on the worker global
+ * first — on `error` or `unhandledrejection`, since the napi lane delivers store jobs on either
+ * path — and is failed the moment it does, with the panic message the artifact wrote to stderr.
  */
 export class Recovery {
   state: RecoveryState = { kind: "idle" };
@@ -53,6 +80,7 @@ export class Recovery {
   private lastActivityAt: number;
   private lastWalWriteAt: number;
   private lastTransportActivityAt: number;
+  private readonly unwatch: () => void;
 
   constructor(
     private readonly worker: Worker,
@@ -66,6 +94,33 @@ export class Recovery {
     this.lastActivityAt = getTimerTime();
     this.lastWalWriteAt = this.lastActivityAt;
     this.lastTransportActivityAt = this.lastActivityAt;
+    this.unwatch = this.watch();
+  }
+
+  private watch(): () => void {
+    const scope: TrapScope = globalThis;
+    if (scope.addEventListener === undefined) return () => undefined;
+    const onError = (event: unknown) => {
+      const { error, message } = record(event) ?? {};
+      const trapped = trap(error) ?? trap(message);
+      if (trapped) this.trapped(trapped);
+    };
+    const onRejection = (event: unknown) => {
+      const trapped = trap(record(event)?.reason);
+      if (trapped) this.trapped(trapped);
+    };
+    scope.addEventListener("error", onError);
+    scope.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      scope.removeEventListener?.("error", onError);
+      scope.removeEventListener?.("unhandledrejection", onRejection);
+    };
+  }
+
+  private trapped(error: Error): void {
+    if (this.state.kind === "closed") return;
+    const stderr = this.worker.wasm?.stderr;
+    this.fail(new Error(`embedded store panicked: ${stderr || error.message}`));
   }
 
   /** Holds `lane` until the returned disarm runs; a lane already held keeps its older deadline. */
@@ -122,6 +177,7 @@ export class Recovery {
     this.state = { kind: "closed" };
     for (const lane of LANES) this.lanes[lane] = undefined;
     this.stopWalTicker();
+    this.unwatch();
   }
 
   private suspect(lane: RecoveryLane): void {
@@ -140,7 +196,13 @@ export class Recovery {
       void this.worker.remote.transport.close();
       return;
     }
-    const error = new Error(`embedded store instance wedged on ${lane} lane`);
+    const context = this.worker.wasm?.stderr;
+    this.fail(
+      new Error(`embedded store instance wedged on ${lane} lane${context ? `: ${context}` : ""}`),
+    );
+  }
+
+  private fail(error: Error): void {
     this.worker.page?.frame(failed(error));
     this.close();
     this.abandon(error);
