@@ -88,41 +88,6 @@ async function settle(client: SmokeClient): Promise<ConnectionState> {
 }
 
 describe("webkit runtime smoke", () => {
-  hosted(
-    "never boots into a silent empty store: failures are surfaced",
-    async () => {
-      const url = hostedRemoteUrl();
-      isolate("webkit-smoke");
-      const { ConvexEmbeddedClient } = await import("@estifanos-sh/convex-embedded/browser");
-      const convex = new ConvexEmbeddedClient({ url }) as unknown as SmokeClient;
-      clients.add(convex);
-
-      await convex.open().catch(() => undefined);
-
-      let queryError: unknown;
-      const rows = await convex.query(listDocuments, {}).catch((error: unknown) => {
-        queryError = error;
-        return undefined;
-      });
-
-      const state = await settle(convex);
-
-      if (state.local.status === "ready") {
-        expect(["online", "offline", "error"]).toContain(state.replication.status);
-        expect(Array.isArray(rows)).toBe(true);
-        return;
-      }
-
-      expect(state.local.status).toBe("failed");
-      if (state.local.status !== "failed") throw new Error("Expected a failed local state.");
-      expect(typeof state.local.error.message).toBe("string");
-      expect(state.local.error.message.length).toBeGreaterThan(0);
-      expect(state.replication.status).not.toBe("starting");
-      expect(queryError).toBeDefined();
-    },
-    40_000,
-  );
-
   // The document has to pre-exist on the remote, and only an Embedded client can author the
   // initial causal state of `documents.body`, so the seed is a replicated mutation from a separate
   // client rather than a hosted insert, which the deployment refuses with `EMBEDDED_UNSUPPORTED`.

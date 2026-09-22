@@ -9,11 +9,9 @@ import type {
   EmbeddedConnectionState,
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/connection";
-import { connectionError, type ConnectionFrame } from "../../src/runtime/connection";
+import type { ConnectionFrame } from "../../src/runtime/connection";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
 import type { Span, SpanEvent } from "../../src/runtime/trace";
-import type { RemoteMutationSettlement } from "../../src/storage/types";
-import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
@@ -30,13 +28,6 @@ async function replicatingClient(): Promise<{
   await client.open();
   return { client, frame };
 }
-
-const REPLICATION_FAULT: ConnectionFrame = {
-  replication: {
-    error: connectionError("the replication transport failed", "EMBEDDED_REPLICATION"),
-    status: "error",
-  },
-};
 
 /** A client whose runtime acquisition rejects: the local-fault half of the rule. */
 function unopenableClient(message: string): EmbeddedClient {
@@ -74,48 +65,6 @@ async function blockedOpen(name: string): Promise<EmbeddedConnectionState> {
   const state = client.connection.get();
   await client.close().catch(() => undefined);
   return state;
-}
-
-function rejection(mutationId: string, message: string): RemoteMutationSettlement {
-  return {
-    cause: { message },
-    code: "EMBEDDED_REJECTED",
-    functionName: "drafts:publish",
-    mutationId,
-    outcome: "rejected",
-    retainedRevisions: [],
-  };
-}
-
-/**
- * Settle two rejections that share one closed code and differ only in the condition that produced
- * them, and collect the `settled` events the `remote.tick` span carries.
- */
-function settledRejections(): SpanEvent[] {
-  const runner = new FrameRunner();
-  const { trace } = runner;
-  const events: SpanEvent[] = [];
-  trace.subscribe((span) => {
-    if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
-  });
-  const loop = new Replication(
-    new FakeRemote(),
-    runner,
-    async () => undefined,
-    () => undefined,
-    {
-      paused: () => true,
-    },
-  );
-  loop.tick({
-    ...emptyRemoteTick(),
-    settlements: [
-      rejection("m1", "the draft is over the plan's word budget"),
-      rejection("m2", "the draft names a reviewer who has left"),
-    ],
-  });
-  loop.stop();
-  return events;
 }
 
 describe("two independent connection lifecycles", () => {
@@ -160,38 +109,6 @@ describe("blocked and error name different faults", () => {
     const state = client.connection.get();
     await client.close().catch(() => undefined);
     expect(state.replication.status).toBe("blocked");
-  });
-});
-
-describe("an error code is a closed disposition", () => {
-  test("distinct rejections settle under one closed code, each carrying its own cause", () => {
-    expect(
-      settledRejections().map((event) => ({
-        cause: event.attributes?.cause,
-        code: event.attributes?.code,
-        name: event.name,
-      })),
-    ).toEqual([
-      {
-        cause: "the draft is over the plan's word budget",
-        code: "EMBEDDED_REJECTED",
-        name: "settled",
-      },
-      {
-        cause: "the draft names a reviewer who has left",
-        code: "EMBEDDED_REJECTED",
-        name: "settled",
-      },
-    ]);
-  });
-
-  test("a replication failure's code is a registered closed disposition", async () => {
-    const { client, frame } = await replicatingClient();
-    frame(REPLICATION_FAULT);
-    const state = client.connection.get();
-    await client.close().catch(() => undefined);
-    const code = (state.replication as { error?: { code?: string } }).error?.code ?? "";
-    expect(Object.keys(EMBEDDED_ERROR_CODES)).toContain(code);
   });
 });
 

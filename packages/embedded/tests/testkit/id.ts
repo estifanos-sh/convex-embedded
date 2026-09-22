@@ -13,19 +13,12 @@
  */
 import type { GenericId } from "convex/values";
 
-import { Ids, owner } from "../../src/runtime/doc";
-
-const ids = new Ids();
-
-/** A fresh local id from the production minter. */
-export function freshId<T extends string>(table: T): GenericId<T> {
-  return ids.fresh(table);
-}
+import { owner } from "../../src/runtime/doc";
 
 /**
  * A local id that is stable for `index`, for fixtures that must name the same row twice.
  *
- * `freshId` draws a random prefix and an ascending counter, so it cannot serve a seed that needs
+ * `Ids.fresh` draws a random prefix and an ascending counter, so it cannot serve a seed that needs
  * the same id on every run. This builds the same shape and then refuses to return it unless the
  * production grammar accepts it.
  */

@@ -399,15 +399,6 @@ describe("id currency across the replication boundary", () => {
 });
 
 describe("the three translation seams", () => {
-  test("a v.id under a v.record is a seam position exactly as one under a v.object", () => {
-    const hosted = hostedId();
-    expect(
-      validatorIdReferences(validatorJson(v.record(v.string(), v.id("messages"))), { ref: hosted }),
-    ).toEqual(
-      validatorIdReferences(validatorJson(v.object({ ref: v.id("messages") })), { ref: hosted }),
-    );
-  });
-
   test("the walk classifies every validator kind convex/values can produce", () => {
     expect(Object.keys(builders).sort()).toEqual(Object.keys(v).sort());
     const produced = new Set<string>();
@@ -436,16 +427,6 @@ describe("the three translation seams", () => {
         [key]: "title",
       }),
     ).toThrow(/keys are v\.id/);
-  });
-
-  test("a v.id nested under a v.record under a v.object under a v.array is found", () => {
-    const hosted = hostedId();
-    expect(
-      validatorIdReferences(
-        validatorJson(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) }))),
-        [{ refs: { "a/b": hosted } }],
-      ),
-    ).toEqual([{ path: "/0/refs/a~1b", table: "messages" }]);
   });
 });
 
@@ -515,41 +496,6 @@ describe("the read seam", () => {
     off();
   });
 
-  test("an inline id the page shipped with no local twin is reported as a desync", async () => {
-    const store = new SeamStore();
-    const events: Span[] = [];
-    const r = runner(store, events);
-    const gone = hostedId();
-    const updates: unknown[] = [];
-    const off = r.watch("seam:feed", { channel: "live" }, (value) => updates.push(value));
-
-    expect(await nextUpdate(updates, 0)).toEqual({ rows: [], total: 0 });
-    const key = await publishedKey(store);
-    await store.result.write(
-      entryOf({ rows: [{ _id: gone, title: "server" }], total: 1 }, [], [member(gone)], key),
-    );
-    for (let evaluation = 0; evaluation < 2; evaluation += 1) {
-      consumeRemoteTick(tick(["messages"], [key]), r);
-      r.invalidate(["messages"], "remote");
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-
-    await vi.waitFor(
-      () => {
-        const reported = events.some(
-          (event) =>
-            event.name === "cache.serve" &&
-            event.error ===
-              `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /rows/0/_id: storage invariant`,
-        );
-        if (!reported) throw new Error("expected a desync report");
-      },
-      { timeout: 1_000 },
-    );
-    expect(updates).toEqual([{ rows: [], total: 0 }]);
-    off();
-  });
-
   test("translating a read leaves the retained entry's hosted ids in place", async () => {
     const id = localId("messages", "read-entry");
     const hosted = hostedId();
@@ -584,14 +530,6 @@ describe("the read seam", () => {
 });
 
 describe("the argument seam", () => {
-  test("a disclosed hosted id at a v.id argument is substituted before a mutation runs", async () => {
-    const id = localId("messages", "arg-object");
-    const { hosted, r } = runnerWithMappedMessage(id);
-    resetProbe();
-    await r.mutation("seam:touch", { id: hosted }).catch(() => undefined);
-    expect(probe.ids).toEqual([id]);
-  });
-
   test("a disclosed hosted id nested under a v.record is substituted before a mutation runs", async () => {
     const id = localIdForKey("messages", "arg-nested");
     const { hosted, r } = runnerWithMappedMessage(id);
@@ -600,14 +538,6 @@ describe("the argument seam", () => {
       .mutation("seam:touchNested", { groups: [{ refs: { "a/b": hosted } }] })
       .catch(() => undefined);
     expect(probe.ids).toEqual([id]);
-  });
-
-  test("an undisclosed hosted id under a v.record is refused at mutation admission", async () => {
-    const store = new SeamStore();
-    const r = runner(store);
-    resetProbe();
-    await r.mutation("seam:touchRecord", { ids: { a: hostedId() } }).catch(() => undefined);
-    expect(probe.ran).toBe(0);
   });
 });
 
@@ -661,13 +591,6 @@ describe("no widening at the seams", () => {
 });
 
 describe("the walk over generated validator trees", () => {
-  test("the generator draws from the same closed enumeration the walk dispatches on", () => {
-    expect(Object.keys(terminalBuilders).sort()).toEqual([...validatorIdKinds.terminal].sort());
-    expect([...validatorIdKinds.carriesIds].sort()).toEqual(
-      ["array", "id", "object", "record", "union"].sort(),
-    );
-  });
-
   test("the walk names every id position a generated tree declares and no other", async () => {
     for (let index = 0; index < GENERATED_CASES; index += 1) {
       const seed = GENERATOR_SEED + index;

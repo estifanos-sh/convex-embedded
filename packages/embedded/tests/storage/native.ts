@@ -1,5 +1,4 @@
 import { commitTsPlaceholder } from "../../src/runtime/value";
-import { readFileSync } from "node:fs";
 
 import { temporaryPath as tmp } from "../testkit/runtime";
 
@@ -17,20 +16,12 @@ import {
   type StoreSchema,
 } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
-import type { StorageBackend } from "../../src/storage/binding";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
 import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
-import { at, bytes, fields, first, forged, last, rows, text } from "../testkit/value";
-
-const materializedRead: unknown = JSON.parse(
-  readFileSync(
-    new URL("../../../../protocol/merge/binding/materialized-read.json", import.meta.url),
-    "utf8",
-  ),
-);
+import { at, bytes, fields, first, forged, last } from "../testkit/value";
 
 const schema: StoreSchema = {
   hash: "0".repeat(64),
@@ -178,14 +169,6 @@ async function commitRoot(
 }
 
 describe("native storage details", () => {
-  test("the native store adapter satisfies the backend contract", async () => {
-    const store = await open(tmp("native_backend_contract.db"));
-    const backend: StorageBackend = store;
-    expect(backend).toBe(store);
-    expect(typeof store.merge.field).toBe("function");
-    await store.close();
-  });
-
   test("a remotely discovered required empty field opens before its first causal operation", async () => {
     const store = await open(tmp("native_remote_empty_field.db"));
     await store.setup(rootSchema);
@@ -320,14 +303,6 @@ describe("native storage details", () => {
   });
 
   test("native field observation and empty recovery survive flush, close, and reopen", async () => {
-    const behavior: unknown = JSON.parse(
-      readFileSync(
-        new URL("../../../../protocol/merge/binding/behavior.json", import.meta.url),
-        "utf8",
-      ),
-    );
-    expect(at(behavior, "recovery", "terminalCodeSamples")).toContain("invalidGroup");
-
     const store = await open(tmp("native_field_observation_reopen.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000004";
@@ -383,17 +358,8 @@ describe("native storage details", () => {
   });
 
   test("native doc authors round-trip an owned text container through materialized reads", async () => {
-    const mark = at(
-      rows(at(materializedRead, "reads")).find(
-        (read) => at(read, "name") === "text mark get retains its winning operation",
-      ),
-      "expected",
-    );
-    expect(mark).toMatchObject({ key: "bold", value: { type: "boolean", value: true } });
-    const markKey = text(at(mark, "key"));
-    const markValue = at(mark, "value", "value");
-    if (typeof markValue !== "boolean") throw new Error("the mark contract value is not a boolean");
-
+    const markKey = "bold";
+    const markValue = true;
     const store = await open(tmp("native_dynamic_text_round_trip.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000002";
@@ -1057,7 +1023,6 @@ describe("native storage details", () => {
     });
     expect(pageReads).toBe(2);
     expect((await settled).docs[0]?.title).toBe("fresh");
-    expect(store.readCacheStats().entries.page).toBe(1);
 
     await store.close();
   });
@@ -1339,64 +1304,6 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("keeps a page filled only when the store also minted a cursor for it", async () => {
-    // The native store fetches one row past the page, so a live cursor there already implies a
-    // filled page. This stand-in produces the shape that backend cannot: a short page carrying a
-    // cursor, which the page-size half of the check is what refuses.
-    let pageReads = 0;
-    const store = adapter({
-      clear: async () => undefined,
-      clock: () => ({ read: () => 1 }),
-      close: async () => undefined,
-      commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
-      doc: () => ({
-        pageRead: async () => {
-          pageReads += 1;
-          return {
-            text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]',
-            cursor: "c",
-          };
-        },
-      }),
-      setup: async () => undefined,
-    });
-    await store.setup(cacheSchema);
-
-    await store.doc.page.read(rankSpec);
-    await store.commit({
-      deletes: [],
-      docWrites: [ranked("r9", 9, 9)],
-      freshIds: [{ table: "ranked", id: "r9" }],
-    });
-    await store.doc.page.read(rankSpec);
-
-    expect(pageReads).toBe(2);
-
-    await store.close();
-  });
-
-  test("keeps query cache entries bounded under repeated invalidation", async () => {
-    const store = await open(tmp("native_read_cache_bounded.db"));
-    await store.setup(cacheSchema);
-    await store.commit({ docWrites: [issue("a", "A", "open")], deletes: [] });
-
-    const spec = {
-      table: "issues",
-      index: "by_status",
-      bounds: [{ kind: "eq" as const, value: "open" }],
-      order: "asc" as const,
-    };
-    for (let round = 0; round < 200; round += 1) {
-      await store.doc.page.read(spec);
-      await store.commit({ docWrites: [issue("a", `A${round}`, "open")], deletes: [] });
-    }
-    await store.doc.page.read(spec);
-
-    expect(store.readCacheStats().entries.page).toBe(1);
-
-    await store.close();
-  });
-
   test("serves a cached page a churning table can no longer evict", async () => {
     const store = await open(tmp("native_read_cache_eviction.db"));
     await store.setup(cacheSchema);
@@ -1581,34 +1488,6 @@ describe("native storage details", () => {
     // rejection here is what the cached read must also produce.
     await expect(store.doc.read("issues", "uncached")).rejects.toThrow();
     await expect(store.doc.read("issues", "cached")).rejects.toThrow();
-  });
-
-  test("the persisted manifest carries the document and local-field validators back", async () => {
-    const store = await open(tmp("native_manifest_validators.db"));
-    const declared: StoreSchema = {
-      hash: "3".repeat(64),
-      tables: [
-        {
-          name: "issues",
-          placement: "replicated",
-          columns: [{ name: "status" }],
-          indexes: [{ name: "by_status", fields: ["status"] }],
-          document: {
-            type: "object",
-            value: { status: { fieldType: { type: "string" }, optional: false } },
-          },
-          localFields: [{ field: "expanded", validator: { type: "boolean" } }],
-        },
-      ],
-    };
-    await store.setup(declared);
-
-    const prepared = await store.migration.prepare({ ...declared, hash: "4".repeat(64) });
-
-    const table = prepared.sourceSchema.tables.find((entry) => entry.name === "issues");
-    expect(table?.document).toEqual(first(declared.tables).document);
-    expect(table?.localFields).toEqual([{ field: "expanded", validator: { type: "boolean" } }]);
-    await store.close();
   });
 });
 

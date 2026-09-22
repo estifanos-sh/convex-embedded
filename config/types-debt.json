@@ -84,75 +84,25 @@
   "packages/embedded/src/storage/artifact.ts": {
     "as": 1
   },
-  "packages/embedded/tests/bench/browser/hosted-reconnect.ts": {
-    "asUnknown": 1,
-    "as": 2
-  },
-  "packages/embedded/tests/bench/browser/hosted-scale.ts": {
-    "asUnknown": 1,
-    "as": 2
-  },
-  "packages/embedded/tests/bench/browser/runtime.ts": {
-    "asUnknown": 1,
-    "as": 2
-  },
-  "packages/embedded/tests/bench/browser/scale.ts": {
-    "asUnknown": 1,
-    "as": 2
-  },
   "packages/embedded/tests/bench/commands/causal.ts": {
     "as": 1
-  },
-  "packages/embedded/tests/bench/commands/run.ts": {
-    "nonNull": 8,
-    "as": 3
   },
   "packages/embedded/tests/bench/commands/size.ts": {
     "nonNull": 1,
     "as": 2
   },
-  "packages/embedded/tests/bench/config/browser.ts": {
-    "asNever": 1,
-    "as": 1
-  },
-  "packages/embedded/tests/bench/config/hosted.ts": {
-    "asNever": 1,
-    "as": 1
-  },
-  "packages/embedded/tests/bench/crossing.ts": {
-    "nonNull": 3
-  },
   "packages/embedded/tests/bench/harness/cases.ts": {
-    "nonNull": 4
+    "nonNull": 3
   },
   "packages/embedded/tests/bench/harness/causal.ts": {
     "nonNull": 9,
     "as": 1
   },
-  "packages/embedded/tests/bench/harness/crossing.ts": {
-    "as": 5
-  },
   "packages/embedded/tests/bench/harness/fixture.ts": {
     "nonNull": 2,
     "as": 8
   },
-  "packages/embedded/tests/bench/harness/hosted.ts": {
-    "nonNull": 9,
-    "as": 2
-  },
-  "packages/embedded/tests/bench/harness/latency.ts": {
-    "as": 2
-  },
   "packages/embedded/tests/bench/harness/memory.ts": {
-    "as": 1
-  },
-  "packages/embedded/tests/bench/harness/page.ts": {
-    "as": 11
-  },
-  "packages/embedded/tests/bench/harness/scale.ts": {
-    "as": 4
-  },
-  "packages/embedded/tests/bench/harness/startup.ts": {
     "as": 1
   },
   "packages/embedded/tests/bench/harness/trials.ts": {
@@ -160,7 +110,7 @@
     "as": 1
   },
   "packages/embedded/tests/bench/runtime.bench.ts": {
-    "nonNull": 34,
+    "nonNull": 28,
     "as": 3
   },
   "packages/embedded/tests/bench/runtime.ts": {
@@ -207,14 +157,14 @@
   "packages/embedded/tests/browser/runtime.ts": {
     "nonNull": 5,
     "asUnknown": 6,
-    "as": 17
+    "as": 16
   },
   "packages/embedded/tests/browser/stress.ts": {
     "nonNull": 10
   },
   "packages/embedded/tests/browser/webkit.ts": {
-    "asUnknown": 3,
-    "as": 9
+    "asUnknown": 2,
+    "as": 7
   },
   "packages/embedded/tests/bun/client.ts": {
     "as": 1
@@ -233,10 +183,6 @@
     "as": 2
   },
   "packages/embedded/tests/config/browser.ts": {
-    "asNever": 1,
-    "as": 1
-  },
-  "packages/embedded/tests/config/replication.ts": {
     "asNever": 1,
     "as": 1
   },
@@ -262,24 +208,13 @@
     "asUnknown": 2,
     "as": 14
   },
-  "packages/embedded/tests/replication/browser.ts": {
-    "asUnknown": 1,
-    "as": 2
-  },
-  "packages/embedded/tests/replication/harness/sync.ts": {
-    "nonNull": 1
-  },
   "packages/embedded/tests/runtime/client.ts": {
     "as": 3
   },
-  "packages/embedded/tests/runtime/connect.ts": {
+  "packages/embedded/tests/runtime/embedded.ts": {
     "as": 1
   },
-  "packages/embedded/tests/runtime/embedded.ts": {
-    "as": 2
-  },
   "packages/embedded/tests/runtime/schema.ts": {
-    "nonNull": 3,
     "asUnknown": 2,
     "as": 5
   },
@@ -298,13 +233,7 @@
   "packages/embedded/tests/surface/artifact.ts": {
     "as": 3
   },
-  "packages/embedded/tests/surface/browser-field-author.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/surface/expo.ts": {
-    "as": 2
-  },
-  "packages/embedded/tests/surface/gate.ts": {
     "as": 2
   },
   "packages/embedded/tests/surface/jsdoc.ts": {
@@ -315,9 +244,6 @@
     "nonNull": 1,
     "as": 3
   },
-  "packages/embedded/tests/surface/shape.ts": {
-    "nonNull": 1
-  },
   "packages/embedded/tests/surface/surface.ts": {
     "asNever": 2,
     "asUnknown": 2,
@@ -325,9 +251,6 @@
   },
   "packages/embedded/tests/testkit/browser/context.ts": {
     "as": 2
-  },
-  "packages/embedded/tests/testkit/browser/hostedHarness.ts": {
-    "nonNull": 3
   },
   "packages/embedded/tests/testkit/browser/hostedPage.ts": {
     "nonNull": 1,
@@ -371,14 +294,6 @@
   "packages/embedded/tests/testkit/merge/fixture.ts": {
     "as": 1
   },
-  "packages/embedded/tests/testkit/merge/validate.ts": {
-    "nonNull": 7,
-    "asNever": 2,
-    "as": 5
-  },
-  "packages/embedded/tests/testkit/merge/workload.ts": {
-    "nonNull": 1
-  },
   "packages/embedded/tests/testkit/registered.ts": {
     "as": 2
   },
@@ -391,7 +306,7 @@
   },
   "packages/embedded/tests/unit/cache/result.ts": {
     "any": 1,
-    "as": 5
+    "as": 2
   },
   "packages/embedded/tests/unit/devtools-handle.ts": {
     "nonNull": 3,
@@ -405,37 +320,18 @@
   "packages/embedded/tests/unit/field-backend.ts": {
     "nonNull": 6
   },
-  "packages/embedded/tests/unit/memory.ts": {
-    "nonNull": 2,
-    "as": 1
-  },
-  "packages/embedded/tests/unit/merge/author-plan.ts": {
-    "nonNull": 1,
-    "asUnknown": 1,
-    "as": 2
-  },
   "packages/embedded/tests/unit/merge/author.ts": {
-    "any": 4,
-    "nonNull": 14,
-    "asNever": 2,
-    "as": 2
+    "as": 1
   },
   "packages/embedded/tests/unit/merge/binding.ts": {
     "nonNull": 1
   },
   "packages/embedded/tests/unit/merge/clock.ts": {
-    "nonNull": 2,
-    "as": 2
-  },
-  "packages/embedded/tests/unit/merge/corpus.ts": {
-    "any": 5,
-    "nonNull": 2,
-    "as": 9
+    "nonNull": 1,
+    "as": 1
   },
   "packages/embedded/tests/unit/merge/frame.ts": {
-    "nonNull": 1,
-    "asUnknown": 1,
-    "as": 1
+    "nonNull": 1
   },
   "packages/embedded/tests/unit/merge/identity.ts": {
     "as": 1
@@ -445,8 +341,7 @@
   },
   "packages/embedded/tests/unit/merge/observation.ts": {
     "any": 7,
-    "nonNull": 2,
-    "as": 1
+    "nonNull": 2
   },
   "packages/embedded/tests/unit/merge/project.ts": {
     "nonNull": 2,
@@ -456,11 +351,8 @@
   "packages/embedded/tests/unit/merge/provenance.ts": {
     "asNever": 1
   },
-  "packages/embedded/tests/unit/merge/validate.ts": {
-    "as": 2
-  },
   "packages/embedded/tests/unit/merge/workload.ts": {
-    "nonNull": 3,
+    "nonNull": 1,
     "as": 1
   },
   "packages/embedded/tests/unit/metro.ts": {
@@ -491,9 +383,6 @@
   },
   "packages/embedded/tests/unit/text.ts": {
     "as": 7
-  },
-  "packages/embedded/tests/unit/toolchain.ts": {
-    "as": 1
   },
   "packages/embedded/tests/unit/validation.ts": {
     "asNever": 4,

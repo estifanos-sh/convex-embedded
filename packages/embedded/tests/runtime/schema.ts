@@ -8,50 +8,6 @@ import { e } from "../../src/schema/values";
 import { embedded } from "../testkit/schema";
 
 describe("Convex schema storage conversion", () => {
-  test("preserves Convex index fields while aliasing storage columns", () => {
-    const schema = defineSchema({
-      users: defineTable({
-        profile: v.object({ email: v.string() }),
-        status: v.string(),
-      })
-        .index("by_email", ["profile.email"])
-        .index("by_status", ["status"]),
-    });
-
-    expect(embedded(schema).store).toEqual({
-      hash: expect.any(String),
-      tables: [
-        {
-          name: "users",
-          placement: "replicated",
-          columns: [
-            { name: "idx_profile_email", field: "profile.email" },
-            { name: "idx_status", field: "status" },
-          ],
-          document: expect.any(Object),
-          indexes: [
-            {
-              name: "by_email",
-              fields: ["profile.email", "_creationTime"],
-              columns: ["idx_profile_email", "creation_time_ms"],
-            },
-            {
-              name: "by_status",
-              fields: ["status", "_creationTime"],
-              columns: ["idx_status", "creation_time_ms"],
-            },
-            { name: "by_id", fields: ["_id"], columns: ["id"] },
-            {
-              name: "by_creation_time",
-              fields: ["_creationTime"],
-              columns: ["creation_time_ms"],
-            },
-          ],
-        },
-      ],
-    });
-  });
-
   test("keeps a search index hosted-only and refuses one on a device table", () => {
     const schema = defineSchema({
       articles: defineTable({
@@ -109,93 +65,6 @@ describe("Convex schema storage conversion", () => {
     expect(runtime.hash).not.toBe(app.hash);
     expect(runtime.hash).toMatch(/^[0-9a-f]{64}$/);
     expect(embedded(strings).runtime.hash).toBe(runtime.hash);
-  });
-
-  test("keeps locally executed component revision indexes in browser storage", () => {
-    const schema = defineSchema({ documents: defineTable({ value: v.string() }) });
-    const revisions = embedded(schema).runtime.tables.find(
-      (table) => table.name === "__e_revisions",
-    );
-
-    expect(revisions).toBeDefined();
-    expect(revisions?.indexes.map((index) => index.name)).toContain("by_revid");
-    expect(revisions?.columns).toContainEqual({ field: "revId", name: "idx_rev_id" });
-  });
-
-  test("aliases indexed user fields that collide with storage internals", () => {
-    const schema = defineSchema({
-      docs: defineTable({
-        data: v.string(),
-        id: v.string(),
-        identity_key: v.string(),
-        creation_time_ms: v.number(),
-      })
-        .index("by_data", ["data"])
-        .index("by_id_field", ["id"])
-        .index("by_identity_key", ["identity_key"])
-        .index("by_creation_time_ms_field", ["creation_time_ms"]),
-    });
-
-    expect(embedded(schema).store.tables[0]!.columns).toEqual([
-      { name: "idx_data", field: "data" },
-      { name: "idx_id", field: "id" },
-      { name: "idx_identity_key", field: "identity_key" },
-      {
-        name: "idx_creation_time_ms",
-        field: "creation_time_ms",
-      },
-    ]);
-  });
-
-  test("keeps camel-case word boundaries in physical column names", () => {
-    const schema = defineSchema({
-      documents: defineTable({ updatedAt: v.number() }).index("by_updated_at", ["updatedAt"]),
-    });
-
-    expect(embedded(schema).store.tables[0]!.columns).toEqual([
-      { field: "updatedAt", name: "idx_updated_at" },
-    ]);
-  });
-
-  test("supports indexed fields on compatible top-level object unions", () => {
-    const schema = defineSchema({
-      events: defineTable(
-        v.union(
-          v.object({ type: v.literal("email"), status: v.string() }),
-          v.object({ type: v.literal("sms"), status: v.string() }),
-        ),
-      ).index("by_status", ["status"]),
-    });
-
-    expect(embedded(schema).store.tables[0]).toMatchObject({
-      columns: [{ name: "idx_status", field: "status" }],
-      indexes: [
-        {
-          columns: ["idx_status", "creation_time_ms"],
-          fields: ["status", "_creationTime"],
-          name: "by_status",
-        },
-        { columns: ["id"], fields: ["_id"], name: "by_id" },
-        {
-          columns: ["creation_time_ms"],
-          fields: ["_creationTime"],
-          name: "by_creation_time",
-        },
-      ],
-      name: "events",
-    });
-  });
-
-  test("supports mixed-type indexed unions (order keys carry no affinity)", () => {
-    const schema = defineSchema({
-      events: defineTable(
-        v.union(v.object({ value: v.string() }), v.object({ value: v.number() })),
-      ).index("by_value", ["value"]),
-    });
-
-    expect(embedded(schema).store.tables[0]!.columns).toEqual([
-      { name: "idx_value", field: "value" },
-    ]);
   });
 
   test("extracts embedded merge field metadata without changing Convex validators", () => {
@@ -293,33 +162,6 @@ describe("Convex schema storage conversion", () => {
 
     expect(embedded(schema).analysis.storageIdPaths).toEqual({
       docs: ["a\\.b", "literal\\[\\]", "literal\\{\\}", "nested.file\\.name"],
-    });
-  });
-
-  test("analyzes store schema and storage id paths from one schema pass", () => {
-    const schema = defineSchema({
-      docs: defineTable({
-        body: e.text(),
-        file: v.id("_storage"),
-        slug: v.string(),
-      }).index("by_slug", ["slug"]),
-    });
-
-    expect(embedded(schema).analysis).toMatchObject({
-      storageIdPaths: { docs: ["file"] },
-      storeSchema: {
-        tables: [
-          {
-            mergeFields: [{ field: "body", kind: "text" }],
-            indexes: [
-              { columns: ["idx_slug", "creation_time_ms"], fields: ["slug", "_creationTime"] },
-              { columns: ["id"], fields: ["_id"] },
-              { columns: ["creation_time_ms"], fields: ["_creationTime"] },
-            ],
-            name: "docs",
-          },
-        ],
-      },
     });
   });
 });

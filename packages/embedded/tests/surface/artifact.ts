@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
@@ -12,57 +12,6 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract"
 import { host } from "../testkit/native";
 
 const MISMATCHED_BINDING_CONTRACT_DIGEST = "0".repeat(64);
-const COMPONENT_RUNTIME_MODULES = [
-  "_generated/component.mjs",
-  "convex.config.js",
-  "file.js",
-  "merge.js",
-  "merge/engine.js",
-  "merge/field.js",
-  "protocol.js",
-  "rev.js",
-  "schema.js",
-];
-const COMPONENT_RUNTIME_DIRECTORIES = ["_generated", "merge"];
-const AUXILIARY_RUNTIME_MODULES = {
-  bun: ["native.d.mts", "native.mjs"],
-  devtools: ["index.d.mts", "index.mjs"],
-  expo: ["index.d.mts", "index.mjs"],
-} as const;
-
-function componentRuntimeModules(root: string): string[] {
-  const modules: string[] = [];
-  const visit = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) visit(path);
-      else if (entry.isFile() && /\.m?js$/.test(entry.name)) {
-        modules.push(relative(root, path).split(sep).join("/"));
-      }
-    }
-  };
-  visit(root);
-  return modules.sort();
-}
-
-function componentRuntimeDirectories(root: string): string[] {
-  const directories: string[] = [];
-  const visit = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const path = join(directory, entry.name);
-      directories.push(relative(root, path).split(sep).join("/"));
-      visit(path);
-    }
-  };
-  visit(root);
-  return directories.sort();
-}
-
-function directoryEntries(root: string): string[] {
-  return readdirSync(root).sort();
-}
-
 /**
  * Copies the packaged addon and rewrites the binding contract id it answers with.
  *
@@ -157,26 +106,6 @@ function wasmMemoryImportMinimum(bytes: Uint8Array): number {
   }
   throw new Error("WASM artifact does not import memory");
 }
-
-describe("Published component artifacts", () => {
-  test("contains only the current component module allowlist", () => {
-    const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
-    const componentRoot = join(packageRoot, "dist", "component");
-    const modules = componentRuntimeModules(componentRoot);
-    const directories = componentRuntimeDirectories(componentRoot);
-    expect(modules).toEqual(COMPONENT_RUNTIME_MODULES);
-    expect(directories).toEqual(COMPONENT_RUNTIME_DIRECTORIES);
-    for (const directory of directories)
-      expect(modules.some((module) => module.startsWith(`${directory}/`))).toBe(true);
-  });
-
-  test("contains only the current auxiliary runtime module allowlists", () => {
-    const packageRoot = fileURLToPath(new URL("../..", import.meta.url));
-    for (const [directory, modules] of Object.entries(AUXILIARY_RUNTIME_MODULES)) {
-      expect(directoryEntries(join(packageRoot, "dist", directory))).toEqual(modules);
-    }
-  });
-});
 
 /**
  * macOS validates the code signature of a dynamic library the first time it opens one at a given

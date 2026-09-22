@@ -1,11 +1,8 @@
 import { Value } from "../../src/runtime/value";
-import { makeFunctionReference } from "convex/server";
 import { describe } from "vitest";
 
 import {
   adapterWrite,
-  benchModules,
-  benchSchema,
   benchId,
   bindingEq,
   bindingWrite,
@@ -23,7 +20,6 @@ import {
 } from "./harness/fixture";
 import { benchScenario, type BenchCase } from "./harness/cases";
 import { nodeBenchOptions } from "./harness/node";
-import { ConvexEmbeddedClient } from "../../src/node/client";
 import type {
   CommitOptionsShape as BindingCommitOptions,
   CountSpecShape as BindingCountSpec,
@@ -37,38 +33,6 @@ import type { RunMutationOptions } from "../../src/runtime/mutation";
 import type { ArtifactModule } from "../../src/storage/artifact";
 
 type NativeStoreFactory = ArtifactModule["Store"];
-
-interface MutationTimingRecorder {
-  means(): Partial<Record<string, number>> | undefined;
-  reset(): void;
-}
-
-const mutationTimingPhases = [
-  "prepare_ms",
-  "args_encode_ms",
-  "begin_ms",
-  "handler_ms",
-  "batch_ms",
-  "result_encode_ms",
-  "commit_ms",
-  "notify_ms",
-  "total_ms",
-] as const;
-
-const clientInsert = makeFunctionReference<
-  "mutation",
-  { body: string; channel: string; sequence: number },
-  string
->(runtimeBenchRevs.insert);
-const clientPatch = makeFunctionReference<
-  "mutation",
-  { body: string; id: string; updated: number },
-  null
->(runtimeBenchRevs.patch);
-const clientSeed = makeFunctionReference<"mutation", { channel: string; rows: number }, string[]>(
-  runtimeBenchRevs.seed,
-);
-const clientSeedBatchRows = 8_192;
 
 const options = nodeBenchOptions();
 const layers = new Set(options.layers);
@@ -91,20 +55,12 @@ describe.skipIf(!layers.has("runtime-hot"))("runtime-hot", () => {
   registerRuntimeScenarios(createNativeRuntimeBenchHarness);
 });
 
-describe.skipIf(!layers.has("runtime-insert"))("runtime-insert", () => {
-  registerRuntimeInsertScenarios(createNativeRuntimeBenchHarness);
-});
-
 describe.skipIf(!layers.has("adapter"))("adapter", () => {
   registerAdapterScenarios();
 });
 
 describe.skipIf(!layers.has("binding"))("binding", () => {
   registerBindingScenarios();
-});
-
-describe.skipIf(!layers.has("client"))("client", () => {
-  registerClientScenarios();
 });
 
 type HarnessFactory = (options?: RuntimeBenchHarnessOptions) => Promise<RuntimeBenchHarness>;
@@ -141,262 +97,84 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
 
   benchScenario("mutation.patch", async () => {
     const harness = await createHarness({ seedRows: options.rows });
-    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let index = 0;
-    return runtimeCase(
-      harness,
-      () =>
-        harness.runner.mutation(runtimeBenchRevs.patch, {
-          body: `patched-${index}`,
-          id: harness.ids[index++ % harness.ids.length],
-          updated: index,
-        }),
-      phases,
+    return runtimeCase(harness, () =>
+      harness.runner.mutation(runtimeBenchRevs.patch, {
+        body: `patched-${index}`,
+        id: harness.ids[index++ % harness.ids.length],
+        updated: index,
+      }),
     );
   });
 
   benchScenario("mutation.patch.with_id", async () => {
     const harness = await createHarness({ seedRows: options.rows });
-    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let index = 0;
-    return runtimeCase(
-      harness,
-      () => {
-        const id = index++;
-        return harness.runner.mutation(
-          runtimeBenchRevs.patch,
-          {
-            body: `patched-with-id-${id}`,
-            id: harness.ids[id % harness.ids.length],
-            updated: id,
-          },
-          mutationIdOption(`bench-patch:${id}`),
-        );
-      },
-      phases,
-    );
+    return runtimeCase(harness, () => {
+      const id = index++;
+      return harness.runner.mutation(
+        runtimeBenchRevs.patch,
+        {
+          body: `patched-with-id-${id}`,
+          id: harness.ids[id % harness.ids.length],
+          updated: id,
+        },
+        mutationIdOption(`bench-patch:${id}`),
+      );
+    });
   });
 
   benchScenario("mutation.rewrite_same_row", async () => {
     const harness = await createHarness({ seedRows: 1 });
-    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
-    return runtimeCase(
-      harness,
-      () => {
-        sequence += 1;
-        return harness.runner.mutation(runtimeBenchRevs.patch, {
-          body: `rewrite-${sequence}`,
-          id: harness.ids[0]!,
-          updated: sequence,
-        });
-      },
-      phases,
-    );
+    return runtimeCase(harness, () => {
+      sequence += 1;
+      return harness.runner.mutation(runtimeBenchRevs.patch, {
+        body: `rewrite-${sequence}`,
+        id: harness.ids[0]!,
+        updated: sequence,
+      });
+    });
   });
 
   registerInsertMutations(createHarness);
 
   benchScenario("mutation.read_your_writes", async () => {
     const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
-    return runtimeCase(
-      harness,
-      () =>
-        harness.runner.mutation(runtimeBenchRevs.readYourWrites, {
-          body: `ryw-${sequence}`,
-          channel: harness.channel,
-          sequence: sequence++,
-        }),
-      phases,
+    return runtimeCase(harness, () =>
+      harness.runner.mutation(runtimeBenchRevs.readYourWrites, {
+        body: `ryw-${sequence}`,
+        channel: harness.channel,
+        sequence: sequence++,
+      }),
     );
   });
-
-  if (options.watcherFanout > 0) {
-    registerWatchScenarios(createHarness, options.watcherFanout);
-  }
 }
 
 function registerInsertMutations(createHarness: HarnessFactory): void {
   benchScenario("mutation.insert", async () => {
     const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
-    return runtimeCase(
-      harness,
-      () =>
-        harness.runner.mutation(runtimeBenchRevs.insert, {
-          body: `inserted-${sequence}`,
-          channel: harness.channel,
-          sequence: sequence++,
-        }),
-      phases,
+    return runtimeCase(harness, () =>
+      harness.runner.mutation(runtimeBenchRevs.insert, {
+        body: `inserted-${sequence}`,
+        channel: harness.channel,
+        sequence: sequence++,
+      }),
     );
   });
 
   benchScenario("mutation.insert.with_id", async () => {
     const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split, harness.runner);
-    let sequence = 0;
-    return runtimeCase(
-      harness,
-      () => {
-        const id = sequence++;
-        return harness.runner.mutation(
-          runtimeBenchRevs.insert,
-          { body: `inserted-with-id-${id}`, channel: harness.channel, sequence: id },
-          mutationIdOption(`bench:${id}`),
-        );
-      },
-      phases,
-    );
-  });
-}
-
-/** The one-document commit the bench drives; a store without one is a harness error. */
-function oneDoc(store: RuntimeBenchHarness["store"]): NonNullable<typeof store.doc.commit> {
-  const { commit } = store.doc;
-  if (!commit) throw new Error("bench store has no one-document commit");
-  return commit;
-}
-
-function registerRuntimeInsertScenarios(createHarness: HarnessFactory): void {
-  registerInsertMutations(createHarness);
-
-  benchScenario("storage.one_doc_write.no_handler", async () => {
-    const harness = await createHarness({ seedRows: 0 });
-    const commits: OneDocWriteCommit[] = Array.from({ length: totalIterations }, (_, index) => ({
-      fresh: true,
-      docWrite: adapterWrite(benchId(index), harness.channel, index),
-    }));
-    let sequence = 0;
-    return runtimeCase(harness, () =>
-      oneDoc(harness.store)(commits[sequence++ % commits.length]!, {
-        changes: "omit",
-        mutation: "none",
-        source: "local",
-      }),
-    );
-  });
-
-  benchScenario("storage.one_doc_write.no_handler.with_id", async () => {
-    const harness = await createHarness({ seedRows: 0 });
-    const inserts = storageInsertsWithId(harness.channel, "inserted-with-id", "bench");
     let sequence = 0;
     return runtimeCase(harness, () => {
-      const item = inserts[sequence++ % inserts.length]!;
-      return oneDoc(harness.store)(item.commit, {
-        changes: "omit",
-        mutationArgs: item.args,
-        mutationIsFresh: true,
-        mutationId: item.mutationId,
-        mutation: "terminal",
-        mutationName: "messages:insert",
-        mutationResult: item.result,
-        source: "local",
-      });
-    });
-  });
-
-  benchScenario("storage.one_doc_write.no_handler.with_id.lookup", async () => {
-    const harness = await createHarness({ seedRows: 0 });
-    const mutation = harness.store.mutation;
-    if (!mutation) throw new Error("storage lookup benchmark requires mutation storage");
-    const inserts = storageInsertsWithId(harness.channel, "inserted-with-lookup", "bench-lookup");
-    for (const item of inserts) {
-      await mutation.write({
-        args: item.args,
-        mutationId: item.mutationId,
-        name: "messages:insert",
-      });
-    }
-    let sequence = 0;
-    return runtimeCase(harness, () => {
-      const item = inserts[sequence++ % inserts.length]!;
-      return oneDoc(harness.store)(item.commit, {
-        changes: "omit",
-        mutationArgs: item.args,
-        mutationIsFresh: false,
-        mutationId: item.mutationId,
-        mutation: "terminal",
-        mutationName: "messages:insert",
-        mutationResult: item.result,
-        source: "local",
-      });
-    });
-  });
-}
-
-function registerWatchScenarios(createHarness: HarnessFactory, subscribers: number): void {
-  benchScenario(`watch.same_query_fanout.${subscribers}`, async () => {
-    const harness = await createHarness({ seedRows: 20 });
-    const tracker = createWatchTracker(subscribers);
-    const stops = Array.from({ length: subscribers }, () =>
-      harness.runner.watch(
-        runtimeBenchRevs.listByChannel,
-        { channel: harness.channel, limit: 20 },
-        () => tracker.callback(),
-      ),
-    );
-    return watchedPatchCase(harness, stops, tracker, "watch-same");
-  });
-
-  benchScenario(`watch.constant_work_fanout.${subscribers}`, async () => {
-    const harness = await createHarness({ seedRows: 40 });
-    const tracker = createWatchTracker(subscribers);
-    const stops = Array.from({ length: subscribers }, (_, index) =>
-      harness.runner.watch(
-        runtimeBenchRevs.listByChannelNonce,
-        { channel: harness.channel, limit: 20, nonce: index },
-        () => tracker.callback(),
-      ),
-    );
-    return watchedPatchCase(harness, stops, tracker, "watch-constant");
-  });
-
-  benchScenario(`watch.distinct_query_fanout.${subscribers}`, async () => {
-    const harness = await createHarness({ seedRows: Math.max(20, subscribers) });
-    const tracker = createWatchTracker(subscribers);
-    const stops = Array.from({ length: subscribers }, (_, index) =>
-      harness.runner.watch(
-        runtimeBenchRevs.listByChannel,
-        { channel: harness.channel, limit: index + 1 },
-        () => tracker.callback(),
-      ),
-    );
-    return watchedPatchCase(harness, stops, tracker, "watch-distinct");
-  });
-
-  benchScenario(`watch.hidden_data_only_fanout.${subscribers}`, async () => {
-    const harness = await createHarness({ seedRows: Math.max(200, subscribers * 2) });
-    const tracker = createWatchTracker(subscribers);
-    let unexpectedCallbacks = 0;
-    const stops = Array.from({ length: subscribers }, (_, index) =>
-      harness.runner.watch(
-        runtimeBenchRevs.listByChannel,
-        { channel: harness.channel, limit: index + 1 },
-        () => {
-          const wasInitialized = tracker.initialized();
-          tracker.callback();
-          if (wasInitialized) unexpectedCallbacks += 1;
-        },
-      ),
-    );
-    await tracker.waitForInitial();
-    let sequence = 0;
-    return watchCase(harness, stops, async () => {
-      sequence += 1;
-      await harness.runner.mutation(runtimeBenchRevs.patch, {
-        body: `watch-hidden-${sequence}`,
-        id: harness.ids[harness.ids.length - 1]!,
-        updated: sequence,
-      });
-      if (unexpectedCallbacks) {
-        throw new Error(
-          `hidden data-only watch unexpectedly delivered ${unexpectedCallbacks} callbacks`,
-        );
-      }
+      const id = sequence++;
+      return harness.runner.mutation(
+        runtimeBenchRevs.insert,
+        { body: `inserted-with-id-${id}`, channel: harness.channel, sequence: id },
+        mutationIdOption(`bench:${id}`),
+      );
     });
   });
 }
@@ -537,36 +315,6 @@ function registerAdapterPatchScenario(name: string, bodyPrefix: string, dataOnly
         source: "local",
       }),
     );
-  });
-}
-
-function registerClientScenarios(): void {
-  benchScenario("client.mutation.insert", async () => {
-    const harness = await createClientBenchHarness({ seedRows: 0 });
-    let sequence = 0;
-    return {
-      close: () => harness.close(),
-      run: () =>
-        harness.client.mutation(clientInsert, {
-          body: `client-inserted-${sequence}`,
-          channel: harness.channel,
-          sequence: sequence++,
-        }),
-    };
-  });
-
-  benchScenario("client.mutation.patch", async () => {
-    const harness = await createClientBenchHarness({ seedRows: options.rows });
-    let index = 0;
-    return {
-      close: () => harness.close(),
-      run: () =>
-        harness.client.mutation(clientPatch, {
-          body: `client-patched-${index}`,
-          id: harness.ids[index++ % harness.ids.length]!,
-          updated: index,
-        }),
-    };
   });
 }
 
@@ -877,47 +625,8 @@ function registerBindingOpenScenarios(): void {
   });
 }
 
-function runtimeCase(
-  harness: RuntimeBenchHarness,
-  run: () => unknown,
-  phases?: MutationTimingRecorder,
-): BenchCase {
-  return { close: () => harness.close(), phases, readCacheStats: harness.readCacheStats, run };
-}
-
-async function watchedPatchCase(
-  harness: RuntimeBenchHarness,
-  stops: readonly (() => void)[],
-  tracker: ReturnType<typeof createWatchTracker>,
-  bodyPrefix: string,
-): Promise<BenchCase> {
-  await tracker.waitForInitial();
-  let sequence = 0;
-  return watchCase(harness, stops, async () => {
-    sequence += 1;
-    const settled = tracker.waitForNext();
-    await harness.runner.mutation(runtimeBenchRevs.patch, {
-      body: `${bodyPrefix}-${sequence}`,
-      id: harness.ids[0]!,
-      updated: sequence,
-    });
-    await settled;
-  });
-}
-
-function watchCase(
-  harness: RuntimeBenchHarness,
-  stops: readonly (() => void)[],
-  run: () => Promise<void>,
-): BenchCase {
-  return {
-    close: async () => {
-      for (const stop of stops) stop();
-      await harness.close();
-    },
-    readCacheStats: harness.readCacheStats,
-    run,
-  };
+function runtimeCase(harness: RuntimeBenchHarness, run: () => unknown): BenchCase {
+  return { close: () => harness.close(), readCacheStats: harness.readCacheStats, run };
 }
 
 function adapterCase(harness: AdapterBenchHarness, run: () => unknown): BenchCase {
@@ -965,25 +674,6 @@ function resumeSpec(channel: string, index: number): BindingReadSpec {
     pageSize: 1_000,
     resumeAfterKey: [{ text: channel }, { real: index + 1 }, { text: benchId(index) }],
   };
-}
-
-function storageInsertsWithId(
-  channel: string,
-  body: string,
-  mutationPrefix: string,
-): Array<{ args: string; commit: OneDocWriteCommit; mutationId: string; result: string }> {
-  return Array.from({ length: totalIterations }, (_, index) => {
-    const id = benchId(index);
-    return {
-      args: `{"body":"${body}-${index}","channel":"${channel}","sequence":${index}}`,
-      commit: {
-        fresh: true,
-        docWrite: adapterWrite(id, channel, index, `${body}-${index}`),
-      } satisfies OneDocWriteCommit,
-      mutationId: `${mutationPrefix}:${index}`,
-      result: `"${id}"`,
-    };
-  });
 }
 
 function adapterInsertBatches(channel: string): WriteBatch[] {
@@ -1121,108 +811,8 @@ function parseReviveDocs(text: string): Record<string, unknown>[] {
   return docs;
 }
 
-async function createClientBenchHarness(harnessOptions: RuntimeBenchHarnessOptions = {}): Promise<{
-  channel: string;
-  client: ConvexEmbeddedClient;
-  close(): Promise<void>;
-  ids: string[];
-}> {
-  const client = new ConvexEmbeddedClient({
-    modules: { messages: benchModules },
-    native: nativeModule(),
-    path: temporaryStorePath(),
-    schema: benchSchema,
-  });
-  try {
-    await client.open();
-    const channel = harnessOptions.channel ?? "general";
-    const ids: string[] = [];
-    for (
-      let remaining = harnessOptions.seedRows ?? 0;
-      remaining > 0;
-      remaining -= clientSeedBatchRows
-    ) {
-      ids.push(
-        ...(await client.mutation(clientSeed, {
-          channel,
-          rows: Math.min(remaining, clientSeedBatchRows),
-        })),
-      );
-    }
-    return { channel, client, close: () => client.close(), ids };
-  } catch (error) {
-    try {
-      await client.close();
-    } catch {
-      // Preserve the setup error after a best-effort cleanup of a partially opened client.
-    }
-    throw error;
-  }
-}
-
-function createMutationTimingRecorder(enabled: boolean, runner: Runner): MutationTimingRecorder {
-  if (!enabled) return { means: () => undefined, reset: () => undefined };
-  const totals = new Map<string, number>();
-  let count = 0;
-  runner.trace.subscribe((span) => {
-    if (span.name !== "runner.mutation" || span.end === undefined) return;
-    count += 1;
-    for (const key of mutationTimingPhases) {
-      const value = key === "total_ms" ? span.end - span.start : Number(span.attributes[key] ?? 0);
-      totals.set(key, (totals.get(key) ?? 0) + value);
-    }
-  });
-  return {
-    means() {
-      if (count === 0) return undefined;
-      const means: Partial<Record<string, number>> = {};
-      for (const key of mutationTimingPhases) means[key] = (totals.get(key) ?? 0) / count;
-      return means;
-    },
-    reset() {
-      count = 0;
-      totals.clear();
-    },
-  };
-}
-
 function mutationIdOption(mutationId: string): RunMutationOptions {
   return { mutationIsFresh: true, mutationId };
 }
 
-function createWatchTracker(expected: number): {
-  callback(): void;
-  initialized(): boolean;
-  waitForInitial(): Promise<void>;
-  waitForNext(): Promise<void>;
-} {
-  let initialSeen = 0;
-  let initialResolve: (() => void) | undefined;
-  const initial = new Promise<void>((resolve) => {
-    initialResolve = resolve;
-  });
-  let remaining = 0;
-  let resolveNext: (() => void) | undefined;
-  return {
-    callback() {
-      if (initialSeen < expected) {
-        initialSeen += 1;
-        if (initialSeen === expected) initialResolve?.();
-        return;
-      }
-      if (!remaining) return;
-      remaining -= 1;
-      if (!remaining) resolveNext?.();
-    },
-    initialized: () => initialSeen >= expected,
-    waitForInitial: () => initial,
-    waitForNext() {
-      if (remaining) throw new Error("watch benchmark already waiting for an update");
-      remaining = expected;
-      return new Promise<void>((resolve) => {
-        resolveNext = resolve;
-      });
-    },
-  };
-}
 import { nativeModule } from "../testkit/native";

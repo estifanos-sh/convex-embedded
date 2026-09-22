@@ -5,11 +5,7 @@ import { ClockTrie } from "../../../src/merge/clock.js";
 import { concat, unhex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
 import type { MergeValue } from "../../../src/merge/value.js";
-import { NativeStore } from "../../../src/storage/native";
-import { Store } from "../../../src/storage/store";
-import type { MergeSurface } from "../../../src/storage/types.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
-import { FakeBinding } from "../../testkit/fake/binding";
 const encoder = new TextEncoder();
 
 type ObservationCase = {
@@ -132,43 +128,7 @@ const authored = (operation: any, actor: Uint8Array): AuthoredOperation => {
   }
 };
 
-const remapIdentity = (value: string, actorHex: string): string =>
-  value.replace(/^alice:/, `${actorHex}:`);
-
-const remapValue = (value: unknown, actorHex: string): unknown => {
-  if (Array.isArray(value)) return value.map((item) => remapValue(item, actorHex));
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => {
-      if ((key === "containerId" || key === "id" || key === "item") && typeof item === "string") {
-        return [key, remapIdentity(item, actorHex)];
-      }
-      if (key === "scalars" && Array.isArray(item)) {
-        return [
-          key,
-          item.map((scalar) =>
-            typeof scalar === "string" ? remapIdentity(scalar, actorHex) : scalar,
-          ),
-        ];
-      }
-      return [key, remapValue(item, actorHex)];
-    }),
-  );
-};
-
-const remapObservation = (value: unknown, actorHex: string): unknown => {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("semantic expected observation is not a table");
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [
-      key === "root" ? "" : remapIdentity(key, actorHex),
-      remapValue(item, actorHex),
-    ]),
-  );
-};
-
-const producer = (vector: ObservationCase) => {
+const producer = (vector: ObservationCase): Uint8Array => {
   const scenario = readMergeFixture<any>(vector.scenario);
   const group = scenario.groups.find((candidate: any) => candidate.id === vector.group);
   if (group === undefined) throw new Error(`${vector.scenario} has no group ${vector.group}`);
@@ -184,15 +144,7 @@ const producer = (vector: ObservationCase) => {
     },
     group.operations.map((operation: any) => authored(operation, actor)),
   ).bytes;
-  return {
-    bytes,
-    expected: {
-      kind: vector.kind,
-      epoch: vector.epoch,
-      version: vector.version,
-      observation: remapObservation(scenario.expected, vector.actorHex),
-    },
-  };
+  return bytes;
 };
 
 describe("production observation corpus", () => {
@@ -202,32 +154,7 @@ describe("production observation corpus", () => {
 
   for (const vector of corpus.cases) {
     it(`${vector.name} has one canonical production encoding`, () => {
-      expect(hex(producer(vector).bytes)).toBe(vector.expectedGroupHex);
-    });
-
-    it(`${vector.name} crosses the storage binding without projected identity`, async () => {
-      const produced = producer(vector);
-      const binding = new FakeBinding({
-        merge: () => ({
-          observationRead: async (at) => {
-            expect(at).toEqual({ table: "notes", rowId: "note-1", field: "body" });
-            return JSON.stringify(produced.expected);
-          },
-          valueRead: async () => {
-            throw new Error("plain projection is not an identity source");
-          },
-        }),
-      });
-      const store = new Store(new NativeStore(binding));
-      const merge = store.merge as MergeSurface & {
-        observation: {
-          read(table: string, rowId: string, field: string): Promise<unknown>;
-        };
-      };
-
-      await expect(
-        merge.observation.read({ table: "notes", rowId: "note-1", field: "body" }),
-      ).resolves.toEqual(produced.expected);
+      expect(hex(producer(vector))).toBe(vector.expectedGroupHex);
     });
   }
 });

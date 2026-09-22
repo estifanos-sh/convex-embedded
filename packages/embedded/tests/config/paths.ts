@@ -1,11 +1,8 @@
 import { fileURLToPath } from "node:url";
-import { convexDeployment } from "./environment.js";
 
 const packageRootUrl = new URL("../../", import.meta.url);
 export const packageRoot = fileURLToPath(packageRootUrl);
 export const browserDistPath = fileURLToPath(new URL("./dist/browser.mjs", packageRootUrl));
-export const hostedConvexDir = fileURLToPath(new URL("./tests/fixture/hosted", packageRootUrl));
-export const hostedFixtureDir = fileURLToPath(new URL("./tests/fixture", packageRootUrl));
 export const browserConvexDir = fileURLToPath(new URL("./tests/browser/convex", packageRootUrl));
 export const browserLocalDir = fileURLToPath(new URL("./tests/browser/local", packageRootUrl));
 export const localEntryPath = fileURLToPath(new URL("./src/local.ts", packageRootUrl));
@@ -24,4 +21,3 @@ export const browserAliases = [
   { find: "convex/values", replacement: convexValuesPath },
   { find: "convex", replacement: convexPath },
 ];
-export const hostedDeployment = convexDeployment();

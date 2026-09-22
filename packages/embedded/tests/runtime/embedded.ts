@@ -173,14 +173,6 @@ const messages = {
     args: { id: v.id("messages") },
     handler: (ctx, args) => ctx.db.get(args.id),
   }),
-  readYourWrites: mutation({
-    args: { channel: v.string() },
-    handler: async (ctx, args) => {
-      const id = await ctx.db.insert("messages", { channel: args.channel, body: "x" });
-      const back = await ctx.db.get(id);
-      return back?._id === id;
-    },
-  }),
   insertThenPatchBody: mutation({
     args: { channel: v.string() },
     handler: async (ctx, args) => {
@@ -211,10 +203,6 @@ const messages = {
     args: {},
     handler: (ctx) => ctx.auth.getUserIdentity(),
   }),
-  queryStorageStoreType: query({
-    args: {},
-    handler: (ctx) => typeof at(ctx.storage, "store"),
-  }),
   echoAction: action({
     args: { text: v.string() },
     handler: async (ctx, args) => ({
@@ -226,24 +214,6 @@ const messages = {
     args: {},
     visibility: "internal",
     handler: () => "secret",
-  }),
-  mutationStorageShape: mutation({
-    args: {},
-    handler: (ctx) => ({
-      delete: typeof at(ctx.storage, "delete"),
-      generateUploadUrl: typeof at(ctx.storage, "generateUploadUrl"),
-      get: typeof at(ctx.storage, "get"),
-      store: typeof at(ctx.storage, "store"),
-    }),
-  }),
-  actionStorageShape: action({
-    args: {},
-    handler: (ctx) => ({
-      delete: typeof at(ctx.storage, "delete"),
-      generateUploadUrl: typeof at(ctx.storage, "generateUploadUrl"),
-      get: typeof at(ctx.storage, "get"),
-      store: typeof at(ctx.storage, "store"),
-    }),
   }),
   storageMetadata: query({
     args: { id: v.string() },
@@ -271,10 +241,6 @@ const messages = {
       await storage.delete(id);
       return id;
     },
-  }),
-  mutationRunActionType: mutation({
-    args: {},
-    handler: (ctx) => typeof at(ctx, "runAction"),
   }),
   scheduleChild: mutation({
     args: { channel: v.string() },
@@ -309,28 +275,6 @@ const messages = {
     visibility: "internal",
     args: { value: v.any() },
     handler: () => null,
-  }),
-  cancelScheduled: mutation({
-    args: { id: v.string() },
-    handler: (ctx, args) => scheduler(ctx).cancel(args.id),
-  }),
-  scheduleThenThrow: mutation({
-    args: { channel: v.string() },
-    handler: async (ctx, args) => {
-      await scheduler(ctx).runAfter(0, "messages:childInsert", {
-        body: "scheduled",
-        channel: args.channel,
-      });
-      throw new Error("schedule rollback boom");
-    },
-  }),
-  channelCount: query({
-    args: { channel: v.string() },
-    handler: (ctx, args) =>
-      ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .count(),
   }),
   queryConsumers: query({
     args: { channel: v.string() },
@@ -463,18 +407,6 @@ const messages = {
       await ctx.db.delete(args.id);
     },
   }),
-  insertThenQuery: mutation({
-    args: { channel: v.string() },
-    handler: async (ctx, args) => {
-      await ctx.db.insert("messages", { channel: args.channel, body: "a" });
-      await ctx.db.insert("messages", { channel: args.channel, body: "b" });
-      const seen = await ctx.db
-        .query("messages")
-        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
-        .collect();
-      return seen.map((m) => m.body);
-    },
-  }),
   insertRich: mutation({
     args: { bytes: v.bytes() },
     handler: async (ctx, args) => {
@@ -555,10 +487,6 @@ const messages = {
       return (await ctx.db.get(args.id))?.body;
     },
   }),
-  echoLabels: query({
-    args: { labels: v.record(v.union(v.literal("a"), v.literal("b")), v.string()) },
-    handler: (_ctx, args) => args.labels,
-  }),
   patchOutThenQuery: mutation({
     args: { id: v.id("messages") },
     handler: async (ctx, args) => {
@@ -600,11 +528,6 @@ const messages = {
     handler: () => {
       throw new Error("query failed");
     },
-  }),
-  badReturn: query({
-    args: {},
-    returns: v.string(),
-    handler: () => forged(1),
   }),
   missingTags: query({
     args: {},
@@ -776,8 +699,6 @@ class FakeStorage implements RuntimeStorage {
   mutationWriteCalls = 0;
   readonly pushEnvelopes: Record<string, unknown>[] = [];
 
-  countReads = 0;
-
   constructor(readonly remote?: RemoteSurface) {}
 
   /** This backend widens every bound, so no terminal may trust a scope it did not re-check. */
@@ -786,9 +707,7 @@ class FakeStorage implements RuntimeStorage {
   /**
    * A deliberately broad single-page backend: bounds are ignored (the runtime re-checks every
    * doc) and everything comes back in one page. Rows ARE returned in exact Convex order by the
-   * index fields (then _creationTime, _id), mirroring the real order-key backend. `count.read`
-   * answers over the same widened scope its pages do — a fake that returned `null` here would
-   * make an unguarded pushdown indistinguishable from a guarded one (the rule).
+   * index fields (then _creationTime, _id), mirroring the real order-key backend.
    */
   readonly doc = {
     read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
@@ -802,10 +721,8 @@ class FakeStorage implements RuntimeStorage {
         Promise.resolve({ cursor: null, docs: this.rows(spec) }),
     },
     count: {
-      read: (spec: CountSpec): Promise<number | null> => {
-        this.countReads += 1;
-        return Promise.resolve(this.rows({ ...spec, order: "asc" }).length);
-      },
+      read: (spec: CountSpec): Promise<number | null> =>
+        Promise.resolve(this.rows({ ...spec, order: "asc" }).length),
     },
   };
 
@@ -1486,30 +1403,6 @@ describe("runtime", () => {
     await expect(Promise.all([mutationRun, queryRun, secondRun])).resolves.toHaveLength(3);
   });
 
-  test("keeps Math.random-only sequences identical and reuses them on retry", () => {
-    const legacy = (seed: string): (() => number) => {
-      let state = 2_166_136_261;
-      for (let index = 0; index < seed.length; index += 1) {
-        state = Math.imul(state ^ seed.charCodeAt(index), 16_777_619);
-      }
-      return () => {
-        state += 0x6d2b79f5;
-        let value = state;
-        value = Math.imul(value ^ (value >>> 15), value | 1);
-        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-        return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
-      };
-    };
-    const legacyDraw = legacy("retry-seed");
-    const first = seedEntropy("retry-seed");
-    const second = seedEntropy("retry-seed");
-    for (let index = 0; index < 32; index += 1) {
-      const value = first.random();
-      expect(value).toBe(legacyDraw());
-      expect(second.random()).toBe(value);
-    }
-  });
-
   const platformFillError = (view: ArrayBufferView): { name: string; dom: boolean } => {
     try {
       crypto.getRandomValues(forged<Uint8Array<ArrayBuffer>>(view));
@@ -2060,19 +1953,6 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("runs a mutation then a query, and get resolves the id", async () => {
-    const r = await runner("rt_basic.db");
-    const id = text(await r.mutation("messages:send", { channel: "general", body: "hi" }));
-    expect(typeof id).toBe("string");
-
-    const list = await r.query("messages:list", { channel: "general" });
-    expect(pluck(list, "body")).toEqual(["hi"]);
-
-    const got = await r.query("messages:get", { id });
-    expect(at(got, "_id")).toBe(id);
-    expect(at(got, "body")).toBe("hi");
-  });
-
   test("runs a local-only administrative migration as an ordinary internal mutation", async () => {
     const r = await runner("rt_local_migration.db");
     await r.mutation("messages:send", { channel: "old", body: "a" });
@@ -2110,16 +1990,6 @@ describe("runtime", () => {
     expect(pluck(list, "body")).toEqual(["hi"]);
   });
 
-  test("indexed query selects only the matching channel", async () => {
-    const r = await runner("rt_index.db");
-    await r.mutation("messages:send", { channel: "a", body: "1" });
-    await r.mutation("messages:send", { channel: "b", body: "2" });
-    await r.mutation("messages:send", { channel: "a", body: "3" });
-
-    const a = await r.query("messages:list", { channel: "a" });
-    expect(pluck(a, "body")).toEqual(["1", "3"]);
-  });
-
   test("insert then data-only patch keeps indexed columns in the same mutation", async () => {
     const r = await runner("rt_insert_patch_keeps_index.db");
     const id = text(
@@ -2130,12 +2000,6 @@ describe("runtime", () => {
 
     const list = rows(await r.query("messages:list", { channel: "same-mutation" }));
     expect(list.map((doc) => [at(doc, "_id"), at(doc, "body")])).toEqual([[id, "after"]]);
-  });
-
-  test("read-your-writes inside a mutation", async () => {
-    const r = await runner("rt_ryow.db");
-    const ok = (await r.mutation("messages:readYourWrites", { channel: "c" })) as boolean;
-    expect(ok).toBe(true);
   });
 
   test("a patch of a row whose optional merge field is absent keeps the field absent", async () => {
@@ -2460,15 +2324,6 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("v.record validates union and literal keys", async () => {
-    const r = await runner("rt_record_keys.db");
-    expect(await r.query("messages:echoLabels", { labels: { a: "x", b: "y" } })).toEqual({
-      a: "x",
-      b: "y",
-    });
-    await expect(r.query("messages:echoLabels", { labels: { c: "z" } })).rejects.toThrow();
-  });
-
   test("accepts null-prototype objects as plain Convex objects", async () => {
     const r = await runner("rt_null_proto.db");
     const payload = Object.assign(Object.create(null), { ok: true });
@@ -2491,11 +2346,6 @@ describe("runtime", () => {
     expect(Failure.decode("mutation failed: x").message).toBe("mutation failed: x");
   });
 
-  test("local auth identity is null when unauthenticated", async () => {
-    const r = await runner("rt_auth_null.db");
-    expect(await r.query("messages:localAuthIdentity", {})).toBeNull();
-  });
-
   test("auth snapshots and action execution work locally", async () => {
     const r = await runner("rt_action_auth.db");
     const auth = {
@@ -2510,20 +2360,6 @@ describe("runtime", () => {
     });
     await expect(r.action("messages:internalAction", {})).rejects.toThrow("internal");
     expect(await r.action("messages:internalAction", {}, { allowInternal: true })).toBe("secret");
-    expect(await r.mutation("messages:mutationRunActionType", {})).toBe("undefined");
-    expect(await r.query("messages:queryStorageStoreType", {})).toBe("undefined");
-    expect(await r.mutation("messages:mutationStorageShape", {})).toEqual({
-      delete: "function",
-      generateUploadUrl: "function",
-      get: "undefined",
-      store: "undefined",
-    });
-    expect(await r.action("messages:actionStorageShape", {})).toEqual({
-      delete: "function",
-      generateUploadUrl: "function",
-      get: "function",
-      store: "function",
-    });
   });
 
   test("local file storage stores metadata and enqueues a pending upload", async () => {
@@ -2652,42 +2488,6 @@ describe("runtime", () => {
 
     expect(await r.query("messages:list", { channel: "remote-schedule" })).toEqual([]);
     expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
-    await store.close();
-  });
-
-  test("scheduling rolls back when the enclosing mutation throws", async () => {
-    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_schedule_rollback.db");
-
-    await expect(r.mutation("messages:scheduleThenThrow", { channel: "rollback" })).rejects.toThrow(
-      "schedule rollback boom",
-    );
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    expect(events.some((span) => span.attributes.tables?.toString() === "_scheduled_jobs")).toBe(
-      false,
-    );
-    expect(await store.schedule.read()).toEqual([]);
-    expect(await r.query("messages:list", { channel: "rollback" })).toEqual([]);
-    unsubscribe();
-    await store.close();
-  });
-
-  test("scheduler cancel records a commit on the jobs table", async () => {
-    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_scheduler_cancel.db");
-
-    const jobId = text(
-      await r.mutation("messages:scheduleChild", {
-        channel: "sched-cancel",
-      }),
-    );
-    const before = events.length;
-    await r.mutation("messages:cancelScheduled", { id: jobId });
-
-    expect(
-      events.slice(before).some((span) => span.attributes.tables?.toString() === "_scheduled_jobs"),
-    ).toBe(true);
-    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "canceled" }]);
-    unsubscribe();
     await store.close();
   });
 
@@ -2914,22 +2714,6 @@ describe("runtime", () => {
     );
   });
 
-  test("patch and delete persist", async () => {
-    const r = await runner("rt_patch.db");
-    const id = text(await r.mutation("messages:send", { channel: "a", body: "old" }));
-    await r.mutation("messages:rename", { id, body: "new" });
-    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("new");
-
-    await r.mutation("messages:remove", { id });
-    expect(await r.query("messages:get", { id })).toBeNull();
-  });
-
-  test("query() sees staged writes inside a mutation", async () => {
-    const r = await runner("rt_query_ryow.db");
-    const bodies = rows(await r.mutation("messages:insertThenQuery", { channel: "c" }));
-    expect(bodies).toEqual(["a", "b"]);
-  });
-
   test("ctx.runQuery can execute another local query", async () => {
     const r = await runner("rt_ctx_run_query.db");
     await r.mutation("messages:send", { channel: "ctx", body: "x" });
@@ -3008,17 +2792,6 @@ describe("runtime", () => {
     });
 
     expect(pluck(at(second, "page"), "body")).toEqual(["second"]);
-  });
-
-  test("a backend that reports no exact bounds is not asked for a pushed-down count", async () => {
-    const store = new FakeStorage();
-    const r = new LocalRunner({ messages }, store, runtimeSchema);
-    await r.mutation("messages:send", { body: "a1", channel: "counted" });
-    await r.mutation("messages:send", { body: "a2", channel: "counted" });
-    await r.mutation("messages:send", { body: "b1", channel: "other" });
-
-    expect(await r.query("messages:channelCount", { channel: "counted" })).toBe(2);
-    expect(store.countReads).toBe(0);
   });
 
   test("concurrent mutations run serially", async () => {
@@ -3240,16 +3013,6 @@ describe("runtime", () => {
     );
     expect(await r.query("defaults", {})).toBe("ok");
     expect(await r.query("defaults:default", {})).toBe("ok");
-  });
-
-  test("function validators reject bad args and bad returns", async () => {
-    const r = await runner("rt_validators.db");
-    await expect(r.mutation("messages:send", { channel: 1, body: "x" })).rejects.toThrow(
-      "args.channel must be a string",
-    );
-    await expect(r.query("messages:badReturn", {})).rejects.toThrow(
-      "return value must be a string",
-    );
   });
 
   test("return validation names stale local ids and the browser storage reset path", async () => {

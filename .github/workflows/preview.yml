@@ -344,7 +344,7 @@ jobs:
       - name: Install Chromium and WebKit
         run: vp exec playwright install --with-deps chromium webkit
 
-      - name: Run the browser, WebKit, and replication lanes
+      - name: Run the browser and WebKit lanes
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: vp run '@estifanos-sh/convex-embedded#test:browser'

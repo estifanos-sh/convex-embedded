@@ -450,43 +450,6 @@ describe("current embedded client", () => {
     }
   });
 
-  test("runs a compatible schema upgrade through the candidate protocol without app setup", async () => {
-    const path = join(tmpdir(), `convex-embedded-automatic-upgrade-${crypto.randomUUID()}.sqlite3`);
-    const native = nativeModule();
-    const first = new ConvexEmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      path,
-      native,
-    });
-    const upgradedSchema = defineEmbeddedSchema({
-      messages: replicatedTable({
-        channel: v.string(),
-        body: v.string(),
-      }).index("by_channel", ["channel"]),
-      preferences: localTable({ compact: v.boolean() }),
-      notices: localTable({ read: v.boolean() }),
-    });
-    try {
-      await first.open();
-      await first.close();
-      const second = new ConvexEmbeddedClient({
-        schema: upgradedSchema,
-        modules: { messages: modules },
-        path,
-        native,
-      });
-      try {
-        await expect(second.open()).resolves.toBeUndefined();
-      } finally {
-        await second.close();
-      }
-    } finally {
-      await first.close();
-      rmSync(path, { force: true });
-    }
-  });
-
   test("opens a text field handle over the store's own field backend", async () => {
     const path = join(tmpdir(), `convex-embedded-text-field-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
@@ -1005,35 +968,13 @@ describe("current embedded client local-first remote start", () => {
     }
   });
 
-  test("holds no live host timer once close resolves on a retrying replication start", async () => {
+  test("an armed replication retry timer neither holds the host process open nor outlives close", async () => {
     const timers = spyHostTimers();
     const control = failingRemote();
     let path: string | undefined;
-    try {
-      const created = await createRemoteClient("retry-timer", control.remote);
-      path = created.path;
-      await waitUntil(() => created.client.connection.get().replication.status === "error");
-      await waitUntil(() =>
-        timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
-      );
-      expect(control.startCalls()).toBe(1);
-      await created.client.close();
-      expect(timers.live()).toEqual([]);
-    } finally {
-      timers.restore();
-      if (path !== undefined) rmSync(path, { force: true });
-    }
-  });
-
-  test("an armed replication retry timer does not hold the host process open", async () => {
-    const timers = spyHostTimers();
-    const control = failingRemote();
-    let path: string | undefined;
-    let client: EmbeddedClient | undefined;
     try {
       const created = await createRemoteClient("retry-timer-unref", control.remote);
       path = created.path;
-      client = created.client;
       await waitUntil(() => created.client.connection.get().replication.status === "error");
       await waitUntil(() =>
         timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
@@ -1041,8 +982,10 @@ describe("current embedded client local-first remote start", () => {
       expect(
         timers.live().filter((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
       ).toEqual([{ delayMs: REMOTE_REPLICATE_ERROR_DELAY_MS, holdsProcess: false }]);
+      expect(control.startCalls()).toBe(1);
+      await created.client.close();
+      expect(timers.live()).toEqual([]);
     } finally {
-      await client?.close();
       timers.restore();
       if (path !== undefined) rmSync(path, { force: true });
     }

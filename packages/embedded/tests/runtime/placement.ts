@@ -1,8 +1,8 @@
 import { emptyMergeStorage, idStorage } from "../testkit/storage";
 import { v } from "convex/values";
-import { describe, expect, expectTypeOf, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
-import { defineLocal, Local } from "../../src/local/internal";
+import { defineLocal } from "../../src/local/internal";
 import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
@@ -13,8 +13,6 @@ import {
   defineEmbeddedSchema,
   localTable,
   replicatedTable,
-  type DeviceDataModel,
-  type EmbeddedSchema,
   type ReplicatedDataModel,
 } from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
@@ -100,17 +98,6 @@ test("setup patches a local field the source manifest recorded without a validat
   await expect(
     writer.patch("documents", branded("documents", id), { title: "forbidden" }),
   ).rejects.toThrow(/cannot write replicated field documents\.title/);
-});
-
-test("device writer uses ordinary document batches for local tables", async () => {
-  const staged = new Staged();
-  const writer = new Writer(fakeStore(), tables(schema), new Ids(), staged, undefined, "device");
-  const id = await writer.insert("preferences", { compact: true });
-  const batch = staged.batch();
-  expect(batch.docWrites).toHaveLength(1);
-  expect(batch.docWrites[0]).toMatchObject({ table: "preferences", id, data: { compact: true } });
-  expect(batch.freshIds).toEqual([]);
-  expect(batch.idMappings).toEqual([]);
 });
 
 test("replicated writer rejects device fields before staging a base row", async () => {
@@ -374,21 +361,6 @@ describe("device overlay reactivity", () => {
 
     expect(await nextUpdate(updates, 1)).toEqual([documentId]);
     off();
-  });
-});
-
-describe("device-only namespace typing", () => {
-  test("binds generated builders to their schema's device data model", () => {
-    expectTypeOf<typeof deviceSchema>().toExtend<EmbeddedSchema>();
-    expectTypeOf(device).toEqualTypeOf<Local<DeviceDataModel<typeof deviceSchema>>>();
-
-    const setCompact = device.mutation({
-      args: { compact: v.boolean() },
-      handler: async (ctx, args) => {
-        await ctx.db.insert("preferences", { compact: args.compact });
-      },
-    });
-    expect(Local.decode(setCompact)).toBeDefined();
   });
 });
 

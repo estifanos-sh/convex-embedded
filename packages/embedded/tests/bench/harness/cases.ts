@@ -9,7 +9,6 @@ import type { ReadCacheStats } from "../../../src/storage/cache";
  */
 export interface BenchCase {
   close?: () => Promise<void> | void;
-  phases?: { means(): Partial<Record<string, number>> | undefined; reset(): void };
   readCacheStats?: () => ReadCacheStats;
   run: () => unknown;
 }
@@ -51,7 +50,6 @@ export function benchScenario(name: string, create: () => Promise<BenchCase>): v
           live = await create();
           return;
         }
-        live!.phases?.reset();
         startStats = live!.readCacheStats?.();
         startHeap = process.memoryUsage().heapUsed;
       },
@@ -82,13 +80,6 @@ function reportDiagnostics(
       `cache=${sumStats(endStats.hits) - sumStats(startStats.hits)}/${sumStats(endStats.misses) - sumStats(startStats.misses)}`,
       `cacheBytes=${endStats.bytes}`,
     );
-  }
-  const phases = benchCase.phases?.means();
-  if (phases) {
-    for (const phase of Object.keys(phases)) {
-      if (phase === "totalMs") continue;
-      parts.push(`${phase.replace(/Ms$/, "")}=${(phases[phase] ?? 0).toFixed(4)}ms`);
-    }
   }
   console.log(`  diag ${name}: ${parts.join(" ")}`);
 }

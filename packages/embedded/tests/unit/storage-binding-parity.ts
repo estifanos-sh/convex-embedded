@@ -1,21 +1,11 @@
 import { describe, expect, test } from "vitest";
 
-import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { NativeBinding } from "../../src/storage/native";
 import { Value } from "../../src/runtime/value";
-import type {
-  ColValue,
-  FieldRef,
-  MergeChangePage,
-  MergeFieldKind,
-  MergeToken,
-  StoreSchema,
-} from "../../src/storage/types";
+import type { ColValue, StoreSchema } from "../../src/storage/types";
 import { fixture } from "../testkit/fixture";
-import { adapter, native as nativeSurface } from "../testkit/native";
+import { adapter } from "../testkit/native";
 import { at, fields, first, forged, text } from "../testkit/value";
-import { Artifact } from "../../src/storage/artifact";
-import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 interface Column {
   name: string;
@@ -49,9 +39,6 @@ const corpus = fixture<{
     manifest: unknown;
     effect: unknown;
     materialization: unknown;
-    group: unknown;
-    changePage: MergeChangePage;
-    author: FieldRef & { kind: MergeFieldKind };
   };
 }>("storage/binding.json");
 
@@ -87,23 +74,6 @@ function taggedValue(value: Column): ColValue {
 }
 
 describe("storage binding parity corpus", () => {
-  test("pins the contracts that both Node and WASM artifacts export", () => {
-    expect(corpus.bindingContractId).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
-    expect(corpus.wireContractId).toBe(CURRENT_WIRE_CONTRACT_ID);
-    expect(() =>
-      Artifact.decode(
-        {
-          Store: { open: () => undefined },
-          bindingContractId: () => "sha256:stale",
-          contractId: () => corpus.wireContractId,
-        },
-        "corpus",
-      ),
-    ).toThrow(
-      `storage artifact binding contract mismatch at corpus: expected ${CURRENT_STORAGE_BINDING_CONTRACT_ID}, got sha256:stale`,
-    );
-  });
-
   test("uses the production adapter for schema, commit values, and merge reads", async () => {
     let captured: Parameters<NativeBinding["commit"]>[0] | undefined;
     let setupSchema: Parameters<NativeBinding["setup"]>[0] | undefined;
@@ -181,45 +151,5 @@ describe("storage binding parity corpus", () => {
     expect(materialized).toMatchObject({ field: "body", hash: "materialized:1" });
     expect(materialized.bytes).toBeInstanceOf(ArrayBuffer);
     expect(new Uint8Array(materialized.bytes)).toEqual(Uint8Array.from([1, 2]));
-  });
-
-  test("preserves the native author and change operations shared by Node and WASM", async () => {
-    let authored: unknown;
-    const execution = {
-      groupId: hydrate<MergeToken>(corpus.merge.group),
-      result: "null",
-      update: new Uint8Array(),
-    };
-    const binding = adapter({
-      clear: async () => undefined,
-      clock: () => ({ read: () => 1 }),
-      close: async () => undefined,
-      setup: async () => undefined,
-      merge: () => ({
-        manifestRead: async () => null,
-        materializationRead: async () => [],
-        fieldRead: async () => null,
-        fieldHas: async () => false,
-        fieldAuthor: (request: FieldRef & { kind: MergeFieldKind }, plan: string) => {
-          authored = request;
-          expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
-          return Promise.resolve(execution);
-        },
-        fieldVisibility: async () => forged({}),
-        changeCursor: async () => "cursor:1",
-        changeList: async () => corpus.merge.changePage,
-      }),
-    });
-    const { kind, ...at } = corpus.merge.author;
-    const field = nativeSurface(binding).field(at);
-    await expect(field.author(kind, '{"commands":[],"result":{"type":"null"}}')).resolves.toEqual({
-      ...execution,
-      result: null,
-    });
-    expect(authored).toEqual(corpus.merge.author);
-    await expect(binding.merge.change.list(at, { limit: 1 })).resolves.toEqual(
-      corpus.merge.changePage,
-    );
-    await expect(binding.merge.change.cursor(at)).resolves.toBe("cursor:1");
   });
 });

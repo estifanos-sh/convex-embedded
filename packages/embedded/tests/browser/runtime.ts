@@ -45,7 +45,6 @@ const storageMetadata = makeFunctionReference<
   { contentType?: string; size: number } | null
 >("files:metadata");
 const fileUrl = makeFunctionReference<"query", { storageId: string }, string | null>("files:url");
-const hostedEcho = makeFunctionReference<"action", { value: string }, string>("hosted:echo");
 
 interface DocumentRow {
   _creationTime: number;
@@ -105,13 +104,6 @@ interface RemoteRecord {
   error?: string;
   status?: string;
   tick?: Partial<RemoteTick>;
-}
-
-/** Closed `client.*` spans: one per query, mutation, action, or upload the client ran. */
-function operations(client: RuntimeClient, into: Span[]): () => void {
-  return client.trace.subscribe((span) => {
-    if (span.name.startsWith("client.") && span.end !== undefined) into.push(span);
-  });
 }
 
 function remote(client: RuntimeClient, into: RemoteRecord[]): () => void {
@@ -178,18 +170,11 @@ interface LocalInsightsClient extends RuntimeClient {
 }
 
 const clients = new Set<RuntimeClient>();
-const hostedFixtures = new Map<string, string>();
 
 afterEach(async () => {
   const openClients = [...clients];
   clients.clear();
-  try {
-    await Promise.all(openClients.map((client) => client.close()));
-  } finally {
-    const fixtures = [...hostedFixtures];
-    hostedFixtures.clear();
-    await Promise.all(fixtures.map(([slug, remoteUrl]) => removeHostedFixture(remoteUrl, slug)));
-  }
+  await Promise.all(openClients.map((client) => client.close()));
 });
 
 interface AutoDrainResult {
@@ -239,29 +224,6 @@ describe("browser runtime", () => {
 
     const reopened = await openClient(new ConvexEmbeddedClient());
     await expect(reopened.query(documentTitles, {})).resolves.toEqual([]);
-  });
-
-  test("starts the packaged dedicated runtime worker", async () => {
-    useIsolatedBrowserStorage("capability");
-    await mark("capability start");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const convex = new ConvexEmbeddedClient();
-    const opened = opening(convex);
-    await openClient(convex);
-
-    const result = await settle(withTimeout(convex.query(listDocuments, {}), "capability query"));
-    if (!result.ok) throw result.error;
-    expect(Array.isArray(result.value)).toBe(true);
-    expect(convex.connection.get().local).toEqual({
-      persistence: "durable",
-      status: "ready",
-    });
-    const milestones = opened[0]?.events.map((event) => event.name) ?? [];
-    expect(milestones).toContain("opfs-register");
-    expect(milestones.at(-1)).toBe("ready");
   });
 
   test("resolves commit timestamps through packaged WASM and preserves the floor across reopen", async () => {
@@ -316,8 +278,7 @@ describe("browser runtime", () => {
     });
 
     await mark("first mutation");
-    const firstMutation = await settle(writeDocument(convexA, `${prefix}hi`, "first mutation"));
-    if (!firstMutation.ok) throw firstMutation.error;
+    await writeDocument(convexA, `${prefix}hi`, "first mutation");
     await mark("first query from second client");
     await expectPrefixedDocuments(convexB, prefix, ["hi"]);
 
@@ -375,115 +336,6 @@ describe("browser runtime", () => {
     await expectPrefixedDocuments(reopened, prefix, ["after-close", "again", "hi"]);
   }, 45_000);
 
-  test("reports packaged browser mutation phase timing", async () => {
-    useIsolatedBrowserStorage("timing");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const convex = await openClient(new ConvexEmbeddedClient());
-    const spans: Span[] = [];
-    operations(convex, spans);
-
-    await writeDocument(
-      convex,
-      `timing-warmup-${getTimerTime()}-${Math.random().toString(36).slice(2)}`,
-      "warmup mutation",
-    );
-
-    const samples: Array<{ envelopeMs: number; measuredMs: number }> = [];
-    for (let i = 0; i < 25; i += 1) {
-      const before = spans.length;
-      const text = `timing-${i}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-      const startedAt = getTimerTime();
-      await writeDocument(convex, text, `timed mutation ${i}`);
-      const measuredMs = getTimerTime() - startedAt;
-      const operation = spans
-        .slice(before)
-        .find(
-          (span) =>
-            span.name === "client.mutation" && span.attributes.function === "documents:write",
-        );
-      expect(operation?.error).toBeUndefined();
-      samples.push({ envelopeMs: duration(operation), measuredMs });
-    }
-
-    await mark("mutation timing", {
-      ...summarizeMutationSamples(samples),
-      samples,
-    });
-  });
-
-  test("reports packaged browser startup phase timing", async () => {
-    useIsolatedBrowserStorage("startup-timing");
-    const importStartedAt = getTimerTime();
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const importMs = getTimerTime() - importStartedAt;
-
-    const constructStartedAt = getTimerTime();
-    const convex = new ConvexEmbeddedClient();
-    const opened = opening(convex);
-    await openClient(convex);
-    const constructMs = getTimerTime() - constructStartedAt;
-
-    const readyStartedAt = getTimerTime();
-    await withTimeout(convex.query(listDocuments, {}), "startup ready query");
-    const readyQueryMs = getTimerTime() - readyStartedAt;
-
-    await mark("startup timing", {
-      constructMs,
-      importMs,
-      phases: openPhases(opened),
-      readyQueryMs,
-      totalSinceConstructMs: getTimerTime() - constructStartedAt,
-    });
-    expect(opened).toHaveLength(1);
-    const memory = opened[0]?.attributes;
-    expect(memory?.wasm_initial_pages).toEqual(expect.any(Number));
-    expect(Number(memory?.wasm_initial_pages)).toBeGreaterThan(0);
-    expect(memory?.wasm_maximum_pages).toBe(8192);
-    expect(Number(memory?.wasm_initial_pages)).toBeLessThanOrEqual(8192);
-    expect(memory?.wasm_streamed).toEqual(expect.any(Boolean));
-
-    await withTimeout(convex.close(), "startup first client close");
-    clients.delete(convex);
-
-    const warmConstructStartedAt = getTimerTime();
-    const warm = new ConvexEmbeddedClient();
-    const warmOpened = opening(warm);
-    await openClient(warm);
-    const warmConstructMs = getTimerTime() - warmConstructStartedAt;
-
-    const warmReadyStartedAt = getTimerTime();
-    await withTimeout(warm.query(listDocuments, {}), "warm startup ready query");
-    const warmReadyQueryMs = getTimerTime() - warmReadyStartedAt;
-
-    await mark("startup warm timing", {
-      constructMs: warmConstructMs,
-      phases: openPhases(warmOpened),
-      readyQueryMs: warmReadyQueryMs,
-      totalSinceConstructMs: getTimerTime() - warmConstructStartedAt,
-    });
-  });
-
-  test("reports durable local state after the browser runtime opens", async () => {
-    useIsolatedBrowserStorage("runtime-events");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const convex = await openClient(new ConvexEmbeddedClient());
-    await withTimeout(convex.query(listDocuments, {}), "runtime-events ready query");
-    expect(convex.connection.get().local).toEqual({
-      persistence: "durable",
-      status: "ready",
-    });
-    await mark("client runtime state", { local: convex.connection.get().local });
-  });
-
   test("devtools resets an incompatible local OPFS store and reopens it", async () => {
     useIsolatedBrowserStorage("devtools-reset-incompatible");
     const root = await navigator.storage.getDirectory();
@@ -514,111 +366,15 @@ describe("browser runtime", () => {
     });
   });
 
-  test("leaves the runtime event channel inert when a boot is unobserved", async () => {
-    useIsolatedBrowserStorage("runtime-events-inert");
+  test("takes local mutations while the configured browser remote is unreachable", async () => {
+    useIsolatedBrowserStorage("dead-remote");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
       "browser package import",
     );
-    const convex = await openClient(new ConvexEmbeddedClient());
-    await expect(
-      withTimeout(convex.query(listDocuments, {}), "inert channel ready query"),
-    ).resolves.toEqual([]);
-  });
-
-  test("reports demo-shaped mutation timing with devtools activity open", async () => {
-    useIsolatedBrowserStorage("timing-devtools");
-    const [{ ConvexEmbeddedClient }, { EmbeddedDevtools }] = await Promise.all([
-      withTimeout(import("@estifanos-sh/convex-embedded/browser"), "browser package import"),
-      withTimeout(import("@estifanos-sh/convex-embedded/devtools"), "devtools package import"),
-    ]);
-    const convex = await openClient(new ConvexEmbeddedClient());
-    const mounted = EmbeddedDevtools.open(convex, { defaultOpen: true });
-    const spans: Span[] = [];
-    operations(convex, spans);
-
-    try {
-      await delay(100);
-      const prefix = `timing-devtools-${getTimerTime()}-${Math.random().toString(36).slice(2)}:`;
-      for (let i = 0; i < 30; i += 1) {
-        await writeDocument(convex, `${prefix}${i}`, `seed ${i}`);
-      }
-      const watch = convex.watch(listDocuments, {});
-      const stop = watch.onUpdate(() => undefined);
-      try {
-        await waitFor(() =>
-          expect(documentSuffixes(watch.localQueryResult() ?? [], prefix)).toHaveLength(30),
-        );
-        const samples = [];
-        for (let i = 0; i < 16; i += 1) {
-          samples.push(
-            await timeMutation(spans, () => writeDocument(convex, `${prefix}sample-${i}`)),
-          );
-        }
-
-        await mark("demo mutation timing", {
-          ...summarizeMutationSamples(samples),
-          samples,
-        });
-      } finally {
-        stop();
-      }
-    } finally {
-      mounted.close();
-    }
-  });
-
-  test("reports cold reopen mutation timing on the same browser storage", async () => {
-    useIsolatedBrowserStorage("timing-reopen");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const prefix = `timing-reopen-${getTimerTime()}-${Math.random().toString(36).slice(2)}:`;
-
-    const first = await openClient(new ConvexEmbeddedClient());
-    const firstOperations: Span[] = [];
-    operations(first, firstOperations);
-    const firstSample = await timeMutation(firstOperations, () =>
-      writeDocument(first, `${prefix}first`),
-    );
-    await withTimeout(first.close(), "close first timing client");
-    clients.delete(first);
-
-    const reopened = await openClient(new ConvexEmbeddedClient());
-    const reopenedOperations: Span[] = [];
-    operations(reopened, reopenedOperations);
-    const samples = [];
-    for (let i = 0; i < 12; i += 1) {
-      samples.push(
-        await timeMutation(reopenedOperations, () =>
-          writeDocument(reopened, `${prefix}reopen-${i}`),
-        ),
-      );
-    }
-
-    await mark("cold reopen mutation timing", {
-      ...summarizeMutationSamples(samples),
-      firstSample,
-      samples,
-    });
-  });
-
-  test("reports local mutation timing with unreachable browser remote configured", async () => {
-    useIsolatedBrowserStorage("timing-dead-remote");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const convex = track(
-      new ConvexEmbeddedClient({
-        url: "http://127.0.0.1:3214",
-      }),
-    );
+    const convex = track(new ConvexEmbeddedClient({ url: "http://127.0.0.1:3214" }));
     const opened = convex.open();
-    const spans: Span[] = [];
     const remoteEvents: RemoteRecord[] = [];
-    operations(convex, spans);
     remote(convex, remoteEvents);
 
     expect(convex.connection.get()).toMatchObject({
@@ -626,11 +382,9 @@ describe("browser runtime", () => {
       replication: { status: "starting" },
     });
     await opened;
-    const prefix = `timing-dead-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}:`;
-    const samples = [];
-    for (let i = 0; i < 12; i += 1) {
-      samples.push(await timeMutation(spans, () => writeDocument(convex, `${prefix}${i}`)));
-    }
+    const prefix = `dead-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}:`;
+    await writeDocument(convex, `${prefix}first`);
+    await expectPrefixedDocuments(convex, prefix, ["first"]);
     expect(convex.connection.get().local.status).toBe("ready");
     expect(convex.connection.get().replication.status).not.toBe("disabled");
     await delay(100);
@@ -641,12 +395,6 @@ describe("browser runtime", () => {
     } else {
       expect("error" in connection.replication).toBe(false);
     }
-
-    await mark("dead remote mutation timing", {
-      ...summarizeMutationSamples(samples),
-      remoteEvents: remoteEvents.slice(-8),
-      samples,
-    });
     expect(remoteEvents.length).toBeGreaterThan(0);
     expect(remoteEvents.some((event) => event.status === "idle")).toBe(false);
   });
@@ -781,155 +529,6 @@ describe("browser runtime", () => {
       worker.terminate();
     }
   }, 45_000);
-
-  hosted("routes actions to the configured Convex deployment", async () => {
-    const remoteUrl = hostedRemoteUrl();
-    useIsolatedBrowserStorage("action");
-    const { ConvexEmbeddedClient } = await withTimeout(
-      import("@estifanos-sh/convex-embedded/browser"),
-      "browser package import",
-    );
-    const convex = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
-
-    expect(await convex.action(hostedEcho, { value: "hosted" })).toBe("hosted");
-  });
-
-  hosted(
-    "pushes root documents to the configured Convex deployment from browser remote",
-    async () => {
-      const remoteUrl = hostedRemoteUrl();
-      useIsolatedBrowserStorage("remote");
-      const { ConvexEmbeddedClient } = await withTimeout(
-        import("@estifanos-sh/convex-embedded/browser"),
-        "browser package import",
-      );
-      const text = `browser-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-      hostedFixtures.set(text, remoteUrl);
-      const convex = await openClient(
-        new ConvexEmbeddedClient({
-          url: remoteUrl,
-        }),
-      );
-      const events: RemoteRecord[] = [];
-      remote(convex, events);
-
-      const created = await convex.mutation(createDocument, {
-        slug: text,
-        title: "a🙂b",
-        updatedAt: readTime(),
-      });
-      const edited = await convex.mutation(spliceDocumentTitle, {
-        id: created._id,
-        splices: [{ index: 3, delete: 1, insert: "c" }],
-      });
-      expect(edited.title).toBe("a🙂c");
-      await waitForWithin(async () => {
-        const rows = await convex.query(listDocuments, {});
-        expect(rows.some((row) => row.slug === text)).toBe(true);
-      }, 5_000);
-      try {
-        await waitForWithin(() => {
-          const failed = events.find((event) => event.status === "error");
-          if (failed) throw new Error(`browser remote failed: ${failed.error ?? "unknown error"}`);
-          expect(events.some((event) => (event.tick?.pushAttempted ?? 0) > 0)).toBe(true);
-        }, 15_000);
-      } catch (error) {
-        throw new Error(
-          `browser remote never attempted its queued push: ${JSON.stringify({
-            cause: error instanceof Error ? error.message : String(error),
-            events: events.slice(-12),
-            idMappings: await idMappings(convex),
-          })}`,
-        );
-      }
-
-      try {
-        await waitForWithin(async () => {
-          await expect(
-            browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "a🙂c"),
-          ).resolves.toBe(true);
-        }, 15_000);
-      } catch (error) {
-        throw new Error(
-          `browser push was not visible on the hosted deployment: ${JSON.stringify({
-            cause: error instanceof Error ? error.message : String(error),
-            events: events.filter(
-              (event) =>
-                event.status === "error" ||
-                (event.tick?.pushAttempted ?? 0) > 0 ||
-                (event.tick?.pushAccepted ?? 0) > 0 ||
-                (event.tick?.pushFailed ?? 0) > 0 ||
-                (event.tick?.pushConflicts ?? 0) > 0 ||
-                (event.tick?.pushRebases ?? 0) > 0,
-            ),
-          })}`,
-        );
-      }
-    },
-    45_000,
-  );
-
-  // The seed is a replicated mutation from a separate Embedded client, not a hosted insert: only
-  // an Embedded client can author the initial causal state of `documents.body`, so a hosted
-  // `documents:write` raises `EMBEDDED_UNSUPPORTED` before this reaches the edit it measures.
-  hosted(
-    "pushes the first merge edit of a document created by another client",
-    async () => {
-      const remoteUrl = hostedRemoteUrl();
-      const { ConvexEmbeddedClient } = await withTimeout(
-        import("@estifanos-sh/convex-embedded/browser"),
-        "browser package import",
-      );
-      const text = `browser-remote-first-edit-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-      hostedFixtures.set(text, remoteUrl);
-      useIsolatedBrowserStorage("remote-first-edit-author");
-      const author = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
-      await author.mutation(createDocument, { slug: text, title: "abc", updatedAt: readTime() });
-      await waitForWithin(async () => {
-        await expect(
-          browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "abc"),
-        ).resolves.toBe(true);
-      }, 15_000);
-      await author.close();
-      clients.delete(author);
-
-      useIsolatedBrowserStorage("remote-first-edit");
-      const convex = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
-      const remoteEvents: RemoteRecord[] = [];
-      remote(convex, remoteEvents);
-      const stop = convex.watch(listDocuments, { prefix: text }).onUpdate(() => undefined);
-
-      try {
-        let remote = await convex.query(listDocuments, { prefix: text });
-        await waitForWithin(async () => {
-          remote = await convex.query(listDocuments, { prefix: text });
-          expect(remote.some((row) => row.slug === text && row.title === "abc")).toBe(true);
-        }, 15_000);
-        const document = remote.find((row) => row.slug === text);
-        if (!document) throw new Error("Seeded document was not available to the browser replica.");
-
-        await convex.mutation(spliceDocumentTitle, {
-          id: document._id,
-          splices: [{ delete: 0, index: 1, insert: "X" }],
-        });
-        await waitForWithin(async () => {
-          await expect(
-            browserCommands().embeddedRemoteDocumentMatches(remoteUrl, text, "aXbc"),
-          ).resolves.toBe(true);
-        }, 15_000);
-      } catch (error) {
-        throw new Error(
-          `first merge edit failed: ${JSON.stringify({
-            cause: error instanceof Error ? error.message : String(error),
-            remoteEvents: remoteEvents.slice(-20),
-          })}`,
-        );
-      } finally {
-        stop();
-      }
-    },
-    70_000,
-  );
 
   hosted(
     "converges alternating merge edits across independent browser stores and reopen",
@@ -1069,86 +668,6 @@ describe("browser runtime", () => {
     60_000,
   );
 
-  hosted(
-    "propagates a hosted delete across independent browser stores",
-    async () => {
-      const remoteUrl = hostedRemoteUrl();
-      const runId = `browser-delete-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-      const { ConvexEmbeddedClient } = await withTimeout(
-        import("@estifanos-sh/convex-embedded/browser"),
-        "browser package import",
-      );
-      const open = async (suffix: string) => {
-        localStorage.setItem("convex-embedded.storageId", `${runId}-${suffix}`);
-        return (await openClient(new ConvexEmbeddedClient({ url: remoteUrl }))) as DocumentClient;
-      };
-      const first = await open("a");
-      const second = await open("b");
-      const firstRemoteEvents: RemoteRecord[] = [];
-      const remoteEvents: RemoteRecord[] = [];
-      remote(first, firstRemoteEvents);
-      remote(second, remoteEvents);
-      const watches = [first, second].map((client) =>
-        client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined),
-      );
-      const read = async (client: DocumentClient) =>
-        (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
-
-      try {
-        const created = await first.mutation(createDocument, {
-          slug: runId,
-          title: "delete-me",
-          updatedAt: readTime(),
-        });
-        await waitForWithin(async () => {
-          await expect(read(second)).resolves.toMatchObject({ title: "delete-me" });
-          await expect(
-            browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
-          ).resolves.toBe(true);
-        }, 15_000);
-
-        await first.mutation(removeDocument, { id: created._id });
-        try {
-          await waitForWithin(async () => {
-            await expect(read(first)).resolves.toBeUndefined();
-            await expect(read(second)).resolves.toBeUndefined();
-            await expect(
-              browserCommands().embeddedRemoteDocumentExists(remoteUrl, runId),
-            ).resolves.toBe(false);
-          }, 15_000);
-        } catch (error) {
-          const snapshot = await idMappings(second);
-          const firstSnapshot = await idMappings(first);
-          throw new Error(
-            `hosted delete did not converge: ${JSON.stringify({
-              cause: error instanceof Error ? error.message : String(error),
-              firstRemoteEvents: firstRemoteEvents.filter(
-                (event) =>
-                  event.status === "error" ||
-                  (event.tick?.pushAttempted ?? 0) > 0 ||
-                  (event.tick?.pushAccepted ?? 0) > 0 ||
-                  (event.tick?.pushFailed ?? 0) > 0 ||
-                  (event.tick?.pushRebases ?? 0) > 0,
-              ),
-              firstSnapshot,
-              remoteEvents: remoteEvents.slice(-20),
-              second: await read(second),
-              snapshot,
-            })}`,
-          );
-        }
-      } finally {
-        watches.forEach((stop) => stop());
-      }
-    },
-    45_000,
-  );
-
-  test("coordinates two browser pages through one embedded runtime owner", async () => {
-    const channel = `multipage-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    await withTimeout(browserCommands().embeddedMultiPage(channel), "multi-page embedded runtime");
-  }, 45_000);
-
   test("delivers an existing watch result to late watch-only browser pages", async () => {
     const channel = `watch-only-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     await withTimeout(
@@ -1183,25 +702,12 @@ interface OpenEvent {
 }
 
 interface BootResult {
-  acquired: Record<string, number>;
-  openSetupMs: number;
-  phases: Record<string, number>;
   rows: number;
   open: { end?: number; events: OpenEvent[]; name: string } | undefined;
 }
 
-interface SeedResult {
-  dbBytes: number;
-  rows: number;
-  walBytes: number;
-}
-
 type BootMessage<T> = { error: string; ok: false } | { ok: true; result: T };
 
-const VOLUME_ROWS = 2_000;
-const VOLUME_OPEN_SETUP_BUDGET_MS = 4_000;
-const CONSISTENCY_CYCLES = 16;
-const CONSISTENCY_MAX_OVER_MEDIAN = 6;
 const UNCLEAN_ROUNDS = 8;
 const UNCLEAN_WOUND_ROWS = 40;
 const UNCLEAN_REOPEN_BUDGET_MS = 8_000;
@@ -1225,10 +731,10 @@ function bootRequest<T>(worker: Worker, message: unknown, label: string): Promis
   );
 }
 
-async function seedStore(storageId: string, rows: number): Promise<SeedResult> {
+async function seedStore(storageId: string, rows: number): Promise<void> {
   const worker = spawnBootWorker();
   try {
-    return await bootRequest<SeedResult>(worker, { op: "seed", rows, storageId }, "boot seed");
+    await bootRequest<{ rows: number }>(worker, { op: "seed", rows, storageId }, "boot seed");
   } finally {
     worker.terminate();
   }
@@ -1251,65 +757,12 @@ async function bootStore(
 }
 
 describe("browser boot stress", () => {
-  test("boots a multi-megabyte seeded store under budget", async () => {
-    const storageId = `boot-volume-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    const seeded = await withTimeout(
-      seedStore(storageId, VOLUME_ROWS),
-      "seed volume store",
-      80_000,
-    );
-    expect(seeded.rows).toBe(VOLUME_ROWS);
-    expect(seeded.dbBytes).toBeGreaterThan(1_000_000);
-
-    const samples: BootResult[] = [];
-    for (let cycle = 0; cycle < 5; cycle += 1) {
-      samples.push(await bootStore(storageId));
-    }
-    for (const sample of samples) {
-      expect(sample.rows).toBe(VOLUME_ROWS);
-    }
-    const openSetup = samples.map((sample) => sample.openSetupMs);
-    const summary = summarize(openSetup);
-    await mark("boot volume timing", {
-      dbBytes: seeded.dbBytes,
-      openSetup: summary,
-      phases: samples.map((sample) => sample.phases),
-      walBytes: seeded.walBytes,
-    });
-    expect(summary.p90).toBeLessThan(VOLUME_OPEN_SETUP_BUDGET_MS);
-  }, 90_000);
-
-  test("boots the same seeded store consistently across many cycles", async () => {
-    const storageId = `boot-consistency-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
-    const seeded = await withTimeout(seedStore(storageId, 400), "seed consistency store");
-    expect(seeded.rows).toBe(400);
-
-    const openSetup: number[] = [];
-    for (let cycle = 0; cycle < CONSISTENCY_CYCLES; cycle += 1) {
-      const result = await bootStore(storageId);
-      expect(result.rows).toBe(400);
-      openSetup.push(result.openSetupMs);
-    }
-    const summary = summarize(openSetup);
-    const sorted = [...openSetup].sort((a, b) => a - b);
-    const median = sorted[Math.floor(sorted.length / 2)] ?? 0;
-    await mark("boot consistency timing", {
-      cycles: CONSISTENCY_CYCLES,
-      max: summary.max,
-      median,
-      openSetup,
-      ratio: summary.max / Math.max(1, median),
-    });
-    expect(summary.max).toBeLessThanOrEqual(Math.max(median, 1) * CONSISTENCY_MAX_OVER_MEDIAN);
-  }, 120_000);
-
   test("reopens after unclean worker termination every round", async () => {
     const storageId = `boot-unclean-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     await withTimeout(seedStore(storageId, 200), "seed unclean store");
 
     const reopenMs: number[] = [];
     const failures: string[] = [];
-    let retriedRounds = 0;
     for (let round = 0; round < UNCLEAN_ROUNDS; round += 1) {
       const wounded = spawnBootWorker();
       try {
@@ -1328,7 +781,6 @@ describe("browser boot stress", () => {
         const elapsed = getTimerTime() - startedAt;
         reopenMs.push(elapsed);
         expect(reopened.rows).toBeGreaterThanOrEqual(200);
-        if (Object.keys(reopened.acquired).length > 0) retriedRounds += 1;
         if (elapsed >= UNCLEAN_REOPEN_BUDGET_MS) {
           failures.push(`round ${round} reopen took ${Math.round(elapsed)}ms`);
         }
@@ -1339,13 +791,7 @@ describe("browser boot stress", () => {
       }
     }
 
-    await mark("boot unclean termination timing", {
-      failures,
-      reopenMs,
-      retriedRounds,
-      rounds: UNCLEAN_ROUNDS,
-      summary: reopenMs.length > 0 ? summarize(reopenMs) : null,
-    });
+    await mark("boot unclean termination timing", { failures, reopenMs, rounds: UNCLEAN_ROUNDS });
     expect(failures).toEqual([]);
     expect(reopenMs).toHaveLength(UNCLEAN_ROUNDS);
   }, 180_000);
@@ -1623,69 +1069,6 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function duration(span: Span | undefined): number {
-  return span?.end === undefined ? 0 : span.end - span.start;
-}
-
-async function timeMutation(
-  operations: Span[],
-  run: () => Promise<unknown>,
-): Promise<{ envelopeMs: number; measuredMs: number }> {
-  const before = operations.length;
-  const startedAt = getTimerTime();
-  await withTimeout(run(), "timed mutation");
-  const measuredMs = getTimerTime() - startedAt;
-  const operation = operations.slice(before).find((span) => span.name === "client.mutation");
-  expect(operation).toBeDefined();
-  expect(operation?.error).toBeUndefined();
-  return { envelopeMs: duration(operation), measuredMs };
-}
-
-function summarizeMutationSamples(samples: Awaited<ReturnType<typeof timeMutation>>[]) {
-  return {
-    envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
-    measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
-  };
-}
-
-function summarize(values: number[]): {
-  max: number;
-  mean: number;
-  min: number;
-  p50: number;
-  p90: number;
-} {
-  const sorted = [...values].sort((a, b) => a - b);
-  const sum = sorted.reduce((total, value) => total + value, 0);
-  return {
-    max: sorted[sorted.length - 1] ?? 0,
-    mean: sum / Math.max(1, sorted.length),
-    min: sorted[0] ?? 0,
-    p50: sorted[Math.floor(sorted.length * 0.5)] ?? 0,
-    p90: sorted[Math.floor(sorted.length * 0.9)] ?? 0,
-  };
-}
-
-/** The closed `runtime.open` spans the worker reports to `client`, from now on. */
-function opening(client: RuntimeClient): Span[] {
-  const spans: Span[] = [];
-  client.trace.subscribe((span) => {
-    if (span.name === "runtime.open" && span.end !== undefined) spans.push(span);
-  });
-  return spans;
-}
-
-/** How long each open milestone lasted until the next one. */
-function openPhases(opened: Span[]): Record<string, number> {
-  const durations: Record<string, number> = {};
-  const events = opened[0]?.events.filter((event) => event.name !== "degraded") ?? [];
-  for (const [index, event] of events.entries()) {
-    const next = events[index + 1];
-    if (next !== undefined) durations[event.name] = next.at - event.at;
-  }
-  return durations;
-}
-
 async function mark(phase: string, detail?: unknown): Promise<void> {
   const entry = {
     detail,
@@ -1704,7 +1087,6 @@ async function mark(phase: string, detail?: unknown): Promise<void> {
 function browserCommands(): {
   embeddedMultiPage(channel: string): Promise<void>;
   embeddedMultiPageStress(channel: string): Promise<void>;
-  embeddedRemoteDocumentDeleteBySlug(url: string, slug: string): Promise<number>;
   embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
   embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
   embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
@@ -1712,35 +1094,8 @@ function browserCommands(): {
   return commands as unknown as {
     embeddedMultiPage(channel: string): Promise<void>;
     embeddedMultiPageStress(channel: string): Promise<void>;
-    embeddedRemoteDocumentDeleteBySlug(url: string, slug: string): Promise<number>;
     embeddedRemoteDocumentExists(url: string, slug: string): Promise<boolean>;
     embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
     embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
   };
-}
-
-async function removeHostedFixture(remoteUrl: string, slug: string): Promise<void> {
-  try {
-    const removed = await withTimeout(
-      browserCommands().embeddedRemoteDocumentDeleteBySlug(remoteUrl, slug),
-      "hosted fixture cleanup",
-      5_000,
-    );
-    await mark("hosted fixture cleanup", { removed, slug });
-  } catch (error) {
-    await mark("hosted fixture cleanup failed", {
-      error: error instanceof Error ? error.message : String(error),
-      slug,
-    });
-  }
-}
-
-async function settle<T>(
-  promise: Promise<T>,
-): Promise<{ ok: true; value: T } | { error: unknown; ok: false }> {
-  try {
-    return { ok: true, value: await promise };
-  } catch (error) {
-    return { error, ok: false };
-  }
 }

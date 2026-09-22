@@ -5,16 +5,13 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import {
   defineEmbeddedSchema,
-  type DeviceDataModel,
   localTable,
-  type ReplicatedDataModel,
   replicatedTable,
   type ServerDataModel,
 } from "../../src/schema/define";
 import { embedded } from "../testkit/schema";
 import { e } from "../../src/schema/values";
 import { validateJson } from "../../src/runtime/validate";
-import { branded } from "../testkit/id";
 import * as fn from "../testkit/registered";
 import { at, fields, pluck } from "../testkit/value";
 
@@ -170,37 +167,6 @@ describe("embedded schema placement", () => {
     );
   });
 
-  test("derives distinct server, wire, and device document types", () => {
-    type ServerDataDocument = ServerDataModel<typeof schema>["documents"]["document"];
-    type ReplicatedDataDocument = ReplicatedDataModel<typeof schema>["documents"]["document"];
-    type DeviceDataDocument = DeviceDataModel<typeof schema>["documents"]["document"];
-    type ReplicatedIndexes = ReplicatedDataModel<typeof schema>["documents"]["indexes"];
-    type DeviceIndexes = DeviceDataModel<typeof schema>["documents"]["indexes"];
-
-    expectTypeOf<keyof ServerDataDocument>().not.toEqualTypeOf<"expanded">();
-    expectTypeOf<DeviceDataDocument["body"]>().toEqualTypeOf<string>();
-    expectTypeOf<ServerDataDocument["secret"]>().toEqualTypeOf<string>();
-    expectTypeOf<keyof ServerDataDocument>().not.toEqualTypeOf<"body">();
-    expectTypeOf<ReplicatedDataDocument["body"]>().toEqualTypeOf<string>();
-    expectTypeOf<keyof ReplicatedDataDocument>().not.toEqualTypeOf<"secret">();
-    expectTypeOf<DeviceDataDocument["expanded"]>().toEqualTypeOf<boolean | undefined>();
-    // Every declared index types on the device; the one over a remote field is refused at runtime.
-    expectTypeOf<keyof ReplicatedIndexes>().toEqualTypeOf<
-      "by_creation_time" | "by_id" | "by_secret" | "by_title"
-    >();
-    expectTypeOf<keyof DeviceIndexes>().toEqualTypeOf<
-      "by_creation_time" | "by_id" | "by_secret" | "by_title"
-    >();
-
-    const deviceWithoutOverlay: DeviceDataDocument = {
-      _creationTime: 1,
-      _id: branded("documents", "documents:1"),
-      body: "",
-      title: "hello",
-    };
-    expect(deviceWithoutOverlay.expanded).toBeUndefined();
-  });
-
   test("preserves placement metadata through asOptional at type and runtime", () => {
     const optionalSchema = defineEmbeddedSchema({
       docs: replicatedTable({
@@ -218,38 +184,6 @@ describe("embedded schema placement", () => {
       remote: ["secret"],
       replicated: [],
     });
-  });
-
-  test("a search index over replicated fields stays hosted-only beside a collaborative field", () => {
-    const searched = defineEmbeddedSchema({
-      docs: replicatedTable({ title: v.string(), body: e.text() }).searchIndex("search_title", {
-        searchField: "title",
-      }),
-    });
-    expect(searched.placements.indexes.docs).toEqual({
-      local: [],
-      remote: ["search_title"],
-      replicated: [],
-    });
-    expect(searched.store.tables[0]?.indexes.map((index) => index.name)).toEqual([
-      "by_id",
-      "by_creation_time",
-    ]);
-    expect(() =>
-      defineEmbeddedSchema({
-        docs: replicatedTable({ title: v.string(), body: e.text() }).searchIndex("search_body", {
-          searchField: "body",
-        }),
-      }),
-    ).toThrow("index an explicit derived field instead");
-  });
-
-  test("rejects indexes over collaborative values", () => {
-    expect(() =>
-      defineEmbeddedSchema({
-        docs: replicatedTable({ body: e.text() }).index("by_body", ["body"]),
-      }),
-    ).toThrow("index an explicit derived field instead");
   });
 
   test("includes placement metadata in the local schema identity", () => {

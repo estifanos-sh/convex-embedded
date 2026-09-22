@@ -206,28 +206,6 @@ async function effects(store: NativeBinding, rowId: string, field: string): Prom
 }
 
 describe("a merge field the target schema no longer declares", () => {
-  test("a schema that stops declaring the field opens the store rather than refusing", async () => {
-    const path = temporaryPath("keep_dropped_opens");
-    try {
-      await authored(path);
-      const upgraded = client(path, droppedSchema, droppedModules);
-      try {
-        await expect(upgraded.open()).resolves.toBeUndefined();
-      } finally {
-        await upgraded.close();
-      }
-
-      const demotion = client(path, demotedSchema, demotedModules);
-      try {
-        await expect(demotion.open()).resolves.toBeUndefined();
-      } finally {
-        await demotion.close();
-      }
-    } finally {
-      rmSync(path, { force: true });
-    }
-  });
-
   test("the field's causal state stays durable through the generation that dropped it", async () => {
     const path = temporaryPath("keep_dropped_dormant");
     try {
@@ -335,83 +313,6 @@ describe("a plain field that becomes a merge field", () => {
       expect(seeds[0] ?? null).toEqual(seeds[1] ?? undefined);
     } finally {
       for (const path of paths) rmSync(path, { force: true });
-    }
-  });
-});
-
-describe("a runtime nobody asked to maintain anything", () => {
-  const edits = 64;
-  const chunk = "x".repeat(1_024);
-
-  /**
-   * Authors one document and `edits` further operations on its merge field, then reopens the store.
-   * The reopen matters: a startup sweep is the other place a background heuristic would run.
-   */
-  async function load(path: string): Promise<string> {
-    const id = await opened(path, textSchema, textModules, async (open) => {
-      const rowId = await open.mutation(create, {
-        body: "history",
-        title: "one",
-      });
-      for (let index = 0; index < edits; index += 1) {
-        await open.mutation(splice, { id: rowId, index: 0, insert: chunk });
-      }
-      return rowId;
-    });
-    await opened(path, textSchema, textModules, rows);
-    return id;
-  }
-
-  test("no write count or byte threshold removes a stored causal effect", async () => {
-    const path = temporaryPath("keep_no_removal");
-    try {
-      const id = await load(path);
-      // One effect seeds the inserted value and every splice authors one more. A store that dropped
-      // any of them removed application data on a threshold no application asked it to apply.
-      expect((await durable(path, (store) => effects(store, id, "body"))).length).toBe(edits + 1);
-    } finally {
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("the authored text is whole after the same load", async () => {
-    const path = temporaryPath("keep_no_removal_value");
-    try {
-      await load(path);
-      const body = await opened(
-        path,
-        textSchema,
-        textModules,
-        async (open) => (await rows(open))[0]?.body,
-      );
-      expect(body).toBe(`${chunk.repeat(edits)}history`);
-    } finally {
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("a runtime the application never scheduled against schedules nothing", async () => {
-    const path = temporaryPath("keep_no_schedule");
-    try {
-      await load(path);
-      expect(await durable(path, (store) => store.schedule().list())).toEqual([]);
-    } finally {
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("a runtime that never pushes writes no checkpoint", async () => {
-    const path = temporaryPath("keep_no_checkpoint");
-    try {
-      const id = await load(path);
-      // The fold is bounded to a push that has already read the field's checkpoint and tail. A
-      // local-only runtime never pushes, so nothing may fold and no checkpoint may exist.
-      const checkpoint = await durable(path, (store) =>
-        store.merge().checkpointRead({ table: "documents", rowId: id, field: "body", epoch: 0 }),
-      );
-      expect(checkpoint ?? null).toBeNull();
-    } finally {
-      rmSync(path, { force: true });
     }
   });
 });

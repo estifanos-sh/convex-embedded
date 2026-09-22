@@ -131,18 +131,6 @@ export interface HostedDeviceState {
   writeDraft(id: string, title: string): Promise<void>;
 }
 
-export interface HostedDeviceStatus {
-  allDevtoolsRows: HostedDocument[];
-  devtoolsRows: HostedDocument[];
-  errors: string[];
-  events: HostedEventSummary[];
-  idMappings: Array<Record<string, unknown>>;
-  remoteTickTotals: HostedRemoteTickTotals;
-  revs: Record<string, HostedRevEntry["rev"][] | { error: string }>;
-  rows: HostedDocument[];
-  storageId: string;
-}
-
 export type HostedWatchTarget =
   | { kind: "document"; id: string }
   | { kind: "list" }

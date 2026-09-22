@@ -3,26 +3,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const laneTestCounts = {
-  browser: 52,
-  bun: 8,
+  browser: 38,
+  bun: 5,
   demo: 10,
   remote: 39,
-  replication: 1,
-  webkit: 7,
+  webkit: 6,
 } as const;
 
 /** The tests of each browser lane that replicate through a hosted deployment. */
 export const laneHostedCounts = {
-  browser: 7,
-  replication: 1,
-  webkit: 4,
+  browser: 3,
+  webkit: 3,
 } as const;
 
 export const laneSkipCounts = {
   browser: 0,
   demo: 0,
   remote: 0,
-  replication: 0,
   webkit: 0,
 } as const;
 

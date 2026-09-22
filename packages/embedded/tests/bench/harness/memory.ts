@@ -47,11 +47,6 @@ export interface MemorySummary {
   spreadKiB: number;
 }
 
-/** Wasm linear-memory size in KiB. */
-export function probeHeapKiB(memory: WebAssembly.Memory): number {
-  return memory.buffer.byteLength / 1024;
-}
-
 /** A scenario passes only when both committed high-water and reservation limit stay in budget. */
 export function compareMemory(
   samples: readonly MemorySample[],

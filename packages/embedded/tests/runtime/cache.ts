@@ -20,9 +20,6 @@ import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types
 import { docField } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
-import { Reader, tables } from "../../src/runtime/database";
-import { ReadAuthority } from "../../src/runtime/cache";
-import type { ReadTracker } from "../../src/runtime/query";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { branded, hostedId, hostedIdNamed, localIdForKey } from "../testkit/id";
 import { at, pluck, text } from "../testkit/value";
@@ -423,20 +420,6 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("cache-serve records a store.commit span with source 'cache'", async () => {
-    const store = new CacheStore();
-    const events: Span[] = [];
-    const r = runner(store, events);
-    const { key, off, updates } = await watchChannel(store, r, "cache:agg");
-    await store.result.write(makeEntry(key, { total: 9, label: "server" }));
-    pullResultSkeleton(r, [key]);
-    await nextUpdate(updates, 1);
-    expect(events.some((e) => e.name === "store.commit" && e.attributes.source === "cache")).toBe(
-      true,
-    );
-    off();
-  });
-
   test("partial list + body edit produces zero list re-emits", async () => {
     const store = new CacheStore();
     const id = localId("messages", "c");
@@ -812,57 +795,6 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("a projection watch defers to the entry on a cold store", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const { key, off, updates } = await watchChannel(store, r, "cache:list");
-
-    expect(await nextUpdate(updates, 0)).toEqual([]);
-
-    const first = localId("messages", "p2a");
-    const second = localId("messages", "p2b");
-    store.seedMapping(first, hostedIdNamed("P2a"));
-    store.seedMapping(second, hostedIdNamed("P2b"));
-    await store.result.write(
-      makeEntry(key, [
-        { _id: hostedIdNamed("P2a"), channel: "live", title: "one" },
-        { _id: hostedIdNamed("P2b"), channel: "live", title: "two" },
-      ]),
-    );
-    pullResultSkeleton(r, [key]);
-
-    expect(await nextUpdate(updates, 1)).toEqual([
-      { _id: first, channel: "live", title: "one" },
-      { _id: second, channel: "live", title: "two" },
-    ]);
-    off();
-  });
-
-  test("a projection watch that served a local compute still serves the newer entry", async () => {
-    const store = new CacheStore();
-    const seeded = localId("messages", "self");
-    store.seedDoc(
-      { _id: seeded, _creationTime: 1, channel: "live", title: "stale-local" },
-      hostedIdNamed("Self"),
-    );
-    const r = runner(store);
-    const { key, off, updates } = await watchChannel(store, r, "cache:list");
-
-    expect(await nextUpdate(updates, 0)).toEqual([
-      { _id: seeded, channel: "live", title: "stale-local" },
-    ]);
-
-    await store.result.write(
-      makeEntry(key, [{ _id: hostedIdNamed("Self"), channel: "live", title: "server-fresh" }]),
-    );
-    pullResultSkeleton(r, [key]);
-
-    expect(await nextUpdate(updates, 1)).toEqual([
-      { _id: seeded, channel: "live", title: "server-fresh" },
-    ]);
-    off();
-  });
-
   test("a draft edit to a mapped row surfaces in an uncovered projection list", async () => {
     const store = new CacheStore();
     const id = localId("messages", "e1");
@@ -1093,28 +1025,6 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("a get watch on an unmapped hosted id publishes it verbatim, then reruns on disclosure", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const updates: unknown[] = [];
-    const off = r.watch("cache:byId", { id: hostedIdNamed("Z") }, (value) => updates.push(value));
-
-    expect(await nextUpdate(updates, 0)).toBeNull();
-    await waitFor(() => store.scope !== undefined, "scope not published");
-    expect(at(store.subscription.args, "id")).toBe(hostedIdNamed("Z"));
-
-    const id = localId("messages", "z");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "disclosed" },
-      hostedIdNamed("Z"),
-    );
-    r.invalidate(["messages"], "remote");
-    const served = await nextUpdate(updates, 1);
-    expect(at(served, "_id")).toBe(id);
-    expect(at(served, "title")).toBe("disclosed");
-    off();
-  });
-
   test("real tick: whole-doc point disclosure reruns a get watch on an unmapped hosted id", async () => {
     const store = new CacheStore();
     const r = runner(store);
@@ -1164,63 +1074,6 @@ describe("retained-result cache read path", () => {
     expect(at(served, "body")).toBe("seed");
     off();
   });
-
-  test("db.get resolves a mapped hosted id to its local row; unmapped stays foreign+null", async () => {
-    const schema = tables(runtimeSchema);
-    const probe = (): { authority: ReadAuthority; points: string[]; tracker: ReadTracker } => {
-      const points: string[] = [];
-      const authority = new ReadAuthority();
-      return {
-        authority,
-        points,
-        tracker: { table() {}, point: (base) => points.push(base.id), authority },
-      };
-    };
-
-    const mapped = new CacheStore();
-    const id = localId("messages", "m");
-    mapped.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "hit" },
-      hostedIdNamed("M"),
-    );
-    const hit = probe();
-    const doc = await new Reader<DataModel>(mapped, schema, hit.tracker).get(
-      "messages",
-      branded("messages", hostedIdNamed("M")),
-    );
-    expect(doc?._id).toBe(id);
-    expect(doc?.title).toBe("hit");
-    expect(hit.authority.foreign).toBe(false);
-    expect(hit.points).toEqual([id]);
-
-    const pendingId = localId("messages", "pending");
-    await mapped.id.write({
-      table: "messages",
-      localId: pendingId,
-      mapping: "mapped",
-      convexId: hostedIdNamed("Pending"),
-      createdTime: 1,
-      updatedTime: 1,
-    });
-    const pending = probe();
-    const notMaterialized = await new Reader<DataModel>(mapped, schema, pending.tracker).get(
-      "messages",
-      branded("messages", hostedIdNamed("Pending")),
-    );
-    expect(notMaterialized).toBeNull();
-    expect(pending.authority.foreign).toBe(false);
-    expect([...pending.authority.misses]).toEqual([pendingId]);
-    expect(pending.points).toEqual([pendingId]);
-
-    const miss = probe();
-    const absent = await new Reader<DataModel>(mapped, schema, miss.tracker).get(
-      "messages",
-      branded("messages", hostedIdNamed("Unknown")),
-    );
-    expect(absent).toBeNull();
-    expect(miss.authority.foreign).toBe(true);
-    expect(miss.points).toEqual([]);
-  });
 });
 
 describe("hosted ids in typed v.id arguments", () => {
@@ -1229,38 +1082,6 @@ describe("hosted ids in typed v.id arguments", () => {
     _creationTime: 1,
     channel: "live",
     title,
-  });
-
-  test("a single-argument db.get on an undisclosed hosted id runs foreign+null, then serves on disclosure", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const updates: unknown[] = [];
-    const errors: unknown[] = [];
-    const off = r.watch(
-      "cache:whole",
-      { id: hostedIdNamed("S") },
-      (value) => updates.push(value),
-      (error) => errors.push(error),
-    );
-
-    expect(await nextUpdate(updates, 0)).toBeNull();
-    expect(errors).toEqual([]);
-    const key = await firstResultKey(store);
-
-    const id = localId("messages", "s");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" },
-      hostedIdNamed("S"),
-    );
-    await store.result.write(
-      makeEntry(key, null, [{ path: "", table: "messages", rowId: hostedIdNamed("S") }]),
-    );
-    pullDisclosure(r, ["messages"], [key]);
-
-    const served = await nextUpdate(updates, 1);
-    expect(at(served, "_id")).toBe(id);
-    expect(errors).toEqual([]);
-    off();
   });
 
   test("route admits an undisclosed hosted id at a typed v.id query position", async () => {

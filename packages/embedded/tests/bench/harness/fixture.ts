@@ -40,7 +40,6 @@ import { nativeModule } from "../../testkit/native";
 import { NativeStore as NativeStoreClass } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../../src/contract/wire";
-import { recordCrossings, type CrossingRecorder } from "./crossing";
 import { defineFunctions } from "../../testkit/functions";
 import { getTimerTime } from "../../../src/lib/time";
 import { LocalRunner, type Runner } from "../../../src/runtime/runner";
@@ -197,16 +196,7 @@ export interface RuntimeBenchHarnessOptions {
   seedRows?: number;
 }
 
-export interface NativeVolumeSeed {
-  batchSize?: number;
-  channel: string;
-  deadlineMs: number;
-  path: string;
-  rows: number;
-}
-
 export const runtimeBenchStoreSchema = benchSchema.store;
-const runtimeBenchClientStoreSchema = benchSchema.runtime;
 let nativePathCounter = 0;
 
 export async function createRuntimeBenchHarness(
@@ -244,33 +234,6 @@ export async function createNativeRuntimeBenchHarness(
       }
     },
   };
-}
-
-export async function seedNativeVolume(options: NativeVolumeSeed): Promise<void> {
-  const store = await openNativeStore(options.path);
-  try {
-    await store.setup(runtimeBenchClientStoreSchema);
-    const batchSize = options.batchSize ?? 10_000;
-    for (let start = 0; start < options.rows; start += batchSize) {
-      if (getTimerTime() >= options.deadlineMs) {
-        throw new Error(
-          `volume seed exceeded its budget after ${start.toLocaleString()} of ${options.rows.toLocaleString()} rows`,
-        );
-      }
-      const end = Math.min(options.rows, start + batchSize);
-      await store.commit(
-        {
-          deletes: [],
-          docWrites: Array.from({ length: end - start }, (_, offset) =>
-            adapterWrite(benchId(start + offset), options.channel, start + offset),
-          ),
-        },
-        { changes: "include", source: "remote" },
-      );
-    }
-  } finally {
-    await store.close();
-  }
 }
 
 export interface AdapterBenchHarness {
@@ -637,34 +600,4 @@ export function temporaryStorePath(): string {
 
 export function removeTemporaryStore(path: string): void {
   for (const file of [path, `${path}-wal`, `${path}-shm`]) rmSync(file, { force: true });
-}
-
-export interface RecordedRuntimeBenchHarness extends RuntimeBenchHarness {
-  recorder: CrossingRecorder;
-}
-
-export async function createRecordedNativeRuntimeBenchHarness(
-  options: RuntimeBenchHarnessOptions = {},
-): Promise<RecordedRuntimeBenchHarness> {
-  const path = temporaryStorePath();
-  const binding = await nativeModule().Store.open(
-    path,
-    path,
-    EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-  );
-  const recorder = recordCrossings(binding);
-  const store = new Store(new NativeStoreClass(recorder.binding));
-  await store.setup(runtimeBenchStoreSchema);
-  const harness = await seedHarness(store, options);
-  return {
-    ...harness,
-    recorder,
-    close: async () => {
-      try {
-        await harness.close();
-      } finally {
-        removeTemporaryStore(path);
-      }
-    },
-  };
 }

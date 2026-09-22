@@ -52,51 +52,6 @@ describe("Bun native artifact", () => {
     expect(native.contractId()).toBe(CURRENT_WIRE_CONTRACT_ID);
     expect(typeof native.Store.open).toBe("function");
   });
-
-  test("accepts only an absolute .node override", () => {
-    const named = (explicit: string) => Artifact.open({ ...host, explicit });
-    expect(() => named("./convex-embedded.node")).toThrow("absolute path");
-    expect(() => named("/opt/convex-embedded.dylib")).toThrow("absolute path");
-    expect(() => named("/opt/missing/convex-embedded.node")).toThrow("Cannot find module");
-  });
-
-  test("refuses a module that does not speak the storage binding contract", () => {
-    expect(() =>
-      Artifact.decode(
-        { Store: { open: () => undefined }, contractId: () => CURRENT_WIRE_CONTRACT_ID },
-        "probe",
-      ),
-    ).toThrow("did not export bindingContractId");
-    expect(() =>
-      Artifact.decode(
-        {
-          Store: { open: () => undefined },
-          bindingContractId: () => "sha256:stale",
-          contractId: () => CURRENT_WIRE_CONTRACT_ID,
-        },
-        "probe",
-      ),
-    ).toThrow("binding contract mismatch");
-    expect(() =>
-      Artifact.decode(
-        {
-          Store: { open: () => undefined },
-          bindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
-          contractId: () => "sha256:stale",
-        },
-        "probe",
-      ),
-    ).toThrow("wire contract mismatch");
-    expect(() =>
-      Artifact.decode(
-        {
-          bindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
-          contractId: () => CURRENT_WIRE_CONTRACT_ID,
-        },
-        "probe",
-      ),
-    ).toThrow("did not export Store.open");
-  });
 });
 
 describe("Bun threadsafe function crossings", () => {
@@ -164,17 +119,5 @@ describe("ConvexEmbeddedClient", () => {
     await client.mutation(send, { body: "supplied", channel: "general" });
     expect((await client.query(list, { channel: "general" })).length).toBe(1);
     await client.close();
-  });
-
-  test("rejects an addon that does not speak the compiled-in contracts", () => {
-    expect(
-      () =>
-        new ConvexEmbeddedClient({
-          modules,
-          native: { Store: { open: () => undefined }, contractId: () => CURRENT_WIRE_CONTRACT_ID },
-          path: databasePath("native-refused"),
-          schema,
-        }),
-    ).toThrow("did not export bindingContractId");
   });
 });

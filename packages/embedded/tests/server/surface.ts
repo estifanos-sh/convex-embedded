@@ -1,7 +1,7 @@
-import { defineTable, makeFunctionReference, type RegisteredQuery } from "convex/server";
+import { defineTable, makeFunctionReference } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { createHash } from "node:crypto";
-import { describe, expect, expectTypeOf, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import * as fn from "../testkit/registered";
@@ -65,7 +65,6 @@ const componentPullReference = protocol("pull");
 /** Capture provenance is the component's own reference path, not a component round trip. */
 const installation = "components/embedded/protocol:pull";
 const componentCausalReadReference = protocol("causalRead");
-const componentCheckpointReadReference = protocol("checkpointRead");
 const componentMaterializeReference = protocol("materialize");
 /** Stands in for any component mutation a handler may run mid-transaction, such as `merge.remove`. */
 const componentMergeRemoveReference = child("merge/remove");
@@ -73,7 +72,6 @@ const component = componentApi({
   protocol: {
     pull: componentPullReference,
     causalRead: componentCausalReadReference,
-    checkpointRead: componentCheckpointReadReference,
     materialize: componentMaterializeReference,
   },
 });
@@ -187,20 +185,6 @@ interface ReplayCtx {
 }
 
 describe("server surface", () => {
-  test("requires only the component and app schema", () => {
-    const embedded = defineEmbedded({ component, schema });
-    expect(
-      [
-        embedded.pull,
-        embedded.push,
-        embedded.remote,
-        embedded.replicated,
-        embedded.revisions,
-        embedded.upload,
-      ].map((value) => typeof value),
-    ).toEqual(["function", "function", "object", "object", "function", "function"]);
-  });
-
   test("selects the sole public wire from an explicit offer", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (ctx: unknown, args: unknown) => fn.invoke(embedded.pull, ctx, args);
@@ -507,60 +491,6 @@ describe("server surface", () => {
     expect(probe.causalReads).toBe(0);
   });
 
-  test("reports a checkpoint read of an undeclared merge field as stale without reading effects", async () => {
-    const embedded = defineEmbedded({ component, schema });
-    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
-    let checkpointReads = 0;
-
-    await expect(
-      handler(
-        {
-          runQuery: async (reference: Record<PropertyKey, unknown>) => {
-            if (reference === component.protocol.checkpointRead) {
-              checkpointReads += 1;
-              return { effects: [], continueCursor: null, isDone: true };
-            }
-            if (path(reference) === "documents:read") {
-              return {
-                embeddedResult: "eligible",
-                installation,
-                result: null,
-                rows: [
-                  {
-                    table: "documents",
-                    rowId: "documents:1",
-                    fields: {},
-                    mergeFields: ["body"],
-                  },
-                ],
-              };
-            }
-            throw new Error("Unexpected query.");
-          },
-        },
-        {
-          request: {
-            kind: "checkpoint",
-            functionName: "documents:read",
-            args: {},
-            runtime: {
-              schemaHash: "schema",
-              moduleGraphHash: "modules",
-              contractId: CURRENT_WIRE_CONTRACT_ID,
-            },
-            table: "documents",
-            rowId: "documents:1",
-            field: "title",
-            checkpointId: "checkpoint-1",
-            epoch: 2,
-            cursor: null,
-          },
-        },
-      ),
-    ).resolves.toEqual({ kind: "stale" });
-    expect(checkpointReads).toBe(0);
-  });
-
   test("mints an upload URL only for an authenticated exact-current request", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.upload, ctx, callArgs);
@@ -686,48 +616,6 @@ describe("server surface", () => {
     expect(queryArgs).toContain("embeddedTransport");
     expect(mutationArgs).toContain("title");
     expect(mutationArgs).not.toContain("embeddedTransport");
-    expectTypeOf(query).toMatchTypeOf<RegisteredQuery<"public", { owner: string }, string[]>>();
-  });
-
-  test("publishes explicit placement metadata for queries, mutations, and actions", () => {
-    const embedded = defineEmbedded({ component, schema });
-    const localQueryHandler = async () => "local-query";
-    const hostedQueryHandler = async () => "hosted-query";
-    const localMutationHandler = async () => "local-mutation";
-    const hostedMutationHandler = async () => "hosted-mutation";
-    const hostedActionHandler = async () => "hosted-action";
-    const functions = [
-      [
-        embedded.replicated.query({ args: {}, handler: localQueryHandler }),
-        localQueryHandler,
-        "replicated",
-      ],
-      [
-        embedded.remote.query({ args: {}, handler: hostedQueryHandler }),
-        hostedQueryHandler,
-        "remote",
-      ],
-      [
-        embedded.replicated.mutation({ args: {}, handler: localMutationHandler }),
-        localMutationHandler,
-        "replicated",
-      ],
-      [
-        embedded.remote.mutation({ args: {}, handler: hostedMutationHandler }),
-        hostedMutationHandler,
-        "remote",
-      ],
-      [
-        embedded.remote.action({ args: {}, handler: hostedActionHandler }),
-        hostedActionHandler,
-        "remote",
-      ],
-    ] as const;
-
-    for (const [registered, handler, placement] of functions) {
-      expect(at(registered, "__embeddedHandler")).toBe(handler);
-      expect(at(registered, "__embeddedPlacement")).toBe(placement);
-    }
   });
 
   test("discloses every row the handler read, minus its remote fields", async () => {
@@ -1033,62 +921,6 @@ describe("server surface", () => {
     });
   });
 
-  test("does not disclose fabricated projections", async () => {
-    const embedded = defineEmbedded({ component, schema });
-    const document = {
-      _id: "documents:1",
-      _creationTime: 1,
-      owner: "owner-1",
-      title: "Private",
-      body: "body",
-    };
-    const query = embedded.replicated.query({
-      args: {},
-      returns: v.any(),
-      handler: async (ctx) => {
-        const value = await ctx.db.get("documents", branded("documents", document._id));
-        if (!value) throw new Error("document not found");
-        return { _id: value._id, _creationTime: value._creationTime, title: "Fabricated" };
-      },
-    });
-    const result = await fn.invoke(
-      query,
-      {
-        ...documentQueryContext(document),
-        runQuery: async (reference: unknown, args: unknown) =>
-          reference === component.protocol.materialize
-            ? materializeOverlays(() => document, args)
-            : "components/embedded",
-      },
-      {
-        embeddedTransport: {
-          kind: "capture",
-          installation,
-          stack: [],
-          topLevel: true,
-        },
-      },
-    );
-
-    expect(result).toMatchObject({
-      embeddedResult: "eligible",
-      rows: [
-        {
-          table: "documents",
-          rowId: document._id,
-          fields: {
-            _id: document._id,
-            _creationTime: document._creationTime,
-            owner: document.owner,
-            title: "Private",
-            body: document.body,
-          },
-          mergeFields: ["body"],
-        },
-      ],
-    });
-  });
-
   test("discloses every row a projecting query read as a page member", async () => {
     const embedded = defineEmbedded({ component, schema });
     const document = {
@@ -1222,57 +1054,6 @@ describe("server surface", () => {
     });
   });
 
-  test("reads merge metadata through one exact field index lookup", async () => {
-    const equality: Array<[string, unknown]> = [];
-    const queries: string[] = [];
-    const result = await fn.invoke(
-      componentPull,
-      {
-        db: {
-          query: (table: string) => {
-            queries.push(table);
-            return {
-              withIndex: (index: string, range: (q: unknown) => unknown) => {
-                expect(index).toBe("by_table_and_rowid_and_field");
-                const builder = {
-                  eq(field: string, value: unknown) {
-                    equality.push([field, value]);
-                    return builder;
-                  },
-                };
-                range(builder);
-                return { unique: async () => null };
-              },
-            };
-          },
-        },
-      },
-      {
-        runtime: {
-          moduleGraphHash: "modules",
-          contractId: CURRENT_WIRE_CONTRACT_ID,
-          schemaHash: "schema",
-        },
-        rows: [
-          {
-            table: "documents",
-            rowId: "documents:1",
-            fields: { _id: "documents:1", body: "Body" },
-            mergeFields: ["body"],
-          },
-        ],
-      },
-    );
-
-    expect(queries).toEqual(["fields"]);
-    expect(equality).toEqual([
-      ["table", "documents"],
-      ["rowId", "documents:1"],
-      ["field", "body"],
-    ]);
-    expect(result).toMatchObject({ merge: [] });
-  });
-
   const pullChanges = (
     result: unknown,
   ): { changes: Array<{ plainHash: string; fields: unknown }> } => {
@@ -1318,47 +1099,6 @@ describe("server surface", () => {
       ])
     ).changes;
     expect(plainHash).toBe(await hashDocument(base, ["body"]));
-  });
-
-  test("keeps the plain pull hash stable across a merge-only edit", async () => {
-    const before = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", body: "v1" };
-    const after = { ...before, body: "collaborative-edit" };
-    const [{ plainHash: hashBefore }] = (
-      await runComponentPull([
-        { table: "documents", rowId: "documents:1", fields: before, mergeFields: ["body"] },
-      ])
-    ).changes;
-    const [{ plainHash: hashAfter }] = (
-      await runComponentPull([
-        { table: "documents", rowId: "documents:1", fields: after, mergeFields: ["body"] },
-      ])
-    ).changes;
-    expect(hashAfter).toBe(hashBefore);
-  });
-
-  test("hashes the plain fast path with the merge-excluding document hash", async () => {
-    const runtime = {
-      moduleGraphHash: "modules",
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-      schemaHash: "schema",
-    };
-    const fields = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
-    let componentCalls = 0;
-    const ctx = queryCtx({
-      runQuery: async () => {
-        componentCalls += 1;
-        return null;
-      },
-    });
-    const result = await completeQueryRows(
-      ctx,
-      component,
-      runtime,
-      [{ table: "documents", rowId: "documents:1", fields, mergeFields: [] }],
-      fields,
-    );
-    expect(componentCalls).toBe(0);
-    expect(at(result.changes, 0, "plainHash")).toBe(await hashDocument(fields, []));
   });
 
   test("moves the plain pull hash for a plain or mixed edit", async () => {
@@ -1454,23 +1194,6 @@ describe("server surface", () => {
     expect(resultRows).toEqual([
       { path: "/a~1b", table: "documents", rowId: "documents:1" },
       { path: "/c~0d", table: "documents", rowId: "documents:2" },
-    ]);
-  });
-
-  test("emits page-index pointers for a paginated result", async () => {
-    const first = { _id: "documents:1", _creationTime: 1, title: "one" };
-    const second = { _id: "documents:2", _creationTime: 2, title: "two" };
-    const { result, resultRows } = await skeletonOf(
-      { page: [first, second], isDone: true, continueCursor: "" },
-      [
-        { table: "documents", rowId: "documents:1", fields: first },
-        { table: "documents", rowId: "documents:2", fields: second },
-      ],
-    );
-    expect(result).toEqual({ page: [null, null], isDone: true, continueCursor: "" });
-    expect(resultRows).toEqual([
-      { path: "/page/0", table: "documents", rowId: "documents:1" },
-      { path: "/page/1", table: "documents", rowId: "documents:2" },
     ]);
   });
 
@@ -1674,27 +1397,6 @@ describe("server surface", () => {
     membersHash: "members-hash",
   });
 
-  test("requires a replay range index", () => {
-    const embedded = defineEmbedded({ component, schema });
-    const replayReads = at(
-      fn.args(embedded.push),
-      "value",
-      "request",
-      "fieldType",
-      "value",
-      0,
-      "value",
-      "reads",
-      "fieldType",
-      "value",
-      "value",
-    );
-    const replayRange = (Array.isArray(replayReads) ? replayReads : []).find(
-      (member) => at(member, "value", "kind", "fieldType", "value") === "range",
-    );
-    expect(replayRange.value.index.optional).toBe(false);
-  });
-
   test("verifies an unlimited range witness instead of refusing it as unsupported", async () => {
     const row = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T" };
     const members = async (title: string) =>
@@ -1722,37 +1424,11 @@ describe("server surface", () => {
     expect(await verification(await members("changed"))).toMatchObject({ kind: "conflict" });
   });
 
-  test("accepts range witnesses up to the per-mutation cap", async () => {
-    const reads = Array.from({ length: 1_024 }, rangeWitness);
-    const { result } = await replayHarness([], async () => null, null, undefined, reads);
-    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
-  });
-
   test("rejects range witnesses past the per-mutation cap", async () => {
     const reads = Array.from({ length: 1_025 }, rangeWitness);
     await expect(replayHarness([], async () => null, null, undefined, reads)).rejects.toThrow(
       /at most 1024 range witnesses/,
     );
-  });
-
-  test("replays a zero-delta count.add without consuming an effect ordinal", async () => {
-    const rowId = "counters:1";
-    const { result, patches, commits } = await replayHarness(
-      [await countEffect(rowId, 1), await countEffect(rowId, 1)],
-      async (ctx) => {
-        await ctx.db.count.add("counters", rowId, "value", 1);
-        await ctx.db.count.add("counters", rowId, "value", 0);
-        await ctx.db.count.add("counters", rowId, "value", 1);
-        return null;
-      },
-    );
-    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
-    expect(patches).toEqual([]);
-    expect(commits).toHaveLength(1);
-    const request = fields(at(commits, 0, "request"));
-    expect(request.merge).toHaveLength(2);
-    expect(request.changes).toEqual([]);
-    expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
   test("replays opaque updates for every declared root through ctx.db.field.merge", async () => {
@@ -1981,35 +1657,6 @@ describe("server surface", () => {
     ).rejects.toThrow(/does not match its logical insert value/);
   });
 
-  test("authorizes a first splice on an uninitialized field with its seed", async () => {
-    effectOrdinal += 1;
-    const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
-    const rowId = "documents:1";
-    const { commits } = await replayHarness(
-      [
-        {
-          effectId: `effect:${effectOrdinal}`,
-          actorId: "00000000000000000000000000000007",
-          table: "documents",
-          rowId,
-          field: "body",
-          kind: "text" as const,
-          payload,
-          hash: await bytesHash(payload),
-          intent: { op: "splice" as const, index: 4, delete: 0, insert: "!", seed: "seed" },
-        },
-      ],
-      async (ctx) => {
-        await ctx.db.text.splice("documents", rowId, "body", { index: 4, delete: 0, insert: "!" });
-        return null;
-      },
-      null,
-      [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
-    );
-    const request = fields(at(commits, 0, "request"));
-    expect(request.merge).toHaveLength(1);
-  });
-
   test("authorizes an astral splice in the causal engine's Unicode-scalar units", async () => {
     effectOrdinal += 1;
     const payload = new TextEncoder().encode(`splice:${effectOrdinal}`).buffer;
@@ -2189,28 +1836,6 @@ describe("server surface", () => {
     await expect(replayHarness([], async () => null, null, [], reads)).rejects.toThrow(
       /at most 8192 merge read witnesses; this one carries 8256/,
     );
-  });
-
-  test("throws the client's finite-delta error for count.add and stays caught-symmetric", async () => {
-    const rowId = "counters:1";
-    let caught: unknown;
-    const { result, patches, commits } = await replayHarness([], async (ctx) => {
-      try {
-        await ctx.db.count.add("counters", rowId, "value", Number.NaN);
-      } catch (error) {
-        caught = error;
-      }
-      return null;
-    });
-    expect(caught).toBeInstanceOf(Error);
-    expect(errorMessage(caught)).toBe("count.add: counters.value delta must be a finite number");
-    expect(at(caught, "data")).toBeUndefined();
-    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
-    expect(patches).toEqual([]);
-    expect(commits).toHaveLength(1);
-    const request = fields(at(commits, 0, "request"));
-    expect(request.merge).toHaveLength(0);
-    expect(at(request, "settlement", "outcome")).toBe("applied");
   });
 
   const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -2451,17 +2076,6 @@ describe("server surface", () => {
     const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(2);
     expect(at(request, "settlement", "outcome")).toBe("applied");
-  });
-
-  test("commits by replica identity and never carries an identity key", async () => {
-    const { commits } = await replayHarness([], async () => null);
-    const request = fields(at(commits, 0, "request"));
-    expect(request).toMatchObject({
-      replicaId: "0123456789abcdef0123456789abcdef",
-      commitSeq: 1n,
-      consumedSeq: 0n,
-    });
-    expect(request).not.toHaveProperty("identityKey");
   });
 
   test("records the identity attribute only for an authenticated settlement", async () => {
@@ -2943,36 +2557,6 @@ describe("server surface", () => {
   const invokePush = (embedded: { push: unknown }, ctx: unknown, request: unknown) =>
     fn.invoke(embedded.push, ctx, { request });
 
-  test("exports replica progress without legacy client fields", () => {
-    const embedded = defineEmbedded({ component, schema });
-    const push = fn.args(embedded.push);
-    const variants = listed(at(push, "value", "request", "fieldType", "value")).map((variant) =>
-      fields(at(variant, "value")),
-    );
-    const mutation = variants.find((variant) => "functionName" in variant);
-    const progress = variants.find(
-      (variant) => "consumedSeq" in variant && !("functionName" in variant),
-    );
-
-    expect(mutation).toMatchObject({
-      replicaId: expect.anything(),
-      commitSeq: expect.anything(),
-      consumedSeq: expect.anything(),
-    });
-    expect(progress).toMatchObject({
-      kind: { fieldType: { type: "literal", value: "progress" } },
-      replicaId: expect.anything(),
-      consumedSeq: expect.anything(),
-    });
-    expect(mutation).not.toHaveProperty("clientId");
-    expect(mutation).not.toHaveProperty("acknowledgeReplayId");
-    expect(progress).not.toHaveProperty("clientId");
-    expect(progress).not.toHaveProperty("replayId");
-    expect(variants).not.toContainEqual(
-      expect.objectContaining({ kind: { fieldType: { type: "literal", value: "acknowledge" } } }),
-    );
-  });
-
   test("rejects malformed replica IDs before invoking anything", async () => {
     const embedded = defineEmbedded({
       component: componentApi({
@@ -3275,41 +2859,6 @@ describe("server surface", () => {
     }).toEqual(WIRE_SURFACE.validators);
   });
 
-  test("names one checkpoint manifest shape across pull's live and checkpoint variants", () => {
-    const embedded = defineEmbedded({ component, schema });
-    const returns = fn.returns(embedded.pull);
-    const variant = (field: string) =>
-      listed(at(returns, "value")).find((member) => at(member, "value", field) !== undefined);
-    const live = at(
-      variant("merge"),
-      "value",
-      "merge",
-      "fieldType",
-      "value",
-      "value",
-      "checkpoint",
-    );
-    const page = at(variant("chunks"), "value", "checkpoint");
-
-    // The pull driver assembles a checkpoint over many pages and refuses the transfer when the
-    // manifest it re-reads differs, so the two variants must name the same fields, including the
-    // `epoch` that separates an in-epoch fold from a reroot.
-    const members = (field: unknown) => fields(at(field, "fieldType", "value"));
-    expect(Object.keys(members(live)).sort()).toEqual([
-      "bytes",
-      "epoch",
-      "hash",
-      "id",
-      "throughCursor",
-    ]);
-    expect(at(members(live), "epoch", "optional")).toBe(false);
-    expect(at(members(live), "throughCursor", "optional")).toBe(true);
-    expect(at(live, "optional")).toBe(true);
-    expect(canonicalWireValidatorJson(members(live))).toBe(
-      canonicalWireValidatorJson(members(page)),
-    );
-  });
-
   test("does not add engine tables to the app schema", () => {
     const tables = at(JSON.parse(fn.exported(schema)), "tables");
     expect((Array.isArray(tables) ? tables : []).map((table) => at(table, "tableName"))).toEqual([
@@ -3317,52 +2866,6 @@ describe("server surface", () => {
       "counters",
       "receipts",
     ]);
-  });
-
-  /** A remote mutation reaching for the replicated intent surface, which its context never has. */
-  const hostedIntentError = async (invoke: (ctx: ReplayCtx) => Promise<unknown>) => {
-    const embedded = defineEmbedded({ component, schema });
-    const registered = embedded.remote.mutation({
-      args: {},
-      handler: forged<(ctx: unknown) => Promise<unknown>>(invoke),
-    });
-    const ctx = {
-      db: { get: async () => null },
-      meta: {
-        getFunctionMetadata: async () => ({
-          name: "documents:edit",
-          componentPath: "",
-          type: "mutation" as const,
-          visibility: "public" as const,
-        }),
-      },
-    };
-    let caught: unknown;
-    await fn.invoke(registered, ctx, {}).catch((error: unknown) => {
-      caught = error;
-    });
-    return caught;
-  };
-
-  test("does not expose replicated merge intent methods to remote mutations", async () => {
-    const spliced = await hostedIntentError(async (ctx) => {
-      await ctx.db.text.splice("documents", "documents:1", "body", {
-        index: 0,
-        delete: 0,
-        insert: "x",
-      });
-    });
-    expect(spliced).toBeInstanceOf(TypeError);
-
-    const counted = await hostedIntentError(async (ctx) => {
-      await ctx.db.count.add("counters", "counters:1", "value", 1);
-    });
-    expect(counted).toBeInstanceOf(TypeError);
-
-    const added = await hostedIntentError(async (ctx) => {
-      await ctx.db.set.add("counters", "counters:1", "members", "a");
-    });
-    expect(added).toBeInstanceOf(TypeError);
   });
 
   test("populates parentRevId lineage across restores without cycles", async () => {

@@ -5,8 +5,8 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  *
  * - `seed`: opens the store, writes many rows across tables and commits many mutations so the
  *   OPFS database and write-ahead log grow multi-megabyte, checkpoints, and closes cleanly.
- * - `boot`: opens the store, records the `worker:store:*` boot phase timings surfaced through the
- *   runtime debug bridge, reads a row count to prove the seeded data survived, and closes cleanly.
+ * - `boot`: opens the store, keeps the closed `runtime.open` span with its boot milestones, reads a
+ *   row count to prove the seeded data survived, and closes cleanly.
  * - `wound`: opens the store and writes a few rows but deliberately does NOT close — the harness
  *   `Worker.terminate()`s this worker mid-flight to leave the OPFS sync access handle held by a
  *   dead predecessor, reproducing the reclaim-contention boot hang.
@@ -17,13 +17,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Span } from "../../src/runtime/trace";
 import { Opfs } from "../../src/browser/opfs";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { WasmArtifact } from "../../src/browser/artifact";
-import { WasmStore } from "../../src/browser/store";
-import { Store } from "../../src/storage/store";
 import { Worker } from "../../src/browser/runtime";
-import type { StoreSchema } from "../../src/storage/types";
-import { getTimerTime } from "../../src/lib/time";
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -98,26 +92,10 @@ interface InspectRequest {
   storageId: string;
 }
 
-interface OrderRequest {
-  op: "order";
-  storageId: string;
-}
-
-type BootPhaseTimings = Record<string, number>;
-
 interface BootResult {
-  phases: BootPhaseTimings;
   rows: number;
-  openSetupMs: number;
-  acquired: BootPhaseTimings;
   /** The closed `runtime.open` span, with the boot milestones as its events. */
   open: Span | undefined;
-}
-
-interface SeedResult {
-  rows: number;
-  dbBytes: number;
-  walBytes: number;
 }
 
 let heldOpfs: Opfs | undefined;
@@ -131,7 +109,6 @@ self.onmessage = (
     | HoldRequest
     | ReleaseRequest
     | DamageRequest
-    | OrderRequest
     | InspectRequest
     | TemporaryRequest
     | QuotaRequest
@@ -147,100 +124,23 @@ self.onmessage = (
   const handler =
     request.op === "seed"
       ? seed(request)
-      : request.op === "order"
-        ? order(request)
-        : request.op === "damage"
-          ? damage(request)
-          : request.op === "inspect"
-            ? inspect(request)
-            : request.op === "boot"
-              ? boot(request)
-              : request.op === "hold"
-                ? hold(request)
-                : request.op === "temporary"
-                  ? temporary(request)
-                  : request.op === "quota"
-                    ? quota(request)
-                    : request.op === "woundStage"
-                      ? woundStage(request)
-                      : wound(request);
+      : request.op === "damage"
+        ? damage(request)
+        : request.op === "inspect"
+          ? inspect(request)
+          : request.op === "boot"
+            ? boot(request)
+            : request.op === "hold"
+              ? hold(request)
+              : request.op === "temporary"
+                ? temporary(request)
+                : request.op === "quota"
+                  ? quota(request)
+                  : request.op === "woundStage"
+                    ? woundStage(request)
+                    : wound(request);
   replyToWorkerRequest(handler);
 };
-
-/**
- * Exercises the packaged WASM store directly, without the local-function runtime. This is the
- * browser counterpart to the storage engine's order-key tests: all query shapes must honor the
- * requested direction before higher layers can rely on them.
- */
-async function order(request: OrderRequest): Promise<Record<string, string[]>> {
-  const { wasm } = await loadWorkerFixture();
-  const opfs = new Opfs();
-  const path = storagePath(request.storageId);
-  await opfs.database(path);
-  const artifact = await WasmArtifact.open(wasm, { opfs });
-  const store = new Store(
-    await WasmStore.open(artifact.module.Store, path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
-  );
-  const schema: StoreSchema = {
-    hash: "f".repeat(64),
-    tables: [
-      {
-        name: "rows",
-        placement: "replicated",
-        columns: [{ name: "bucket" }, { name: "rank" }],
-        indexes: [
-          { name: "by_bucket", fields: ["bucket"] },
-          { name: "by_bucket_rank", fields: ["bucket", "rank"] },
-        ],
-      },
-    ],
-  };
-  try {
-    await store.setup(schema);
-    await store.commit({
-      deletes: [],
-      docWrites: [
-        {
-          cols: { bucket: "same", rank: 2 },
-          creationTime: 30,
-          data: { bucket: "same", rank: 2 },
-          id: "a",
-          table: "rows",
-        },
-        {
-          cols: { bucket: "same", rank: 3 },
-          creationTime: 10,
-          data: { bucket: "same", rank: 3 },
-          id: "b",
-          table: "rows",
-        },
-        {
-          cols: { bucket: "same", rank: 1 },
-          creationTime: 20,
-          data: { bucket: "same", rank: 1 },
-          id: "c",
-          table: "rows",
-        },
-      ],
-    });
-    const ids = async (index: string | undefined, order: "asc" | "desc") =>
-      (await store.doc.page.read({ table: "rows", index, order })).docs.map(
-        (document) => document._id,
-      );
-    return {
-      tableAsc: await ids(undefined, "asc"),
-      tableDesc: await ids(undefined, "desc"),
-      singleAsc: await ids("by_bucket", "asc"),
-      singleDesc: await ids("by_bucket", "desc"),
-      multiAsc: await ids("by_bucket_rank", "asc"),
-      multiDesc: await ids("by_bucket_rank", "desc"),
-    };
-  } finally {
-    await store.close().catch(() => undefined);
-    artifact.pthreads.close();
-    opfs.close();
-  }
-}
 
 const damageBytes = new TextEncoder().encode("embedded-corrupt-database");
 
@@ -375,40 +275,27 @@ async function quota(request: QuotaRequest): Promise<QuotaResult> {
   }
 }
 
-async function seed(request: SeedRequest): Promise<SeedResult> {
+async function seed(request: SeedRequest): Promise<{ rows: number }> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
-  const state = await Worker.open({
-    modules,
-    storagePath: path,
-    storeSchema,
-    wasm,
-  });
-  let rows = 0;
-  let dbBytes = 0;
-  let walBytes = 0;
+  const state = await Worker.open({ modules, storagePath: path, storeSchema, wasm });
   try {
     for (let index = 0; index < request.rows; index += 1) {
       await writeSeedRow(state, index);
     }
-    rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
+    const rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
     await state.store.wal.write();
-    dbBytes = fileBytes(state.opfs, path);
-    walBytes = fileBytes(state.opfs, `${path}-wal`);
+    return { rows };
   } finally {
     await state.store.close().catch(() => undefined);
     state.opfs.close();
   }
-  return { dbBytes, rows, walBytes };
 }
 
 async function boot(request: BootRequest): Promise<BootResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
-  const phases: BootPhaseTimings = {};
-  const acquired: BootPhaseTimings = {};
   let open: Span | undefined;
-  const openSetupStartedAt = getTimerTime();
   const state = await Worker.open({
     modules,
     page: {
@@ -424,22 +311,6 @@ async function boot(request: BootRequest): Promise<BootResult> {
     storeSchema,
     wasm,
   });
-  // Each milestone lasts until the next event on the open span; an acquisition notice is a
-  // `degraded` event keyed by its attempt.
-  const events = open?.events ?? [];
-  for (const [index, event] of events.entries()) {
-    const kind = event.attributes?.kind;
-    if (event.name === "degraded") {
-      if (kind === "opfs-acquire-retry" || kind === "opfs-acquire-reclaimed") {
-        acquired[`${kind}:${Number(event.attributes?.attempt ?? 0)}`] = Number(
-          event.attributes?.waited_ms ?? 0,
-        );
-      }
-      continue;
-    }
-    const next = events.slice(index + 1).find((later) => later.name !== "degraded");
-    if (next !== undefined) phases[event.name] = next.at - event.at;
-  }
   let rows = 0;
   try {
     rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
@@ -447,13 +318,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
     await state.store.close().catch(() => undefined);
     state.opfs.close();
   }
-  return {
-    acquired,
-    openSetupMs: getTimerTime() - openSetupStartedAt,
-    phases,
-    rows,
-    open,
-  };
+  return { rows, open };
 }
 
 async function wound(request: WoundRequest): Promise<never> {
@@ -534,8 +399,4 @@ function seedFields(index: number): {
     title: `seed-${index}-${filler}`,
     updatedAt: index,
   };
-}
-
-function fileBytes(opfs: Opfs, path: string): number {
-  return opfs.file(path)?.getSize() ?? 0;
 }

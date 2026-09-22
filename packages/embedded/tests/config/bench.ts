@@ -8,7 +8,7 @@ export const benchProject = {
     },
     environment: "node",
     fileParallelism: false,
-    include: ["tests/bench/runtime.ts", "tests/bench/scale.ts", "tests/bench/crossing.ts"],
+    include: ["tests/bench/runtime.ts"],
     name: "bench",
   },
 };

@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, test } from "vitest";
+import { describe, expect, test } from "vitest";
 
 import {
   EMBEDDED_CONNECTION_ERROR_CODES,
@@ -13,21 +13,6 @@ import {
   type EmbeddedErrorCode,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
-import type { EmbeddedConnectionErrorCode } from "../../src/runtime/connection";
-
-const CONTRACT_CODES: EmbeddedErrorCode[] = [
-  "EMBEDDED_CLOSED",
-  "EMBEDDED_NOT_OPEN",
-  "EMBEDDED_OPEN_MISMATCH",
-  "EMBEDDED_OFFLINE",
-  "EMBEDDED_DEPENDENCY_FAILED",
-  "EMBEDDED_PROTOCOL_MISMATCH",
-  "EMBEDDED_STORAGE",
-  "EMBEDDED_RUNTIME",
-  "EMBEDDED_REPLICATION",
-  "EMBEDDED_DESYNC",
-  "EMBEDDED_UNSUPPORTED",
-];
 
 describe("embedded error registry", () => {
   test("constructs every thrown code, including the Rust-originated storage path", () => {

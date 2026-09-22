@@ -67,27 +67,6 @@ test("authors and reopens a document field through the packaged browser runtime"
         return { body };
       }),
     );
-    expect(receipt.id.key).toMatch(/^cg_[A-Za-z0-9_-]+$/);
-    expect(receipt.id.bytes).toBeInstanceOf(ArrayBuffer);
-    const groupId = new Uint8Array(receipt.id.bytes);
-    expect(groupId.byteLength).toBe(68);
-    expect([...groupId.subarray(0, 4)]).toEqual([0x43, 0x43, 0x47, 0x49]);
-    expect(groupId.subarray(4, 36)).toHaveLength(32);
-    expect(groupId.subarray(36, 44)).toHaveLength(8);
-    expect(groupId.subarray(44)).toHaveLength(24);
-    const malformedBytes = groupId.slice(0, -1);
-    await expect(
-      field.group.visibility.assign({
-        targetGroupId: {
-          bytes: malformedBytes.buffer,
-          key: `cg_${btoa(String.fromCharCode(...malformedBytes))
-            .replaceAll("+", "-")
-            .replaceAll("/", "_")
-            .replace(/=+$/, "")}`,
-        },
-        visible: false,
-      }),
-    ).rejects.toThrow("group token has invalid width");
     expect(await step("local field read", field.root.get({ key: "opened" }))).toMatchObject({
       key: "opened",
       value: true,

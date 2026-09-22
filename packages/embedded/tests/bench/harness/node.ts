@@ -6,10 +6,8 @@ export interface NodeBenchOptions {
   out?: string;
   rows: number;
   smoke: boolean;
-  split: boolean;
   trials: number;
   warmups: number;
-  watcherFanout: number;
 }
 
 export function nodeBenchOptions(): NodeBenchOptions {
@@ -26,10 +24,8 @@ export function nodeBenchOptions(): NodeBenchOptions {
     out: process.env.EMBEDDED_BENCH_OUT,
     rows: readNumber("EMBEDDED_BENCH_ROWS") ?? (smoke ? runtime.smokeRows : runtime.rows),
     smoke,
-    split: process.env.EMBEDDED_BENCH_SPLIT === "1",
     trials: readNumber("EMBEDDED_BENCH_TRIALS") ?? 1,
     warmups: Math.min(iterations, requestedWarmups),
-    watcherFanout: readNonNegativeNumber("EMBEDDED_BENCH_WATCHERS") ?? runtime.watcherFanout,
   };
 }
 
@@ -39,16 +35,6 @@ export function readNumber(name: string): number | undefined {
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed <= 0) {
     throw new Error(`${name} must be a positive number`);
-  }
-  return Math.floor(parsed);
-}
-
-export function readNonNegativeNumber(name: string): number | undefined {
-  const raw = process.env[name];
-  if (raw === undefined) return undefined;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    throw new Error(`${name} must be a non-negative number`);
   }
   return Math.floor(parsed);
 }

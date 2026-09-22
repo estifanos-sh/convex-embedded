@@ -543,36 +543,6 @@ export const browserCommands = {
       if (ownsContext) await context.close().catch(() => undefined);
     }
   },
-  embeddedMultiPage: async (commandContext: unknown, channel: string) => {
-    const context = playwright(commandContext);
-    const { browserUrl, pageUrl } = embeddedPageUrls(context);
-    const pageA = await context.context.newPage();
-    const pageB = await context.context.newPage();
-    try {
-      await installEmbeddedPage(pageA, pageUrl, browserUrl, channel);
-      await installEmbeddedPage(pageB, pageUrl, browserUrl, channel);
-      await pageA.evaluate(async () => {
-        const state = globalThis.__embeddedPageState;
-        await state.writeDocument("from-a");
-      });
-      await pageB.waitForFunction(() => {
-        const state = globalThis.__embeddedPageState;
-        return state?.updates.some((rows) => rows.some((row) => row.text === "from-a"));
-      });
-      await pageA.close();
-      await pageB.evaluate(async () => {
-        const state = globalThis.__embeddedPageState;
-        await state.writeDocument("from-b-after-close");
-      });
-      await pageB.waitForFunction(() => {
-        const state = globalThis.__embeddedPageState;
-        return state?.updates.some((rows) => rows.some((row) => row.text === "from-b-after-close"));
-      });
-    } finally {
-      await pageA.close().catch(() => undefined);
-      await pageB.close().catch(() => undefined);
-    }
-  },
   embeddedRemoteDocumentMatches: async (
     _commandContext: unknown,
     url: string,
@@ -587,32 +557,6 @@ export const browserCommands = {
     const client = new ConvexHttpClient(url);
     const rows = await client.query(listRootDocuments, { prefix: slug });
     return rows.some((row) => row.slug === slug);
-  },
-  embeddedRemoteDocumentDeleteBySlug: async (
-    _commandContext: unknown,
-    url: string,
-    slug: string,
-  ) => {
-    const client = new ConvexHttpClient(url);
-    const remove = makeFunctionReference<"mutation">("documents:del");
-    const rows = await client.query(listRootDocuments, { limit: 8, prefix: slug });
-    const failures: string[] = [];
-    let removed = 0;
-    for (const row of rows) {
-      if (row.slug !== slug) continue;
-      try {
-        await client.mutation(remove, { id: row._id });
-        removed += 1;
-      } catch (error) {
-        failures.push(`${row._id}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    if (failures.length > 0) {
-      throw new Error(
-        `hosted fixture cleanup could not delete every row for ${slug}: ${failures.join("; ")}`,
-      );
-    }
-    return removed;
   },
   embeddedMultiPageStress: async (commandContext: unknown, channel: string) => {
     const context = playwright(commandContext);

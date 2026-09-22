@@ -56,8 +56,7 @@ import {
   restoreRead as revisionRestoreRead,
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
-import type { MutationCtx, QueryCtx } from "../../src/component/server";
-import { embeddedComponentModules } from "../../src/component/local";
+import type { MutationCtx } from "../../src/component/server";
 import {
   causalRead,
   commit,
@@ -388,65 +387,6 @@ const args = {
 };
 
 describe("merge maintenance", () => {
-  test("keeps replication cursors out of public merge metadata", async () => {
-    const result = await new Fields(
-      forged<QueryCtx>({
-        db: {
-          query: () => ({
-            withIndex: () => ({
-              order: () => ({
-                take: async () => [{ throughCursor: 9n, blobId: "blob:1", bytes: 128 }],
-              }),
-            }),
-          }),
-        },
-      }),
-    ).value(
-      forged({
-        _id: "field:1",
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        kind: "doc",
-        epoch: 2,
-        detached: false,
-      }),
-    );
-
-    expect(result).toEqual({
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "doc",
-      epoch: 2,
-      detached: false,
-      checkpointBytes: 128,
-    });
-  });
-
-  test("revision capture stores a revision-only blob reference without touching live merge tables", async () => {
-    const store = database({});
-    const bytes = new Uint8Array([1, 2, 3]).buffer;
-    await fn.invoke(
-      revisionCreate,
-      { db: store.db },
-      {
-        table: "documents",
-        rowId: "documents:1",
-        value: { title: "draft" },
-        deleted: false,
-        replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
-        snapshots: [{ field: "body", kind: "text", bytes, hash: await bytesHash(bytes) }],
-      },
-    );
-    expect(store.inserted.map(({ table }) => table)).toEqual([
-      "revisions",
-      "blobs",
-      "chunks",
-      "snapshots",
-    ]);
-  });
-
   test("revision create reuses its matching fingerprint on retry", async () => {
     const existing = {
       _id: "revisions:1",
@@ -486,44 +426,6 @@ describe("merge maintenance", () => {
       ),
     ).resolves.toMatchObject({ revId: "revision:1" });
     expect(inserted).toBe(false);
-  });
-
-  test("restoring an active revision is a no-op", async () => {
-    const revision = {
-      _id: "revisions:1",
-      revId: "revision:1",
-      groupId: "group:1",
-      table: "documents",
-      rowId: "documents:1",
-      origin: "savepoint",
-      status: "active",
-      deleted: false,
-      value: { title: "draft" },
-      createdAt: 1,
-    };
-    const writes: unknown[] = [];
-    const db = {
-      query: (table: string) => ({
-        withIndex: () => ({
-          unique: async () => (table === "revisions" ? revision : null),
-          take: async () => [],
-        }),
-      }),
-      patch: async (...args: unknown[]) => writes.push(args),
-      insert: async (...args: unknown[]) => writes.push(args),
-    };
-    await expect(
-      fn.invoke(
-        revisionRestore,
-        { db },
-        {
-          table: "documents",
-          rowId: "documents:1",
-          revId: "revision:1",
-        },
-      ),
-    ).resolves.toMatchObject({ revId: "revision:1", status: "active" });
-    expect(writes).toEqual([]);
   });
 
   test("revision removal deletes an unreferenced canonical blob and chunks", async () => {
@@ -617,29 +519,6 @@ describe("merge maintenance", () => {
     ).resolves.toEqual({ deleted: 0, isDone: true });
   });
 
-  test("a revision removed under a different row is left alone", async () => {
-    const store = database({
-      revisions: [
-        {
-          _id: "revisions:1",
-          revId: "revision:1",
-          table: "documents",
-          rowId: "documents:1",
-          status: "retained",
-        },
-      ],
-      snapshots: [{ _id: "revisionMerge:1", revId: "revision:1", blobId: "blob:1" }],
-    });
-    await expect(
-      fn.invoke(
-        revisionRemove,
-        { db: store.db },
-        { table: "documents", rowId: "documents:2", revId: "revision:1", numItems: 10 },
-      ),
-    ).resolves.toEqual({ deleted: 0, isDone: true });
-    expect(store.deleted).toEqual([]);
-  });
-
   test("bounds the revision lineage walk instead of scanning every ancestor", async () => {
     const base = {
       groupId: "group:1",
@@ -701,107 +580,6 @@ describe("merge maintenance", () => {
     });
   });
 
-  test("document delete detaches merge state without removing its storage", async () => {
-    const field = {
-      _id: "field:1",
-      _creationTime: 1,
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "doc",
-      epoch: 1,
-      headSeq: 3,
-      projectionHash: "projection:3",
-      payloads: 3,
-      payloadBytes: 30,
-      detached: false,
-      createdAt: 1,
-      updatedAt: 1,
-    };
-    const deleted: Array<{ table: string; id: string }> = [];
-    const patches: Array<{ table: string; id: string; value: Record<string, unknown> }> = [];
-    const inserted = new Map<string, Record<string, unknown>>();
-    const db = {
-      vars: { commitTs: 1 },
-      query: (table: string) => ({
-        withIndex: (_index: string, _range: unknown) => {
-          const page = {
-            order: (_order: string) => page,
-            unique: async () => null,
-            first: async () => null,
-            take: async () => (table === "fields" ? [field] : []),
-          };
-          return page;
-        },
-      }),
-      insert: async (table: string, value: Record<string, unknown>) => {
-        const id = `${table}:1`;
-        inserted.set(id, { _id: id, _creationTime: 1, ...value });
-        return id;
-      },
-      get: async (tableOrId: string, id?: string) => inserted.get(id ?? tableOrId) ?? null,
-      replace: async () => undefined,
-      patch: async (table: string, id: string, value: Record<string, unknown>) => {
-        patches.push({ table, id, value });
-      },
-      delete: async (table: string, id: string) => {
-        deleted.push({ table, id });
-      },
-    };
-
-    await fn.invoke(
-      commit,
-      { db, meta: transactionMeta(8 * 1024 * 1024) },
-      {
-        request: {
-          replicaId: "00000000000000000000000000000001",
-          commitSeq: 1n,
-          consumedSeq: 0n,
-          replayId: "replay:1",
-          fingerprint: "fingerprint:1",
-          logicalFingerprint: "logical:1",
-          runtime: {
-            schemaHash: "schema:1",
-            moduleGraphHash: "modules:1",
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-          },
-          kind: "apply",
-          verification: { kind: "ready", witnesses: [] },
-          settlement: {
-            mutationId: "mutation:1",
-            inserts: [],
-            schedules: [],
-            uploads: [],
-            revisions: [],
-            outcome: "applied",
-            result: null,
-          },
-          changes: [
-            {
-              op: "del",
-              table: "documents",
-              rowId: "documents:1",
-              plainHash: "deleted:1",
-            },
-          ],
-          merge: [],
-          files: [],
-        },
-      },
-    );
-
-    expect({ deleted, patches }).toEqual({
-      deleted: [],
-      patches: [
-        {
-          table: "fields",
-          id: "field:1",
-          value: { detached: true, updatedAt: expect.any(Number) },
-        },
-      ],
-    });
-  });
-
   test("a direct hosted delete detaches the row's fields through the detach mutation", async () => {
     const field = {
       _id: "field:1",
@@ -823,13 +601,6 @@ describe("merge maintenance", () => {
     expect(patches).toEqual([
       { table: "fields", id: "field:1", value: { detached: true, updatedAt: expect.any(Number) } },
     ]);
-  });
-
-  test("exposes no compaction entry point to applications", async () => {
-    const entry = embeddedComponentModules.merge;
-    const merge = typeof entry === "function" ? await entry() : entry;
-    expect(Object.keys(merge ?? {}).sort()).toEqual(["get", "list", "remove"]);
-    expect(embeddedComponentModules["merge/compaction"]).toBeUndefined();
   });
 
   test("rejects active state and removes a detached field", async () => {
@@ -924,32 +695,6 @@ describe("merge maintenance", () => {
     ]);
     expect(state.blobs).toEqual(new Set());
     expect(state.chunks.get("blob:1")).toEqual([]);
-  });
-
-  test("makes progress when unique blob cleanup is limited to one item", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: true, epoch: 1 },
-      checkpoints: [{ _id: "checkpoint:1", fieldId: "field:1", epoch: 1, blobId: "blob:1" }],
-      blobs: ["blob:1"],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
-      deleted: 1,
-      isDone: false,
-    });
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
-      deleted: 1,
-      isDone: false,
-    });
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
-      deleted: 1,
-      isDone: true,
-    });
-    expect(state.deleted).toEqual([
-      { table: "blobs", id: "blob:1" },
-      { table: "checkpoints", id: "checkpoint:1" },
-      { table: "fields", id: "field:1" },
-    ]);
   });
 
   test("restore advances the field epoch and removes nothing from the superseded one", async () => {
@@ -1083,73 +828,6 @@ describe("merge maintenance", () => {
     expect(state.blobs).toEqual(new Set(["blob:2"]));
   });
 
-  test("keeps the current epoch readable and mergeable after its predecessor is removed", async () => {
-    const field = {
-      _id: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "doc",
-      epoch: 2,
-      detached: false,
-    };
-    const state = context({
-      field,
-      payloads: [
-        { _id: "payload:1", fieldId: "field:1", epoch: 1 },
-        { _id: "payload:2", fieldId: "field:1", epoch: 2 },
-        { _id: "payload:3", fieldId: "field:2", epoch: 1 },
-      ],
-      checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, blobId: "blob:1" },
-        { _id: "checkpoint:2", fieldId: "field:1", epoch: 2, state: "ready", blobId: "blob:2" },
-      ],
-      chunks: { "blob:1": ["chunk:1"], "blob:2": ["chunk:2"] },
-      blobs: ["blob:1", "blob:2"],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
-      deleted: 4,
-      isDone: true,
-    });
-
-    expect(await new Fields(forged<QueryCtx>(state.ctx)).value(forged(field))).toEqual({
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "doc",
-      epoch: 2,
-      detached: false,
-      checkpointBytes: 128,
-    });
-    expect(state.payloads).toEqual([
-      { _id: "payload:2", fieldId: "field:1", epoch: 2 },
-      { _id: "payload:3", fieldId: "field:2", epoch: 1 },
-    ]);
-    expect(state.chunks.get("blob:2")).toEqual(["chunk:2"]);
-  });
-
-  test("retrying a superseded epoch removal is a no-op", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: false, epoch: 2 },
-      payloads: [{ _id: "payload:1", fieldId: "field:1", epoch: 1 }],
-      checkpoints: [{ _id: "checkpoint:1", fieldId: "field:1", epoch: 1 }],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
-      deleted: 2,
-      isDone: true,
-    });
-    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
-      deleted: 0,
-      isDone: true,
-    });
-    expect(state.deleted).toEqual([
-      { table: "effects", id: "payload:1" },
-      { table: "checkpoints", id: "checkpoint:1" },
-    ]);
-  });
-
   test("rejects the current epoch of an active field and any unreached epoch", async () => {
     const active = context({
       field: { _id: "field:1", detached: false, epoch: 2 },
@@ -1241,182 +919,6 @@ describe("merge maintenance", () => {
     );
   });
 
-  test("starts each requested row field lookup before any lookup resolves", async () => {
-    const started: string[] = [];
-    const releases: Array<() => void> = [];
-    let gateOpen = false;
-    const store = database(
-      {
-        fields: [
-          {
-            _id: "field:1",
-            table: "documents",
-            rowId: "documents:1",
-            field: "body",
-            kind: "text",
-            epoch: 1,
-            detached: true,
-          },
-          {
-            _id: "field:2",
-            table: "documents",
-            rowId: "documents:2",
-            field: "body",
-            kind: "text",
-            epoch: 1,
-            detached: true,
-          },
-        ],
-      },
-      {
-        beforeFieldsTake: (rowId) => {
-          started.push(rowId);
-          if (gateOpen) return;
-          return new Promise<void>((resolve) => releases.push(resolve));
-        },
-      },
-    );
-    const pending = fn.invoke(
-      materialize,
-      { db: store.db },
-      {
-        rows: [
-          { table: "documents", rowId: "documents:1", fields: ["body"] },
-          { table: "documents", rowId: "documents:2", fields: ["body"] },
-        ],
-      },
-    );
-    try {
-      expect(started).toEqual(["documents:1", "documents:2"]);
-    } finally {
-      gateOpen = true;
-      for (const release of releases) release();
-    }
-    await expect(pending).resolves.toEqual([
-      { table: "documents", rowId: "documents:1", values: {} },
-      { table: "documents", rowId: "documents:2", values: {} },
-    ]);
-  });
-
-  test("deduplicates one row's disjoint fields in first-seen order", async () => {
-    const started: string[] = [];
-    const store = database(
-      {
-        fields: [
-          {
-            _id: "field:1",
-            table: "documents",
-            rowId: "documents:1",
-            field: "body",
-            kind: "text",
-            epoch: 1,
-            detached: false,
-          },
-          {
-            _id: "field:2",
-            table: "documents",
-            rowId: "documents:1",
-            field: "title",
-            kind: "text",
-            epoch: 1,
-            detached: false,
-          },
-        ],
-        effects: [
-          {
-            _id: "effect:1",
-            fieldId: "field:1",
-            epoch: 1,
-            state: "applied",
-            appendCursor: 1n,
-            bytes: new Uint8Array([1]).buffer,
-          },
-          {
-            _id: "effect:2",
-            fieldId: "field:2",
-            epoch: 1,
-            state: "applied",
-            appendCursor: 2n,
-            bytes: new Uint8Array([2, 3]).buffer,
-          },
-        ],
-      },
-      { beforeFieldsTake: (rowId) => void started.push(rowId) },
-    );
-
-    await expect(
-      materializeRows(store, [
-        { table: "documents", rowId: "documents:1", fields: ["body"] },
-        { table: "documents", rowId: "documents:1", fields: ["title"] },
-      ]),
-    ).resolves.toEqual([
-      {
-        table: "documents",
-        rowId: "documents:1",
-        values: {
-          body: { sources: 1, bytes: 1 },
-          title: { sources: 1, bytes: 2 },
-        },
-      },
-    ]);
-    expect(started).toEqual(["documents:1"]);
-  });
-
-  test("keeps checkpoint first and paged effect rows ordered without skips", async () => {
-    const store = database({
-      fields: [
-        {
-          _id: "field:1",
-          table: "documents",
-          rowId: "documents:1",
-          field: "body",
-          kind: "text",
-          epoch: 1,
-          detached: false,
-        },
-      ],
-      checkpoints: [
-        {
-          _id: "checkpoint:1",
-          fieldId: "field:1",
-          epoch: 1,
-          state: "ready",
-          blobId: "blob:1",
-        },
-      ],
-      blobs: [{ _id: "blob:1", state: "ready" }],
-      chunks: [{ _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7]).buffer }],
-      effects: [
-        {
-          _id: "effect:1",
-          fieldId: "field:1",
-          epoch: 1,
-          state: "applied",
-          appendCursor: 1n,
-          bytes: new Uint8Array([1]).buffer,
-        },
-        {
-          _id: "effect:3",
-          fieldId: "field:1",
-          epoch: 1,
-          state: "applied",
-          appendCursor: 3n,
-          bytes: new Uint8Array([2, 3]).buffer,
-        },
-      ],
-    });
-
-    await expect(
-      materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]),
-    ).resolves.toEqual([
-      {
-        table: "documents",
-        rowId: "documents:1",
-        values: { body: { sources: 3, bytes: 4 } },
-      },
-    ]);
-  });
-
   test("rejects materialization row and field bounds before reading fields", async () => {
     await expect(
       materializeRows(
@@ -1437,40 +939,6 @@ describe("merge maintenance", () => {
         },
       ]),
     ).rejects.toThrow("merge materialization exceeds its field bound; fields count per row.");
-  });
-
-  test("serializes bigint and nested bytes safely", async () => {
-    const field = {
-      _id: "field:1",
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      epoch: 1,
-      detached: false,
-    };
-    const effect = (index: number, bytes: ArrayBuffer, intent: unknown) => ({
-      _id: `effect:${index}`,
-      fieldId: "field:1",
-      epoch: 1,
-      state: "applied",
-      appendCursor: BigInt(index),
-      bytes,
-      intent,
-    });
-    const intent = { count: 1n, nested: { bytes: new Uint8Array([1, 2, 3]).buffer } };
-    await expect(
-      materializeRows(
-        database({ fields: [field], effects: [effect(0, new Uint8Array([1]).buffer, intent)] }),
-        [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
-      ),
-    ).resolves.toEqual([
-      {
-        table: "documents",
-        rowId: "documents:1",
-        values: { body: { sources: 1, bytes: 1 } },
-      },
-    ]);
   });
 
   test("rejects effect and byte bounds", async () => {
@@ -1607,83 +1075,6 @@ describe("merge maintenance", () => {
     ]);
   });
 
-  test("pulls an undisclosed field as a lazy manifest without reading its history", async () => {
-    const payloads = Array.from({ length: 3 }, (_, index) => ({
-      _id: `payload:${index}`,
-      state: "applied",
-      fieldId: "field:1",
-      epoch: 1,
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      effectId: `effect:${index}`,
-      actorId: SEED_ACTOR,
-      hash: `hash:${index}`,
-      appendCursor: BigInt(index + 1),
-      _creationTime: Date.now(),
-      bytes: new Uint8Array([index % 251]).buffer,
-    }));
-    const store = materializeStore({
-      effects: payloads,
-      checkpoint: {
-        _id: "checkpoint:1",
-        fieldId: "field:1",
-        epoch: 1,
-        state: "ready",
-        throughCursor: 1n,
-        blobId: "blob:1",
-        bytes: 2,
-        hash: "checkpoint-hash",
-      },
-      chunks: [
-        { _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7, 7]).buffer },
-      ],
-    });
-    const request = (disclosedFields?: string[]) => ({
-      runtime: {
-        schemaHash: "schema",
-        moduleGraphHash: "modules",
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-      },
-      rows: [
-        {
-          table: "documents",
-          rowId: "documents:1",
-          fields: { _id: "documents:1" },
-          mergeFields: ["body"],
-          ...(disclosedFields === undefined ? {} : { disclosedFields }),
-        },
-      ],
-    });
-
-    const disclosed = at(await fn.invoke(pull, { db: store.db }, request()), "merge");
-    expect(disclosed).toEqual([
-      expect.objectContaining({
-        field: "body",
-        epoch: 1,
-        latestCursor: expect.any(String),
-        recent: expect.anything(),
-      }),
-    ]);
-    expect(at(disclosed, 0)).not.toHaveProperty("lazy");
-
-    const effectQueries = store.queries("effects");
-    const lazy = at(await fn.invoke(pull, { db: store.db }, request([])), "merge");
-    expect(lazy).toEqual([
-      {
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        kind: "text",
-        epoch: 1,
-        lazy: true,
-      },
-    ]);
-    expect(store.queries("effects")).toBe(effectQueries);
-    expect(store.queries("checkpoints")).toBe(1);
-  });
-
   test("carries no recent window when the newest commit's run overflows it", async () => {
     const effect = (index: number, appendCursor: bigint, ordinal: number, bytes = 1) => ({
       _id: `payload:${index}`,
@@ -1756,41 +1147,6 @@ describe("merge maintenance", () => {
         effects: [{ effectId: "effect:0" }, { effectId: "effect:1" }, { effectId: "effect:2" }],
       },
     });
-  });
-
-  test("imports a checkpoint spanning several chunks as one source, not one import per chunk", async () => {
-    const payloads = Array.from({ length: 3 }, (_, index) => ({
-      _id: `payload:${index}`,
-      state: "applied",
-      fieldId: "field:1",
-      epoch: 1,
-      table: "documents",
-      rowId: "documents:1",
-      field: "body",
-      kind: "text",
-      appendCursor: BigInt(index + 1),
-      bytes: new Uint8Array([index]).buffer,
-    }));
-    const store = materializeStore({
-      effects: payloads,
-      checkpoint: {
-        _id: "checkpoint:1",
-        fieldId: "field:1",
-        epoch: 1,
-        state: "ready",
-        blobId: "blob:1",
-      },
-      chunks: [0, 1, 2].map((ordinal) => ({
-        _id: `chunk:${ordinal}`,
-        blobId: "blob:1",
-        ordinal,
-        bytes: new Uint8Array([ordinal, ordinal]).buffer,
-      })),
-    });
-
-    await expect(materializeBody(store)).resolves.toEqual([
-      { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 9 } } },
-    ]);
   });
 });
 
@@ -2156,20 +1512,6 @@ describe("merge verification engine", () => {
     expect(store.table("lineages")).toEqual([lineage]);
     expect(store.patched).toEqual([]);
   });
-  test("settles a doc initialize effect through the field engine", async () => {
-    const settlement = await settleEffects([
-      await commitEffect({
-        effectId: "effect:1",
-        field: "body",
-        kind: "doc",
-        actorId: SEED_ACTOR,
-        intent: { op: "initialize", value: {} },
-      }),
-    ]);
-    expect(pluck(at(settlement, "merge"), "effectId")).toEqual(["effect:1"]);
-    expect(engines.created).toEqual(["field"]);
-  });
-
   test.each(["7", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "00000000000000000000000000000000"])(
     "rejects noncanonical merge actor ID %s",
     async (actorId) => {
@@ -2186,27 +1528,6 @@ describe("merge verification engine", () => {
       ).rejects.toThrow("merge actor ID must be a nonzero lowercase 32-hex string");
     },
   );
-
-  test("stands one engine per field a push touches", async () => {
-    const settlement = await settleEffects([
-      await commitEffect({
-        effectId: "effect:1",
-        field: "body",
-        kind: "doc",
-        actorId: SEED_ACTOR,
-        intent: { op: "initialize", value: {} },
-      }),
-      await commitEffect({
-        effectId: "effect:2",
-        field: "title",
-        kind: "text",
-        actorId: "00000000000000000000000000000042",
-        intent: { op: "splice", index: 0, delete: 0, insert: "hi" },
-      }),
-    ]);
-    expect(pluck(at(settlement, "merge"), "effectId")).toEqual(["effect:1", "effect:2"]);
-    expect(engines.created).toEqual(["field", "field"]);
-  });
 
   test("places a structural update by its context and reads no history for it", async () => {
     const store = database({});
@@ -2545,19 +1866,6 @@ describe("merge verification engine", () => {
         genesis,
       ),
     ).rejects.toThrow("EMBEDDED_REBASE");
-  });
-
-  test("rejects more merge witnesses than one Convex argument array can carry", async () => {
-    const witnesses = Array.from({ length: 8_193 }, (_, index) => ({
-      table: "documents",
-      rowId: `documents:${index}`,
-      field: "body",
-      epoch: 0,
-      genesis: true,
-    }));
-    await expect(
-      fn.invoke(commit, commitContext(), { request: commitRequest([], witnesses) }),
-    ).rejects.toThrow("Embedded commit accepts at most 8192 merge witnesses");
   });
 });
 

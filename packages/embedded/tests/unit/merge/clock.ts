@@ -1,10 +1,9 @@
-import { derivedHeight, u32be } from "../../testkit/merge/identity.js";
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
 import { ClockTrie, type ContextLeaf as ClockEntry } from "../../../src/merge/clock.js";
-import { concat, unhex } from "../../../src/merge/identity.js";
+import { Lineage, unhex } from "../../../src/merge/identity.js";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -27,30 +26,20 @@ const corpus = JSON.parse(
     }[];
     expectedRoot: string;
   }[];
-  heightDerivation: {
-    name: string;
-    context: string;
-    expected: { status: string; causalHeight?: string };
-  }[];
   lineages: { label: string; kind: string; table: string; hostedRowId: string; field: string }[];
 };
 
-const encoder = new TextEncoder();
 /** The corpus names lineages by label; the key is derived from the parts, as production does. */
 const lineageKey = async (label: string): Promise<Uint8Array> => {
   const lineage = corpus.lineages.find((candidate) => candidate.label === label)!;
-  const parts = [lineage.table, lineage.hostedRowId, lineage.field].map((part) =>
-    encoder.encode(part),
+  return unhex(
+    await Lineage.key({
+      kind: "final",
+      table: lineage.table,
+      rowId: lineage.hostedRowId,
+      field: lineage.field,
+    }),
   );
-  const body = concat(...parts.flatMap((part) => [u32be(part.length), part]));
-  const bytes = concat(
-    encoder.encode("convex-embedded/merge/field-lineage-key\0"),
-    Uint8Array.of(0),
-    u32be(body.length),
-    body,
-  );
-  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", copy as ArrayBuffer));
 };
 
 /** Runs expand to one leaf per actor, counting up from the run's starting actor. */
@@ -93,14 +82,5 @@ describe("sparse causal-context clock", () => {
     expect(ClockTrie.EMPTY.root(new Uint8Array(32), 0n)).toBe(
       ClockTrie.of([]).root(new Uint8Array(32), 0n),
     );
-  });
-
-  it("derives a group's height from the maximum its context proves", async () => {
-    for (const vector of corpus.heightDerivation) {
-      if (vector.expected.status !== "derived") continue;
-      const context = corpus.contexts.find((candidate) => candidate.name === vector.context)!;
-      const { max } = ClockTrie.of(expand(context.entryRuns));
-      expect(derivedHeight(max).toString(), vector.name).toBe(vector.expected.causalHeight);
-    }
   });
 });

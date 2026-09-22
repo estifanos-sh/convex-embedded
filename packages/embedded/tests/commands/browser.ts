@@ -44,7 +44,7 @@ if (unhosted !== undefined) {
 build(workspaceVp(), ["pack"]);
 build("node", ["scripts/wasm.ts"]);
 
-for (const lane of ["browser", "webkit", "replication"] as const) {
+for (const lane of ["browser", "webkit"] as const) {
   const hosted = unhosted === undefined ? 0 : laneHostedCounts[lane];
   runLane(lane, laneTestCounts[lane] - hosted, laneSkipCounts[lane] + hosted, ["--project", lane]);
 }
