@@ -141,7 +141,7 @@ impl PushMember {
                         .parse::<u64>()
                         .expect("scalar series start");
                     assert_eq!(actor.len(), 16, "scalar series actor");
-                    assert_eq!(suffix.len(), 3, "scalar series suffix");
+                    assert_eq!(suffix.len(), 4, "scalar series suffix");
                     for counter in start..start + u64::try_from(scalar_series.count).expect("count")
                     {
                         bytes.extend(&actor);

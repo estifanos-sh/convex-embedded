@@ -199,3 +199,62 @@ fn group_author_covers_every_registered_native_operation_without_symbolic_ids() 
         }
     }
 }
+
+/// A retraction may span a scalar already retracted, and the shipped decoder reads back exactly
+/// the scalars named from the runs it travels as; a selection wider than one insert may write is
+/// refused before it is looked up.
+#[test]
+fn a_scalar_selection_travels_as_runs_and_is_bounded() {
+    let mut author = author();
+    let text = author
+        .container_create(ContainerKind::Text)
+        .expect("text container");
+    publish(&mut author, &text, "body");
+    let start = author
+        .position_capture(Some(&text), None, 0, PositionAffinity::Left)
+        .expect("text start");
+    let insertion = author
+        .text_insert_at(Some(&text), &start, "abcdef")
+        .expect("text insert");
+    author
+        .text_retract(Some(&text), &insertion.scalars[3..4])
+        .expect("retract the middle");
+    let selected: Vec<_> = insertion
+        .scalars
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != 3)
+        .map(|(_, scalar)| *scalar)
+        .collect();
+    author
+        .text_retract(Some(&text), &selected)
+        .expect("retract across the gap");
+    let too_many: Vec<_> = std::iter::repeat_n(insertion.scalars[0], 32_769).collect();
+    assert_eq!(
+        author.text_retract(Some(&text), &too_many),
+        Err(merge::EncodeError::TooManyScalars)
+    );
+
+    let group = author.finish().expect("finished group");
+    let decoded = decode_group(group.frame()).expect("canonical authored group");
+    let retracts: Vec<_> = decoded
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            merge::protocol::Operation::TextRetract { scalar_ids, .. } => Some(scalar_ids),
+            _ => None,
+        })
+        .collect();
+    let insert = serde_json::to_value(&decoded.operations[decoded.operations.len() - 3])
+        .expect("operation json")["id"]
+        .as_str()
+        .expect("insert id")
+        .to_owned();
+    let named = |offsets: &[u16]| {
+        offsets
+            .iter()
+            .map(|offset| format!("{insert}/{offset}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(retracts, [&named(&[3]), &named(&[0, 1, 2, 4, 5])]);
+}

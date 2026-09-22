@@ -3,7 +3,8 @@ export type ValueMeter =
   | "valueNesting"
   | "arrayItems"
   | "objectEntries"
-  | "referencedIdsPerOperation";
+  | "referencedIdsPerOperation"
+  | "referencedScalarsPerOperation";
 
 /**
  * Thrown while decoding and caught at each codec's boundary, so refusals stay values.

@@ -11544,7 +11544,7 @@
             "field": "body"
           },
           "recipe": [
-            { "hex": "0003604e" },
+            { "hex": "0003804e" },
             { "repeatHex": "00", "count": 14 },
             { "hex": "03d5" },
             { "repeatHex": "00", "count": 16 },
@@ -11556,7 +11556,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "1",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             },
             { "hex": "0b008020" },
@@ -11565,7 +11565,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "4097",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             }
           ]
@@ -11578,7 +11578,7 @@
             "field": "body"
           },
           "recipe": [
-            { "hex": "0003604e" },
+            { "hex": "0003804e" },
             { "repeatHex": "00", "count": 14 },
             { "hex": "03d6" },
             { "repeatHex": "00", "count": 16 },
@@ -11590,7 +11590,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "1",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             },
             { "hex": "0b008020" },
@@ -11599,14 +11599,14 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "4097",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             }
           ]
         }
       ],
       "expected": { "status": "valid" },
-      "expectedFrameSha256": "1994ef3bedfb838fb2370794baceca4d3392030f229c8b6c0e0eebd743d2094c"
+      "expectedFrameSha256": "c93f0f24cc65872a02c87b785571787a34065fddefcc38d411fc58ad5511f0a2"
     },
     {
       "name": "referenced ids one over from decoded scalar lists",
@@ -11619,7 +11619,7 @@
             "field": "body"
           },
           "recipe": [
-            { "hex": "0003604e" },
+            { "hex": "0003804e" },
             { "repeatHex": "00", "count": 14 },
             { "hex": "03d7" },
             { "repeatHex": "00", "count": 16 },
@@ -11631,7 +11631,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "1",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             },
             { "hex": "0b008020" },
@@ -11640,7 +11640,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "4097",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             }
           ]
@@ -11653,7 +11653,7 @@
             "field": "body"
           },
           "recipe": [
-            { "hex": "0003604e" },
+            { "hex": "0003804e" },
             { "repeatHex": "00", "count": 14 },
             { "hex": "03d8" },
             { "repeatHex": "00", "count": 16 },
@@ -11665,7 +11665,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "1",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             },
             { "hex": "0b008020" },
@@ -11674,7 +11674,7 @@
                 "actorHex": "00000000000000000000000000000007",
                 "start": "4097",
                 "count": 4096,
-                "suffixHex": "000000"
+                "suffixHex": "00000001"
               }
             }
           ]
@@ -11687,14 +11687,14 @@
             "field": "body"
           },
           "recipe": [
-            { "hex": "00000064" },
+            { "hex": "00000065" },
             { "repeatHex": "00", "count": 14 },
             { "hex": "03d9" },
             { "repeatHex": "00", "count": 16 },
             { "repeatHex": "42", "count": 32 },
             { "hex": "00010b0001" },
             { "repeatHex": "00", "count": 15 },
-            { "hex": "070000000000000001000000" }
+            { "hex": "07000000000000000100000001" }
           ]
         }
       ],
@@ -11703,7 +11703,7 @@
         "code": "limitExceeded",
         "meter": "referencedIdsPerPush"
       },
-      "expectedFrameSha256": "f70d191e8422c9cd1bc07069f16f1eb37fe7689faefe9062bec854ba1c3d6536"
+      "expectedFrameSha256": "8cbdb150448b4dab1c62d189c93a2e15a4b739dff0d921436365618641e90825"
     },
     {
       "name": "text scalars at boundary reaches the earlier merge-work meter",

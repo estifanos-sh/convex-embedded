@@ -31,7 +31,9 @@ const OPERATION_ID_BYTES: usize = 25;
 const SCALAR_ID_BYTES: usize = 27;
 /// the rule — a text scalar's offset is a `u16` whose maximum is 32,767.
 const MAX_SCALAR_OFFSET: u16 = 32_767;
-const MAX_REFERENCED_IDS: usize = 4_096;
+const MAX_REFERENCED_RUNS: usize = 4_096;
+/// The scalars one retract or mark may cover: the same bound as one insert may write.
+const MAX_REFERENCED_SCALARS: usize = 32_768;
 
 /// Why a frame is not a group. Each names a different thing to fix, which is why they are separate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,28 +178,44 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
     String::from_utf8(bytes.to_vec()).map_err(|_| WireError::NonCanonical)
 }
 
-/// A nonempty, strictly ascending run of scalar identities. Strictness is what rejects a duplicate,
-/// and ascending by raw bytes is what gives one set of scalars exactly one encoding.
+/// A nonempty list of scalar runs, each `operation || offset || count`, strictly ascending by
+/// operation then offset with no two runs of one operation touching. Strictness is what rejects
+/// a duplicate, and refusing a touching pair is what gives one set of scalars exactly one
+/// encoding. The list expands to at most [`MAX_REFERENCED_SCALARS`] scalars.
 fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
-    let count = reader.vu32()?;
-    if count == 0 {
+    let runs = reader.vu32()?;
+    if runs == 0 {
         return Err(WireError::NonCanonical);
     }
-    if count > MAX_REFERENCED_IDS {
+    if runs > MAX_REFERENCED_RUNS {
         return Err(WireError::LimitExceeded);
     }
-    let mut previous: Option<Vec<u8>> = None;
-    let mut ids = Vec::with_capacity(count);
-    for _ in 0..count {
-        let bytes = read_identity(reader, SCALAR_ID_BYTES)?;
-        check_scalar_offset(&bytes)?;
-        if let Some(prior) = &previous {
-            if prior.as_slice() >= bytes.as_slice() {
-                return Err(WireError::NonCanonical);
+    let mut previous: Option<(Vec<u8>, usize)> = None;
+    let mut ids = Vec::new();
+    for _ in 0..runs {
+        let operation = read_identity(reader, OPERATION_ID_BYTES)?;
+        let offset = usize::from(u16::from_be_bytes([reader.byte()?, reader.byte()?]));
+        let count = reader.vu32()?;
+        if count == 0 {
+            return Err(WireError::NonCanonical);
+        }
+        let end = offset + count;
+        if end - 1 > usize::from(MAX_SCALAR_OFFSET) {
+            return Err(WireError::ScalarOffsetOverflow);
+        }
+        if let Some((prior, prior_end)) = &previous {
+            match prior.as_slice().cmp(operation.as_slice()) {
+                std::cmp::Ordering::Less => {}
+                std::cmp::Ordering::Equal if *prior_end < offset => {}
+                _ => return Err(WireError::NonCanonical),
             }
         }
-        ids.push(scalar_text(&bytes));
-        previous = Some(bytes);
+        if ids.len() + count > MAX_REFERENCED_SCALARS {
+            return Err(WireError::LimitExceeded);
+        }
+        let operation_text = operation_text(&operation);
+        ids.extend((offset..end).map(|offset| format!("{operation_text}/{offset}")));
+        previous = Some((operation, end));
     }
     Ok(ids)
 }

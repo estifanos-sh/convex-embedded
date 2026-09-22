@@ -11,6 +11,8 @@ use crate::token::{
 use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
 const MAX_SCALAR_OFFSET: u16 = 32_767;
+/// The scalars one retract or mark may cover: the same bound as one insert may write.
+const MAX_REFERENCED_SCALARS: usize = 32_768;
 pub type RawPosition = [u8; 25];
 pub type RawScalar = [u8; 27];
 /// A container's operation bytes; `None` is the root.
@@ -199,6 +201,9 @@ impl Container {
         else {
             return Err(EncodeError::InvalidReference);
         };
+        if scalars.len() > MAX_REFERENCED_SCALARS {
+            return Err(EncodeError::TooManyScalars);
+        }
         let positions = scalars
             .iter()
             .map(|scalar| self.scalar_position(scalar))

@@ -118,8 +118,10 @@ export type AuthoredOperation =
       | { readonly type: "treeRetract"; readonly nodeId: Uint8Array }
     ));
 
-/** the rule bounds one operation's referenced identities before any are read. */
-const MAX_REFERENCED_IDS_PER_OPERATION = 4_096;
+/** the rule bounds one operation's referenced runs before any are read. */
+const MAX_REFERENCED_RUNS_PER_OPERATION = 4_096;
+/** The scalars one operation's runs may expand to: what one insert may write. */
+const MAX_REFERENCED_SCALARS_PER_OPERATION = 32_768;
 
 /**
  * Root or one dynamic container; a dynamic address carries the container's own identity.
@@ -151,30 +153,48 @@ const readOptional = <T>(reader: ByteReader, read: () => T): T | null => {
 const readString = (reader: ByteReader): Uint8Array => reader.take(reader.vu32());
 
 /**
- * A nonempty, strictly ascending run of scalar identities.
+ * A nonempty list of scalar runs, each `operation || offset || count`, expanded to the scalar
+ * identities it covers.
  *
- * Ascending by raw bytes rather than by any decimal reading of the counter, so one set of scalars
- * has exactly one encoding; the corpus carries a decimal-lexical ordering to refuse. Strictness is
- * what rejects a duplicate.
+ * Runs ascend by operation bytes then offset, and two runs of one operation never touch, so one
+ * set of scalars has exactly one encoding; ascending by raw bytes rather than by any decimal
+ * reading of the counter, and the corpus carries a decimal-lexical ordering to refuse.
  */
 const readScalarIds = (reader: ByteReader): Uint8Array[] => {
-  const count = reader.vu32();
-  // Checked on the declared count, before a single identity is read: a push must not be able to
-  // make a decoder allocate for items it never carried.
-  if (count > MAX_REFERENCED_IDS_PER_OPERATION) {
+  const runs = reader.vu32();
+  // Checked on the declared count, before a single run is read: a push must not be able to make
+  // a decoder allocate for items it never carried.
+  if (runs > MAX_REFERENCED_RUNS_PER_OPERATION) {
     refuse("limitExceeded", "referencedIdsPerOperation");
   }
-  if (count === 0) refuse("nonCanonical");
+  if (runs === 0) refuse("nonCanonical");
   const scalars: Uint8Array[] = [];
   let previous: Uint8Array | undefined;
-  for (let index = 0; index < count; index += 1) {
-    const scalar = reader.take(SCALAR_ID_BYTES);
-    scalars.push(scalar);
-    if (scalar.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
-    const offset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(OPERATION_ID_BYTES);
-    if (offset > MAX_SCALAR_OFFSET) refuse("scalarOffsetOverflow");
-    if (previous !== undefined && compareBytes(previous, scalar) >= 0) refuse("nonCanonical");
-    previous = scalar;
+  let previousEnd = 0;
+  for (let index = 0; index < runs; index += 1) {
+    const operation = reader.take(OPERATION_ID_BYTES);
+    if (operation.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
+    const offset = (reader.byte() << 8) + reader.byte();
+    const count = reader.vu32();
+    if (count === 0) refuse("nonCanonical");
+    const end = offset + count;
+    if (end - 1 > MAX_SCALAR_OFFSET) refuse("scalarOffsetOverflow");
+    if (previous !== undefined) {
+      const order = compareBytes(previous, operation);
+      if (order > 0 || (order === 0 && previousEnd >= offset)) refuse("nonCanonical");
+    }
+    if (scalars.length + count > MAX_REFERENCED_SCALARS_PER_OPERATION) {
+      refuse("limitExceeded", "referencedScalarsPerOperation");
+    }
+    for (let at = offset; at < end; at += 1) {
+      const scalar = new Uint8Array(SCALAR_ID_BYTES);
+      scalar.set(operation);
+      scalar[OPERATION_ID_BYTES] = at >> 8;
+      scalar[OPERATION_ID_BYTES + 1] = at & 0xff;
+      scalars.push(scalar);
+    }
+    previous = operation;
+    previousEnd = end;
   }
   return scalars;
 };
@@ -271,7 +291,30 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
   }
 };
 
-const scalarIds = (ids: readonly Uint8Array[]): Uint8Array => concat(vu32(ids.length), ...ids);
+/** Sorted scalars as maximal runs, so a contiguous selection costs one run rather than one id each. */
+const scalarIds = (ids: readonly Uint8Array[]): Uint8Array => {
+  const runs: { operation: Uint8Array; offset: number; count: number }[] = [];
+  for (const scalar of ids.toSorted(compareBytes)) {
+    const operation = scalar.subarray(0, OPERATION_ID_BYTES);
+    const offset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(OPERATION_ID_BYTES);
+    const last = runs.at(-1);
+    if (
+      last !== undefined &&
+      compareBytes(last.operation, operation) === 0 &&
+      last.offset + last.count === offset
+    ) {
+      last.count += 1;
+    } else {
+      runs.push({ operation, offset, count: 1 });
+    }
+  }
+  return concat(
+    vu32(runs.length),
+    ...runs.map(({ operation, offset, count }) =>
+      concat(operation, new Uint8Array([offset >> 8, offset & 0xff]), vu32(count)),
+    ),
+  );
+};
 
 export const Authored = {
   decode(reader: ByteReader): AuthoredOperation {

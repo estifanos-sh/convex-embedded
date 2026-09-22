@@ -113,6 +113,8 @@ pub enum EncodeError {
     EmptyText,
     /// A retraction naming no scalar, or naming one twice.
     NonCanonicalScalars,
+    /// A retraction or mark covering more scalars than one insert may write.
+    TooManyScalars,
     InvalidReference,
     InvalidOwnership,
     ScalarOffsetOverflow,
@@ -164,6 +166,8 @@ fn optional(present: Option<&[u8]>, out: &mut Vec<u8>) {
     }
 }
 
+/// Sorted scalars spelled as maximal runs, `operation || offset || count`, so a contiguous
+/// selection costs one run rather than one identity per scalar.
 fn scalar_ids(scalars: &[[u8; 27]], out: &mut Vec<u8>) -> Result<(), EncodeError> {
     if scalars.is_empty() {
         return Err(EncodeError::NonCanonicalScalars);
@@ -174,9 +178,24 @@ fn scalar_ids(scalars: &[[u8; 27]], out: &mut Vec<u8>) -> Result<(), EncodeError
     if sorted.len() != scalars.len() {
         return Err(EncodeError::NonCanonicalScalars);
     }
-    vu32(u32::try_from(sorted.len()).expect("scalar count"), out);
+    let mut runs: Vec<(&[u8], u16, u32)> = Vec::new();
     for scalar in &sorted {
-        out.extend_from_slice(scalar);
+        let (operation, offset) = scalar.split_at(25);
+        let offset = u16::from_be_bytes([offset[0], offset[1]]);
+        match runs.last_mut() {
+            Some((prior, start, count))
+                if *prior == operation && u32::from(*start) + *count == u32::from(offset) =>
+            {
+                *count += 1;
+            }
+            _ => runs.push((operation, offset, 1)),
+        }
+    }
+    vu32(u32::try_from(runs.len()).expect("run count"), out);
+    for (operation, offset, count) in runs {
+        out.extend_from_slice(operation);
+        out.extend_from_slice(&offset.to_be_bytes());
+        vu32(count, out);
     }
     Ok(())
 }
