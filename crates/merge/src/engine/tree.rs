@@ -26,6 +26,10 @@ use super::{MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
 #[path = "tree_read_tests.rs"]
 mod read_tests;
 
+#[cfg(test)]
+#[path = "tree_scale_tests.rs"]
+mod scale_tests;
+
 #[path = "tree_cycle.rs"]
 mod cycle;
 use cycle::CycleForest;

@@ -7,8 +7,10 @@ use crate::token::PositionAffinity;
 pub struct TreeRead {
     pub(super) entries: Vec<MaterializedTreeEntry>,
     nodes: HashMap<crate::NodeId, usize>,
-    children: HashMap<Option<String>, Vec<usize>>,
-    positions: HashMap<Option<String>, HashMap<String, (usize, bool)>>,
+    roots: Vec<usize>,
+    children: HashMap<String, Vec<usize>>,
+    root_positions: HashMap<String, (usize, bool)>,
+    positions: HashMap<String, HashMap<String, (usize, bool)>>,
     #[cfg(test)]
     pub(super) visits: std::sync::atomic::AtomicUsize,
 }
@@ -19,32 +21,39 @@ impl TreeRead {
         order: HashMap<Option<&str>, Vec<(&str, bool)>>,
     ) -> Self {
         let mut nodes = HashMap::new();
-        let mut children: HashMap<Option<String>, Vec<usize>> = HashMap::new();
+        let mut roots = Vec::new();
+        let mut children: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
             if let Some(node) = entry.production_node_id {
                 nodes.insert(node, index);
             }
-            children
-                .entry(entry.parent_node_id.clone())
-                .or_default()
-                .push(index);
+            match entry.parent_node_id.as_deref() {
+                Some(parent) => children.entry(parent.to_owned()).or_default().push(index),
+                None => roots.push(index),
+            }
         }
-        let positions = order
-            .into_iter()
-            .map(|(parent, placements)| {
-                let mut before = 0;
-                let mut positions = HashMap::new();
-                for (id, visible) in placements {
-                    positions.entry(id.to_owned()).or_insert((before, visible));
-                    before += usize::from(visible);
+        let mut root_positions = HashMap::new();
+        let mut positions = HashMap::new();
+        for (parent, placements) in order {
+            let mut before = 0;
+            let mut indexed = HashMap::new();
+            for (id, visible) in placements {
+                indexed.entry(id.to_owned()).or_insert((before, visible));
+                before += usize::from(visible);
+            }
+            match parent {
+                Some(parent) => {
+                    positions.insert(parent.to_owned(), indexed);
                 }
-                (parent.map(str::to_owned), positions)
-            })
-            .collect();
+                None => root_positions = indexed,
+            }
+        }
         Self {
             entries,
             nodes,
+            roots,
             children,
+            root_positions,
             positions,
             #[cfg(test)]
             visits: std::sync::atomic::AtomicUsize::new(0),
@@ -64,9 +73,11 @@ impl TreeRead {
         parent: Option<&str>,
         start: usize,
     ) -> impl ExactSizeIterator<Item = &MaterializedTreeEntry> + DoubleEndedIterator {
-        self.children
-            .get(&parent.map(str::to_owned))
-            .map_or(&[][..], Vec::as_slice)
+        let children = match parent {
+            Some(parent) => self.children.get(parent).map_or(&[][..], Vec::as_slice),
+            None => self.roots.as_slice(),
+        };
+        children
             .get(start..)
             .unwrap_or_default()
             .iter()
@@ -84,10 +95,11 @@ impl TreeRead {
         anchor: &str,
         affinity: PositionAffinity,
     ) -> Option<usize> {
-        let (before, visible) = self
-            .positions
-            .get(&parent.map(str::to_owned))?
-            .get(anchor)?;
+        let positions = match parent {
+            Some(parent) => self.positions.get(parent)?,
+            None => &self.root_positions,
+        };
+        let (before, visible) = positions.get(anchor)?;
         Some(before + usize::from(affinity == PositionAffinity::Left && *visible))
     }
 }
