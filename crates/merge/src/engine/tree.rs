@@ -419,6 +419,10 @@ impl TreeState {
     }
 
     fn topology(&self) -> Topology<'_> {
+        self.topology_counted(&mut 0)
+    }
+
+    fn topology_counted(&self, visits: &mut usize) -> Topology<'_> {
         let mut inserts = HashMap::<&str, &OpRef>::new();
         let mut removed = HashSet::<&str>::new();
         for op in self.operations.values() {
@@ -462,24 +466,32 @@ impl TreeState {
             placements.sort_by_key(|op| Reverse(op.priority()));
         }
 
-        let indexes = resolve_cycles(&nodes, &candidates);
+        let indexes = resolve_cycles(&nodes, &candidates, visits);
         let selected = |node: &str| -> Option<&OpRef> {
             candidates
                 .get(node)
                 .and_then(|items| items.get(*indexes.get(node).unwrap_or(&0)))
                 .copied()
         };
-        let hidden = |node: &str| -> bool {
-            let mut cursor = Some(node);
-            let mut seen = HashSet::new();
-            while let Some(current) = cursor.filter(|current| seen.insert(*current)) {
+        let mut hidden_nodes = HashMap::<&str, bool>::new();
+        for node in &nodes {
+            let mut path = Vec::new();
+            let mut cursor = Some(*node);
+            let hidden = loop {
+                let Some(current) = cursor else { break false };
+                if let Some(&hidden) = hidden_nodes.get(current) {
+                    break hidden;
+                }
+                *visits += 1;
+                path.push(current);
                 if removed.contains(current) {
-                    return true;
+                    break true;
                 }
                 cursor = selected(current).and_then(parent_of);
-            }
-            false
-        };
+            };
+            hidden_nodes.extend(path.into_iter().map(|current| (current, hidden)));
+        }
+        let hidden = |node: &str| hidden_nodes.get(node).copied().unwrap_or(false);
 
         let mut children = HashMap::new();
         for parent in &nodes {
@@ -559,11 +571,13 @@ fn node_of(op: &OpRef) -> &str {
 fn resolve_cycles<'a>(
     nodes: &HashSet<&'a str>,
     candidates: &HashMap<&'a str, Vec<&'a OpRef>>,
+    visits: &mut usize,
 ) -> HashMap<&'a str, usize> {
     let mut ordered: Vec<&str> = nodes.iter().copied().collect();
     ordered.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
     let mut indexes: HashMap<&str, usize> = ordered.iter().map(|node| (*node, 0)).collect();
     loop {
+        let mut visited = HashSet::new();
         let selected = |node: &str, indexes: &HashMap<&str, usize>| -> Option<&'a OpRef> {
             candidates
                 .get(node)
@@ -572,14 +586,22 @@ fn resolve_cycles<'a>(
         };
         let mut cycle = None;
         for start in &ordered {
+            if visited.contains(start) {
+                continue;
+            }
             let mut path = Vec::new();
             let mut positions = HashMap::new();
             let mut cursor = Some(*start);
             while let Some(node) = cursor.filter(|node| nodes.contains(node)) {
+                *visits += 1;
                 if let Some(position) = positions.insert(node, path.len()) {
                     cycle = Some(path[position..].to_vec());
                     break;
                 }
+                if visited.contains(node) {
+                    break;
+                }
+                visited.insert(node);
                 path.push(node);
                 cursor = selected(node, &indexes).and_then(parent_of);
             }

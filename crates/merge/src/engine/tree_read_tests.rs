@@ -1,6 +1,12 @@
-use std::{fs, path::PathBuf, sync::atomic::Ordering, time::Instant};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{atomic::Ordering, Arc},
+    time::Instant,
+};
 
-use super::super::{Engine, KindState};
+use super::super::{Closure, Engine, GroupRecord, KindState, OpRef};
+use super::TreeState;
 use crate::{
     protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
     token::PositionAffinity,
@@ -82,6 +88,53 @@ fn indexed_tree_reads_match_topology_at_every_protocol_prefix() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
+    for size in [4_000, 100_000] {
+        let operations = (0..size)
+            .map(|index| Operation::TreeInsert {
+                id: format!("node:{index}"),
+                container_id: "tree".into(),
+                node_id: format!("node:{index}"),
+                parent_node_id: (index > 0).then(|| format!("node:{}", index - 1)),
+                after_position_id: None,
+                value: CanonicalValue::Null,
+            })
+            .collect();
+        let group = Arc::new(GroupRecord {
+            id: Arc::from("chain"),
+            actor: Arc::from("chain"),
+            counter: Arc::from("1"),
+            actor_key: None,
+            counter_number: None,
+            identity: None,
+            height: 1,
+            sequence: 0,
+            dependencies: Vec::new(),
+            operations,
+            closure: Closure::Prefix,
+        });
+        let mut state = TreeState::default();
+        for ordinal in 0..size {
+            let op = OpRef {
+                group: Arc::clone(&group),
+                ordinal,
+            };
+            state.operations.insert(op.priority(), op);
+        }
+        let mut visits = 0;
+        let started = Instant::now();
+        let topology = state.topology_counted(&mut visits);
+        assert_eq!(topology.roots, ["node:0"]);
+        assert_eq!(topology.children.len(), size);
+        assert!(visits <= 3 * size + 2, "{size} nodes took {visits} walks");
+        eprintln!(
+            "cold deep chain N={size} visits={visits} elapsed={:?}",
+            started.elapsed()
+        );
     }
 }
 
