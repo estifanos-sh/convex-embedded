@@ -21,7 +21,7 @@
     "bundleRejected"
   ],
   "surface": {
-    "register": ["assign", "get"],
+    "cell": ["assign", "get"],
     "count": ["add", "get"],
     "set": ["add", "retract", "has", "list"],
     "map": ["assign", "retract", "get", "list"],
@@ -35,10 +35,10 @@
   "name": "candidate package-private binding behavior",
   "sources": [
     {
-      "id": "register",
-      "field": "register-field",
+      "id": "cell",
+      "field": "cell-field",
       "epoch": "1",
-      "path": "cases/register/concurrent.json",
+      "path": "cases/cell/concurrent.json",
       "containerId": "status"
     },
     {
@@ -136,7 +136,7 @@
     }
   ],
   "expected": {
-    "register": {
+    "cell": {
       "entry": {
         "operationId": "bob:1:0",
         "value": {
@@ -880,19 +880,19 @@
     },
     "actions": [
       {
-        "name": "author-register",
+        "name": "author-cell",
         "source": "authoring",
         "groupKind": "ordinary",
         "groupId": "alice:1",
-        "operation": "register",
+        "operation": "cell",
         "wins": true
       },
       {
-        "name": "losing-register",
+        "name": "losing-cell",
         "source": "import",
         "groupKind": "ordinary",
         "groupId": "bob:1",
-        "operation": "register",
+        "operation": "cell",
         "wins": false
       },
       {
@@ -1014,7 +1014,7 @@
         "groupId": "alice:10",
         "targetGroupId": "alice:1",
         "visible": false,
-        "operation": "register",
+        "operation": "cell",
         "wins": true
       },
       {
@@ -1024,14 +1024,14 @@
         "groupId": "bob:8",
         "targetGroupId": "alice:1",
         "visible": true,
-        "operation": "register",
+        "operation": "cell",
         "wins": true
       },
       {
         "name": "refusal-remove",
         "source": "recovery",
         "groupId": "alice:1",
-        "operation": "register",
+        "operation": "cell",
         "wins": true
       },
       {
@@ -1083,9 +1083,9 @@
           "byteLength": 14
         },
         {
-          "name": "register-astral-value",
+          "name": "cell-astral-value",
           "item": {
-            "type": "register",
+            "type": "cell",
             "version": "7",
             "isLast": true,
             "origin": {
@@ -1094,7 +1094,7 @@
               "groupId": "alice:9"
             },
             "container": {
-              "kind": "register",
+              "kind": "cell",
               "ref": "alice:7:0"
             },
             "owners": [

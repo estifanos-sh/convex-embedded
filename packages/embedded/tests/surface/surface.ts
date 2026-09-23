@@ -243,7 +243,7 @@ type Same<Left, Right> =
     ? true
     : false;
 type Assert<Value extends true> = Value;
-type RootKeys<Client> = Extract<keyof Client, "doc" | "text" | "count" | "set" | "register" | "sequence" | "tree">;
+type RootKeys<Client> = Extract<keyof Client, "doc" | "text" | "count" | "set" | "cell" | "sequence" | "tree">;
 type RootSurface = "doc" | "text" | "count" | "set";
 type PlatformRoots = [
   Assert<Same<RootKeys<BrowserClient>, RootSurface>>,
@@ -267,14 +267,14 @@ type PlatformHandles = [
 ];
 function dynamicContainers(field: BrowserDocHandle<Record<string, never>>): void {
   void field.author((group) => {
-    const register = group.register();
+    const cell = group.cell();
     const count = group.count();
     const set = group.set();
     const map = group.map();
     const sequence = group.sequence();
     const text = group.text();
     const tree = group.tree();
-    group.register.assign({ target: register, value: "register" });
+    group.cell.assign({ target: cell, value: "cell" });
     group.count.add({ target: count, delta: 1n });
     group.set.add({ target: set, value: "set" });
     group.map.assign({ target: map, key: "text", value: text });
@@ -311,8 +311,8 @@ import { local } from "@estifanos-sh/convex-embedded/local";
 import { stampLocal } from "@estifanos-sh/convex-embedded/local";
 // @ts-expect-error The marker is package-private.
 import { EMBEDDED_LOCAL_REFERENCE } from "@estifanos-sh/convex-embedded/local";
-// @ts-expect-error Register stays package-private.
-import type { Register } from "@estifanos-sh/convex-embedded/local";
+// @ts-expect-error Cell stays package-private.
+import type { Cell } from "@estifanos-sh/convex-embedded/local";
 
 void [defineLocal, local, stampLocal, EMBEDDED_LOCAL_REFERENCE];
 `,

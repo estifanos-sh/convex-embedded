@@ -163,8 +163,8 @@ export interface PlanGroup<
 > {
   /** The declared root container, represented as an ordinary plan target. */
   readonly root: RootContainer<RootKind, RootSetMember>;
-  readonly register: (() => PlanContainer<"register">) & {
-    assign(args: { target: PlanTarget<"register">; value: PlanValue }): PlanSymbol<"operation">;
+  readonly cell: (() => PlanContainer<"cell">) & {
+    assign(args: { target: PlanTarget<"cell">; value: PlanValue }): PlanSymbol<"operation">;
   };
   readonly count: (() => PlanContainer<"count">) & {
     add(args: { target: PlanTarget<"count">; delta: bigint }): PlanSymbol<"operation">;
@@ -409,11 +409,11 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     };
     const group = {
       root,
-      register: Object.assign(() => create("register"), {
-        assign: (args: Args<PlanGroup["register"]["assign"]>) =>
+      cell: Object.assign(() => create("cell"), {
+        assign: (args: Args<PlanGroup["cell"]["assign"]>) =>
           this.#operation({
-            type: "registerAssign",
-            target: this.#target(args.target, "container:register"),
+            type: "cellAssign",
+            target: this.#target(args.target, "container:cell"),
             value: this.#value(args.value),
           }),
       }),

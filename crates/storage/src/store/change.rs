@@ -230,8 +230,8 @@ fn tokenized_change_item(
             &c.container,
             &c.owners,
         ),
-        ChangeItem::Register(c) => (
-            Kind::Register,
+        ChangeItem::Cell(c) => (
+            Kind::Cell,
             &c.version,
             c.is_last,
             &c.origin,
@@ -329,7 +329,7 @@ fn tokenized_change_data(
     let scalar = |id: &String| native_scalar_token(scope, id);
     Ok(match item {
         ChangeItem::Reset(_) => Data::Empty {},
-        ChangeItem::Register(change) => Data::Register {
+        ChangeItem::Cell(change) => Data::Cell {
             value: change
                 .value
                 .as_ref()

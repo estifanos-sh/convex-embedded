@@ -19,7 +19,7 @@ pub enum AuthoredOperation {
     ContainerCreate {
         kind: u8,
     },
-    RegisterAssign {
+    CellAssign {
         container: Option<[u8; OPERATION_ID_BYTES]>,
         value: CanonicalValue,
     },
@@ -281,7 +281,7 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
             out.push(0x00);
             out.push(*kind);
         }
-        AuthoredOperation::RegisterAssign { container, value } => {
+        AuthoredOperation::CellAssign { container, value } => {
             out.push(0x01);
             address(container.as_ref(), out);
             encode_value(value, out);

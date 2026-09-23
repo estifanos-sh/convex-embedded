@@ -8,8 +8,8 @@
       "epoch": "7"
     },
     {
-      "name": "register",
-      "scenario": "cases/register/hidden-winner-falls-back.json",
+      "name": "cell",
+      "scenario": "cases/cell/hidden-winner-falls-back.json",
       "delivery": ["alice:1", "bob:1", "bob:2"],
       "fieldLineageKeyHex": "7bd5419db09ca5522bbb702868e3de536da6ccfb73995ea5ad62797f70499224",
       "epoch": "1"
@@ -236,10 +236,10 @@
       }
     },
     {
-      "name": "register get retains the visible winning assignment",
-      "source": "register",
+      "name": "cell get retains the visible winning assignment",
+      "source": "cell",
       "containerId": "status",
-      "kind": "register",
+      "kind": "cell",
       "method": "get",
       "selector": {},
       "expected": {
@@ -553,7 +553,7 @@
     "textMarkGetAndList": ["operationId", "scalarOffset"]
   },
   "identityKinds": {
-    "registerOperation": "operation",
+    "cellOperation": "operation",
     "mapOperation": "operation",
     "containerReference": "container",
     "sequenceElement": "element",

@@ -139,7 +139,7 @@ enum MergeAuthorCommand {
         slot: u32,
         kind: ContainerKind,
     },
-    RegisterAssign {
+    CellAssign {
         slot: u32,
         target: MergeAuthorTarget,
         value: MergeAuthorPlanValue,
@@ -467,7 +467,7 @@ impl MergeFieldDraft {
         self.operation_token(&operation)
     }
 
-    pub(crate) fn register_assign(
+    pub(crate) fn cell_assign(
         &mut self,
         container: Option<&MergeToken>,
         value: MergeValue,
@@ -476,10 +476,7 @@ impl MergeFieldDraft {
             .map(|token| self.container_id(token))
             .transpose()?;
         let value = self.value(value)?;
-        let operation = self
-            .inner
-            .author
-            .register_assign(container.as_ref(), value)?;
+        let operation = self.inner.author.cell_assign(container.as_ref(), value)?;
         self.operation_token(&operation)
     }
 
@@ -856,14 +853,14 @@ impl MergeFieldDraft {
                 let value = MergeAuthorSlot::Container(self.create_container(kind)?);
                 Self::insert_slot(slots, slot, value)
             }
-            MergeAuthorCommand::RegisterAssign {
+            MergeAuthorCommand::CellAssign {
                 slot,
                 target,
                 value,
             } => {
                 let target = Self::target(slots, &target)?;
                 let operation =
-                    self.register_assign(target.as_ref(), Self::plan_value(slots, value)?)?;
+                    self.cell_assign(target.as_ref(), Self::plan_value(slots, value)?)?;
                 Self::operation_slot(slots, slot, operation)
             }
             MergeAuthorCommand::CountAdd {

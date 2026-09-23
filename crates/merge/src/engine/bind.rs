@@ -218,7 +218,7 @@ impl Engine {
         self.container(container_id)
             .kind()
             .or_else(|| super::implied_kind(operation))
-            .unwrap_or(ContainerKind::Register)
+            .unwrap_or(ContainerKind::Cell)
     }
 
     fn frozen_coverage(&self, operation: &Operation) -> Vec<String> {
@@ -290,7 +290,7 @@ impl Activation<'_> {
 
 fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[String]) {
     match &mut slot.raw {
-        KindState::Register(state) => state.add(op),
+        KindState::Cell(state) => state.add(op),
         KindState::Set(state) => state.add(op, coverage),
         KindState::Map(state) => state.add(op, coverage),
         KindState::Sequence(state) => state.add(op),
@@ -301,7 +301,7 @@ fn add_raw(slot: &mut Slot, op: &OpRef, coverage: &[String]) {
 
 fn remove_raw(slot: &mut Slot, op: &OpRef) {
     match &mut slot.raw {
-        KindState::Register(state) => state.remove(op),
+        KindState::Cell(state) => state.remove(op),
         KindState::Set(state) => state.remove(op),
         KindState::Map(state) => state.remove(op),
         KindState::Sequence(state) => state.remove(op),
@@ -317,7 +317,7 @@ fn add_out(
     window: Option<Arc<MarkWindow>>,
 ) {
     match state {
-        KindState::Register(register) => register.add(op),
+        KindState::Cell(cell) => cell.add(op),
         KindState::Count(count) => count.add(op),
         KindState::Set(set) => set.add(op, coverage),
         KindState::Map(map) => map.add(op, coverage),
@@ -329,7 +329,7 @@ fn add_out(
 
 fn remove_out(state: &mut KindState, op: &OpRef) {
     match state {
-        KindState::Register(register) => register.remove(op),
+        KindState::Cell(cell) => cell.remove(op),
         KindState::Count(count) => count.remove(op),
         KindState::Set(set) => set.remove(op),
         KindState::Map(map) => map.remove(op),

@@ -177,8 +177,8 @@ struct SelectorShapes {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentityKinds {
-    #[serde(rename = "registerOperation")]
-    register_operation: String,
+    #[serde(rename = "cellOperation")]
+    cell_operation: String,
     #[serde(rename = "mapOperation")]
     map_operation: String,
     #[serde(rename = "containerReference")]
@@ -442,7 +442,7 @@ fn assert_contract(fixture: &Fixture) {
     assert_eq!(
         (
             fixture.identity_kinds.map_operation.as_str(),
-            fixture.identity_kinds.register_operation.as_str(),
+            fixture.identity_kinds.cell_operation.as_str(),
             fixture.identity_kinds.container_reference.as_str(),
             fixture.identity_kinds.sequence_element.as_str(),
             fixture.identity_kinds.sequence_placement.as_str(),
@@ -668,7 +668,7 @@ fn position_parts<'a>(
 
 fn assert_read(engine: &Engine, read: &Read) {
     match read.kind.as_str() {
-        "register" => assert_register_read(engine, read),
+        "cell" => assert_cell_read(engine, read),
         "count" => assert_count_read(engine, read),
         "set" => assert_set_read(engine, read),
         "map" => assert_map_read(engine, read),
@@ -679,13 +679,13 @@ fn assert_read(engine: &Engine, read: &Read) {
     }
 }
 
-fn assert_register_read(engine: &Engine, read: &Read) {
+fn assert_cell_read(engine: &Engine, read: &Read) {
     assert_eq!(read.method, "get");
     let entry = engine
         .materialized()
-        .register(&read.container_id)
-        .expect("active register")
-        .expect("assigned register");
+        .cell(&read.container_id)
+        .expect("active cell")
+        .expect("assigned cell");
     assert_eq!(entry.operation_id, read.expected["operationId"]);
     assert_eq!(entry.value, canonical(&read.expected["value"]));
 }

@@ -31,8 +31,8 @@ export type Mark = { readonly item: string; readonly key: string; readonly value
 
 /** One container's materialized state, in the spelling the corpus and the projection read. */
 export type Observation =
-  | { readonly kind: "register"; readonly assigned: false }
-  | { readonly kind: "register"; readonly assigned: true; readonly value: MergeScalar }
+  | { readonly kind: "cell"; readonly assigned: false }
+  | { readonly kind: "cell"; readonly assigned: true; readonly value: MergeScalar }
   | { readonly kind: "count"; readonly value: string }
   | { readonly kind: "set"; readonly values: readonly MergeScalar[] }
   | { readonly kind: "map"; readonly entries: readonly Entry[] }
@@ -527,8 +527,8 @@ export class State {
     coverage: Coverage,
   ): Observed {
     switch (kind) {
-      case "register": {
-        const winner = maxByPriority(ofType(operations, "registerAssign"));
+      case "cell": {
+        const winner = maxByPriority(ofType(operations, "cellAssign"));
         return winner === undefined
           ? { observation: { kind, assigned: false }, owners: new Set() }
           : {

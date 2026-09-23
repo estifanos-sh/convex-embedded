@@ -4,15 +4,15 @@ use std::{
 };
 
 use super::{
-    ContainerActivity, Engine, MaterializedMapEntry, MaterializedRegisterEntry,
+    ContainerActivity, Engine, MaterializedCellEntry, MaterializedMapEntry,
     MaterializedSequenceEntry, MaterializedTextMark, MaterializedTextScalar, MaterializedTreeEntry,
 };
 use crate::change::{
-    ChangeActors, ChangeAddress, ChangeItem, ChangeOrigin, ContainerChange, ContainerStateTag,
-    ContainerTag, CountChange, CountTag, MapChange, MapEntry, MapTag, RegisterChange,
-    RegisterEntry, RegisterTag, ResetChange, ResetTag, ScalarRun, SequenceChange, SequenceEntry,
-    SequenceTag, SetChange, SetTag, TextChange, TextMarkChange, TextMarkEntry, TextMarkTag,
-    TextRun, TextTag, TreeChange, TreeEntry, TreeTag,
+    CellChange, CellEntry, CellTag, ChangeActors, ChangeAddress, ChangeItem, ChangeOrigin,
+    ContainerChange, ContainerStateTag, ContainerTag, CountChange, CountTag, MapChange, MapEntry,
+    MapTag, ResetChange, ResetTag, ScalarRun, SequenceChange, SequenceEntry, SequenceTag,
+    SetChange, SetTag, TextChange, TextMarkChange, TextMarkEntry, TextMarkTag, TextRun, TextTag,
+    TreeChange, TreeEntry, TreeTag,
 };
 use crate::protocol::{CanonicalValue, ContainerKind, Group, Operation};
 
@@ -23,7 +23,7 @@ const OWNER_DEPTH_LIMIT: usize = 64;
 /// One container's materialized value, kept from before a delivery.
 #[derive(Clone)]
 enum KeptValue {
-    Register(Option<MaterializedRegisterEntry>),
+    Cell(Option<MaterializedCellEntry>),
     Count(Option<String>),
     Set(Vec<CanonicalValue>),
     Map(Vec<MaterializedMapEntry>),
@@ -81,9 +81,9 @@ impl ChangeBaseline {
             .unwrap_or(if self.whole { None } else { after })
     }
 
-    fn register(&self, id: &str) -> Option<&MaterializedRegisterEntry> {
+    fn cell(&self, id: &str) -> Option<&MaterializedCellEntry> {
         match self.values.get(id) {
-            Some(KeptValue::Register(value)) => value.as_ref(),
+            Some(KeptValue::Cell(value)) => value.as_ref(),
             _ => None,
         }
     }
@@ -244,9 +244,7 @@ impl ChangeBaseline {
                 continue;
             };
             let value = match kind {
-                ContainerKind::Register => {
-                    KeptValue::Register(materialized.register(&id).flatten())
-                }
+                ContainerKind::Cell => KeptValue::Cell(materialized.cell(&id).flatten()),
                 ContainerKind::Count => KeptValue::Count(materialized.count(&id)),
                 ContainerKind::Set => KeptValue::Set(materialized.set(&id).unwrap_or_default()),
                 ContainerKind::Map => KeptValue::Map(materialized.map(&id).unwrap_or_default()),
@@ -329,7 +327,7 @@ pub fn touched_containers(group: &crate::protocol::Group) -> BTreeSet<String> {
             crate::protocol::Operation::ContainerCreate { id, .. } => {
                 touched.insert(id.clone());
             }
-            crate::protocol::Operation::RegisterAssign { value, .. }
+            crate::protocol::Operation::CellAssign { value, .. }
             | crate::protocol::Operation::SetAdd { value, .. }
             | crate::protocol::Operation::SetRetract { value, .. }
             | crate::protocol::Operation::MapAssign { value, .. }
@@ -458,7 +456,7 @@ impl ChangeCommit<'_> {
         items: &mut Vec<ChangeItem>,
     ) -> Result<(), String> {
         match kind {
-            ContainerKind::Register => self.derive_register(id, container, owners, items),
+            ContainerKind::Cell => self.derive_cell(id, container, owners, items),
             ContainerKind::Count => self.derive_count(id, container, owners, items),
             ContainerKind::Set => self.derive_set(id, container, owners, items),
             ContainerKind::Map => self.derive_map(id, container, owners, items),
@@ -469,24 +467,24 @@ impl ChangeCommit<'_> {
         Ok(())
     }
 
-    fn derive_register(
+    fn derive_cell(
         &self,
         id: &str,
         container: &ChangeAddress,
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = self.before.register(id);
-        let after = self.after.materialized().register(id).flatten();
+        let before = self.before.cell(id);
+        let after = self.after.materialized().cell(id).flatten();
         if before != after.as_ref() {
-            items.push(ChangeItem::Register(RegisterChange {
-                tag: RegisterTag::Register,
+            items.push(ChangeItem::Cell(CellChange {
+                tag: CellTag::Cell,
                 version: self.version.to_string(),
                 is_last: false,
                 origin: self.origin.clone(),
                 container: container.clone(),
                 owners: owners.to_vec(),
-                value: after.map(register_entry),
+                value: after.map(cell_entry),
             }));
         }
     }
@@ -814,8 +812,8 @@ fn owners(engine: &Engine, id: &str) -> Result<Vec<ChangeAddress>, String> {
     Ok(result)
 }
 
-fn register_entry(entry: MaterializedRegisterEntry) -> RegisterEntry {
-    RegisterEntry {
+fn cell_entry(entry: MaterializedCellEntry) -> CellEntry {
+    CellEntry {
         operation_id: entry.operation_id,
         value: entry.value,
     }
@@ -953,7 +951,7 @@ fn set_last(items: &mut [ChangeItem]) {
         let is_last = Some(index) == last;
         match item {
             ChangeItem::Reset(change) => change.is_last = is_last,
-            ChangeItem::Register(change) => change.is_last = is_last,
+            ChangeItem::Cell(change) => change.is_last = is_last,
             ChangeItem::Count(change) => change.is_last = is_last,
             ChangeItem::Set(change) => change.is_last = is_last,
             ChangeItem::Map(change) => change.is_last = is_last,
@@ -1037,15 +1035,15 @@ mod tests {
     fn every_container_family_derives_from_materialized_before_and_after_cuts() {
         let cases = [
             (
-                ContainerKind::Register,
-                Operation::RegisterAssign {
+                ContainerKind::Cell,
+                Operation::CellAssign {
                     id: format!("{ACTOR}:1:0"),
                     container_id: "field".to_owned(),
                     value: CanonicalValue::String {
                         value: "value".to_owned(),
                     },
                 },
-                "register",
+                "cell",
             ),
             (
                 ContainerKind::Count,
@@ -1357,7 +1355,7 @@ mod tests {
                     vec![
                         Operation::ContainerCreate {
                             id: container.clone(),
-                            kind: ContainerKind::Register,
+                            kind: ContainerKind::Cell,
                             owner: ContainerOwner {
                                 operation_id: assignment.clone(),
                                 path: Vec::new(),
@@ -1369,7 +1367,7 @@ mod tests {
                             key: format!("key-{counter}"),
                             value: CanonicalValue::Container {
                                 container_id: container,
-                                kind: ContainerKind::Register,
+                                kind: ContainerKind::Cell,
                             },
                         },
                     ],
@@ -1383,12 +1381,12 @@ mod tests {
 
     #[test]
     fn losing_delivery_yields_no_items() {
-        let mut before = engine(ContainerKind::Register);
+        let mut before = engine(ContainerKind::Cell);
         let first = group(
             ACTOR,
             1,
             Vec::new(),
-            vec![Operation::RegisterAssign {
+            vec![Operation::CellAssign {
                 id: format!("{ACTOR}:1:0"),
                 container_id: "field".to_owned(),
                 value: CanonicalValue::String {
@@ -1402,7 +1400,7 @@ mod tests {
                 ACTOR,
                 2,
                 vec![first.id.clone()],
-                vec![Operation::RegisterAssign {
+                vec![Operation::CellAssign {
                     id: format!("{ACTOR}:2:0"),
                     container_id: "field".to_owned(),
                     value: CanonicalValue::String {
@@ -1417,7 +1415,7 @@ mod tests {
                 OTHER,
                 1,
                 Vec::new(),
-                vec![Operation::RegisterAssign {
+                vec![Operation::CellAssign {
                     id: format!("{OTHER}:1:0"),
                     container_id: "field".to_owned(),
                     value: CanonicalValue::String {
@@ -1569,7 +1567,7 @@ mod tests {
     fn type_name(item: &ChangeItem) -> &'static str {
         match item {
             ChangeItem::Reset(_) => "reset",
-            ChangeItem::Register(_) => "register",
+            ChangeItem::Cell(_) => "cell",
             ChangeItem::Count(_) => "count",
             ChangeItem::Set(_) => "set",
             ChangeItem::Map(_) => "map",
@@ -1584,7 +1582,7 @@ mod tests {
     fn item_is_last(item: &ChangeItem) -> bool {
         match item {
             ChangeItem::Reset(change) => change.is_last,
-            ChangeItem::Register(change) => change.is_last,
+            ChangeItem::Cell(change) => change.is_last,
             ChangeItem::Count(change) => change.is_last,
             ChangeItem::Set(change) => change.is_last,
             ChangeItem::Map(change) => change.is_last,

@@ -1,11 +1,11 @@
 {
-  "law": "register.canonical-domain",
+  "law": "cell.canonical-domain",
   "name": "application projection preserves object keys and exceptional floats",
   "epoch": "1",
   "containers": [
     {
       "id": "value",
-      "kind": "register"
+      "kind": "cell"
     }
   ],
   "groups": [
@@ -17,7 +17,7 @@
       "dependencyGroupIds": [],
       "operations": [
         {
-          "type": "registerAssign",
+          "type": "cellAssign",
           "id": "alice:1:0",
           "containerId": "value",
           "value": {
@@ -67,7 +67,7 @@
   "deliveries": [["alice:1"]],
   "expected": {
     "value": {
-      "kind": "register",
+      "kind": "cell",
       "assigned": true,
       "value": {
         "type": "object",

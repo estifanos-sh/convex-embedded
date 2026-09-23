@@ -47,7 +47,7 @@ const STORAGE_WAIT_NOTICE_MS = 3_000;
 /** The `runtime.open` milestone each instance phase marks; `degraded` marks itself. */
 const OPEN_EVENT_BY_PHASE: Record<string, string> = {
   degraded: "degraded",
-  "worker:opfs:register:start": "opfs-register",
+  "worker:opfs:cell:start": "opfs-cell",
   "worker:wasm:load:start": "wasm-load",
   "worker:store:open:start": "store-open",
   "worker:store:setup:start": "store-setup",
@@ -89,7 +89,7 @@ export class Worker {
   ): Promise<Worker> {
     let embedded: typeof import("virtual:convex-embedded");
     try {
-      // Convex refuses to register functions on a page unless this flag is set on its window.
+      // Convex refuses to cell functions on a page unless this flag is set on its window.
       Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
       embedded = await import("virtual:convex-embedded");
     } catch (cause) {
@@ -182,7 +182,7 @@ export class Worker {
     try {
       let storagePath = options.storagePath;
       if (!storagePath.startsWith(":memory:")) {
-        phase("worker:opfs:register:start");
+        phase("worker:opfs:cell:start");
         try {
           await opfs.database(storagePath);
         } catch (error) {

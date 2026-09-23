@@ -5,8 +5,8 @@
     "delivery.converges",
     "epoch.reject-stale",
     "container.composition",
-    "register.priority",
-    "register.canonical-domain",
+    "cell.priority",
+    "cell.canonical-domain",
     "count.exact",
     "set.observed-retraction",
     "map.observed-retraction",
@@ -19,6 +19,21 @@
     "group.actor-scoped-visibility"
   ],
   "cases": [
+    {
+      "path": "cases/cell/all-canonical.json"
+    },
+    {
+      "path": "cases/cell/concurrent.json"
+    },
+    {
+      "path": "cases/cell/height-dominates.json"
+    },
+    {
+      "path": "cases/cell/hidden-winner-falls-back.json"
+    },
+    {
+      "path": "cases/cell/projection-values.json"
+    },
     {
       "path": "cases/container/composition.json"
     },
@@ -78,21 +93,6 @@
     },
     {
       "path": "cases/map/retraction-selects-key.json"
-    },
-    {
-      "path": "cases/register/all-canonical.json"
-    },
-    {
-      "path": "cases/register/concurrent.json"
-    },
-    {
-      "path": "cases/register/height-dominates.json"
-    },
-    {
-      "path": "cases/register/hidden-winner-falls-back.json"
-    },
-    {
-      "path": "cases/register/projection-values.json"
     },
     {
       "path": "cases/sequence/concurrent-move-winner.json"

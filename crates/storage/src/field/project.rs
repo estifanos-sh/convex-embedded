@@ -161,7 +161,7 @@ fn observe(
             // has always had; a total past the safe range is a limit the count itself must carry.
             Ok(json!(exact.parse::<f64>().unwrap_or(0.0)))
         }
-        Some("register") => match observed.get("value") {
+        Some("cell") => match observed.get("value") {
             Some(value) if observed.get("assigned") == Some(&JsonValue::Bool(true)) => {
                 scalar(table, value, path)
             }

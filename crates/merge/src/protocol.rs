@@ -31,7 +31,7 @@ pub struct Container {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ContainerKind {
-    Register,
+    Cell,
     Count,
     Set,
     Map,
@@ -89,7 +89,7 @@ pub enum Operation {
         kind: ContainerKind,
         owner: ContainerOwner,
     },
-    RegisterAssign {
+    CellAssign {
         id: String,
         container_id: String,
         value: CanonicalValue,
@@ -198,7 +198,7 @@ impl Operation {
     pub fn id(&self) -> &str {
         match self {
             Self::ContainerCreate { id, .. }
-            | Self::RegisterAssign { id, .. }
+            | Self::CellAssign { id, .. }
             | Self::CountAdd { id, .. }
             | Self::SetAdd { id, .. }
             | Self::SetRetract { id, .. }
@@ -221,7 +221,7 @@ impl Operation {
     #[must_use]
     pub fn container_id(&self) -> Option<&str> {
         match self {
-            Self::RegisterAssign { container_id, .. }
+            Self::CellAssign { container_id, .. }
             | Self::CountAdd { container_id, .. }
             | Self::SetAdd { container_id, .. }
             | Self::SetRetract { container_id, .. }
@@ -244,7 +244,7 @@ impl Operation {
     #[must_use]
     pub fn target_kind(&self) -> Option<ContainerKind> {
         match self {
-            Self::RegisterAssign { .. } => Some(ContainerKind::Register),
+            Self::CellAssign { .. } => Some(ContainerKind::Cell),
             Self::CountAdd { .. } => Some(ContainerKind::Count),
             Self::SetAdd { .. } | Self::SetRetract { .. } => Some(ContainerKind::Set),
             Self::MapAssign { .. } | Self::MapRetract { .. } => Some(ContainerKind::Map),

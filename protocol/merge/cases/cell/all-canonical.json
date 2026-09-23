@@ -1,11 +1,11 @@
 {
-  "law": "register.canonical-domain",
+  "law": "cell.canonical-domain",
   "name": "every scalar and structural canonical value has one exact spelling",
   "epoch": "1",
   "containers": [
     {
       "id": "value",
-      "kind": "register"
+      "kind": "cell"
     }
   ],
   "groups": [
@@ -17,7 +17,7 @@
       "dependencyGroupIds": [],
       "operations": [
         {
-          "type": "registerAssign",
+          "type": "cellAssign",
           "id": "alice:1:0",
           "containerId": "value",
           "value": {
@@ -90,7 +90,7 @@
   "deliveries": [["alice:1"]],
   "expected": {
     "value": {
-      "kind": "register",
+      "kind": "cell",
       "assigned": true,
       "value": {
         "type": "object",

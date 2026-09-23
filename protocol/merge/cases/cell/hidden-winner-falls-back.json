@@ -1,11 +1,11 @@
 {
-  "law": "register.priority",
+  "law": "cell.priority",
   "name": "hiding the winning assignment falls back to the retained loser",
   "epoch": "1",
   "containers": [
     {
       "id": "status",
-      "kind": "register"
+      "kind": "cell"
     }
   ],
   "groups": [
@@ -17,7 +17,7 @@
       "dependencyGroupIds": [],
       "operations": [
         {
-          "type": "registerAssign",
+          "type": "cellAssign",
           "id": "alice:1:0",
           "containerId": "status",
           "value": {
@@ -35,7 +35,7 @@
       "dependencyGroupIds": [],
       "operations": [
         {
-          "type": "registerAssign",
+          "type": "cellAssign",
           "id": "bob:1:0",
           "containerId": "status",
           "value": {
@@ -72,7 +72,7 @@
       "delivery": ["alice:1", "bob:1"],
       "expected": {
         "status": {
-          "kind": "register",
+          "kind": "cell",
           "assigned": true,
           "value": {
             "type": "string",
@@ -84,7 +84,7 @@
   ],
   "expected": {
     "status": {
-      "kind": "register",
+      "kind": "cell",
       "assigned": true,
       "value": {
         "type": "string",

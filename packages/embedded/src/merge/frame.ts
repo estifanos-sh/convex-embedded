@@ -263,7 +263,7 @@ const withDerivedContainers = (operations: readonly Operation[]): Operation[] =>
  */
 const publishedValue = (operation: Operation): MergeScalar | undefined => {
   switch (operation.type) {
-    case "registerAssign":
+    case "cellAssign":
     case "setAdd":
     case "mapAssign":
     case "sequenceInsert":
@@ -326,7 +326,7 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         groupId: groupText(authored.groupId),
         visible: authored.visible,
       };
-    case "registerAssign":
+    case "cellAssign":
     case "setAdd":
     case "setRetract":
       return {

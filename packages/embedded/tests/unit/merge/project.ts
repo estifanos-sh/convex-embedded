@@ -59,10 +59,10 @@ describe("observation projection", () => {
     });
   });
 
-  test("reads a register through the same walk, and an unassigned one as null", () => {
+  test("reads a cell through the same walk, and an unassigned one as null", () => {
     const table: ObservationTable = {
-      "": { kind: "register", assigned: true, value: reference("a:1:0") },
-      "a:1:0": { kind: "register", assigned: false },
+      "": { kind: "cell", assigned: true, value: reference("a:1:0") },
+      "a:1:0": { kind: "cell", assigned: false },
     };
     expect(new Materialized(table).project("")).toBeNull();
   });

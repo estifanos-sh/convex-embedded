@@ -126,13 +126,13 @@ fn a_foreign_epoch_group_contributes_nothing() {
     );
 }
 
-/// A register with no history reads as its kind's empty value, not as an absent container.
+/// A cell with no history reads as its kind's empty value, not as an absent container.
 #[test]
 fn an_untouched_root_still_reads_as_its_empty_value() {
     let containers = vec![
         Container {
             id: "reg".to_owned(),
-            kind: ContainerKind::Register,
+            kind: ContainerKind::Cell,
         },
         Container {
             id: "st".to_owned(),
@@ -143,7 +143,7 @@ fn an_untouched_root_still_reads_as_its_empty_value() {
     assert_eq!(
         engine.observe(),
         json!({
-            "reg": { "kind": "register", "assigned": false },
+            "reg": { "kind": "cell", "assigned": false },
             "st": { "kind": "set", "values": [] },
         })
     );
@@ -196,7 +196,7 @@ fn owner_publication_reactivates_nested_containers_after_visibility_changes() {
 fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
     let containers = vec![Container {
         id: "reg".to_owned(),
-        kind: ContainerKind::Register,
+        kind: ContainerKind::Cell,
     }];
     let assign = |id: &str, counter: &str, value: &str, dependencies: Vec<String>| Group {
         id: id.to_owned(),
@@ -206,7 +206,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
         dependency_group_ids: dependencies,
         context_root: None,
         context: Vec::new(),
-        operations: vec![Operation::RegisterAssign {
+        operations: vec![Operation::CellAssign {
             id: format!("{id}:0"),
             container_id: "reg".to_owned(),
             value: CanonicalValue::String {
@@ -220,7 +220,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
     engine.deliver(&second).expect("held");
     assert_eq!(
         engine.observe(),
-        json!({ "reg": { "kind": "register", "assigned": false } }),
+        json!({ "reg": { "kind": "cell", "assigned": false } }),
         "a group whose dependency is absent contributes nothing"
     );
     engine.deliver(&first).expect("released");
@@ -228,7 +228,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
         engine.observe(),
         json!({
             "reg": {
-                "kind": "register",
+                "kind": "cell",
                 "assigned": true,
                 "value": { "type": "string", "value": "second" }
             }

@@ -33,7 +33,7 @@ mod fold;
 mod group;
 mod materialized;
 pub use materialized::{
-    Materialized, MaterializedMapEntry, MaterializedPositionAnchor, MaterializedRegisterEntry,
+    Materialized, MaterializedCellEntry, MaterializedMapEntry, MaterializedPositionAnchor,
     MaterializedSequenceEntry, MaterializedTextMark, MaterializedTextScalar, MaterializedTreeEntry,
 };
 mod names;
@@ -47,7 +47,7 @@ mod view;
 
 use context::ContextClock;
 use sequence::SequenceState;
-use state::{CountState, MapState, RegisterState, SetState};
+use state::{CellState, CountState, MapState, SetState};
 use text::{MarkWindow, TextState};
 use tree::TreeState;
 
@@ -214,7 +214,7 @@ impl OpRef {
 
 fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
-        Operation::RegisterAssign { value, .. }
+        Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::MapAssign { value, .. }
         | Operation::SequenceInsert { value, .. }
@@ -254,7 +254,7 @@ fn referenced_containers(operation: &Operation) -> Vec<String> {
 
 fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
     match operation {
-        Operation::RegisterAssign { .. } => Some(ContainerKind::Register),
+        Operation::CellAssign { .. } => Some(ContainerKind::Cell),
         Operation::CountAdd { .. } => Some(ContainerKind::Count),
         Operation::SetAdd { .. } | Operation::SetRetract { .. } => Some(ContainerKind::Set),
         Operation::MapAssign { .. } | Operation::MapRetract { .. } => Some(ContainerKind::Map),
@@ -275,7 +275,7 @@ fn implied_kind(operation: &Operation) -> Option<ContainerKind> {
 
 #[derive(Clone)]
 enum KindState {
-    Register(RegisterState),
+    Cell(CellState),
     Count(CountState),
     Set(SetState),
     Map(MapState),
@@ -293,13 +293,13 @@ impl KindState {
             ContainerKind::Sequence => Self::Sequence(SequenceState::default()),
             ContainerKind::Text => Self::Text(Box::default()),
             ContainerKind::Tree => Self::Tree(Box::default()),
-            ContainerKind::Register => Self::Register(RegisterState::default()),
+            ContainerKind::Cell => Self::Cell(CellState::default()),
         }
     }
 
     fn observe(&self) -> Value {
         match self {
-            Self::Register(state) => state.observe(),
+            Self::Cell(state) => state.observe(),
             Self::Count(state) => state.observe(),
             Self::Set(state) => state.observe(),
             Self::Map(state) => state.observe(),
@@ -312,7 +312,7 @@ impl KindState {
     /// Whether `id` is an operation this container renders.
     fn is_materialized(&self, id: &str) -> bool {
         match self {
-            Self::Register(state) => state.is_materialized(id),
+            Self::Cell(state) => state.is_materialized(id),
             Self::Set(state) => state.is_materialized(id),
             Self::Map(state) => state.is_materialized(id),
             Self::Sequence(state) => state.is_materialized(id),
@@ -325,7 +325,7 @@ impl KindState {
     /// nothing answers `None`.
     fn take_moved(&mut self) -> Option<HashSet<Arc<str>>> {
         match self {
-            Self::Register(state) => Some(state.take_moved()),
+            Self::Cell(state) => Some(state.take_moved()),
             Self::Set(state) => Some(state.take_moved()),
             Self::Map(state) => Some(state.take_moved()),
             Self::Sequence(state) => Some(state.take_moved()),

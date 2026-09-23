@@ -47,7 +47,7 @@ export const { pull, push, upload } = embedded;
 export const { remote, replicated } = embedded;
 ```
 
-Register device-capable functions with `replicated.query` and
+Cell device-capable functions with `replicated.query` and
 `replicated.mutation`. Use `remote` for hosted-only work. The configured Vite or
 Metro adapter generates `convex/embedded.generated.ts`; commit that file and do
 not edit it by hand.

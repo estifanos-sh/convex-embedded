@@ -29,7 +29,7 @@ type TextRun<S> = binding.TextRun<S>;
 type Value<S> = binding.FieldValue<S>;
 
 interface Kinds<S> {
-  register: { get: Read<Empty, binding.RegisterEntry<S, Value<S>> | null> };
+  cell: { get: Read<Empty, binding.CellEntry<S, Value<S>> | null> };
   count: { get: Read<Empty, bigint> };
   set: {
     has: Read<{ value: Value<S> }, boolean>;
@@ -308,8 +308,8 @@ export const FieldValue = {
   },
 };
 
-const registerEntry = <S>(input: unknown): binding.RegisterEntry<S, Value<S>> => {
-  const object = fields(input, "register entry");
+const cellEntry = <S>(input: unknown): binding.CellEntry<S, Value<S>> => {
+  const object = fields(input, "cell entry");
   return Object.freeze({
     operationId: Identity.decode<S, "operation">(object.operationId),
     value: FieldValue.decode<S>(object.value),
@@ -422,11 +422,11 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
   switch (object.type) {
     case "reset":
       return Object.freeze({ ...base, type: "reset" });
-    case "register":
+    case "cell":
       return Object.freeze({
         ...base,
-        type: "register",
-        value: nullable(registerEntry<S>)(object.value),
+        type: "cell",
+        value: nullable(cellEntry<S>)(object.value),
       });
     case "count":
       return Object.freeze({ ...base, type: "count", value: integer(object.value, "count") });
@@ -464,7 +464,7 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
       });
     case "textMark": {
       const markKey = string(object.key, "mark key");
-      const entry = nullable(registerEntry<S>)(object.value);
+      const entry = nullable(cellEntry<S>)(object.value);
       return Object.freeze({
         ...base,
         type: "textMark",
@@ -505,7 +505,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
   const shared = { activity };
   const position = { "position.capture": Identity.decode<S, never> };
   return {
-    register: { get: nullable(registerEntry<S>), ...shared },
+    cell: { get: nullable(cellEntry<S>), ...shared },
     count: { get: (input) => integer(input, "count"), ...shared },
     set: {
       has: (input) => boolean(input, "membership"),

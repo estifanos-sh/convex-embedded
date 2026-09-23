@@ -59,7 +59,7 @@ fn group_author_covers_every_registered_native_operation_without_symbolic_ids() 
         .filter_map(|case| case["expected"]["type"].as_str())
         .collect::<BTreeSet<_>>();
     for operation in [
-        "registerAssign",
+        "cellAssign",
         "countAdd",
         "setAdd",
         "setRetract",
@@ -79,9 +79,7 @@ fn group_author_covers_every_registered_native_operation_without_symbolic_ids() 
     }
 
     let mut author = author();
-    let register = author
-        .container_create(ContainerKind::Register)
-        .expect("register");
+    let cell = author.container_create(ContainerKind::Cell).expect("cell");
     let count = author
         .container_create(ContainerKind::Count)
         .expect("count");
@@ -92,7 +90,7 @@ fn group_author_covers_every_registered_native_operation_without_symbolic_ids() 
     let tree = author.container_create(ContainerKind::Tree).expect("tree");
     let text = author.container_create(ContainerKind::Text).expect("text");
     for (container, key) in [
-        (&register, "register"),
+        (&cell, "cell"),
         (&count, "count"),
         (&set, "set"),
         (&sequence, "sequence"),
@@ -103,8 +101,8 @@ fn group_author_covers_every_registered_native_operation_without_symbolic_ids() 
     }
 
     author
-        .register_assign(Some(&register), CanonicalValue::Null)
-        .expect("register assign");
+        .cell_assign(Some(&cell), CanonicalValue::Null)
+        .expect("cell assign");
     author.count_add(Some(&count), "1").expect("count add");
     author
         .set_add(Some(&set), string("member"))

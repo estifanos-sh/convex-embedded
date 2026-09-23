@@ -142,11 +142,11 @@ async function instantiate(
       beforeInit({ instance }: { instance: WasmInstance }) {
         debug?.("worker:wasm:before-init:start");
         for (const name of Object.keys(instance.exports)) {
-          if (name.startsWith("__napi_register__")) {
-            debug?.("worker:wasm:napi-register:start", { name });
-            const register = instance.exports[name];
-            if (typeof register === "function") register();
-            debug?.("worker:wasm:napi-register:done", { name });
+          if (name.startsWith("__napi_cell__")) {
+            debug?.("worker:wasm:napi-cell:start", { name });
+            const cell = instance.exports[name];
+            if (typeof cell === "function") cell();
+            debug?.("worker:wasm:napi-cell:done", { name });
           }
         }
         debug?.("worker:wasm:before-init:done");

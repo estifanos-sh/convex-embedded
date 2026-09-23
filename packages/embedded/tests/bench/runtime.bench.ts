@@ -47,24 +47,24 @@ const totalIterations = options.iterations + options.warmups;
  * for the cost of the runtime above the store, never for cache behaviour.
  */
 describe.skipIf(!layers.has("memory"))("memory", () => {
-  registerRuntimeScenarios(createRuntimeBenchHarness);
+  cellRuntimeScenarios(createRuntimeBenchHarness);
 });
 
 describe.skipIf(!layers.has("runtime-hot"))("runtime-hot", () => {
-  registerRuntimeScenarios(createNativeRuntimeBenchHarness);
+  cellRuntimeScenarios(createNativeRuntimeBenchHarness);
 });
 
 describe.skipIf(!layers.has("adapter"))("adapter", () => {
-  registerAdapterScenarios();
+  cellAdapterScenarios();
 });
 
 describe.skipIf(!layers.has("binding"))("binding", () => {
-  registerBindingScenarios();
+  cellBindingScenarios();
 });
 
 type HarnessFactory = (options?: RuntimeBenchHarnessOptions) => Promise<RuntimeBenchHarness>;
 
-function registerRuntimeScenarios(createHarness: HarnessFactory): void {
+function cellRuntimeScenarios(createHarness: HarnessFactory): void {
   benchScenario("query.get.cache_hit", async () => {
     const harness = await createHarness({ seedRows: options.rows });
     let cursor = 0;
@@ -136,7 +136,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
     });
   });
 
-  registerInsertMutations(createHarness);
+  cellInsertMutations(createHarness);
 
   benchScenario("mutation.read_your_writes", async () => {
     const harness = await createHarness({ seedRows: 0 });
@@ -151,7 +151,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
   });
 }
 
-function registerInsertMutations(createHarness: HarnessFactory): void {
+function cellInsertMutations(createHarness: HarnessFactory): void {
   benchScenario("mutation.insert", async () => {
     const harness = await createHarness({ seedRows: 0 });
     let sequence = 0;
@@ -178,7 +178,7 @@ function registerInsertMutations(createHarness: HarnessFactory): void {
   });
 }
 
-function registerAdapterScenarios(): void {
+function cellAdapterScenarios(): void {
   benchScenario("adapter.doc.read", async () => {
     const harness = await createAdapterBenchHarness({ seedRows: options.rows });
     let cursor = 0;
@@ -230,8 +230,8 @@ function registerAdapterScenarios(): void {
     );
   });
 
-  registerAdapterPatchScenario("adapter.commit.patch.data_only", "patched", true);
-  registerAdapterPatchScenario("adapter.commit.patch.full_index", "full-patched", false);
+  cellAdapterPatchScenario("adapter.commit.patch.data_only", "patched", true);
+  cellAdapterPatchScenario("adapter.commit.patch.full_index", "full-patched", false);
 
   benchScenario("adapter.commit.rewrite_same_row.data_only", async () => {
     const harness = await createAdapterBenchHarness({ seedRows: 1 });
@@ -302,7 +302,7 @@ function registerAdapterScenarios(): void {
   });
 }
 
-function registerAdapterPatchScenario(name: string, bodyPrefix: string, dataOnly: boolean): void {
+function cellAdapterPatchScenario(name: string, bodyPrefix: string, dataOnly: boolean): void {
   benchScenario(name, async () => {
     const harness = await createAdapterBenchHarness({ seedRows: options.rows });
     const batches = adapterPatchBatches(harness, bodyPrefix, dataOnly);
@@ -317,7 +317,7 @@ function registerAdapterPatchScenario(name: string, bodyPrefix: string, dataOnly
   });
 }
 
-function registerBindingScenarios(): void {
+function cellBindingScenarios(): void {
   benchScenario("binding.docRead", async () => {
     const harness = await createBindingBenchHarness({ seedRows: options.rows });
     let cursor = 0;
@@ -485,7 +485,7 @@ function registerBindingScenarios(): void {
     );
   });
 
-  registerBindingInlineMutationScenarios();
+  cellBindingInlineMutationScenarios();
 
   benchScenario("binding.commit.empty", async () => {
     const harness = await createBindingBenchHarness({ seedRows: 0 });
@@ -519,7 +519,7 @@ function registerBindingScenarios(): void {
     });
   });
 
-  registerBindingOpenScenarios();
+  cellBindingOpenScenarios();
 }
 
 /**
@@ -533,7 +533,7 @@ const inlineMutationVariants = [
   { args: "live", id: "live", result: "precomputed", suffix: ".precomputed_result" },
 ] as const;
 
-function registerBindingInlineMutationScenarios(): void {
+function cellBindingInlineMutationScenarios(): void {
   for (const variant of inlineMutationVariants) {
     const name = `binding.commit.insert.inline.with_id${variant.suffix}`;
     benchScenario(name, async () => {
@@ -580,7 +580,7 @@ function registerBindingInlineMutationScenarios(): void {
   });
 }
 
-function registerBindingOpenScenarios(): void {
+function cellBindingOpenScenarios(): void {
   benchScenario("binding.open.cold", () =>
     Promise.resolve(
       bindingOpenCase(async (Store) => {

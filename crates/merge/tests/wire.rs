@@ -128,7 +128,7 @@ fn operation_id(operation: &merge::protocol::Operation) -> String {
     use merge::protocol::Operation as Op;
     match operation {
         Op::ContainerCreate { id, .. }
-        | Op::RegisterAssign { id, .. }
+        | Op::CellAssign { id, .. }
         | Op::CountAdd { id, .. }
         | Op::SetAdd { id, .. }
         | Op::SetRetract { id, .. }
@@ -176,7 +176,7 @@ mod authoring {
         // is a group that decodes as something else on the peer it was written for.
         let operations = vec![
             AuthoredOperation::ContainerCreate { kind: 5 },
-            AuthoredOperation::RegisterAssign {
+            AuthoredOperation::CellAssign {
                 container: None,
                 value: CanonicalValue::String {
                     value: "héllo 🧪".to_owned(),
@@ -516,7 +516,7 @@ mod authoring {
                     value,
                 },
                 // A later operation that carries a value and publishes nothing.
-                AuthoredOperation::RegisterAssign {
+                AuthoredOperation::CellAssign {
                     container: None,
                     value: CanonicalValue::Boolean { value: true },
                 },
@@ -584,7 +584,7 @@ mod authoring {
     fn the_declared_length_describes_the_frame_that_was_written() {
         let frame = encode_group(
             &header(),
-            &[AuthoredOperation::RegisterAssign {
+            &[AuthoredOperation::CellAssign {
                 container: None,
                 value: CanonicalValue::Null,
             }],
@@ -662,7 +662,7 @@ mod authoring {
     #[test]
     fn every_container_kind_survives_the_wire() {
         let expected = [
-            ContainerKind::Register,
+            ContainerKind::Cell,
             ContainerKind::Count,
             ContainerKind::Set,
             ContainerKind::Map,
@@ -908,7 +908,7 @@ mod fixtures {
     }
 
     /// Every explicit container-address vector, wrapped in the smallest operation that carries an
-    /// address: a register assignment whose value is `true`, which is one byte and is not the byte
+    /// address: a cell assignment whose value is `true`, which is one byte and is not the byte
     /// a root address is spelled with.
     ///
     /// "empty address" is not here. An address is never a frame's last field, so any wrapper
@@ -932,8 +932,8 @@ mod fixtures {
             if expected["status"] == "valid" {
                 let group =
                     decode_group(&frame).unwrap_or_else(|error| panic!("{name}: {error:?}"));
-                let Operation::RegisterAssign { container_id, .. } = &group.operations[0] else {
-                    panic!("{name}: the wrapper is a register assignment");
+                let Operation::CellAssign { container_id, .. } = &group.operations[0] else {
+                    panic!("{name}: the wrapper is a cell assignment");
                 };
                 match expected["kind"].as_str().expect("kind") {
                     "root" => assert!(container_id.is_empty(), "{name}"),

@@ -367,15 +367,15 @@ impl Author {
         Ok(operation)
     }
 
-    pub fn register_assign(
+    pub fn cell_assign(
         &mut self,
         container: Option<&ContainerId>,
         value: CanonicalValue,
     ) -> Result<OperationId, EncodeError> {
-        self.require(container, ContainerKind::Register)?;
+        self.require(container, ContainerKind::Cell)?;
         let publications = self.value_publications(&value)?;
         let owner = self.created_container(container);
-        let operation = self.push(AuthoredOperation::RegisterAssign {
+        let operation = self.push(AuthoredOperation::CellAssign {
             container: container.map(operation_bytes),
             value,
         })?;
@@ -1071,7 +1071,7 @@ impl Author {
 
 fn container_kind_tag(kind: ContainerKind) -> u8 {
     match kind {
-        ContainerKind::Register => 0,
+        ContainerKind::Cell => 0,
         ContainerKind::Count => 1,
         ContainerKind::Set => 2,
         ContainerKind::Map => 3,

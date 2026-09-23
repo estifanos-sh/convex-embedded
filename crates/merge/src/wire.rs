@@ -416,7 +416,7 @@ fn resolve_value_kinds(value: &mut CanonicalValue, creates: &HashMap<String, Con
 /// two decoders can disagree about which operation owns a container in one frame.
 fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
-        Operation::RegisterAssign { value, .. }
+        Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::MapAssign { value, .. }
         | Operation::SequenceInsert { value, .. }
@@ -427,7 +427,7 @@ fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
 
 fn operation_value_mut(operation: &mut Operation) -> Option<&mut CanonicalValue> {
     match operation {
-        Operation::RegisterAssign { value, .. }
+        Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::SetRetract { value, .. }
         | Operation::MapAssign { value, .. }
@@ -593,7 +593,7 @@ fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Opera
 
 fn container_kind(tag: u8) -> Result<ContainerKind, WireError> {
     Ok(match tag {
-        0 => ContainerKind::Register,
+        0 => ContainerKind::Cell,
         1 => ContainerKind::Count,
         2 => ContainerKind::Set,
         3 => ContainerKind::Map,
@@ -613,7 +613,7 @@ fn read_addressed(
     let container_id = read_address(reader, root)?;
     let id = id.to_owned();
     Ok(match tag {
-        0x01 => Operation::RegisterAssign {
+        0x01 => Operation::CellAssign {
             id,
             container_id,
             value: read_value(reader, 0)?,

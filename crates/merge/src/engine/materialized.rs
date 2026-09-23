@@ -8,7 +8,7 @@ use crate::token::{PositionAffinity, PositionAnchor, PositionKind, PositionToken
 use crate::{ElementId, NodeId, OperationId, PositionId, ScalarId};
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MaterializedRegisterEntry {
+pub struct MaterializedCellEntry {
     pub operation_id: String,
     pub production_operation_id: Option<OperationId>,
     pub value: CanonicalValue,
@@ -74,9 +74,9 @@ pub struct Materialized<'a> {
 
 impl<'a> Materialized<'a> {
     #[must_use]
-    pub fn register(self, container_id: &str) -> Option<Option<MaterializedRegisterEntry>> {
-        let slot = self.slot(container_id, ContainerKind::Register)?;
-        let KindState::Register(state) = &slot.out else {
+    pub fn cell(self, container_id: &str) -> Option<Option<MaterializedCellEntry>> {
+        let slot = self.slot(container_id, ContainerKind::Cell)?;
+        let KindState::Cell(state) = &slot.out else {
             unreachable!("the slot kind was checked")
         };
         Some(state.entry())

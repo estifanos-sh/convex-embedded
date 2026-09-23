@@ -1,4 +1,4 @@
-//! The unordered container states: register, count, set, and map.
+//! The unordered container states: cell, count, set, and map.
 //!
 //! Each one answers three questions in time proportional to the change rather than the history —
 //! what does one more operation do, what does taking one back do, and what does the container hold
@@ -13,19 +13,19 @@ use num_bigint::BigInt;
 use serde_json::{json, Value};
 
 use super::{
-    canonical_key, MaterializedMapEntry, MaterializedRegisterEntry, OpRef, Operation, Priority,
+    canonical_key, MaterializedCellEntry, MaterializedMapEntry, OpRef, Operation, Priority,
 };
 
 /// Last writer wins by the canonical priority order, with every candidate retained so that hiding
-/// the winner exposes the runner-up instead of emptying the register.
+/// the winner exposes the runner-up instead of emptying the cell.
 #[derive(Default, Clone)]
-pub(super) struct RegisterState {
+pub(super) struct CellState {
     candidates: BTreeMap<Priority, OpRef>,
     /// Assignments whose winning flipped since activation last asked.
     moved: HashSet<Arc<str>>,
 }
 
-impl RegisterState {
+impl CellState {
     pub(super) fn add(&mut self, op: &OpRef) {
         let before = self.winner_id();
         self.candidates.insert(op.priority(), op.clone());
@@ -64,19 +64,19 @@ impl RegisterState {
 
     pub(super) fn observe(&self) -> Value {
         match self.winner().map(OpRef::operation) {
-            Some(Operation::RegisterAssign { value, .. }) => {
-                json!({ "kind": "register", "assigned": true, "value": value })
+            Some(Operation::CellAssign { value, .. }) => {
+                json!({ "kind": "cell", "assigned": true, "value": value })
             }
-            _ => json!({ "kind": "register", "assigned": false }),
+            _ => json!({ "kind": "cell", "assigned": false }),
         }
     }
 
-    pub(super) fn entry(&self) -> Option<MaterializedRegisterEntry> {
+    pub(super) fn entry(&self) -> Option<MaterializedCellEntry> {
         let winner = self.winner()?;
-        let Operation::RegisterAssign { value, .. } = winner.operation() else {
+        let Operation::CellAssign { value, .. } = winner.operation() else {
             return None;
         };
-        Some(MaterializedRegisterEntry {
+        Some(MaterializedCellEntry {
             operation_id: winner.id().to_owned(),
             production_operation_id: winner.production_id(),
             value: value.clone(),

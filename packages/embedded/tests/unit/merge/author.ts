@@ -60,7 +60,7 @@ describe("authoring one atomic group", () => {
 
   it("declares the length of the bytes it actually produced", () => {
     const frame = new Frame(header, [
-      { type: "registerAssign", address: null, value: { kind: "string", value: "hi" } },
+      { type: "cellAssign", address: null, value: { kind: "string", value: "hi" } },
     ]).bytes;
     const prelude = Prelude.decode(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", declaredBytes: frame.length });

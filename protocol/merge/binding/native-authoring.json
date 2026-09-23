@@ -13,7 +13,7 @@
     "asyncBuilder": "forbidden",
     "surface": {
       "containerCreate": "g.<kind>()",
-      "registerAssign": "g.register.assign({target,value})",
+      "cellAssign": "g.cell.assign({target,value})",
       "countAdd": "g.count.add({target,delta})",
       "setAdd": "g.set.add({target,value})",
       "setRetract": "g.set.retract({target,value})",
@@ -81,7 +81,7 @@
   },
   "supported": [
     "container.create",
-    "register.assign",
+    "cell.assign",
     "count.add",
     "set.add",
     "set.retract",

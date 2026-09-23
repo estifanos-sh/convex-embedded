@@ -6,7 +6,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -18,7 +18,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "seed:1:0",
               "containerId": "value",
               "value": {
@@ -48,7 +48,7 @@
           "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -69,7 +69,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -81,7 +81,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -107,7 +107,7 @@
               "visible": false
             },
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:2:1",
               "containerId": "value",
               "value": {
@@ -127,7 +127,7 @@
           "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:2:0",
               "containerId": "value",
               "value": {
@@ -148,7 +148,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -160,7 +160,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "seed:1:0",
               "containerId": "value",
               "value": {
@@ -180,7 +180,7 @@
           "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -200,7 +200,7 @@
           "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -221,7 +221,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -233,7 +233,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "seed:1:0",
               "containerId": "value",
               "value": {
@@ -253,7 +253,7 @@
           "dependencyGroupIds": ["bob:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -271,7 +271,7 @@
           "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "bob:1:0",
               "containerId": "value",
               "value": {
@@ -291,7 +291,7 @@
           "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -309,7 +309,7 @@
           "dependencyGroupIds": ["alice:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "bob:1:0",
               "containerId": "value",
               "value": {
@@ -330,7 +330,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -342,7 +342,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "seed:1:0",
               "containerId": "value",
               "value": {
@@ -360,7 +360,7 @@
           "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -412,7 +412,7 @@
           "dependencyGroupIds": ["alice:2"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:3:0",
               "containerId": "value",
               "value": {
@@ -433,7 +433,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -445,7 +445,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "seed:1:0",
               "containerId": "value",
               "value": {
@@ -463,7 +463,7 @@
           "dependencyGroupIds": ["seed:1"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -518,7 +518,7 @@
       "containers": [
         {
           "id": "value",
-          "kind": "register"
+          "kind": "cell"
         }
       ],
       "accepted": [
@@ -530,7 +530,7 @@
           "dependencyGroupIds": [],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:1:0",
               "containerId": "value",
               "value": {
@@ -565,7 +565,7 @@
           "dependencyGroupIds": ["alice:2"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:3:0",
               "containerId": "value",
               "value": {
@@ -600,7 +600,7 @@
           "dependencyGroupIds": ["alice:2"],
           "operations": [
             {
-              "type": "registerAssign",
+              "type": "cellAssign",
               "id": "alice:3:0",
               "containerId": "value",
               "value": {

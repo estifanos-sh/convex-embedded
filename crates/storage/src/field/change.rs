@@ -40,8 +40,8 @@ pub struct MergeChangeItem {
 pub(crate) enum MergeChangeKind {
     #[serde(rename = "reset")]
     Reset,
-    #[serde(rename = "register")]
-    Register,
+    #[serde(rename = "cell")]
+    Cell,
     #[serde(rename = "count")]
     Count,
     #[serde(rename = "set")]
@@ -125,7 +125,7 @@ pub(crate) struct MergeChangeReference {
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum MergeChangeData {
     Empty {},
-    Register {
+    Cell {
         value: Option<MergeChangeValueEntry>,
     },
     Count {

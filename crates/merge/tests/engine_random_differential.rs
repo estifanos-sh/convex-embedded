@@ -49,7 +49,7 @@ const KEYS: [&str; 3] = ["one", "two", "three"];
 
 fn root_containers() -> Vec<Container> {
     [
-        ("reg", ContainerKind::Register),
+        ("reg", ContainerKind::Cell),
         ("cnt", ContainerKind::Count),
         ("st", ContainerKind::Set),
         ("mp", ContainerKind::Map),
@@ -111,7 +111,7 @@ fn closure(scenario: &Scenario, dependencies: &[String]) -> Vec<String> {
 /// container currently shows it.
 #[derive(Default)]
 struct View {
-    registers: Vec<String>,
+    cells: Vec<String>,
     maps: Vec<String>,
     text: Vec<String>,
     /// Element and node identities, which double as the placement anchors that later operations
@@ -135,7 +135,7 @@ fn author_view(scenario: &Scenario, dependencies: &[String]) -> View {
     names.sort_by(|left, right| left.0.cmp(&right.0));
     for (id, state) in names {
         match state.get("kind").and_then(Value::as_str) {
-            Some("register") => view.registers.push(id),
+            Some("cell") => view.cells.push(id),
             Some("map") => view.maps.push(id),
             Some("sequence") => {
                 view.sequence = state
@@ -274,7 +274,7 @@ impl Builder {
         let container = format!("dyn{}", self.dynamics);
         self.dynamics += 1;
         let kind = if self.rng.chance(50) {
-            ContainerKind::Register
+            ContainerKind::Cell
         } else {
             ContainerKind::Map
         };
@@ -317,7 +317,7 @@ impl Builder {
                 key: KEYS[self.rng.below(KEYS.len())].to_owned(),
                 value: value(&mut self.rng),
             },
-            _ => Operation::RegisterAssign {
+            _ => Operation::CellAssign {
                 id: format!("{id}:{ordinal}"),
                 container_id: container,
                 value: value(&mut self.rng),
@@ -392,10 +392,10 @@ impl Builder {
         }
     }
 
-    fn register(&mut self, op_id: String, view: &View) -> Operation {
-        Operation::RegisterAssign {
+    fn cell(&mut self, op_id: String, view: &View) -> Operation {
+        Operation::CellAssign {
             id: op_id,
-            container_id: view.registers[self.rng.below(view.registers.len())].clone(),
+            container_id: view.cells[self.rng.below(view.cells.len())].clone(),
             value: value(&mut self.rng),
         }
     }
@@ -548,7 +548,7 @@ impl Builder {
     ) -> Operation {
         let live = Self::live(&view.text, spent);
         if live.is_empty() {
-            return self.register(op_id, view);
+            return self.cell(op_id, view);
         }
         let start = self.rng.below(live.len());
         let length = 1 + self.rng.below(2.min(live.len() - start));
@@ -574,7 +574,7 @@ impl Builder {
         } else {
             let live = Self::live(&view.text, spent);
             if live.is_empty() {
-                return self.register(op_id, view);
+                return self.cell(op_id, view);
             }
             let start = self.rng.below(live.len());
             let length = 1 + self.rng.below(3.min(live.len() - start));

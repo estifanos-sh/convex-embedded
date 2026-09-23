@@ -525,7 +525,7 @@ describe("native storage details", () => {
     );
 
     await doc.author((group) => {
-      const register = group.register();
+      const cell = group.cell();
       const count = group.count();
       const set = group.set();
       const map = group.map();
@@ -533,7 +533,7 @@ describe("native storage details", () => {
       const text = group.text();
       const tree = group.tree();
       for (const [key, value] of [
-        ["register", register],
+        ["cell", cell],
         ["count", count],
         ["set", set],
         ["map", map],
@@ -543,7 +543,7 @@ describe("native storage details", () => {
       ] as const)
         group.map.assign({ target: group.root, key, value });
 
-      group.register.assign({ target: register, value: "registered" });
+      group.cell.assign({ target: cell, value: "registered" });
       group.count.add({ target: count, delta: 3n });
       group.set.add({ target: set, value: "kept" });
       group.map.assign({ target: map, key: "live", value: "mapped" });
@@ -597,7 +597,7 @@ describe("native storage details", () => {
     const component = new FieldEngine();
     component.import(first(published));
     expect(component.materialize("doc")).toEqual({
-      register: "registered",
+      cell: "registered",
       count: 3,
       set: ["kept"],
       map: { live: "mapped" },
@@ -611,8 +611,8 @@ describe("native storage details", () => {
         },
       ],
     });
-    await expect(doc.root.get({ key: "register" })).resolves.toMatchObject({
-      value: { kind: "register" },
+    await expect(doc.root.get({ key: "cell" })).resolves.toMatchObject({
+      value: { kind: "cell" },
     });
     const sequenceState = await doc.container.get({
       ref: ref((await doc.root.get({ key: "sequence" }))?.value, "sequence"),
@@ -650,7 +650,7 @@ describe("native storage details", () => {
       async () => undefined,
     );
     const active = async <
-      Kind extends "register" | "count" | "set" | "map" | "sequence" | "text" | "tree",
+      Kind extends "cell" | "count" | "set" | "map" | "sequence" | "text" | "tree",
     >(
       key: string,
       kind: Kind,
@@ -663,8 +663,8 @@ describe("native storage details", () => {
       return container.handle;
     };
 
-    const register = await active("register", "register");
-    await expect(register.get()).resolves.toMatchObject({ value: "registered" });
+    const cell = await active("cell", "cell");
+    await expect(cell.get()).resolves.toMatchObject({ value: "registered" });
     const count = await active("count", "count");
     await expect(count.get()).resolves.toBe(3n);
     const set = await active("set", "set");

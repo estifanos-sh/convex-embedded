@@ -19,15 +19,7 @@ const ACTOR_BYTES = 16;
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
 const MAX_SCALAR_OFFSET = 32_767;
 /** Seven container kinds, in the order the rule registers them. */
-export const CONTAINER_KINDS = [
-  "register",
-  "count",
-  "set",
-  "map",
-  "sequence",
-  "text",
-  "tree",
-] as const;
+export const CONTAINER_KINDS = ["cell", "count", "set", "map", "sequence", "text", "tree"] as const;
 
 export type ContainerKind = (typeof CONTAINER_KINDS)[number];
 
@@ -42,7 +34,7 @@ export type OperationType = (typeof OPERATION_TYPES)[number];
 
 export const OPERATION_TYPES = [
   "containerCreate",
-  "registerAssign",
+  "cellAssign",
   "countAdd",
   "setAdd",
   "setRetract",
@@ -69,7 +61,7 @@ export type AuthoredOperation =
       readonly visible: boolean;
     }
   | ({ readonly address: Uint8Array | null } & (
-      | { readonly type: "registerAssign" | "setAdd" | "setRetract"; readonly value: MergeValue }
+      | { readonly type: "cellAssign" | "setAdd" | "setRetract"; readonly value: MergeValue }
       | { readonly type: "countAdd"; readonly delta: bigint }
       | { readonly type: "mapAssign"; readonly key: Uint8Array; readonly value: MergeValue }
       | { readonly type: "mapRetract"; readonly key: Uint8Array }
@@ -228,7 +220,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
   const operationId = (): Uint8Array => reader.take(OPERATION_ID_BYTES);
 
   switch (type) {
-    case "registerAssign":
+    case "cellAssign":
     case "setAdd":
     case "setRetract":
       return { type, address, value: Value.decode(reader) };
@@ -331,7 +323,7 @@ export const Authored = {
         return concat(tag, u8(operation.kind));
       case "groupVisibilityAssign":
         return concat(tag, operation.groupId, u8(operation.visible ? 0x01 : 0x00));
-      case "registerAssign":
+      case "cellAssign":
       case "setAdd":
       case "setRetract":
         return concat(tag, optional(operation.address), Value.encode(operation.value));
@@ -412,8 +404,8 @@ export const Authored = {
   /** The container kind an operation contributes to; a control operation contributes to none. */
   kind(operation: AuthoredOperation): ContainerKind | null {
     switch (operation.type) {
-      case "registerAssign":
-        return "register";
+      case "cellAssign":
+        return "cell";
       case "countAdd":
         return "count";
       case "setAdd":

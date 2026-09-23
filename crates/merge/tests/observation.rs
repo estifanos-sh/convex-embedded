@@ -94,7 +94,7 @@ fn production_value(value: &CanonicalValue, actor: &[u8; 16]) -> CanonicalValue 
 
 fn kind_tag(kind: ContainerKind) -> u8 {
     match kind {
-        ContainerKind::Register => 0,
+        ContainerKind::Cell => 0,
         ContainerKind::Count => 1,
         ContainerKind::Set => 2,
         ContainerKind::Map => 3,

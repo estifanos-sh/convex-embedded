@@ -208,9 +208,7 @@ fn is_decimal(value: &str) -> bool {
 
 fn container_and_kind(operation: &Operation) -> Option<(&str, ContainerKind)> {
     match operation {
-        Operation::RegisterAssign { container_id, .. } => {
-            Some((container_id, ContainerKind::Register))
-        }
+        Operation::CellAssign { container_id, .. } => Some((container_id, ContainerKind::Cell)),
         Operation::CountAdd { container_id, .. } => Some((container_id, ContainerKind::Count)),
         Operation::SetAdd { container_id, .. } | Operation::SetRetract { container_id, .. } => {
             Some((container_id, ContainerKind::Set))
@@ -238,7 +236,7 @@ fn container_and_kind(operation: &Operation) -> Option<(&str, ContainerKind)> {
 
 fn validate_values(operation: &Operation) -> Result<(), FixtureError> {
     let value_result = match operation {
-        Operation::RegisterAssign { value, .. }
+        Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::SetRetract { value, .. }
         | Operation::MapAssign { value, .. }
@@ -349,7 +347,7 @@ type ContainerOccurrence<'a> = (&'a Group, &'a Operation, ValuePath, &'a str, Co
 
 fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
-        Operation::RegisterAssign { value, .. }
+        Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::MapAssign { value, .. }
         | Operation::SequenceInsert { value, .. }
@@ -361,7 +359,7 @@ fn operation_value(operation: &Operation) -> Option<&CanonicalValue> {
 
 fn owned_value(operation: &Operation) -> Option<&CanonicalValue> {
     match operation {
-        Operation::RegisterAssign { value, .. }
+        Operation::CellAssign { value, .. }
         | Operation::SetAdd { value, .. }
         | Operation::MapAssign { value, .. }
         | Operation::SequenceInsert { value, .. }
@@ -654,7 +652,7 @@ fn materialized_owner_operations<'a>(
     coverage: &HashMap<&str, HashSet<&'a str>>,
 ) -> HashSet<&'a str> {
     match kind {
-        ContainerKind::Register => materialized_value(scoped, heights),
+        ContainerKind::Cell => materialized_value(scoped, heights),
         ContainerKind::Set => materialized_set(scoped, coverage),
         ContainerKind::Map => materialized_map(scoped, heights, coverage),
         ContainerKind::Sequence => materialized_sequence(scoped, heights),
@@ -671,7 +669,7 @@ fn materialized_value<'a>(
         scoped
             .iter()
             .copied()
-            .filter(|item| matches!(item.operation, Operation::RegisterAssign { .. })),
+            .filter(|item| matches!(item.operation, Operation::CellAssign { .. })),
         heights,
     )
     .map_or_else(HashSet::new, |winner| {

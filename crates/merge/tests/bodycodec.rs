@@ -550,8 +550,8 @@ fn the_shipped_decoder_keeps_every_production_equality_pair_apart() {
     let decoded = |input: &str| {
         let mut group = decode_group(&framed_value(&decode_hex(input)))
             .unwrap_or_else(|error| panic!("{input}: {error:?}"));
-        let Operation::RegisterAssign { value, .. } = group.operations.remove(0) else {
-            panic!("the wrapper is a register assignment");
+        let Operation::CellAssign { value, .. } = group.operations.remove(0) else {
+            panic!("the wrapper is a cell assignment");
         };
         value
     };
@@ -628,12 +628,12 @@ fn the_shipped_encoder_writes_back_every_valid_production_value_vector() {
         let frame = framed_value(&decode_hex(&vector.input_hex));
         let group =
             decode_group(&frame).unwrap_or_else(|error| panic!("{}: {error:?}", vector.name));
-        let Operation::RegisterAssign { value, .. } = &group.operations[0] else {
-            panic!("{}: the wrapper is a register assignment", vector.name);
+        let Operation::CellAssign { value, .. } = &group.operations[0] else {
+            panic!("{}: the wrapper is a cell assignment", vector.name);
         };
         let authored = merge::encode_group(
             &header,
-            &[merge::AuthoredOperation::RegisterAssign {
+            &[merge::AuthoredOperation::CellAssign {
                 container: None,
                 value: value.clone(),
             }],

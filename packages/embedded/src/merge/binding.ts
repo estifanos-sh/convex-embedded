@@ -116,12 +116,12 @@ export interface MapEntry<S, V> {
   value: V;
 }
 /**
- * Materialized value and winning operation for one register.
+ * Materialized value and winning operation for one cell.
  *
  * @typeParam S The field scope.
  * @typeParam V The materialized value type.
  */
-export interface RegisterEntry<S, V> {
+export interface CellEntry<S, V> {
   operationId: OperationId<S>;
   value: V;
 }
@@ -137,14 +137,14 @@ export interface SequenceEntry<S, V> {
   value: V;
 }
 /**
- * Read surface for a register container.
+ * Read surface for a cell container.
  *
  * @typeParam S The field scope.
  * @typeParam V The materialized value type.
  */
-export interface RegisterHandle<S, V> {
+export interface CellHandle<S, V> {
   /** Reads the current winning value, or `null` when no assignment survives. */
-  get(): Promise<RegisterEntry<S, V> | null>;
+  get(): Promise<CellEntry<S, V> | null>;
 }
 /** Read surface for a set container. @typeParam V The member type the set admits. */
 export interface SetHandle<_S, V> {
@@ -194,7 +194,7 @@ type ChangeBase<S> = {
 export type MaterializedChange<S> = ChangeBase<S> &
   (
     | { type: "reset" }
-    | { type: "register"; value: RegisterEntry<S, FieldValue<S>> | null }
+    | { type: "cell"; value: CellEntry<S, FieldValue<S>> | null }
     | { type: "count"; value: bigint }
     | { type: "set"; value: FieldValue<S>; present: boolean }
     | { type: "map"; key: string; value: MapEntry<S, FieldValue<S>> | null }
@@ -309,8 +309,8 @@ export type ContainerHandle<
   S,
   K extends ContainerKind,
   V extends FieldValue<S> = FieldValue<S>,
-> = K extends "register"
-  ? RegisterHandle<S, V>
+> = K extends "cell"
+  ? CellHandle<S, V>
   : K extends "set"
     ? SetHandle<S, V>
     : K extends "sequence"

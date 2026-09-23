@@ -150,9 +150,9 @@ fn materialized_ids<'a>(
     coverage: &HashMap<String, Vec<String>>,
 ) -> HashSet<&'a str> {
     match kind {
-        ContainerKind::Register => scoped
+        ContainerKind::Cell => scoped
             .iter()
-            .filter(|op| matches!(op.operation(), Operation::RegisterAssign { .. }))
+            .filter(|op| matches!(op.operation(), Operation::CellAssign { .. }))
             .max_by_key(|op| op.priority())
             .map(|op| HashSet::from([op.id()]))
             .unwrap_or_default(),

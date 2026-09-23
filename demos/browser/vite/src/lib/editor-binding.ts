@@ -405,7 +405,7 @@ export async function openEditorBinding(
   try {
     trace({ kind: "phase", phase: "bind" });
     // A field with no blocks tree yet is an empty document: nothing is authored for opening it.
-    // Two devices opening a new document would otherwise each write a tree, and the register
+    // Two devices opening a new document would otherwise each write a tree, and the cell
     // that names it keeps one; the other's first words would go with the tree that lost. The
     // first local edit writes the tree with the document as it stands then.
     refreshRequested = false;

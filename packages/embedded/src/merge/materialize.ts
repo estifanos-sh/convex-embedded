@@ -96,7 +96,7 @@ export class Materialized {
         return view.text;
       case "count":
         return Number(view.value);
-      case "register":
+      case "cell":
         return view.assigned ? this.#scalar(view.value, owners) : null;
       case "set":
         return view.values.map((value) => this.#scalar(value, owners));

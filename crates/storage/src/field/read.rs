@@ -297,9 +297,9 @@ impl<'a> MergeMaterializedReader<'a> {
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
             ) => MergeMaterializedReadResult::encode(&self.position_capture(&address, args, kind)?),
-            (ContainerKind::Register, "get") => {
+            (ContainerKind::Cell, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                let value = self.register_get(&address)?.map(|(operation_id, value)| {
+                let value = self.cell_get(&address)?.map(|(operation_id, value)| {
                     serde_json::json!({ "operationId": operation_id, "value": value })
                 });
                 MergeMaterializedReadResult::encode(&value)
@@ -399,16 +399,16 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    pub(crate) fn register_get(
+    pub(crate) fn cell_get(
         &self,
         address: &MergeReadContainer,
     ) -> Result<Option<(MergeToken, MergeValue)>, StorageError> {
         self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Register)?;
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Cell)?;
             engine
                 .materialized()
-                .register(container)
-                .ok_or_else(|| read_error("register is not active"))?
+                .cell(container)
+                .ok_or_else(|| read_error("cell is not active"))?
                 .map(|entry| {
                     let value = self.value(engine, entry.value)?;
                     if 25 + value.binding_bytes()?.len() > MAX_PAGE_BYTES {

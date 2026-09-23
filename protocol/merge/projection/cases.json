@@ -27,7 +27,7 @@
     {
       "type": "scenario",
       "name": "objects retain own prototype-named keys and exceptional floats",
-      "scenario": "cases/register/projection-values.json",
+      "scenario": "cases/cell/projection-values.json",
       "containerId": "value",
       "encoding": "convexJson",
       "ownKeys": ["__proto__"],

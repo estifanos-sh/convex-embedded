@@ -167,8 +167,7 @@ fn merge_source_protocol_paths_exist() {
 
 #[test]
 fn rust_rejects_unknown_fields_instead_of_versioning_them_by_accident() {
-    let mut scenario: Value =
-        serde_json::from_slice(&read("cases/register/concurrent.json")).unwrap();
+    let mut scenario: Value = serde_json::from_slice(&read("cases/cell/concurrent.json")).unwrap();
     scenario
         .as_object_mut()
         .unwrap()
@@ -181,11 +180,11 @@ fn rust_rejects_unknown_fields_instead_of_versioning_them_by_accident() {
 #[test]
 fn rust_rejects_zero_or_multiple_schema_roots() {
     let original: Value =
-        serde_json::from_slice(&read("cases/register/concurrent.json")).expect("fixture JSON");
+        serde_json::from_slice(&read("cases/cell/concurrent.json")).expect("fixture JSON");
     for containers in [
         serde_json::json!([]),
         serde_json::json!([
-            { "id": "status", "kind": "register" },
+            { "id": "status", "kind": "cell" },
             { "id": "other", "kind": "count" }
         ]),
     ] {
@@ -206,8 +205,7 @@ fn rust_rejects_noncanonical_integer_spellings() {
 
 #[test]
 fn rust_rejects_noncanonical_nan_payloads() {
-    let mut scenario: Value =
-        serde_json::from_slice(&read("cases/register/concurrent.json")).unwrap();
+    let mut scenario: Value = serde_json::from_slice(&read("cases/cell/concurrent.json")).unwrap();
     scenario["groups"][0]["operations"][0]["value"] = serde_json::json!({
         "type": "float",
         "bits": "7ff0000000000001"
@@ -219,8 +217,7 @@ fn rust_rejects_noncanonical_nan_payloads() {
 
 #[test]
 fn rust_rejects_visibility_across_actor_sessions() {
-    let mut scenario: Value =
-        serde_json::from_slice(&read("cases/register/concurrent.json")).unwrap();
+    let mut scenario: Value = serde_json::from_slice(&read("cases/cell/concurrent.json")).unwrap();
     scenario["groups"]
         .as_array_mut()
         .unwrap()

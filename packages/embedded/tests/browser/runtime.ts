@@ -888,12 +888,12 @@ describe("browser boot stress", () => {
     const phases = events.filter((event) => event.name !== "degraded").map((event) => event.name);
     await mark("boot lifecycle events", { phases, total: events.length });
 
-    expect(phases[0]).toBe("opfs-register");
+    expect(phases[0]).toBe("opfs-cell");
     expect(phases.at(-1)).toBe("ready");
     // Setup is a resumable candidate phase: it runs once the write-ahead log is live, and may be
     // attempted more than once in a boot. Pin the order phases first appear, not their multiplicity.
     expect([...new Set(phases)]).toEqual([
-      "opfs-register",
+      "opfs-cell",
       "wasm-load",
       "store-open",
       "store-wal-write",

@@ -63,7 +63,7 @@ built once (`Core`) and handed to executors whole; executors expose one-word rec
 one-word verbs (`watch.open`, `query.run`), never bags of callbacks.
 
 `merge` is the subsystem that replicates one collaborative field; there is no other name for it.
-A field's container kinds are `register`, `count`, `set`, `map`, `sequence`, `text`, and `tree`.
+A field's container kinds are `cell`, `count`, `set`, `map`, `sequence`, `text`, and `tree`.
 A `group` is one actor-authored atomic unit. An `operation` belongs to one group. A `position` is
 a stable causal gap, never a mutable index. `epoch` is a restorable field generation.
 
@@ -73,7 +73,7 @@ identities, values, and field updates never escape as raw authoring inputs. `ctx
 forwards one already-authored opaque field update after application authorization; callers supply
 neither a root kind nor a raw import or recovery path.
 
-Use `assign` for register, map, and text-mark contributions; `add` for count and set
+Use `assign` for cell, map, and text-mark contributions; `add` for count and set
 contributions; `insert` for sequence, text, and tree content; `move` for a new ordered placement;
 and `retract` for causal absence. `capture`, `locate`, and `subscribe` are local mechanics and
 never author traffic. Text indexes count Unicode scalar values. Ordered reads use stable positions;

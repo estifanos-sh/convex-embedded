@@ -9,11 +9,11 @@
       }
     },
     {
-      "name": "register assign root null",
+      "name": "cell assign root null",
       "inputHex": "010000",
       "expected": {
         "status": "valid",
-        "type": "registerAssign"
+        "type": "cellAssign"
       }
     },
     {
@@ -205,7 +205,7 @@
       "inputHex": "01010000000000000000000000000000000100000000000000000000",
       "expected": {
         "status": "valid",
-        "type": "registerAssign"
+        "type": "cellAssign"
       }
     },
     {
@@ -451,13 +451,13 @@
   "semanticCases": [
     {
       "name": "one value publication owns a created container",
-      "rootKind": "register",
+      "rootKind": "cell",
       "fullHex": "000000810000000000000000000000000000000100000000000000000000000000000000424242424242424242424242424242424242424242424242424242424242424200030001010007000000000000000000000000000000010000000000000000000201000000000000000000000000000000010000000000000000000101",
       "expected": {
         "status": "valid",
         "observation": {
           "field": {
-            "kind": "register",
+            "kind": "cell",
             "assigned": true,
             "value": {
               "type": "container",
@@ -474,13 +474,13 @@
     },
     {
       "name": "nested value publication preserves the canonical owner path",
-      "rootKind": "register",
+      "rootKind": "cell",
       "fullHex": "0000008300000000000000000000000000000001000000000000000000000000000000004242424242424242424242424242424242424242424242424242424242424242000300010100080107000000000000000000000000000000010000000000000000000201000000000000000000000000000000010000000000000000000101",
       "expected": {
         "status": "valid",
         "observation": {
           "field": {
-            "kind": "register",
+            "kind": "cell",
             "assigned": true,
             "value": {
               "type": "array",
@@ -502,13 +502,13 @@
     },
     {
       "name": "exact positive 256-bit count delta reaches readable semantics",
-      "rootKind": "register",
+      "rootKind": "cell",
       "fullHex": "000000a000000000000000000000000000000001000000000000000000000000000000004242424242424242424242424242424242424242424242424242424242424242000300010100070000000000000000000000000000000100000000000000000002010000000000000000000000000000000100000000000000000020ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "expected": {
         "status": "valid",
         "observation": {
           "field": {
-            "kind": "register",
+            "kind": "cell",
             "assigned": true,
             "value": {
               "type": "container",
@@ -525,13 +525,13 @@
     },
     {
       "name": "exact negative 256-bit count delta reaches readable semantics",
-      "rootKind": "register",
+      "rootKind": "cell",
       "fullHex": "000000a0000000000000000000000000000000010000000000000000000000000000000042424242424242424242424242424242424242424242424242424242424242420003000101000700000000000000000000000000000001000000000000000000020100000000000000000000000000000001000000000000000000a0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "expected": {
         "status": "valid",
         "observation": {
           "field": {
-            "kind": "register",
+            "kind": "cell",
             "assigned": true,
             "value": {
               "type": "container",
@@ -558,7 +558,7 @@
     },
     {
       "name": "created container with no publication has no derived owner",
-      "rootKind": "register",
+      "rootKind": "cell",
       "fullHex": "000000480000000000000000000000000000000100000000000000000000000000000000424242424242424242424242424242424242424242424242424242424242424200010001",
       "expected": {
         "status": "rejected",
@@ -568,7 +568,7 @@
     },
     {
       "name": "two value publications do not choose an owner",
-      "rootKind": "register",
+      "rootKind": "cell",
       "fullHex": "0000008000000000000000000000000000000001000000000000000000000000000000004242424242424242424242424242424242424242424242424242424242424242000300010100070000000000000000000000000000000100000000000000000001000700000000000000000000000000000001000000000000000000",
       "expected": {
         "status": "rejected",

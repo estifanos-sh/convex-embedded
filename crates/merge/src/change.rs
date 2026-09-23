@@ -31,7 +31,7 @@ macro_rules! literal_tag {
 }
 
 literal_tag!(ResetTag, Reset => "reset");
-literal_tag!(RegisterTag, Register => "register");
+literal_tag!(CellTag, Cell => "cell");
 literal_tag!(CountTag, Count => "count");
 literal_tag!(SetTag, Set => "set");
 literal_tag!(MapTag, Map => "map");
@@ -114,7 +114,7 @@ pub struct ChangeAddress {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RegisterEntry {
+pub struct CellEntry {
     pub operation_id: String,
     pub value: CanonicalValue,
 }
@@ -227,7 +227,7 @@ macro_rules! change_struct {
 }
 
 change_struct!(ResetChange, ResetTag);
-change_struct!(RegisterChange, RegisterTag, value: Option<RegisterEntry>);
+change_struct!(CellChange, CellTag, value: Option<CellEntry>);
 change_struct!(CountChange, CountTag, value: String);
 change_struct!(SetChange, SetTag, value: CanonicalValue, present: bool);
 change_struct!(MapChange, MapTag, key: String, value: Option<MapEntry>);
@@ -267,7 +267,7 @@ change_struct!(ContainerChange, ContainerTag, state: ContainerStateTag);
 #[serde(untagged)]
 pub enum ChangeItem {
     Reset(ResetChange),
-    Register(RegisterChange),
+    Cell(CellChange),
     Count(CountChange),
     Set(SetChange),
     Map(MapChange),
@@ -539,7 +539,7 @@ fn change_scalar_id(actors: &ChangeActors, spec: &str) -> Result<[u8; 27], Strin
 
 const fn change_kind_tag(kind: ContainerKind) -> u8 {
     match kind {
-        ContainerKind::Register => 0,
+        ContainerKind::Cell => 0,
         ContainerKind::Count => 1,
         ContainerKind::Set => 2,
         ContainerKind::Map => 3,
@@ -787,7 +787,7 @@ impl ChangeItem {
         }
         let (tag, version, is_last, origin, container, owners) = match item {
             ChangeItem::Reset(change) => common!(change, 0_u8),
-            ChangeItem::Register(change) => common!(change, 1),
+            ChangeItem::Cell(change) => common!(change, 1),
             ChangeItem::Count(change) => common!(change, 2),
             ChangeItem::Set(change) => common!(change, 3),
             ChangeItem::Map(change) => common!(change, 4),
@@ -820,7 +820,7 @@ fn change_payload(
 ) -> Result<(), String> {
     match item {
         ChangeItem::Reset(_) => {}
-        ChangeItem::Register(change) => {
+        ChangeItem::Cell(change) => {
             change_nullable(change.value.as_ref(), output, |entry, output| {
                 output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
                 change_value(&entry.value, actors, 0, output)

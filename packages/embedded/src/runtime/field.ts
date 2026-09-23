@@ -623,7 +623,7 @@ export class Field<
     const handles: {
       [Kind in ContainerKind]: (read: Reader<S, Kind>) => ContainerHandle<S, Kind>;
     } = {
-      register: (read) => ({ get: () => read("get", {}) }),
+      cell: (read) => ({ get: () => read("get", {}) }),
       count: (read) => ({ get: () => read("get", {}) }),
       set: (read) => ({ has: (args) => read("has", args), list: (args) => read("list", args) }),
       map: (read) => ({ get: (args) => read("get", args), list: (args) => read("list", args) }),

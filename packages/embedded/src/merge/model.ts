@@ -46,7 +46,7 @@ export type Operation = { readonly id: string } & (
       readonly owner: { readonly operationId: string; readonly path: OwnerPath };
     }
   | { readonly type: "groupVisibilityAssign"; readonly groupId: string; readonly visible: boolean }
-  | (Contribution & { readonly type: "registerAssign"; readonly value: MergeScalar })
+  | (Contribution & { readonly type: "cellAssign"; readonly value: MergeScalar })
   | (Contribution & { readonly type: "setAdd"; readonly value: MergeScalar })
   | (Contribution & { readonly type: "setRetract"; readonly value: MergeScalar })
   | (Contribution & { readonly type: "countAdd"; readonly delta: string })

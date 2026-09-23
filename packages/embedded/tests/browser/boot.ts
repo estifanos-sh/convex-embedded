@@ -345,7 +345,7 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
     self.postMessage({ ok: true, result: { stage: request.stage, wounding: true } });
   };
   // The `open` stage dies between the WASM load and the store open. The runtime reports each
-  // open milestone as a `starting` frame; the third — after `opfs-register` and `wasm-load` — is
+  // open milestone as a `starting` frame; the third — after `opfs-cell` and `wasm-load` — is
   // `store-open`, posted just before `WasmStore.open` runs.
   let milestones = 0;
   const state = await Worker.open({
