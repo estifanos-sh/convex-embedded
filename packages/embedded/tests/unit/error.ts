@@ -1,6 +1,11 @@
 import { expect, test } from "vitest";
 
-import { EmbeddedError, IndeterminateMutationError, storageError } from "../../src/lib/error";
+import {
+  EmbeddedError,
+  IndeterminateMutationError,
+  remoteCommitIndeterminate,
+  storageError,
+} from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
 
 test("preserves typed embedded codes across the browser worker boundary", () => {
@@ -38,4 +43,20 @@ test("does not infer indeterminate outcomes from diagnostic text or ordinary sto
       name: "ConvexEmbeddedError",
     },
   );
+});
+
+test("recognizes only the typed remote commit uncertainty category", () => {
+  expect(remoteCommitIndeterminate(new IndeterminateMutationError())).toBe(true);
+  expect(
+    remoteCommitIndeterminate(
+      new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] commit failed"),
+    ),
+  ).toBe(true);
+  expect(remoteCommitIndeterminate(new Error("commit outcome is indeterminate"))).toBe(false);
+  expect(
+    remoteCommitIndeterminate(
+      new Error("server rejected: [convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]"),
+    ),
+  ).toBe(false);
+  expect(remoteCommitIndeterminate(new EmbeddedError("EMBEDDED_STORAGE"))).toBe(false);
 });

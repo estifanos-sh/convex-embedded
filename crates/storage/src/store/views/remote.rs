@@ -3,12 +3,13 @@ use crate::sql;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     count, remote_cursor_key_encode, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
-    OriginKind, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead,
-    StorageError, Txn, Value, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    OriginKind, RemoteMember, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
+    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
+    RowHead, StorageError, Txn, Value, REMOTE_PUSH_ENVELOPE_PREFIX,
+    REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
 
-scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage }
+scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt }
 
 subviews!(Remote {
     cursor: Cursor,
@@ -21,6 +22,10 @@ subviews!(Remote {
     doc: RemoteDoc,
     projection: ProjectionHead,
     page: RemotePage,
+});
+
+subviews!(RemotePage {
+    receipt: PageReceipt
 });
 
 impl Remote<'_> {
@@ -116,6 +121,10 @@ impl Subscription<'_> {
                     ],
                 )?;
                 txn.origin_delete(OriginKind::RemoteCursor, subscription.as_bytes())?;
+                txn.driver.execute(
+                    sql::replication::DELETE_REMOTE_PAGE_RECEIPT,
+                    vec![text_value(txn.identity_key), text_value(subscription)],
+                )?;
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted,
@@ -377,18 +386,77 @@ impl ProjectionHead<'_> {
 
 impl RemotePage<'_> {
     pub fn write(&self, pull: &RemotePageWrite) -> Result<RemotePageWriteResult, StorageError> {
+        self.apply(pull, None)
+    }
+
+    fn apply(
+        &self,
+        pull: &RemotePageWrite,
+        receipt: Option<&RemotePageReceipt>,
+    ) -> Result<RemotePageWriteResult, StorageError> {
         self.store.read(|txn| {
             if pull.subscription.is_empty() {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull subscription must not be empty".to_owned(),
                 ));
             }
+            if let Some(receipt) = receipt {
+                receipt.decode()?;
+            }
             txn.validate_remote_pull(pull)?;
-            let result = txn.atomic(|| txn.remote_page_write(pull))?;
+            let result = txn.atomic(|| {
+                let result = txn.remote_page_write(pull)?;
+                if let Some(receipt) = receipt {
+                    txn.driver.execute(
+                        sql::replication::WRITE_REMOTE_PAGE_RECEIPT,
+                        vec![
+                            text_value(txn.identity_key),
+                            text_value(&pull.subscription),
+                            text_value(&receipt.page_id),
+                        ],
+                    )?;
+                } else {
+                    txn.driver.execute(
+                        sql::replication::DELETE_REMOTE_PAGE_RECEIPT,
+                        vec![text_value(txn.identity_key), text_value(&pull.subscription)],
+                    )?;
+                }
+                Ok(result)
+            })?;
             txn.store()
                 .observe_commit_results(&result.projection.committed);
             txn.store().observe_authoritative_clocks(&pull.projections);
             Ok(result)
         })
+    }
+}
+
+impl PageReceipt<'_> {
+    pub fn read(&self, subscription: &str) -> Result<Option<RemotePageReceipt>, StorageError> {
+        self.store.read(|txn| {
+            let receipt = txn.driver.run_row(
+                sql::replication::READ_REMOTE_PAGE_RECEIPT,
+                vec![text_value(txn.identity_key), text_value(subscription)],
+                |row| {
+                    Ok(RemotePageReceipt {
+                        page_id: row.text(0)?,
+                    })
+                },
+            )?;
+            if let Some(receipt) = &receipt {
+                receipt.decode().map_err(|_| {
+                    StorageError::IncompatibleStore("invalid remote page receipt".to_owned())
+                })?;
+            }
+            Ok(receipt)
+        })
+    }
+
+    pub fn write(
+        &self,
+        pull: &RemotePageWrite,
+        receipt: &RemotePageReceipt,
+    ) -> Result<RemotePageWriteResult, StorageError> {
+        RemotePage { store: self.store }.apply(pull, Some(receipt))
     }
 }

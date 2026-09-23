@@ -2,7 +2,7 @@ import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
-import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
+import { errorMessage, remoteCommitIndeterminate, remoteDeploymentMismatch } from "../lib/error";
 import { record, text } from "../lib/record";
 import {
   consumeRemoteTick,
@@ -176,7 +176,7 @@ export class WorkerRemote {
         this.disarm();
         if (this.stale(eventGeneration)) return;
         if (ready !== undefined && this.ready === ready) this.ready = undefined;
-        const terminal = remoteDeploymentMismatch(error);
+        const terminal = remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error);
         const nextRunIn = terminal || this.networkOnline === false ? undefined : this.schedule();
         const status = terminal
           ? "error"
@@ -292,7 +292,7 @@ export class WorkerRemote {
     if (this.host.closed) return;
     if (this.ready) return;
     this.startAttempt = attempt;
-    if (remoteDeploymentMismatch(error)) {
+    if (remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error)) {
       this.emit("error", { error });
       return;
     }
@@ -766,7 +766,7 @@ export class WorkerRemote {
         },
         paused: () => this.control !== control || this.networkOnline === false,
         terminal: (error) => {
-          if (!remoteDeploymentMismatch(error)) return false;
+          if (!remoteDeploymentMismatch(error) && !remoteCommitIndeterminate(error)) return false;
           this.release();
           return true;
         },

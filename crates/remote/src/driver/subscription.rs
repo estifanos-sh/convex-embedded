@@ -38,7 +38,7 @@ pub(super) struct PendingRemoteWrite {
 }
 
 pub(super) enum RemoteWrite {
-    Page(storage::RemotePageWrite),
+    Page(storage::RemotePageWrite, storage::RemotePageReceipt),
     SubscriptionDelete { now_ms: i64 },
 }
 
@@ -62,6 +62,13 @@ pub(super) struct WriteQueue {
 }
 
 impl WriteQueue {
+    pub(super) fn receipt(
+        page: &storage::RemotePageWrite,
+    ) -> RemoteResult<storage::RemotePageReceipt> {
+        let page_id = codec::sha256_serializable(page, b"convex-embedded-remote-page\0")?;
+        Ok(storage::RemotePageReceipt { page_id })
+    }
+
     pub(super) fn stage(&mut self, pending: PendingRemoteWrite) {
         if !self.pending.contains_key(&pending.subscription) {
             self.order.push_back(pending.subscription.clone());
@@ -654,20 +661,22 @@ impl PullLane {
             })
             .transpose()?;
         let pull_changes = projections.len();
+        let page = storage::RemotePageWrite {
+            subscription: subscription.to_owned(),
+            members,
+            projections,
+            merge: merge.into_iter().flatten().collect(),
+            blobs: Vec::new(),
+            cursor,
+            received_time: pulled_at,
+            result: result_entry.map(Box::new),
+        };
+        let receipt = WriteQueue::receipt(&page)?;
         Ok(PendingRemoteWrite {
             pull_changes,
             result: Some(result),
             subscription: subscription.to_owned(),
-            write: RemoteWrite::Page(storage::RemotePageWrite {
-                subscription: subscription.to_owned(),
-                members,
-                projections,
-                merge: merge.into_iter().flatten().collect(),
-                blobs: Vec::new(),
-                cursor,
-                received_time: pulled_at,
-                result: result_entry.map(Box::new),
-            }),
+            write: RemoteWrite::Page(page, receipt),
         })
     }
 
@@ -748,9 +757,9 @@ impl PullLane {
         };
         let subscription = pending.subscription.clone();
         let future = match pending.write {
-            RemoteWrite::Page(page) => session
+            RemoteWrite::Page(page, receipt) => session
                 .store
-                .queue_write(move |store| store.remote().page().write(&page)),
+                .queue_write(move |store| store.remote().page().receipt().write(&page, &receipt)),
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)
             }),

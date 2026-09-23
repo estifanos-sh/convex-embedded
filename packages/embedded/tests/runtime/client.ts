@@ -1064,6 +1064,39 @@ describe("current embedded client local-first remote start", () => {
     }
   });
 
+  test("stops the native remote loop until an indeterminate page commit is recovered", async () => {
+    let pulls = 0;
+    const remote = fakeRemote({
+      pull: async () => {
+        pulls += 1;
+        throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
+      },
+    });
+    const events: Span[] = [];
+    let unsubscribe: (() => void) | undefined;
+    const { client, path } = await createRemoteClient("indeterminate-pull", remote, (created) => {
+      unsubscribe = created.trace.subscribe((span) => events.push(span));
+    });
+    try {
+      await client.mutation(send, { channel: "general", body: "wake the loop" });
+      await waitUntil(() => client.connection.get().replication.status === "error");
+      expect(client.connection.get().replication).toMatchObject({
+        error: { code: "EMBEDDED_COMMIT_INDETERMINATE" },
+        status: "error",
+      });
+      expect(pulls).toBe(1);
+      expect(
+        events.filter(
+          (span) => span.name === "remote.tick" && span.attributes.next_run_at !== undefined,
+        ),
+      ).toEqual([]);
+    } finally {
+      unsubscribe?.();
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
   test(
     "stops restarting a remote the deployment refuses on wire contract",
     { timeout: 20_000 },

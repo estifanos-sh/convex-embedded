@@ -300,7 +300,7 @@ impl MergeEffectStatus {
 }
 
 /// One immutable effect received from the authenticated causal pull endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RemoteMergeEffect {
     pub effect_id: String,
     pub cursor: String,
@@ -308,7 +308,7 @@ pub struct RemoteMergeEffect {
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RemoteMergeCheckpoint {
     pub bytes: Vec<u8>,
     pub hash: String,
@@ -317,7 +317,7 @@ pub struct RemoteMergeCheckpoint {
 
 /// One pulled causal field. `document_id` is the server document id; storage maps it to the local
 /// id before installing its immutable checkpoint and applied tail.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RemoteMergeChange {
     pub table: String,
     pub document_id: String,

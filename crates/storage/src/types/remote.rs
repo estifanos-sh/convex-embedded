@@ -50,7 +50,7 @@ impl RowHead {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct AuthoritativeRow {
     pub table: String,
     pub local_document_id: Option<String>,
@@ -66,13 +66,13 @@ pub struct AuthoritativeRow {
 }
 
 /// Hosted identity of one row in an authorized query result.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 pub struct RemoteMember {
     pub table: String,
     pub server_document_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RemoteBlob {
     pub(crate) key: String,
     pub(crate) bytes: Vec<u8>,
@@ -81,7 +81,7 @@ pub struct RemoteBlob {
 /// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
 /// and sole primary key; the store fills the partition column from its active identity, and
 /// `skeleton_hash` gates the zero-write fast path.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResultEntry {
     pub key: String,
@@ -97,7 +97,7 @@ pub struct ResultEntry {
 
 /// One indivisible pull transaction. Cursor progress cannot be recorded without applying the
 /// corresponding projections and complete membership replacement.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Vec<RemoteMember>,
@@ -110,6 +110,28 @@ pub struct RemotePageWrite {
     /// it commits atomically with membership/projection/merge and a rollback strands no results row.
     /// Boxed so a resultless pull keeps `RemotePageWrite` small (the common projection/merge page).
     pub result: Option<Box<ResultEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePageReceipt {
+    pub page_id: String,
+}
+
+impl RemotePageReceipt {
+    pub(crate) fn decode(&self) -> Result<(), StorageError> {
+        let valid = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        };
+        if !valid(&self.page_id) {
+            return Err(StorageError::Unsatisfiable(
+                "remote page receipt requires a lowercase SHA-256 page id".to_owned(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -180,3 +180,9 @@ const REMOTE_DEPLOYMENT_MISMATCH_PREFIX = "remote deployment mismatch:";
 export function remoteDeploymentMismatch(error: unknown): boolean {
   return errorMessage(error).startsWith(REMOTE_DEPLOYMENT_MISMATCH_PREFIX);
 }
+
+/** @internal */
+export function remoteCommitIndeterminate(error: unknown): boolean {
+  if (error instanceof EmbeddedError) return error.code === "EMBEDDED_COMMIT_INDETERMINATE";
+  return errorMessage(error).startsWith("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]");
+}

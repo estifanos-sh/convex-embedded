@@ -77,3 +77,18 @@ SELECT COUNT(*) FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"wate
 AND \"watermark\" < ? AND \"cursor\" IS NOT NULL";
 pub(crate) const CLEAR_REMOTE: &str =
     "DELETE FROM \"__embedded_remote\" WHERE \"identity_key\" = ?";
+pub(crate) const CREATE_REMOTE_PAGE_RECEIPTS: &str = "\
+CREATE TABLE IF NOT EXISTS \"__embedded_remote_page_receipts\" ( \"identity_key\" TEXT NOT NULL, \
+\"subscription\" TEXT NOT NULL, \"page_id\" TEXT NOT NULL, \
+PRIMARY KEY (\"identity_key\", \"subscription\") ) STRICT";
+pub(crate) const READ_REMOTE_PAGE_RECEIPT: &str = "\
+SELECT \"page_id\" FROM \"__embedded_remote_page_receipts\" WHERE \
+\"identity_key\" = ? AND \"subscription\" = ?";
+pub(crate) const WRITE_REMOTE_PAGE_RECEIPT: &str = "\
+INSERT INTO \"__embedded_remote_page_receipts\" (\"identity_key\", \"subscription\", \
+\"page_id\") VALUES (?, ?, ?) ON CONFLICT (\"identity_key\", \"subscription\") \
+DO UPDATE SET \"page_id\" = excluded.\"page_id\"";
+pub(crate) const DELETE_REMOTE_PAGE_RECEIPT: &str = "\
+DELETE FROM \"__embedded_remote_page_receipts\" WHERE \"identity_key\" = ? AND \"subscription\" = ?";
+pub(crate) const CLEAR_REMOTE_PAGE_RECEIPTS: &str = "\
+DELETE FROM \"__embedded_remote_page_receipts\" WHERE \"identity_key\" = ?";

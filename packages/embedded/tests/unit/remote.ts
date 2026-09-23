@@ -1300,6 +1300,33 @@ describe("the browser loop over the shared remote schedule", () => {
 
     state.remote.stop();
   });
+
+  test("stops pulling when a remote page commit needs fresh-store recovery", async () => {
+    const frames: ConnectionFrame[] = [];
+    let pulls = 0;
+    const state = workerState({
+      frames,
+      pull: async () => {
+        pulls += 1;
+        throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
+      },
+    });
+
+    state.remote.loop();
+    await vi.waitFor(() => expect(state.remote.control?.state).toBe("stopped"));
+
+    expect(pulls).toBe(1);
+    expect(frames).toContainEqual({
+      replication: {
+        error: {
+          code: "EMBEDDED_COMMIT_INDETERMINATE",
+          message: "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed",
+        },
+        status: "error",
+      },
+    });
+    state.remote.stop();
+  });
 });
 
 const RESTART_REMOTE = {
@@ -1404,6 +1431,22 @@ test("a restart keeps the adopted configuration, so a different one is still ref
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a resident actor with an indeterminate commit does not restart on the same store", async () => {
+  const ingress = new RecordingIngress();
+  const starts: RemoteStartOptions[] = [];
+  const state = restartableState(ingress, starts);
+  fields(at(state.store, "binding")).remoteRun = async () => {
+    throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
+  };
+
+  await state.remote.ensure(RESTART_REMOTE, () => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 700));
+
+  expect(starts).toHaveLength(1);
+  expect(state.remote.retrying).toBe(false);
+  await state.remote.close();
 });
 
 test("equivalent attaches during resident close start one replacement actor", async () => {

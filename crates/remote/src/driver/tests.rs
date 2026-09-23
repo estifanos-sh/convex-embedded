@@ -19,7 +19,9 @@ use super::{
         MergePlan,
     },
     session::{function_result_error, parse_identity_response},
-    subscription::{ActiveRemoteWrite, PendingRemoteWrite, PullSubscription, RemoteWrite},
+    subscription::{
+        ActiveRemoteWrite, PendingRemoteWrite, PullSubscription, RemoteWrite, WriteQueue,
+    },
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
     RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission,
 };
@@ -555,7 +557,7 @@ fn replay_envelope_json(mutation_id: &str, commit_seq: i64) -> String {
 }
 
 fn empty_remote_write(subscription: &str) -> RemoteWrite {
-    RemoteWrite::Page(storage::RemotePageWrite {
+    let page = storage::RemotePageWrite {
         subscription: subscription.to_owned(),
         members: Vec::new(),
         projections: Vec::new(),
@@ -564,7 +566,9 @@ fn empty_remote_write(subscription: &str) -> RemoteWrite {
         cursor: None,
         received_time: 0,
         result: None,
-    })
+    };
+    let receipt = WriteQueue::receipt(&page).unwrap();
+    RemoteWrite::Page(page, receipt)
 }
 
 fn covering_mutation_events(
@@ -2188,6 +2192,26 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
         Some("first")
     );
     assert!(driver.subscriptions.writes.pending.contains_key("second"));
+
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::String("later".to_owned()))),
+        subscription: "first".to_owned(),
+        write: empty_remote_write("first"),
+    });
+    driver
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
+    assert_eq!(
+        driver
+            .subscriptions
+            .writes
+            .active
+            .as_ref()
+            .map(|active| active.subscription.as_str()),
+        Some("first")
+    );
+    assert!(driver.subscriptions.writes.pending.contains_key("first"));
 }
 
 /// The driver only ever invalidates a `Ready` window, only ever discards under a wait through
@@ -3270,6 +3294,19 @@ fn documents_merge_effect_pull(
     }
 }
 
+#[test]
+fn receipt_digest_covers_prepared_merge_bytes_and_distinguishes_equal_cursors() {
+    let page =
+        documents_merge_effect_pull("srv1", vec![remote_effect("effect", "same", vec![1, 2, 3])]);
+    let first = WriteQueue::receipt(&page).unwrap();
+    let mut changed = page.clone();
+    changed.merge[0].effects[0].payload[0] = 9;
+    let second = WriteQueue::receipt(&changed).unwrap();
+
+    assert_eq!(page.cursor, changed.cursor);
+    assert_ne!(first.page_id, second.page_id);
+}
+
 fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteMergeEffect {
     storage::RemoteMergeEffect {
         effect_id: effect_id.to_owned(),
@@ -3866,14 +3903,16 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
     assert!(driver.pushes.replay.is_waiting_for_remote_write());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
 
+    let page = documents_merge_effect_pull(
+        "srv1",
+        vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
+    );
+    let receipt = WriteQueue::receipt(&page).unwrap();
     driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "documents:read:{}".to_owned(),
-        write: RemoteWrite::Page(documents_merge_effect_pull(
-            "srv1",
-            vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
-        )),
+        write: RemoteWrite::Page(page, receipt),
     });
     driver
         .subscriptions
@@ -4279,7 +4318,7 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         staged.result.as_ref(),
         Some(&FunctionResult::Value(result_c))
     );
-    let RemoteWrite::Page(write) = &staged.write else {
+    let RemoteWrite::Page(write, _) = &staged.write else {
         panic!("expected a staged page write");
     };
     assert_eq!(write.merge[0].epoch, 0);
@@ -4469,7 +4508,7 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
         .get(&key)
         .expect("a throwing query stages the page that releases what it claimed");
     match &released.write {
-        RemoteWrite::Page(page) => {
+        RemoteWrite::Page(page, _) => {
             assert!(
                 page.members.is_empty(),
                 "a query that throws claims no rows"
@@ -4649,7 +4688,7 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
         .pending
         .get(&key)
         .expect("the converged page still stages its membership");
-    let RemoteWrite::Page(page) = &staged.write else {
+    let RemoteWrite::Page(page, _) = &staged.write else {
         panic!("the converged result stages a page write");
     };
     assert!(
@@ -5017,7 +5056,7 @@ fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::Remo
             &key,
         )
         .unwrap();
-    let RemoteWrite::Page(pull) = prepared.write else {
+    let RemoteWrite::Page(pull, _) = prepared.write else {
         panic!("a live pull prepares a page write");
     };
     pull
@@ -6404,7 +6443,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
             "issues:read:{}",
         )
         .unwrap();
-    let RemoteWrite::Page(write) = &pending.write else {
+    let RemoteWrite::Page(write, _) = &pending.write else {
         panic!("a page is prepared");
     };
     assert_eq!(write.projections[0].logical_clock, Some(1.5));

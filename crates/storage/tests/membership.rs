@@ -62,6 +62,150 @@ fn rows(store: &EmbeddedStore) -> Vec<serde_json::Value> {
     )
 }
 
+#[test]
+fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
+    let path = tmp_path("remote-page-receipt.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let mut page = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let first = RemotePageReceipt {
+        page_id: "1".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &first)
+        .unwrap();
+    page.projections = vec![projection(SERVER_ID, "second", 2.0, 2)];
+    page.received_time = 2;
+    let second = RemotePageReceipt {
+        page_id: "2".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &second)
+        .unwrap();
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        Some(second)
+    );
+    assert_eq!(rows(&reopened)[0]["title"], "second");
+}
+
+#[test]
+fn page_receipt_is_absent_when_page_effects_roll_back() {
+    let path = tmp_path("remote-page-receipt-rollback.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let page = snapshot("issues:list", vec![member(SERVER_ID)], vec![], "same", 1);
+    let receipt = RemotePageReceipt {
+        page_id: "3".repeat(64),
+    };
+    assert!(store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .is_err());
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        None
+    );
+    assert!(rows(&reopened).is_empty());
+}
+
+#[test]
+fn page_receipt_and_projection_survive_reopen_together() {
+    let path = tmp_path("remote-page-receipt-reopen.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let page = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "committed", 1.0, 1)],
+        "same",
+        1,
+    );
+    let receipt = RemotePageReceipt {
+        page_id: "4".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .unwrap();
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(rows(&reopened)[0]["title"], "committed");
+}
+
+#[test]
+fn an_untracked_page_clears_the_previous_receipt() {
+    let path = tmp_path("remote-page-receipt-untracked.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let page = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let receipt = RemotePageReceipt {
+        page_id: "5".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .unwrap();
+    store.remote().page().write(&page).unwrap();
+    assert_eq!(
+        store.remote().page().receipt().read("issues:list").unwrap(),
+        None
+    );
+}
+
 fn merge_schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),

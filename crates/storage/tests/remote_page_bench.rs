@@ -259,6 +259,6 @@ fn a_page_write_leaves_the_same_rows() {
     println!("rows digest: {digest}");
     assert_eq!(
         digest,
-        "5c31728ea6baa19620e1be8ac5b785409a3d666a2407236ca4c541307aaf1036"
+        "33d29b6f35a01b2492494852d9e35d319b6b1115235c82b9623d453811c8d1da"
     );
 }
