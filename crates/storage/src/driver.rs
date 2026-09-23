@@ -54,6 +54,7 @@ impl Driver {
             }
         };
         let driver = Self::new(path, io)?;
+        driver.conn.wal_auto_actions_disable();
         for pragma in sql::bootstrap::PRAGMAS {
             driver.execute(pragma, Vec::new())?;
         }
@@ -65,7 +66,6 @@ impl Driver {
         // per backfilled page and turns a 6ms commit into a 25ms one at a fixed period. Disabling
         // the engine's auto actions also stops it restarting the WAL header underneath the
         // watermarks this store publishes, which is the reason sync-engine consumers opt out.
-        driver.conn.wal_auto_actions_disable();
         driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |_| Ok(()))?;
         Ok(driver)
     }
@@ -100,12 +100,26 @@ impl Driver {
     }
 
     pub(crate) fn wal_write(&self) -> Result<(), StorageError> {
-        self.run_rows("PRAGMA wal_checkpoint(TRUNCATE)", Vec::new(), |_| Ok(()))
+        let busy = self
+            .run_row("PRAGMA wal_checkpoint(TRUNCATE)", Vec::new(), |row| {
+                row.int(0)
+            })?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("WAL checkpoint returned no status".into())
+            })?;
+        if busy != 0 {
+            return Err(turso_core::LimboError::Busy.into());
+        }
+        Ok(())
     }
 
     /// Frames appended to the WAL since its last reset. An in-memory read of the shared WAL header.
     pub(crate) fn wal_frames(&self) -> Result<u64, StorageError> {
         Ok(self.conn.wal_state()?.max_frame)
+    }
+
+    pub(crate) fn transaction_active(&self) -> bool {
+        !self.conn.get_auto_commit()
     }
 
     pub(crate) fn execute<I>(&self, sql: &str, params: I) -> Result<(), StorageError>
@@ -278,6 +292,18 @@ mod tests {
         driver
             .run_rows("SELECT 1", Vec::new(), |_| Ok(()))
             .expect("read memory store");
+    }
+
+    #[test]
+    fn transaction_state_tracks_explicit_rollback() {
+        let driver = Driver::open(":memory:storage-transaction-state").unwrap();
+        assert!(!driver.transaction_active());
+        driver
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, [])
+            .unwrap();
+        assert!(driver.transaction_active());
+        driver.execute(sql::bootstrap::ROLLBACK, []).unwrap();
+        assert!(!driver.transaction_active());
     }
 
     const SCAN: &str = "SELECT id FROM half_step ORDER BY id";

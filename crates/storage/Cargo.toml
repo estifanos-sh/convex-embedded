@@ -45,13 +45,16 @@ uuid = { version = "1", features = ["rng-getrandom"] }
 
 [dev-dependencies]
 criterion = "0.5"
-# Test-only: `tests/doc.rs` corrupts a store with ALTER TABLE to prove `setup` fails closed.
+# Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown.
 # Dev-dependency features are not unified into the shipped cdylib build (resolver = "2").
 turso_core = { version = "0.7", default-features = false, features = [
   "fs",
   "json",
   "uuid",
   "alter",
+  "ddl-extras",
+  "sql-functions-full",
+  "test_helper",
 ] }
 proptest = "1.11"
 

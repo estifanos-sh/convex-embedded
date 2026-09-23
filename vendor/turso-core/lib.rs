@@ -166,6 +166,8 @@ pub use storage::{
     pager::{Page, PageRef, Pager},
     wal::{CheckpointMode, CheckpointResult, Wal, WalAutoActions, WalFile, WalFileShared},
 };
+#[cfg(feature = "test_helper")]
+pub use storage::pager::CheckpointHookPhase;
 pub use translate::expr::{walk_expr_mut, WalkControl};
 pub use turso_ext::ContextDestructor;
 pub use turso_macros::{
@@ -2187,6 +2189,7 @@ impl Database {
         encryption_key: Option<EncryptionKey>,
         default_cache_size: i32,
     ) -> Result<Arc<Connection>> {
+        pager.bind_checkpoint_owner(Arc::downgrade(self), Arc::downgrade(&pager));
         let page_size = pager.get_page_size_unchecked();
         let encryption_cipher = self.encryption_cipher_mode.get();
         let conn = Arc::new(Connection {

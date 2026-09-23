@@ -350,7 +350,7 @@ impl Txn<'_> {
         match written {
             Ok(()) => self.commit_transaction()?,
             Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                let rolled = self.rollback();
                 self.driver.generation_write(previous_generation);
                 return Err(error.with_rollback(rolled));
             }
@@ -459,7 +459,7 @@ impl Txn<'_> {
         match self.transaction_commit() {
             Ok(()) => Ok(()),
             Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                let rolled = self.rollback();
                 self.rolled_back();
                 Err(error.with_rollback(rolled))
             }
@@ -483,16 +483,25 @@ impl Txn<'_> {
             Ok(value) => match self.transaction_commit() {
                 Ok(()) => Ok(value),
                 Err(error) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                    let rolled = self.rollback();
                     self.rolled_back();
                     Err(error.with_rollback(rolled))
                 }
             },
             Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                let rolled = self.rollback();
                 self.rolled_back();
                 Err(error.with_rollback(rolled))
             }
+        }
+    }
+
+    /// A failed WAL append may already have rolled the explicit transaction back inside the engine.
+    pub(super) fn rollback(&self) -> Result<(), StorageError> {
+        if self.driver.transaction_active() {
+            self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new())
+        } else {
+            Ok(())
         }
     }
 

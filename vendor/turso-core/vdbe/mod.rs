@@ -686,8 +686,15 @@ pub struct SequenceInnerTxState {
     )>,
 }
 
+pub(crate) struct CheckpointOwner {
+    pub(crate) pager: Arc<Pager>,
+    pub(crate) database: Arc<crate::Database>,
+    pub(crate) automatic: bool,
+}
+
 pub struct ProgramState {
     pub io_completions: Option<IOCompletions>,
+    pub(crate) checkpoint: Option<CheckpointOwner>,
     pub pc: InsnReference,
     pub(crate) cursors: Vec<Option<Cursor>>,
     cursor_seqs: Vec<i64>,
@@ -813,6 +820,7 @@ impl ProgramState {
         let registers = vec![Register::Value(Value::Null); max_registers].into_boxed_slice();
         Self {
             io_completions: None,
+            checkpoint: None,
             pc: 0,
             cursors,
             cursor_seqs,
@@ -914,6 +922,10 @@ impl ProgramState {
     }
 
     pub fn reset(&mut self, max_registers: Option<usize>, max_cursors: Option<usize>) {
+        turso_assert!(
+            self.checkpoint.is_none(),
+            "checkpoint owner must be released before reset"
+        );
         self.io_completions = None;
         self.pc = 0;
 
@@ -992,6 +1004,33 @@ impl ProgramState {
     pub(crate) fn record_statement_change(&self) {
         self.n_change.fetch_add(1, Ordering::SeqCst);
         self.n_total_change.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn drain_io(&mut self, io: &dyn crate::IO) -> Result<()> {
+        let Some(completions) = self.io_completions.as_ref() else {
+            return Ok(());
+        };
+        let completion = match completions {
+            IOCompletions::Single(completion) => completion,
+        };
+        let result = io.wait_for_completion(completion.clone());
+        if !completion.finished() {
+            if let Err(error) = io.drain_completions(std::slice::from_ref(completion)) {
+                if let Some(owner) = &self.checkpoint {
+                    let (barrier, error) = owner.pager.retain_failed_checkpoint_io(
+                        completion.clone(), result.err().unwrap_or(error), owner.database.clone(), false,
+                    );
+                    self.io_completions = Some(IOCompletions::Single(barrier));
+                    return Err(error);
+                }
+                if matches!(self.op_vacuum_state, VacuumOpState::InPlace(_)) {
+                    return Err(result.err().unwrap_or(error));
+                }
+                return Err(error);
+            }
+        }
+        self.io_completions = None;
+        result
     }
 
     pub(crate) fn record_total_change(&self) {
@@ -1538,7 +1577,9 @@ impl Program {
         query_mode: QueryMode,
         waker: Option<&Waker>,
     ) -> Result<StepResult> {
-        state.execution_state = ProgramExecutionState::Running;
+        if !state.is_interrupted() {
+            state.execution_state = ProgramExecutionState::Running;
+        }
         let result = match query_mode {
             QueryMode::Normal => self.normal_step(state, pager, waker),
             QueryMode::Explain => self.explain_step(state, pager),
@@ -1730,7 +1771,14 @@ impl Program {
                     return Ok(StepResult::IO);
                 }
                 if let Some(err) = io.get_error() {
-                    if pager.is_checkpointing() {
+                    if let Some(owner) = state.checkpoint.as_ref().filter(|owner| owner.automatic) {
+                        let IOCompletions::Single(completion) = io;
+                        let _retained = owner.pager.retain_failed_checkpoint_io(
+                            completion.clone(), err.into(), owner.database.clone(), false,
+                        );
+                    } else {
+                    let owned_checkpoint = state.checkpoint.is_some();
+                    if owned_checkpoint || pager.is_checkpointing() {
                         // Wrap IO errors that occurred during checkpointing in CheckpointFailed error,
                         // so that abort() knows not to try to rollback the transaction, because the transaction
                         // is already durable in the WAL and hence committed.
@@ -1743,6 +1791,12 @@ impl Program {
                                 "Abort also failed during checkpoint error handling: {abort_err}"
                             );
                         }
+                        // The checkpoint still holds the WAL's checkpoint guard and its phase
+                        // state; without releasing them here every later writer waits out its
+                        // busy timeout and the next checkpoint resumes a half-run backfill.
+                        if !owned_checkpoint {
+                            pager.cleanup_after_checkpoint_failure();
+                        }
                         return Err(checkpoint_err);
                     }
                     let err = err.into();
@@ -1750,6 +1804,7 @@ impl Program {
                         tracing::error!("Abort failed during error handling: {abort_err}");
                     }
                     return Err(err);
+                    }
                 }
                 state.io_completions = None;
             }
@@ -2309,6 +2364,7 @@ impl Program {
         tracing::debug!("txn_finish_result: {:?}", txn_finish_result);
         match txn_finish_result? {
             IOResult::Done(_) => {
+                program_state.checkpoint = None;
                 // Main pager commit done, now commit attached database pagers
                 match self.end_attached_write_txns(connection, rollback)? {
                     IOResult::Done(_) => {
@@ -2321,6 +2377,13 @@ impl Program {
                 }
             }
             IOResult::IO(io) => {
+                if pager.auto_checkpoint_pending() && program_state.checkpoint.is_none() {
+                    program_state.checkpoint = Some(CheckpointOwner {
+                        pager: pager.clone(),
+                        database: connection.db.clone(),
+                        automatic: true,
+                    });
+                }
                 tracing::trace!("Cacheflush IO");
                 *commit_state = CommitState::Committing;
                 return Ok(IOResult::IO(io));
@@ -2414,6 +2477,45 @@ impl Program {
         commit_state.step(mv_store)
     }
 
+    pub(crate) fn retain_failed_vacuum_io(
+        &self,
+        state: &mut ProgramState,
+        error: &LimboError,
+    ) -> Result<()> {
+        let VacuumOpState::InPlace(vacuum) = &mut state.op_vacuum_state else {
+            return Ok(());
+        };
+        let Some(IOCompletions::Single(completion)) = &state.io_completions else {
+            return Ok(());
+        };
+        if let Some((barrier, _)) = vacuum.retain_failed_checkpoint_io(
+            &self.connection,
+            completion.clone(),
+            error.clone(),
+        )? {
+            state.io_completions = Some(IOCompletions::Single(barrier));
+        }
+        Ok(())
+    }
+
+    fn finalize_published_auto_commit(&self, pager: &Pager) -> Result<()> {
+        pager.commit_wal_end();
+        let savepoints = pager.clear_savepoints();
+        self.connection
+            .set_tx_state(crate::connection::TransactionState::None);
+        self.connection.rollback_attached_wal_txns();
+        savepoints
+    }
+
+    pub(crate) fn abandon_published_auto_commit(&self, state: &mut ProgramState) -> Result<()> {
+        let Some(owner) = state.checkpoint.as_ref().filter(|owner| owner.automatic) else {
+            return Ok(());
+        };
+        let pager = owner.pager.clone();
+        state.checkpoint = None;
+        self.finalize_published_auto_commit(&pager)
+    }
+
     /// Aborts the program due to various conditions (explicit error, interrupt or reset of unfinished statement) by rolling back the transaction
     /// This method is no-op if program was already finished (either aborted or executed to completion)
     /// Returns an error if cleanup operations (savepoint rollback/release) fail.
@@ -2435,6 +2537,21 @@ impl Program {
         }
 
         let mut abort_error: Option<LimboError> = None;
+        let io = state.checkpoint.as_ref().map_or(pager, |owner| &owner.pager).io.clone();
+        if let Err(err) = state.drain_io(io.as_ref()) {
+            if state.io_completions.is_some() {
+                self.retain_failed_vacuum_io(state, &err)?;
+                return Err(err);
+            }
+            capture_abort_error(&mut abort_error, err, "Error draining IO during abort");
+        }
+        let committed_checkpoint = state.checkpoint.as_ref().is_some_and(|owner| owner.automatic);
+        if let Some(owner) = state.checkpoint.take() {
+            owner.pager.cleanup_after_checkpoint_failure();
+            if owner.automatic {
+                self.finalize_published_auto_commit(&owner.pager)?;
+            }
+        }
         // MVCC auto-checkpoint is owned by commit_state, not by normal_step().
         // If its yielded I/O fails, normal_step sees the error before
         // CommitStateMachine::Checkpoint gets another step, so the checkpoint
@@ -2522,7 +2639,7 @@ impl Program {
             }
         }
         // Errors from nested statements are handled by the parent statement.
-        if !self.connection.is_nested_stmt() && !self.is_trigger_subprogram() {
+        if !committed_checkpoint && !self.connection.is_nested_stmt() && !self.is_trigger_subprogram() {
             let unfinished_statement_reset_or_drop =
                 err.is_none() && state.execution_state.is_running();
             let inside_explicit_transaction = !self.connection.get_auto_commit();

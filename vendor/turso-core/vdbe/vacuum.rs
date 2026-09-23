@@ -1348,6 +1348,33 @@ impl VacuumInPlaceOpContext {
         )
     }
 
+    pub(crate) fn retain_failed_checkpoint_io(
+        &mut self,
+        connection: &Arc<Connection>,
+        completion: Completion,
+        error: LimboError,
+    ) -> Result<Option<(Completion, LimboError)>> {
+        if !matches!(self.phase, VacuumInPlacePhase::Checkpoint)
+            || self.cleanup_state.source_tx_open
+            || self.cleanup_state.checkpoint_cleanup != CheckpointLockCleanup::AbortCheckpoint
+            || !self.cleanup_state.vacuum_lock_held
+        {
+            return Ok(None);
+        }
+
+        let database = connection.get_database_from_index(self.db)?;
+        let pager = connection.get_pager_from_database_index(&self.db)?;
+        let committed_image = self
+            .committed_image
+            .take()
+            .expect("published VACUUM checkpoint requires committed image");
+        install_committed_vacuum_image(connection, self.db, &committed_image);
+        let retained = pager.retain_failed_checkpoint_io(completion, error, database, true);
+        self.cleanup_state.checkpoint_cleanup = CheckpointLockCleanup::None;
+        self.cleanup_state.vacuum_lock_held = false;
+        Ok(Some(retained))
+    }
+
     pub(crate) fn cleanup(self, connection: &Arc<Connection>) -> Result<()> {
         let Self {
             db,
@@ -2048,7 +2075,8 @@ fn vacuum_in_place_step(
                 let wal_file = wal.wal_file()?;
                 let mut batch = IOWriteBatch::new(wal_file);
                 batch.writev(prepared.offset, &prepared.bufs);
-                let completions = batch.submit()?;
+                let mut completions = Vec::new();
+                batch.submit(&mut completions)?;
 
                 *phase = VacuumInPlacePhase::WriteWalBatch {
                     total_pages: *total_pages,
@@ -2254,10 +2282,16 @@ fn vacuum_in_place_step(
                         tracing::error!("VACUUM post-commit checkpoint failed: {err}");
                         source_pager.cleanup_after_checkpoint_failure();
                         cleanup_state.checkpoint_cleanup = CheckpointLockCleanup::None;
-                        let committed_image = committed_image.take().expect(
-                            "VACUUM checkpoint failure after publish requires captured metadata",
-                        );
-                        install_committed_vacuum_image(connection, db, &committed_image);
+                        if let Some(committed_image) = committed_image.take() {
+                            install_committed_vacuum_image(connection, db, &committed_image);
+                        } else {
+                            turso_assert!(
+                                !cleanup_state.vacuum_lock_held
+                                    && cleanup_state.checkpoint_cleanup
+                                        == CheckpointLockCleanup::None,
+                                "VACUUM committed image must be installed before transfer"
+                            );
+                        }
                         if cleanup_state.vacuum_lock_held {
                             if let Some(wal) = source_pager.wal.as_ref() {
                                 wal.release_vacuum_lock();

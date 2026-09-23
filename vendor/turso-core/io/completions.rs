@@ -3,7 +3,7 @@ use core::fmt::{self, Debug};
 use std::{
     future::Future,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, OnceLock,
     },
     task::{Poll, Waker},
@@ -109,6 +109,7 @@ pub(super) struct CompletionInner {
     context: Context,
     /// Optional parent group this completion belongs to
     parent: OnceLock<Arc<GroupCompletionInner>>,
+    parent_notified: AtomicBool,
     /// Keeps the write buffer alive for async I/O backends (io_uring, VFS)
     /// where pwrite returns before the kernel has consumed the buffer.
     write_buffer: OnceLock<Arc<Buffer>>,
@@ -180,14 +181,9 @@ impl CompletionGroup {
                 CompletionType::Group(g) => &g.inner,
                 _ => unreachable!(),
             };
-            // Return early if there was an error.
             if let Some(err) = c.get_error() {
                 let _ = group_inner.result.set(Some(err));
-                group_inner.outstanding.store(0, Ordering::SeqCst);
-                (group_inner.complete)(Err(err));
-                return group;
             }
-            // Mark the successful completion as done.
             group_inner.outstanding.fetch_sub(1, Ordering::SeqCst);
         }
 
@@ -198,7 +194,8 @@ impl CompletionGroup {
         if group_inner.outstanding.load(Ordering::SeqCst) == 0 {
             // Set result to Some(None) on success so succeeded() returns true
             let _ = group_inner.result.set(None);
-            (group_inner.complete)(Ok(0));
+            let result = group_inner.result.get().and_then(|error| *error);
+            group.callback(result.map_or(Ok(0), Err));
         }
         group
     }
@@ -284,6 +281,7 @@ impl CompletionInner {
             result: OnceLock::new(),
             context: Context::new(),
             parent: OnceLock::new(),
+            parent_notified: AtomicBool::new(false),
             write_buffer: OnceLock::new(),
         }
     }
@@ -429,10 +427,7 @@ impl Completion {
     /// Checks if the Completion completed or errored
     pub fn finished(&self) -> bool {
         match &self.inner {
-            Some(inner) => match &inner.completion_type {
-                CompletionType::Group(g) => g.inner.outstanding.load(Ordering::SeqCst) == 0,
-                _ => inner.result.get().is_some(),
-            },
+            Some(inner) => inner.result.get().is_some(),
             None => true,
         }
     }
@@ -458,6 +453,12 @@ impl Completion {
     }
 
     pub fn abort(&self) {
+        if let Some(inner) = &self.inner {
+            if let CompletionType::Group(group) = &inner.completion_type {
+                let _ = group.inner.result.set(Some(CompletionError::Aborted));
+                return;
+            }
+        }
         self.error(CompletionError::Aborted);
     }
 
@@ -490,35 +491,33 @@ impl Completion {
             // Use callback error if present, otherwise use the original IO error
             let final_error = callback_error.or_else(|| result.err());
 
-            if let Some(group) = inner.parent.get() {
-                // Capture first error in group
-                if let Some(err) = final_error {
-                    let _ = group.result.set(Some(err));
-                }
-                let prev = group.outstanding.fetch_sub(1, Ordering::SeqCst);
-                if prev > 1 {
-                    // progress wake so the waiter keeps driving io.step,
-                    // If prev > 1, there are still children outstanding after this one.
-                    if let Some(group_completion) = group.self_completion.get() {
-                        group_completion.wake();
-                    }
-                }
-                // If this was the last completion in the group, trigger the group's callback
-                // which will recursively call this same callback() method to notify parents
-                if prev == 1 {
-                    // Set result to Some(None) on success so succeeded() returns true
-                    let _ = group.result.set(None);
-                    if let Some(group_completion) = group.self_completion.get() {
-                        let group_result = group.result.get().and_then(|e| *e);
-                        group_completion.callback(group_result.map_or(Ok(0), Err));
-                    }
-                }
-            }
-
             final_error
         });
+        self.notify_parent();
         // call the waker regardless
         inner.context.wake();
+    }
+
+    fn notify_parent(&self) {
+        let inner = self.get_inner();
+        let (Some(group), Some(error)) = (inner.parent.get(), inner.result.get()) else {
+            return;
+        };
+        if inner.parent_notified.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(error) = error {
+            let _ = group.result.set(Some(*error));
+        }
+        let previous = group.outstanding.fetch_sub(1, Ordering::SeqCst);
+        if previous == 1 {
+            let _ = group.result.set(None);
+            if let Some(completion) = group.self_completion.get() {
+                completion.callback(group.result.get().and_then(|error| *error).map_or(Ok(0), Err));
+            }
+        } else if let Some(completion) = group.self_completion.get() {
+            completion.wake();
+        }
     }
 
     /// only call this method if you are sure that the completion is
@@ -542,6 +541,8 @@ impl Completion {
         if self.get_inner().parent.set(group_inner.clone()).is_err() {
             panic!("completion can only be linked once");
         }
+        // Completion can race parent attachment; either side must finish the notification.
+        self.notify_parent();
     }
 }
 
@@ -836,7 +837,10 @@ mod tests {
 
         let group = group.build();
 
-        // Group should immediately fail with the error
+        assert!(!group.finished());
+        assert!(!group.succeeded());
+        assert_eq!(group.get_error(), Some(CompletionError::Aborted));
+        c2.complete(0);
         assert!(group.finished());
         assert!(!group.succeeded());
         assert_eq!(group.get_error(), Some(CompletionError::Aborted));

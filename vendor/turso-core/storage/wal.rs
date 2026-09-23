@@ -728,8 +728,12 @@ pub trait Wal: Debug + Send + Sync {
     fn finish_append_frames_commit(&self) -> Result<()>;
 
     fn should_checkpoint(&self) -> bool;
-    fn checkpoint(&self, pager: &Pager, mode: CheckpointMode)
-        -> Result<IOResult<CheckpointResult>>;
+    fn checkpoint(
+        &self,
+        pager: &Pager,
+        mode: CheckpointMode,
+        sync_mode: crate::SyncMode,
+    ) -> Result<IOResult<CheckpointResult>>;
     fn install_durable_backfill_proof(
         &self,
         max_frame: u64,
@@ -767,6 +771,13 @@ pub trait Wal: Debug + Send + Sync {
     fn backfill_frame(&self) -> u64;
     fn rollback(&self, rollback_to: Option<RollbackTo>);
     fn abort_checkpoint(&self);
+    fn checkpoint_barrier(
+        &self,
+        completion: Completion,
+        result: Option<CheckpointResult>,
+        database: Arc<crate::Database>,
+        vacuum: bool,
+    ) -> Completion;
     fn get_last_checksum(&self) -> (u32, u32);
 
     /// Return unique set of pages changed **after** frame_watermark position and until current WAL session max_frame_no
@@ -787,6 +798,9 @@ pub trait Wal: Debug + Send + Sync {
         result: &mut CheckpointResult,
         sync_type: FileSyncType,
     ) -> Result<IOResult<()>>;
+
+    /// Make the WAL reusable only after the checkpoint's DB writes are durable.
+    fn restart_after_checkpoint(&self, result: &CheckpointResult) -> Result<()>;
 
     /// Try to acquire the checkpoint serialization lock. Returns `Busy` if
     /// another checkpointer or VACUUM already holds it. Used by plain VACUUM
@@ -815,8 +829,11 @@ pub trait Wal: Debug + Send + Sync {
     /// method consumes that raw checkpoint-lock ownership: on success the guard
     /// is held by the checkpoint state machine, and on early failure it is
     /// released before returning.
-    fn vacuum_checkpoint_with_held_lock(&self, pager: &Pager)
-        -> Result<IOResult<CheckpointResult>>;
+    fn vacuum_checkpoint_with_held_lock(
+        &self,
+        pager: &Pager,
+        sync_mode: crate::SyncMode,
+    ) -> Result<IOResult<CheckpointResult>>;
 
     /// Release the exclusive VACUUM lock acquired by `begin_vacuum_blocking_tx`.
     /// VACUUM calls this once done, after which new
@@ -2389,6 +2406,9 @@ impl WalCoordination for ShmWalCoordination {
 #[derive(Debug, Clone)]
 pub enum CheckpointState {
     Start,
+    SyncWal {
+        completion: Completion,
+    },
     Processing,
     /// Determine the checkpoint result: update nBackfills, restart log if needed.
     DetermineResult,
@@ -3859,8 +3879,9 @@ impl Wal for WalFile {
         &self,
         pager: &Pager,
         mode: CheckpointMode,
+        sync_mode: crate::SyncMode,
     ) -> Result<IOResult<CheckpointResult>> {
-        self.checkpoint_inner(pager, mode, CheckpointLockSource::Acquire)
+        self.checkpoint_inner(pager, mode, sync_mode, CheckpointLockSource::Acquire)
             .inspect_err(|e| {
                 tracing::debug!("WAL checkpoint failed: {e}");
                 let _ = self.checkpoint_guard.write().take();
@@ -3871,12 +3892,14 @@ impl Wal for WalFile {
     fn vacuum_checkpoint_with_held_lock(
         &self,
         pager: &Pager,
+        sync_mode: crate::SyncMode,
     ) -> Result<IOResult<CheckpointResult>> {
         self.checkpoint_inner(
             pager,
             CheckpointMode::Truncate {
                 upper_bound_inclusive: None,
             },
+            sync_mode,
             CheckpointLockSource::HeldByCaller,
         )
         .inspect_err(|e| {
@@ -4033,6 +4056,40 @@ impl Wal for WalFile {
     fn abort_checkpoint(&self) {
         let _ = self.checkpoint_guard.write().take();
         self.reset_internal_states();
+    }
+
+    fn checkpoint_barrier(
+        &self,
+        completion: Completion,
+        result: Option<CheckpointResult>,
+        database: Arc<crate::Database>,
+        vacuum: bool,
+    ) -> Completion {
+        let vacuum_guard = if vacuum {
+            let guard = self.vacuum_lock_guard.write().take();
+            turso_assert!(
+                guard.as_ref().is_some_and(VacuumLockGuard::is_write),
+                "VACUUM checkpoint barrier requires exclusive vacuum guard"
+            );
+            guard
+        } else {
+            None
+        };
+        let retained = Mutex::new((
+            self.checkpoint_guard.write().take(),
+            result,
+            vacuum_guard,
+            Some(database),
+        ));
+        let mut group = CompletionGroup::new(move |_| {
+            let mut retained = retained.lock();
+            retained.0.take();
+            retained.1.take();
+            retained.2.take();
+            retained.3.take();
+        });
+        group.add(&completion);
+        group.build()
     }
 
     fn try_begin_vacuum_checkpoint_lock(&self) -> Result<()> {
@@ -4560,6 +4617,17 @@ impl Wal for WalFile {
     ) -> Result<IOResult<()>> {
         self.truncate_log(result, sync_type)
     }
+
+    fn restart_after_checkpoint(&self, result: &CheckpointResult) -> Result<()> {
+        turso_assert!(
+            matches!(result.maybe_guard, Some(CheckpointLocks::Writer { .. })),
+            "WAL restart requires the checkpoint's writer guard"
+        );
+        let snapshot = self.coordination.begin_restart(self.io.as_ref())?;
+        self.apply_restart_snapshot(snapshot);
+        self.coordination.end_restart();
+        Ok(())
+    }
 }
 
 impl WalFile {
@@ -4701,6 +4769,7 @@ impl WalFile {
         &self,
         pager: &Pager,
         mode: CheckpointMode,
+        sync_mode: crate::SyncMode,
         lock_source: CheckpointLockSource,
     ) -> Result<IOResult<CheckpointResult>> {
         loop {
@@ -4790,6 +4859,26 @@ impl WalFile {
                         oc_min_frame,
                         oc_max_frame,
                     );
+                    if oc_max_frame >= oc_min_frame && sync_mode != crate::SyncMode::Off {
+                        // A partial backfill can split a transaction. Its complete committed WAL
+                        // must survive before any DB page can persist. Do not clear commit-dirty
+                        // state: a passive checkpoint allows later appends during this sync.
+                        let completion = self
+                            .coordination
+                            .wal_file()?
+                            .sync(Completion::new_sync(|_| {}), pager.get_sync_type())?;
+                        self.ongoing_checkpoint.write().state =
+                            CheckpointState::SyncWal { completion };
+                    }
+                }
+                CheckpointState::SyncWal { completion } => {
+                    if !completion.finished() {
+                        io_yield_one!(completion);
+                    }
+                    if let Some(error) = completion.get_error() {
+                        return Err(LimboError::CompletionError(error));
+                    }
+                    self.ongoing_checkpoint.write().state = CheckpointState::Processing;
                 }
                 // For locality, reading is ordered by frame ID, and writing ordered by page ID.
                 // the more consecutive page ID's that we submit together, the fewer overall
@@ -4891,7 +4980,7 @@ impl WalFile {
                     }
                 }
                 // All eligible frames copied to the db file.
-                // Compute checkpoint result, update nBackfills, restart log if needed.
+                // Compute the result; the pager publishes it after DB sync.
                 CheckpointState::DetermineResult => {
                     let mut ongoing_chkpt = self.ongoing_checkpoint.write();
                     turso_assert!(
@@ -4916,31 +5005,13 @@ impl WalFile {
                     if mode.require_all_backfilled() && !checkpoint_result.everything_backfilled() {
                         return Err(LimboError::Busy);
                     }
-                    if mode.should_restart_log() {
-                        turso_assert!(
-                            matches!(
-                                *self.checkpoint_guard.read(),
-                                Some(CheckpointLocks::Writer { .. })
-                            ),
-                            "We must hold writer and checkpoint locks to restart the log",
-                            { "checkpoint_guard": *self.checkpoint_guard.read() }
-                        );
-                        self.restart_log()?;
-                    }
                     ongoing_chkpt.state = CheckpointState::Finalize {
                         checkpoint_result: Some(checkpoint_result),
                     };
                 }
                 CheckpointState::Finalize { .. } => {
-                    // NOTE: For TRUNCATE mode, WAL truncation is NOT done here.
-                    // It is deferred to pager.rs after the DB file has been synced,
-                    // at which point it calls truncate_wal().
-                    // This ensures data durability: if a crash occurs after WAL truncation
-                    // but before DB sync, the data would be lost. By truncating the WAL
-                    // only after the DB is safely synced, we guarantee recoverability.
-                    if mode.should_restart_log() {
-                        Self::unlock_after_restart(&self.coordination, None);
-                    }
+                    // Restart and truncation both wait for DB sync in the pager. Resetting the
+                    // shared generation here would let a writer erase recovery frames if sync fails.
                     let mut checkpoint_result = {
                         let mut oc = self.ongoing_checkpoint.write();
                         let CheckpointState::Finalize {
@@ -5074,13 +5145,6 @@ impl WalFile {
         result
     }
 
-    fn restart_log(&self) -> Result<()> {
-        tracing::debug!("restart_log");
-        let snapshot = self.coordination.begin_restart(self.io.as_ref())?;
-        self.apply_restart_snapshot(snapshot);
-        Ok(())
-    }
-
     /// Truncate WAL file to zero and sync it. Called by pager AFTER DB file is synced.
     #[aristo::intent("WAL truncate is atomic: no committed frame can be observed lost across the truncate operation\n", id = "aristos:wal_truncate_atomic_under_concurrent_writers", verify = "full", parent = "wal_protocol_correctness")]
     fn truncate_log(
@@ -5129,18 +5193,6 @@ impl WalFile {
         self.min_frame.store(0, Ordering::Release);
         self.checkpoint_seq
             .store(snapshot.checkpoint_seq, Ordering::Release);
-    }
-
-    // unlock shared read locks taken by RESTART/TRUNCATE checkpoint modes
-    fn unlock_after_restart(coordination: &Arc<dyn WalCoordination>, e: Option<&LimboError>) {
-        coordination.end_restart();
-        if let Some(e) = e {
-            mark_unlikely();
-            tracing::debug!(
-                "Failed to restart WAL header: {:?}, releasing read locks",
-                e
-            );
-        }
     }
 
     fn acquire_proper_checkpoint_guard(
@@ -6106,8 +6158,7 @@ pub mod test {
     }
 
     fn run_checkpoint_until_done(pager: &crate::Pager, mode: CheckpointMode) -> CheckpointResult {
-        // Use pager.checkpoint() instead of wal.checkpoint() directly because
-        // WAL truncation (for TRUNCATE mode) now happens in pager's TruncateWalFile phase.
+        // WAL restart and truncation belong to the pager's post-DB-sync phases.
         pager
             .io
             .block(|| pager.checkpoint(mode, crate::SyncMode::Full, true))
@@ -6121,7 +6172,7 @@ pub mod test {
     ) -> CheckpointResult {
         let wal = pager.wal.as_ref().expect("wal should be present");
         loop {
-            match wal.checkpoint(pager, mode) {
+            match wal.checkpoint(pager, mode, SyncMode::Full) {
                 Ok(IOResult::IO(io)) => io.wait(db.io.as_ref()).unwrap(),
                 Ok(IOResult::Done(result)) => return result,
                 Err(err) => panic!("checkpoint should succeed: {err:?}"),
@@ -9303,22 +9354,13 @@ pub mod test {
 
         // checkpoint should succeed here because the wal is fully checkpointed (empty)
         // so the reader is using readmark0 to read directly from the db file.
-        let p = conn1.pager.load();
-        let w = p.wal.as_ref().unwrap();
-        loop {
-            match w.checkpoint(&p, CheckpointMode::Restart) {
-                Ok(IOResult::IO(io)) => {
-                    io.wait(db.io.as_ref()).unwrap();
-                }
-                e => {
-                    assert!(
-                        matches!(e, Err(LimboError::Busy)),
-                        "reader is holding readmark0 we should return Busy"
-                    );
-                    break;
-                }
-            }
-        }
+        assert!(
+            matches!(
+                conn1.checkpoint(CheckpointMode::Restart),
+                Err(LimboError::Busy)
+            ),
+            "reader is holding readmark0 we should return Busy"
+        );
         conn2.pager.load().end_read_tx();
 
         conn1
@@ -9331,25 +9373,13 @@ pub mod test {
         }
         // now that we have some frames to checkpoint, try again
         conn2.pager.load().begin_read_tx().unwrap();
-        let p = conn1.pager.load();
-        let w = p.wal.as_ref().unwrap();
-        loop {
-            match w.checkpoint(&p, CheckpointMode::Restart) {
-                Ok(IOResult::IO(io)) => {
-                    io.wait(db.io.as_ref()).unwrap();
-                }
-                Ok(IOResult::Done(_)) => {
-                    panic!("Checkpoint should not have succeeded");
-                }
-                Err(e) => {
-                    assert!(
-                        matches!(e, LimboError::Busy),
-                        "should return busy if we have readers"
-                    );
-                    break;
-                }
-            }
-        }
+        assert!(
+            matches!(
+                conn1.checkpoint(CheckpointMode::Restart),
+                Err(LimboError::Busy)
+            ),
+            "should return busy if we have readers"
+        );
     }
 
     #[test]
@@ -9503,7 +9533,7 @@ pub mod test {
         let result = {
             let pager = conn1.pager.load();
             let wal = pager.wal.as_ref().unwrap();
-            wal.checkpoint(&pager, CheckpointMode::Restart)
+            wal.checkpoint(&pager, CheckpointMode::Restart, SyncMode::Full)
         };
 
         assert!(
@@ -9861,7 +9891,7 @@ pub mod test {
         {
             let pager = conn1.pager.load();
             let wal = pager.wal.as_ref().unwrap();
-            let result = wal.checkpoint(&pager, CheckpointMode::Restart);
+            let result = wal.checkpoint(&pager, CheckpointMode::Restart, SyncMode::Full);
 
             assert!(
                 matches!(result, Err(LimboError::Busy)),
@@ -9969,7 +9999,7 @@ pub mod test {
             let pager = writer.pager.load();
             let wal = pager.wal.as_ref().unwrap();
             loop {
-                match wal.checkpoint(&pager, CheckpointMode::Full) {
+                match wal.checkpoint(&pager, CheckpointMode::Full, SyncMode::Full) {
                     Ok(IOResult::IO(io)) => {
                         // Drive any pending IO (should quickly become Busy or Done)
                         io.wait(db.io.as_ref()).unwrap();

@@ -501,6 +501,24 @@ impl Statement {
         }
     }
 
+    fn release_execution_counts(&mut self, preserve_active_root_count: bool) {
+        if self.state.is_active_write {
+            let previous = self
+                .program
+                .connection
+                .n_active_writes
+                .fetch_sub(1, Ordering::SeqCst);
+            turso_assert!(
+                previous == 1,
+                "resetting a writer with {previous} active writer(s)"
+            );
+            self.state.is_active_write = false;
+        }
+        if !preserve_active_root_count {
+            self.release_active_root_if_counted();
+        }
+    }
+
     fn _step(&mut self, waker: Option<&Waker>) -> Result<StepResult> {
         if !self.counted_as_active_root && matches!(self.origin, StatementOrigin::Root) {
             self.program
@@ -1326,14 +1344,23 @@ impl Statement {
 
         let mut reset_error: Option<LimboError> = None;
 
-        if let Some(io) = self.state.io_completions.take() {
-            if let Err(err) = io.wait(self.pager.io.as_ref()) {
-                capture_reset_error(
-                    &mut reset_error,
-                    err,
-                    "Error while draining pending IO during statement reset",
-                );
+        let io = self
+            .state
+            .checkpoint
+            .as_ref()
+            .map_or(&self.pager, |owner| &owner.pager)
+            .io
+            .clone();
+        if let Err(err) = self.state.drain_io(io.as_ref()) {
+            if self.state.io_completions.is_some() {
+                self.program.retain_failed_vacuum_io(&mut self.state, &err)?;
+                return Err(err);
             }
+            capture_reset_error(
+                &mut reset_error,
+                err,
+                "Error while draining pending IO during statement reset",
+            );
         }
 
         if self.state.execution_state.is_running() {
@@ -1426,24 +1453,7 @@ impl Statement {
                 );
             }
         }
-        // Safety net: if end_statement wasn't reached (e.g. statement dropped
-        // mid-execution), ensure n_active_writes is decremented before reset
-        // clears the flag.
-        if self.state.is_active_write {
-            let previous = self
-                .program
-                .connection
-                .n_active_writes
-                .fetch_sub(1, Ordering::SeqCst);
-            turso_assert!(
-                previous == 1,
-                "resetting a writer with {previous} active writer(s)"
-            );
-            self.state.is_active_write = false;
-        }
-        if self.counted_as_active_root && !preserve_active_root_count {
-            self.release_active_root_if_counted();
-        }
+        self.release_execution_counts(preserve_active_root_count);
         self.cleanup_orphaned_seq_inner_tx();
         self.state.reset(max_registers, max_cursors);
         self.busy = false;
@@ -1486,6 +1496,10 @@ impl Drop for Statement {
         // transaction/savepoint finalization belongs to this statement or to its
         // parent, so we release the nested guard only after reset completes.
         self.reset_best_effort();
+        if let Err(err) = self.program.abandon_published_auto_commit(&mut self.state) {
+            tracing::error!("Failed to finalize published commit during statement drop: {err}");
+        }
+        self.release_execution_counts(false);
         if self.nested_guard_active {
             self.program.connection.end_nested();
             self.nested_guard_active = false;

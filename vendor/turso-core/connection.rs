@@ -2262,7 +2262,7 @@ impl Connection {
         } else {
             self.pager
                 .load()
-                .blocking_checkpoint(mode, self.get_sync_mode())
+                .blocking_checkpoint(mode, self.get_sync_mode(), self.db.clone())
         }
     }
 
@@ -2311,7 +2311,7 @@ impl Connection {
         {
             self.pager
                 .load()
-                .checkpoint_shutdown(self.wal_auto_actions(), self.get_sync_mode())?;
+                .checkpoint_shutdown(self.wal_auto_actions(), self.get_sync_mode(), self.db.clone())?;
         };
         Ok(())
     }
@@ -3041,6 +3041,14 @@ impl Connection {
             }
             _ => Ok(self.attached_databases.read().get_pager_by_index(index)),
         }
+    }
+
+    pub(crate) fn get_database_from_index(&self, index: usize) -> Result<Arc<Database>> {
+        match index {
+            crate::MAIN_DB_ID => Some(self.db.clone()),
+            crate::TEMP_DB_ID => self.temp.database.read().as_ref().map(|temp| temp.db.clone()),
+            _ => self.attached_databases.read().get_database_by_index(index),
+        }.ok_or_else(|| LimboError::InternalError("checkpoint database is missing".into()))
     }
 
     /// Get the database name for a given database index.
@@ -4797,6 +4805,24 @@ impl Connection {
         self.rollback_attached_wal_txns();
         self.set_tx_state(TransactionState::None);
         self.clear_tx_poison();
+    }
+
+    /// A failed explicit COMMIT has already enabled autocommit, so normal abort cleanup skips its
+    /// dirty page cache. Busy is excluded because SQLite leaves that transaction open for retry.
+    pub(crate) fn rollback_failed_commit(
+        &self,
+        pager: &Arc<Pager>,
+        mv_store: Option<&Arc<MvStore>>,
+        rollback: bool,
+        error: &LimboError,
+    ) {
+        if rollback || mv_store.is_some() || matches!(error, LimboError::Busy) {
+            return;
+        }
+        if !matches!(self.get_tx_state(), TransactionState::Write { .. }) {
+            return;
+        }
+        self.rollback_current_txn_state(pager, true);
     }
 
     /// Roll back transaction state for helpers that start a manual `BEGIN`

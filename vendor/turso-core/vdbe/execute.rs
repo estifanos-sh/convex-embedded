@@ -618,6 +618,11 @@ pub fn op_checkpoint(
         state.pc += 1;
         return Ok(InsnFunctionStepResult::Step);
     }
+    if state.checkpoint.is_none() && pager.is_checkpointing() {
+        state.registers[*dest].set_int(1);
+        state.pc += 1;
+        return Ok(InsnFunctionStepResult::Step);
+    }
 
     // In autocommit mode, this statement can still hold an implicit read tx.
     // RESTART/TRUNCATE checkpoint needs to restart WAL and may fail with Busy
@@ -674,6 +679,13 @@ pub fn op_checkpoint(
         state.pc += 1;
         return Ok(InsnFunctionStepResult::Step);
     }
+    if state.checkpoint.is_none() {
+        state.checkpoint = Some(super::CheckpointOwner {
+            pager: pager.clone(),
+            database: program.connection.get_database_from_index(*database)?,
+            automatic: false,
+        });
+    }
     let step_result = pager.checkpoint(*checkpoint_mode, program.connection.get_sync_mode(), true);
     match step_result {
         Ok(IOResult::Done(CheckpointResult {
@@ -681,6 +693,7 @@ pub fn op_checkpoint(
             wal_total_backfilled,
             ..
         })) => {
+            state.checkpoint = None;
             // https://sqlite.org/pragma.html#pragma_wal_checkpoint
             // 1st col: 1 (checkpoint SQLITE_BUSY) or 0 (not busy).
             state.registers[*dest].set_int(0);
@@ -695,7 +708,11 @@ pub fn op_checkpoint(
         Ok(IOResult::IO(io)) => Ok(InsnFunctionStepResult::IO(io)),
         Err(err) => {
             tracing::debug!("PRAGMA wal_checkpoint failed: {err:?}");
-            pager.clear_checkpoint_state();
+            state.checkpoint = None;
+            pager.cleanup_after_checkpoint_failure();
+            if !matches!(err, LimboError::Busy) {
+                return Err(err);
+            }
             state.registers[*dest].set_int(1);
             state.pc += 1;
             Ok(InsnFunctionStepResult::Step)
@@ -4156,6 +4173,9 @@ pub fn op_auto_commit(
         let res = program
             .commit_txn(pager.clone(), state, mv_store.as_ref(), *rollback)
             .map(Into::into);
+        if let Err(err) = &res {
+            conn.rollback_failed_commit(pager, mv_store.as_ref(), *rollback, err);
+        }
         // Only clear after a final, successful non-rollback COMMIT.
         if fk_on
             && !*rollback
@@ -4288,10 +4308,14 @@ pub fn op_auto_commit(
 
     let res = match program
         .commit_txn(pager.clone(), state, mv_store.as_ref(), *rollback)
-        .map(Into::<InsnFunctionStepResult>::into)?
+        .map(Into::<InsnFunctionStepResult>::into)
     {
-        res @ (InsnFunctionStepResult::Done | InsnFunctionStepResult::Step) => res,
-        res @ (InsnFunctionStepResult::IO(_) | InsnFunctionStepResult::Row) => return Ok(res),
+        Ok(res @ (InsnFunctionStepResult::Done | InsnFunctionStepResult::Step)) => res,
+        Ok(res @ (InsnFunctionStepResult::IO(_) | InsnFunctionStepResult::Row)) => return Ok(res),
+        Err(err) => {
+            conn.rollback_failed_commit(pager, mv_store.as_ref(), *rollback, &err);
+            return Err(err);
+        }
     };
 
     if mv_store.is_none() {
@@ -16473,6 +16497,13 @@ fn op_journal_mode_inner(
                         return Ok(InsnFunctionStepResult::Step);
                     }
                 };
+
+                #[cfg(not(feature = "mvcc"))]
+                if matches!(new_mode, journal_mode::JournalMode::Mvcc) {
+                    return Err(LimboError::InvalidArgument(
+                        "MVCC is not supported in this build".to_string(),
+                    ));
+                }
 
                 // If same mode, just return
                 if prev_mode == new_mode {

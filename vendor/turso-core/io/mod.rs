@@ -166,31 +166,68 @@ pub trait File: Send + Sync {
         }
         // naive default implementation can be overridden on backends where it makes sense to
         let mut pos = pos;
-        let outstanding = Arc::new(AtomicUsize::new(buffers.len()));
+        let count = buffers.len();
+        // The extra reference keeps inline callbacks from finishing the aggregate before
+        // a later submission error has been recorded.
+        let outstanding = Arc::new(AtomicUsize::new(count + 1));
         let total_written = Arc::new(AtomicUsize::new(0));
+        let first_error = Arc::new(crate::sync::OnceLock::new());
 
-        for buf in buffers {
+        for (index, buf) in buffers.into_iter().enumerate() {
             let len = buf.len();
             let child_c = {
                 let c_main = c.clone();
                 let outstanding = outstanding.clone();
                 let total_written = total_written.clone();
-                Completion::new_write(move |n| {
-                    if let Ok(n) = n {
-                        // accumulate bytes actually reported by the backend
-                        total_written.fetch_add(n as usize, Ordering::SeqCst);
-                        if outstanding.fetch_sub(1, Ordering::AcqRel) == 1 {
-                            // last one finished
+                let first_error = first_error.clone();
+                Completion::new_write(move |result| {
+                    match result {
+                        Ok(n) => {
+                            total_written.fetch_add(n as usize, Ordering::SeqCst);
+                        }
+                        Err(err) => {
+                            let _ = first_error.set(err);
+                        }
+                    }
+                    if outstanding.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        if let Some(err) = first_error.get() {
+                            c_main.error(*err);
+                        } else {
                             c_main.complete(total_written.load(Ordering::Acquire) as i32);
                         }
                     }
                 })
             };
-            if let Err(e) = self.pwrite(pos, buf.clone(), child_c) {
-                c.abort();
-                return Err(e);
+            if let Err(error) = self.pwrite(pos, buf, child_c.clone()) {
+                let completion_error = match &error {
+                    crate::LimboError::CompletionError(error) => *error,
+                    _ => {
+                        crate::CompletionError::IOError(std::io::ErrorKind::Other, "pwritev submit")
+                    }
+                };
+                let _ = first_error.set(completion_error);
+                child_c.error(completion_error);
+                // A failed submission never owns a physical write. Earlier submissions still
+                // do, so their completion must remain observable before the caller can unwind.
+                let unsubmitted = count - index;
+                if outstanding.fetch_sub(unsubmitted, Ordering::AcqRel) == unsubmitted {
+                    c.error(
+                        *first_error
+                            .get()
+                            .expect("submission error must be recorded"),
+                    );
+                    return Err(error);
+                }
+                return Ok(c);
             }
             pos += len as u64;
+        }
+        if outstanding.fetch_sub(1, Ordering::AcqRel) == 1 {
+            if let Some(err) = first_error.get() {
+                c.error(*err);
+            } else {
+                c.complete(total_written.load(Ordering::Acquire) as i32);
+            }
         }
         Ok(c)
     }
@@ -496,10 +533,10 @@ impl<'a> WriteBatch<'a> {
             .sum()
     }
 
-    /// Submit all writes. Returns completions caller must wait on.
+    /// The caller owns every submitted completion even when a later submission fails.
     #[inline]
-    pub fn submit(self) -> Result<Vec<Completion>> {
-        let mut completions = Vec::with_capacity(self.ops.len());
+    pub fn submit(self, completions: &mut Vec<Completion>) -> Result<()> {
+        completions.reserve(self.ops.len());
         for WriteOp { pos, bufs } in self.ops {
             let total_len = bufs.iter().map(|b| b.len()).sum::<usize>() as i32;
             let c = Completion::new_write(move |res| {
@@ -513,7 +550,7 @@ impl<'a> WriteBatch<'a> {
             });
             completions.push(self.file.pwritev(pos, bufs.to_vec(), c)?);
         }
-        Ok(completions)
+        Ok(())
     }
 
     /// Returns the file for fsync after writes complete.
