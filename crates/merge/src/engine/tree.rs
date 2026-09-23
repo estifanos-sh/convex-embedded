@@ -26,6 +26,10 @@ use super::{MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
 #[path = "tree_read_tests.rs"]
 mod read_tests;
 
+#[path = "tree_cycle.rs"]
+mod cycle;
+use cycle::CycleForest;
+
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
@@ -466,7 +470,7 @@ impl TreeState {
             placements.sort_by_key(|op| Reverse(op.priority()));
         }
 
-        let indexes = resolve_cycles(&nodes, &candidates, visits);
+        let indexes = resolve_cycles(&nodes, &candidates, &self.operations, visits);
         let selected = |node: &str| -> Option<&OpRef> {
             candidates
                 .get(node)
@@ -563,59 +567,50 @@ fn node_of(op: &OpRef) -> &str {
     }
 }
 
-/// Demote the lowest-priority placement in each parent cycle until none remains.
-///
-/// Nodes are walked in a fixed order rather than a hash order: which cycle is found first decides
-/// which node is demoted when two disjoint loops exist, and two replicas holding the same
-/// operations must reach the same tree.
+/// A candidate closes a cycle precisely when its node and parent are already connected by
+/// higher-priority placements. Rejecting that candidate demotes the same edge the cycle walk
+/// would demote, while every accepted edge remains selected.
 fn resolve_cycles<'a>(
     nodes: &HashSet<&'a str>,
     candidates: &HashMap<&'a str, Vec<&'a OpRef>>,
+    operations: &'a BTreeMap<Priority, OpRef>,
     visits: &mut usize,
 ) -> HashMap<&'a str, usize> {
-    let mut ordered: Vec<&str> = nodes.iter().copied().collect();
-    ordered.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
-    let mut indexes: HashMap<&str, usize> = ordered.iter().map(|node| (*node, 0)).collect();
-    loop {
-        let mut visited = HashSet::new();
-        let selected = |node: &str, indexes: &HashMap<&str, usize>| -> Option<&'a OpRef> {
-            candidates
-                .get(node)
-                .and_then(|items| items.get(*indexes.get(node).unwrap_or(&0)))
-                .copied()
+    let ids: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (*node, index))
+        .collect();
+    let mut forest = CycleForest::new(nodes.len());
+    let mut indexes = HashMap::new();
+    let mut rejected = HashMap::<&str, usize>::new();
+    for op in operations.values().rev() {
+        let node = match op.operation() {
+            Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
+                node_id.as_str()
+            }
+            _ => continue,
         };
-        let mut cycle = None;
-        for start in &ordered {
-            if visited.contains(start) {
-                continue;
-            }
-            let mut path = Vec::new();
-            let mut positions = HashMap::new();
-            let mut cursor = Some(*start);
-            while let Some(node) = cursor.filter(|node| nodes.contains(node)) {
-                *visits += 1;
-                if let Some(position) = positions.insert(node, path.len()) {
-                    cycle = Some(path[position..].to_vec());
-                    break;
-                }
-                if visited.contains(node) {
-                    break;
-                }
-                visited.insert(node);
-                path.push(node);
-                cursor = selected(node, &indexes).and_then(parent_of);
-            }
-            if cycle.is_some() {
-                break;
-            }
+        let Some(&node_index) = ids.get(node) else {
+            continue;
+        };
+        if indexes.contains_key(node) {
+            continue;
         }
-        let Some(cycle) = cycle else { break };
-        let loser = cycle
-            .into_iter()
-            .filter_map(|node| selected(node, &indexes).map(|op| (node, op)))
-            .min_by(|(_, left), (_, right)| left.priority().cmp(&right.priority()));
-        let Some((loser, _)) = loser else { break };
-        *indexes.entry(loser).or_default() += 1;
+        *visits += 1;
+        if parent_of(op)
+            .and_then(|parent| ids.get(parent).copied())
+            .is_some_and(|parent| !forest.connect(node_index, parent, visits))
+        {
+            *rejected.entry(node).or_default() += 1;
+            continue;
+        }
+        indexes.insert(node, *rejected.get(node).unwrap_or(&0));
+    }
+    for node in nodes {
+        if !indexes.contains_key(node) {
+            indexes.insert(*node, candidates[*node].len());
+        }
     }
     indexes
 }

@@ -138,6 +138,91 @@ fn cold_deep_chain_topology_visits_scale_with_nodes_in_release() {
     }
 }
 
+fn disjoint_cycle_state(size: usize, cycles: usize, retries: usize) -> TreeState {
+    let mut operations = (0..size)
+        .map(|index| Operation::TreeInsert {
+            id: format!("node:{index}"),
+            container_id: "tree".into(),
+            node_id: format!("node:{index}"),
+            parent_node_id: None,
+            after_position_id: None,
+            value: CanonicalValue::Null,
+        })
+        .collect::<Vec<_>>();
+    for pair in 0..cycles {
+        let left = 2 * pair;
+        let right = left + 1;
+        for retry in 0..retries {
+            operations.push(Operation::TreeMove {
+                id: format!("move:{pair}:{retry}"),
+                container_id: "tree".into(),
+                node_id: format!("node:{left}"),
+                parent_node_id: Some(format!("node:{right}")),
+                after_position_id: None,
+            });
+        }
+        operations.push(Operation::TreeMove {
+            id: format!("move:{pair}:right"),
+            container_id: "tree".into(),
+            node_id: format!("node:{right}"),
+            parent_node_id: Some(format!("node:{left}")),
+            after_position_id: None,
+        });
+    }
+    let group = Arc::new(GroupRecord {
+        id: Arc::from("cycles"),
+        actor: Arc::from("cycles"),
+        counter: Arc::from("1"),
+        actor_key: None,
+        counter_number: None,
+        identity: None,
+        height: 1,
+        sequence: 0,
+        dependencies: Vec::new(),
+        operations,
+        closure: Closure::Prefix,
+    });
+    let mut state = TreeState::default();
+    for ordinal in 0..group.operations.len() {
+        let op = OpRef {
+            group: Arc::clone(&group),
+            ordinal,
+        };
+        state.operations.insert(op.priority(), op);
+    }
+    state
+}
+
+#[test]
+fn cold_disjoint_cycles_and_fallbacks_have_bounded_work_in_release() {
+    for (size, cycles, retries) in [
+        (4_000, 1, 1),
+        (4_000, 16, 1),
+        (4_000, 256, 1),
+        (4_000, 2_000, 1),
+        (4_000, 256, 16),
+        (100_000, 1, 1),
+        (100_000, 16, 1),
+        (100_000, 256, 1),
+        (100_000, 50_000, 1),
+    ] {
+        let state = disjoint_cycle_state(size, cycles, retries);
+        let mut visits = 0;
+        let started = Instant::now();
+        let topology = state.topology_counted(&mut visits);
+        assert_eq!(topology.roots.len(), size - cycles);
+        assert_eq!(topology.children.len(), size);
+        assert!(
+            visits <= 10 * (size + cycles * (retries + 1)),
+            "{size} nodes, {cycles} cycles, {retries} retries took {visits} walks"
+        );
+        eprintln!(
+            "cold disjoint cycles N={size} C={cycles} retries={retries} visits={visits} elapsed={:?}",
+            started.elapsed()
+        );
+    }
+}
+
 #[test]
 fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
     for size in [4_000, 100_000] {
