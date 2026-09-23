@@ -128,6 +128,15 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
+    pub fn tree_read(self, container_id: &str) -> Option<&'a super::TreeRead> {
+        let slot = self.slot(container_id, ContainerKind::Tree)?;
+        let KindState::Tree(state) = &slot.out else {
+            unreachable!("the slot kind was checked")
+        };
+        Some(state.read())
+    }
+
+    #[must_use]
     pub fn text(self, container_id: &str) -> Option<Arc<Vec<MaterializedTextScalar>>> {
         let slot = self.slot(container_id, ContainerKind::Text)?;
         let KindState::Text(state) = &slot.out else {
@@ -193,13 +202,9 @@ impl<'a> Materialized<'a> {
             (KindState::Text(state), PositionKind::Text, MaterializedPositionAnchor::End) => {
                 Some(state.scalars().len())
             }
-            (KindState::Tree(state), PositionKind::Tree, MaterializedPositionAnchor::End) => Some(
-                state
-                    .entries()
-                    .iter()
-                    .filter(|entry| entry.parent_node_id.as_deref() == parent_node_id)
-                    .count(),
-            ),
+            (KindState::Tree(state), PositionKind::Tree, MaterializedPositionAnchor::End) => {
+                Some(state.read().list(parent_node_id, 0).len())
+            }
             (
                 KindState::Sequence(state),
                 PositionKind::Sequence,

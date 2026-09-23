@@ -41,6 +41,8 @@ mod sequence;
 mod state;
 mod text;
 mod tree;
+mod tree_read;
+pub use tree_read::TreeRead;
 mod view;
 
 use context::ContextClock;

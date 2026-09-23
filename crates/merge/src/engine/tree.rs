@@ -20,7 +20,11 @@ use serde_json::{Map, Value};
 
 use crate::token::PositionAffinity;
 
-use super::{MaterializedTreeEntry, OpRef, Operation, Priority};
+use super::{MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
+
+#[cfg(test)]
+#[path = "tree_read_tests.rs"]
+mod read_tests;
 
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
@@ -29,7 +33,7 @@ pub(super) struct TreeState {
     operations: BTreeMap<Priority, OpRef>,
     /// The rendered entries, derived once per state: a page of one parent's children is asked
     /// for per block a reader opens, and each answer is the same walk until the next operation.
-    rendered: OnceLock<Arc<Vec<MaterializedTreeEntry>>>,
+    rendered: OnceLock<Arc<TreeRead>>,
     membership: Membership,
 }
 
@@ -352,13 +356,16 @@ impl TreeState {
     }
 
     pub(super) fn entries(&self) -> Vec<MaterializedTreeEntry> {
-        self.rendered
-            .get_or_init(|| Arc::new(self.derive_entries()))
-            .as_ref()
-            .clone()
+        self.read().entries.clone()
     }
 
-    fn derive_entries(&self) -> Vec<MaterializedTreeEntry> {
+    pub(super) fn read(&self) -> &TreeRead {
+        self.rendered
+            .get_or_init(|| Arc::new(self.derive_read()))
+            .as_ref()
+    }
+
+    fn derive_read(&self) -> TreeRead {
         let topology = self.topology();
         let mut entries = Vec::with_capacity(topology.inserts.len());
         let mut pending: Vec<(Option<&str>, &str)> = topology
@@ -399,7 +406,7 @@ impl TreeState {
                 value: value.clone(),
             });
         }
-        entries
+        TreeRead::new(entries, topology.placement_order)
     }
 
     pub(super) fn position_index(
@@ -408,14 +415,7 @@ impl TreeState {
         anchor: &str,
         affinity: PositionAffinity,
     ) -> Option<usize> {
-        let topology = self.topology();
-        let order = topology.placement_order.get(&parent)?;
-        let position = order.iter().position(|(id, _)| *id == anchor)?;
-        let visible_before = order[..position]
-            .iter()
-            .filter(|(_, visible)| *visible)
-            .count();
-        Some(visible_before + usize::from(affinity == PositionAffinity::Left && order[position].1))
+        self.read().position(parent, anchor, affinity)
     }
 
     fn topology(&self) -> Topology<'_> {

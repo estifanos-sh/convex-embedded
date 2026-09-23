@@ -571,13 +571,15 @@ impl<'a> MergeMaterializedReader<'a> {
         let wanted = wanted.map_err(read_error)?;
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Tree)?;
-            engine
+            let tree = engine
                 .materialized()
-                .tree(container)
-                .ok_or_else(|| read_error("tree is not active"))?
-                .into_iter()
-                .find(|entry| entry.production_node_id.as_ref() == Some(&wanted))
-                .map(|entry| self.tree_entry(engine, entry).and_then(checked_result))
+                .tree_read(container)
+                .ok_or_else(|| read_error("tree is not active"))?;
+            tree.get(&wanted)
+                .map(|entry| {
+                    self.tree_entry(engine, entry.clone())
+                        .and_then(checked_result)
+                })
                 .transpose()
         })
     }
@@ -621,19 +623,23 @@ impl<'a> MergeMaterializedReader<'a> {
                 PositionKind::Tree,
                 position,
             )?;
-            let entries = engine
+            let tree = engine
                 .materialized()
-                .tree(container)
-                .ok_or_else(|| read_error("tree is not active"))?
-                .into_iter()
-                .filter(|entry| entry.production_parent_node_id.as_ref() == parent.as_ref())
-                .skip(start)
-                .map(|entry| self.tree_entry(engine, entry))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.page(
-                &format!("{selector}:tree.list:{parent_selector}:{position_selector}"),
-                entries,
-                pagination,
+                .tree_read(container)
+                .ok_or_else(|| read_error("tree is not active"))?;
+            let length = tree.list(parent_name.as_deref(), start).len();
+            let selector = format!("{selector}:tree.list:{parent_selector}:{position_selector}");
+            if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
+                return Err(read_error("page item bound is invalid"));
+            }
+            let offset = self.page_offset(&selector, pagination.cursor, length)?;
+            self.page_from(
+                &selector,
+                length,
+                offset,
+                pagination.num_items,
+                tree.list(parent_name.as_deref(), start.saturating_add(offset))
+                    .map(|entry| self.tree_entry(engine, entry.clone())),
             )
         })
     }
@@ -1232,10 +1238,28 @@ impl<'a> MergeMaterializedReader<'a> {
         }
         let length = values.len();
         let offset = self.page_offset(selector, pagination.cursor, length)?;
+        self.page_from(
+            selector,
+            length,
+            offset,
+            pagination.num_items,
+            values.into_iter().skip(offset).map(Ok),
+        )
+    }
+
+    fn page_from<T: BindingResult>(
+        &self,
+        selector: &str,
+        length: usize,
+        offset: usize,
+        num_items: usize,
+        values: impl Iterator<Item = Result<T, StorageError>>,
+    ) -> Result<MergeReadPage<T>, StorageError> {
         let mut page = Vec::new();
         let mut encoded_bytes = 0_usize;
         let mut next = offset;
-        for value in values.into_iter().skip(offset).take(pagination.num_items) {
+        for value in values.take(num_items) {
+            let value = value?;
             let item_bytes = value.binding_bytes()?.len();
             if encoded_bytes.saturating_add(item_bytes) > MAX_PAGE_BYTES {
                 break;
@@ -1728,6 +1752,146 @@ mod tests {
     fn count_result_is_checked_before_crossing_the_storage_boundary() {
         assert_eq!(checked_count("-1".to_owned()).unwrap(), "-1");
         assert!(checked_count("9".repeat(MAX_PAGE_BYTES * 3 + 1)).is_err());
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture compares paged and complete reads before and after an anchor is retracted"
+    )]
+    fn tree_pages_match_full_materialization_with_old_positions_and_byte_limits() {
+        let actor = [1; 16];
+        let tree = operation(actor, 0, 0);
+        let mut field = MergeField::default();
+        let mut operations = vec![
+            AuthoredOperation::ContainerCreate { kind: 6 },
+            AuthoredOperation::MapAssign {
+                container: None,
+                key: "tree".into(),
+                value: CanonicalValue::Container {
+                    container_id: operation_name(actor, 0, 0),
+                    kind: ContainerKind::Tree,
+                },
+            },
+        ];
+        operations.extend((0..8).map(|index| AuthoredOperation::TreeInsert {
+            container: Some(tree),
+            parent: None,
+            after: None,
+            value: CanonicalValue::String {
+                value: format!("{index}{}", "x".repeat(12_000)),
+            },
+        }));
+        field
+            .author(MergeFieldKind::Doc, actor, 7, &operations)
+            .unwrap();
+        let reader =
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0x55; 32]);
+        let address = MergeReadContainer::Dynamic {
+            id: reader
+                .with_engine(|engine| {
+                    reader.container_token(
+                        &engine
+                            .container(&operation_name(actor, 0, 0))
+                            .identity()
+                            .unwrap(),
+                    )
+                })
+                .unwrap(),
+            kind: ContainerKind::Tree,
+        };
+        let position = reader
+            .position_capture(
+                &address,
+                serde_json::json!({
+                    "parentNodeId": null, "index": "3", "affinity": "left",
+                }),
+                ContainerKind::Tree,
+            )
+            .unwrap();
+        field
+            .author(
+                MergeFieldKind::Doc,
+                actor,
+                7,
+                &[AuthoredOperation::TreeRetract {
+                    container: Some(tree),
+                    node: operation(actor, 0, 7),
+                }],
+            )
+            .unwrap();
+        let reader =
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 12, [0x55; 32]);
+        for position in [None, Some(&position)] {
+            let (selector, values) = reader
+                .with_engine(|engine| {
+                    let (container, selector) =
+                        reader.resolve_kind(engine, &address, ContainerKind::Tree)?;
+                    let start = reader.position_start(
+                        engine,
+                        &address,
+                        container,
+                        (None, None),
+                        PositionKind::Tree,
+                        position,
+                    )?;
+                    let selector = format!(
+                        "{selector}:tree.list:root:{}",
+                        position.map_or("start", |position| position.key.as_str())
+                    );
+                    let values = engine
+                        .materialized()
+                        .tree(container)
+                        .unwrap()
+                        .into_iter()
+                        .filter(|entry| entry.parent_node_id.is_none())
+                        .skip(start)
+                        .map(|entry| reader.tree_entry(engine, entry))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok((selector, values))
+                })
+                .unwrap();
+            for num_items in [1, 3, 64] {
+                let mut cursor = None;
+                loop {
+                    let actual = reader
+                        .tree_list(
+                            &address,
+                            None,
+                            position,
+                            MergeReadPagination {
+                                num_items,
+                                cursor: cursor.clone(),
+                            },
+                        )
+                        .unwrap();
+                    let expected = reader
+                        .page(
+                            &selector,
+                            values.clone(),
+                            MergeReadPagination { num_items, cursor },
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        serde_json::to_value(&actual).unwrap(),
+                        serde_json::to_value(&expected).unwrap()
+                    );
+                    for entry in &actual.page {
+                        assert_eq!(
+                            serde_json::to_value(
+                                reader.tree_get(&address, &entry.id).unwrap().unwrap()
+                            )
+                            .unwrap(),
+                            serde_json::to_value(entry).unwrap()
+                        );
+                    }
+                    if actual.is_done {
+                        break;
+                    }
+                    cursor = Some(actual.continue_cursor);
+                }
+            }
+        }
     }
 
     #[test]
