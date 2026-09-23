@@ -777,6 +777,9 @@ impl PullLane {
         })?;
         let apply = match apply {
             Ok(apply) => apply,
+            Err(error @ storage::StorageError::CommitIndeterminate(_)) => {
+                return Err(error.into());
+            }
             Err(error @ storage::StorageError::Desync { .. }) => {
                 return self
                     .recover_desync(session, pushes, active.subscription, active.result, error)

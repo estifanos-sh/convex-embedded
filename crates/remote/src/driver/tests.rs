@@ -2220,6 +2220,46 @@ fn a_lane_that_already_forbids_more_absorbs_a_weaker_request() {
 }
 
 #[tokio::test]
+async fn an_indeterminate_page_commit_requires_recovery_instead_of_refusal() {
+    let (mut driver, key) = pull_lane_driver(
+        "remote-indeterminate-page-commit.db",
+        SystemClock::default(),
+    );
+    driver.pushes.replay = ReplayLane::RebaseWait;
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
+        future: Box::pin(future::pending()),
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(empty_pull_page())),
+        subscription: key,
+    });
+    let outcome = driver
+        .complete_write(Err(storage::StorageError::CommitIndeterminate(Box::new(
+            storage::StorageError::Unsatisfiable("injected commit completion failure".to_owned()),
+        ))))
+        .await;
+
+    assert!(driver.subscriptions.writes.active.is_none());
+    assert!(
+        driver.subscriptions.active[0].last_failed_result.is_none(),
+        "an uncertain commit is recovery-required, never a permanently refused page"
+    );
+    assert!(
+        driver.subscriptions.active[0].last_result.is_none(),
+        "an uncertain commit is not an acknowledged applied page"
+    );
+    assert!(
+        driver.pushes.replay.is_waiting_for_remote_write(),
+        "replay stays fenced until recovered durable state resolves the page"
+    );
+    assert!(matches!(
+        outcome,
+        Err(RemoteError::Storage(
+            storage::StorageError::CommitIndeterminate(_)
+        ))
+    ));
+}
+
+#[tokio::test]
 async fn rebase_barrier_clears_only_after_a_page_write_completes() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };

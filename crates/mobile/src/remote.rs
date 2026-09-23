@@ -257,12 +257,8 @@ fn block_on<T>(
         .map_err(remote_error)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "passed as a function item to Result::map_err, which transfers the error"
-)]
 fn remote_error(error: remote::RemoteError) -> BridgeError {
-    BridgeError::Remote(error.to_string())
+    BridgeError::RegisteredRemote(error)
 }
 
 struct MobileRemoteStore {
@@ -322,10 +318,38 @@ mod tests {
     use std::sync::{atomic::AtomicUsize, mpsc, Arc, Barrier};
 
     use convex::AuthenticationToken;
-    use remote::{RemoteAuth, RemoteStore, StoreJob};
+    use remote::{RemoteAuth, RemoteError, RemoteStore, StoreJob};
+    use storage::StorageError;
 
-    use super::{MobileRemoteStore, RemoteEvents};
+    use super::{remote_error, MobileRemoteStore, RemoteEvents};
     use crate::host::Job;
+
+    #[test]
+    fn remote_storage_commit_indeterminate_keeps_registered_code() {
+        let error = RemoteError::Storage(StorageError::CommitIndeterminate(Box::new(
+            StorageError::Unsatisfiable("commit result unavailable".to_owned()),
+        )));
+        assert!(remote_error(error)
+            .marker()
+            .starts_with("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] "));
+    }
+
+    #[test]
+    fn local_storage_commit_indeterminate_keeps_registered_code() {
+        let error = StorageError::CommitIndeterminate(Box::new(StorageError::Unsatisfiable(
+            "commit result unavailable".to_owned(),
+        )));
+        assert!(crate::BridgeError::from(error)
+            .marker()
+            .starts_with("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] "));
+    }
+
+    #[test]
+    fn remote_protocol_error_uses_registered_replication_code() {
+        assert!(remote_error(RemoteError::Protocol("bad page".to_owned()))
+            .marker()
+            .starts_with("[convex-embedded:EMBEDDED_REPLICATION] "));
+    }
 
     #[test]
     fn remote_store_forwards_replay_id_rotation_to_storage() {

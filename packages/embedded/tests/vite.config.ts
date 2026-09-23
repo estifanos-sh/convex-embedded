@@ -11,6 +11,7 @@ import {
   gauntletProject,
   remoteProject,
   soakProject,
+  walFenceProject,
 } from "./config/projects.js";
 
 export default defineConfig({
@@ -20,6 +21,7 @@ export default defineConfig({
       ...defaultProjects,
       benchProject,
       causalProject,
+      walFenceProject,
       remoteProject,
       demoProject,
       gauntletProject,

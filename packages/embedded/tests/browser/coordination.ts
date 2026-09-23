@@ -98,10 +98,7 @@ describe("browser coordination under fault", () => {
     }
   }, 30_000);
 
-  // BUG: the OPFS VFS answers a refused write with -1 and turso's checkpoint swallows it: the
-  // WAL write resolves, and every later statement fails with "Database schema changed". The
-  // store is poisoned by one quota error. `fails` holds the lane until crates/storage fixes it.
-  test.fails("a quota error during a WAL write fails that write and the store keeps taking rows", async () => {
+  test("a quota error during a WAL write fails that write and the store keeps taking rows", async () => {
     const worker = new Worker(new URL("./boot.ts", import.meta.url), { type: "module" });
     try {
       const result = await runWorker<{

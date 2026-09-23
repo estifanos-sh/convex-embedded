@@ -93,6 +93,7 @@ export class WorkerRemote {
   pullDiagnostic?: string;
   storeChanged?: boolean;
   private attached?: { init: RemoteInit; post: Post };
+  private closing?: Promise<void>;
   private key?: string;
   private connectTimeoutMs = 30_000;
   private localStop?: () => void;
@@ -148,7 +149,9 @@ export class WorkerRemote {
     if (this.ready) return this.ready;
     let ready: Promise<void> | undefined;
     ready = (async () => {
-      if (host.closed) return;
+      if (this.closing) await this.closing;
+      if (host.closed || this.attached === undefined || (ready && this.ready !== ready)) return;
+      const attached = this.attached;
       const eventGeneration = this.eventGeneration + 1;
       this.eventGeneration = eventGeneration;
       this.eventSequence = 0;
@@ -160,7 +163,7 @@ export class WorkerRemote {
       });
       const span = host.trace.open("remote.attach", { attempt: this.startAttempt });
       try {
-        await this.start(init, post, eventGeneration);
+        await this.start(attached.init, attached.post, eventGeneration);
         host.trace.close(span);
         if (this.stale(eventGeneration)) return;
         this.startAttempt = 0;
@@ -168,11 +171,11 @@ export class WorkerRemote {
       } catch (error) {
         host.trace.close(span, error);
         if (this.stale(eventGeneration)) return;
-        if (ready !== undefined && this.ready === ready) this.ready = undefined;
         this.disarm();
-        await host.store.remote?.close().catch(() => undefined);
+        await this.closeResident();
         this.disarm();
         if (this.stale(eventGeneration)) return;
+        if (ready !== undefined && this.ready === ready) this.ready = undefined;
         const terminal = remoteDeploymentMismatch(error);
         const nextRunIn = terminal || this.networkOnline === false ? undefined : this.schedule();
         const status = terminal
@@ -281,10 +284,13 @@ export class WorkerRemote {
     const attempt = this.startAttempt;
     const attached = this.attached;
     const closing = this.close();
-    if (attached !== undefined) this.adopt(attached.init);
+    if (attached !== undefined) {
+      this.adopt(attached.init);
+      this.attached = attached;
+    }
     await closing;
     if (this.host.closed) return;
-    this.attached = attached;
+    if (this.ready) return;
     this.startAttempt = attempt;
     if (remoteDeploymentMismatch(error)) {
       this.emit("error", { error });
@@ -295,6 +301,16 @@ export class WorkerRemote {
       error,
       nextRunIn,
     });
+  }
+
+  private closeResident(): Promise<void> {
+    if (this.closing) return this.closing;
+    const closed = this.host.store.remote?.close().catch(() => undefined) ?? Promise.resolve();
+    const closing = closed.finally(() => {
+      if (this.closing === closing) this.closing = undefined;
+    });
+    this.closing = closing;
+    return closing;
   }
 
   // A failed turn that retries after the base delay reads as a restart. One that keeps failing
@@ -347,7 +363,7 @@ export class WorkerRemote {
     this.pullDiagnostic = undefined;
     this.storeChanged = undefined;
     this.rejectAuth(new Error("Browser remote replication closed."));
-    if (closeRemote) await this.host.store.remote?.close().catch(() => undefined);
+    if (closeRemote) await this.closeResident();
     this.disarm();
   }
 

@@ -258,7 +258,7 @@ export class LocalRunner implements Runner {
 
   readonly remote: NonNullable<Runner["remote"]> = {
     identity: { read: () => this.core.queue(async () => this.store.remote?.identity()) },
-    scope: { write: () => this.watches.publish() },
+    scope: { write: () => this.watches.publish(true) },
     wake: this.wakes,
   };
 

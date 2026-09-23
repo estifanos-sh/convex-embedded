@@ -79,7 +79,7 @@ export async function withEntropy<T>(
   const realFill = crypto ? crypto.getRandomValues.bind(crypto) : undefined;
   const ownUuid = crypto ? Object.hasOwn(crypto, "randomUUID") : false;
   const ownFill = crypto ? Object.hasOwn(crypto, "getRandomValues") : false;
-  Date.now = () => mutationTime;
+  Date.now = () => Math.trunc(mutationTime);
   Math.random = () => stream.random();
   if (crypto) {
     crypto.randomUUID = () => stream.uuid();

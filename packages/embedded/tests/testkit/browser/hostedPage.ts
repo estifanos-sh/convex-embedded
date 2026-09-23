@@ -162,12 +162,28 @@ export async function installHostedDevicePage(
       const { ConvexEmbeddedClient } = await import(browserUrl);
       type BrowserClient = {
         close(): Promise<void>;
-        trace: { subscribe(listener: (span: unknown) => void): () => void };
+        trace: {
+          subscribe(
+            listener: (span: {
+              attributes: Record<string, unknown>;
+              end?: number;
+              error?: string;
+              name: string;
+              start: number;
+            }) => void,
+          ): () => void;
+        };
         connection: {
           get(): {
             local: { error?: { message: string }; status: string };
             replication: { error?: { message: string }; status: string; sync?: string };
           };
+          subscribe(
+            listener: (state: {
+              local: { error?: { message: string }; status: string };
+              replication: { error?: { message: string }; status: string; sync?: string };
+            }) => void,
+          ): () => void;
         };
         devtools: {
           rows(
@@ -194,6 +210,7 @@ export async function installHostedDevicePage(
       let client: BrowserClient | undefined;
       const bodyFields = new Map<string, HostedBodyField>();
       let stopEvents: (() => void) | undefined;
+      let stopConnection: (() => void) | undefined;
       let stopWatch: (() => void) | undefined;
       let watchTarget: HostedWatchTarget =
         initialWatch === "none" ? { kind: "none" } : { kind: "list" };
@@ -213,7 +230,7 @@ export async function installHostedDevicePage(
         storeJobs: 0,
       };
       const pushEvent = (event: HostedEventSummary) => {
-        if (event.type === "remote" && event.tick !== undefined) {
+        if (event.tick !== undefined) {
           remoteTickTotals.pullAttempted += event.tick.pullAttempted ?? 0;
           remoteTickTotals.pushAccepted += event.tick.pushAccepted ?? 0;
           remoteTickTotals.pushAttempted += event.tick.pushAttempted ?? 0;
@@ -273,52 +290,38 @@ export async function installHostedDevicePage(
           (error) => errors.push(formatError(error)),
         );
       };
-      const summarizeEvent = (event: unknown): HostedEventSummary => {
-        if (!event || typeof event !== "object") return {};
-        const item = event as HostedEventSummary & {
-          incarnation?: string;
-          generation?: number;
-          sequence?: number;
-        };
+      const summarizeEvent = (item: {
+        attributes: Record<string, unknown>;
+        end?: number;
+        error?: string;
+        name: string;
+        start: number;
+      }): HostedEventSummary => {
+        const attributes = item.attributes;
+        const number = (key: string) =>
+          typeof attributes[key] === "number" ? (attributes[key] as number) : undefined;
         return {
-          ...(item.type === undefined ? {} : { type: item.type }),
-          ...(item.name === undefined ? {} : { name: item.name }),
-          ...(item.phase === undefined ? {} : { phase: item.phase }),
-          ...(item.status === undefined ? {} : { status: item.status }),
-          ...(item.durationMs === undefined ? {} : { durationMs: Number(item.durationMs) }),
+          type: "span",
+          name: item.name,
+          ...(item.end === undefined ? {} : { durationMs: item.end - item.start }),
           ...(item.error === undefined ? {} : { error: item.error }),
-          ...(item.conflicts === undefined ? {} : { conflicts: item.conflicts }),
-          ...(item.degradation === undefined ? {} : { degradation: item.degradation }),
-          ...(item.incarnation === undefined &&
-          item.generation === undefined &&
-          item.sequence === undefined
-            ? {}
-            : {
-                detail: {
-                  generation: item.generation,
-                  incarnation: item.incarnation,
-                  sequence: item.sequence,
-                },
-              }),
-          ...(item.tick === undefined
+          ...(item.name !== "remote.tick" || item.end === undefined
             ? {}
             : {
                 tick: {
-                  changedTables: item.tick.changedTables,
-                  pullAttempted: item.tick.pullAttempted,
-                  pushAccepted: item.tick.pushAccepted,
-                  pushAttempted: item.tick.pushAttempted,
-                  pushConflicts: item.tick.pushConflicts,
-                  pushRebases: item.tick.pushRebases,
-                  pushFailed: item.tick.pushFailed,
-                  pushed: item.tick.pushed,
-                  received: item.tick.received,
-                  reconnected: item.tick.reconnected,
-                  retainedRevisions: item.tick.retainedRevisions,
-                  rowsApplied: item.tick.rowsApplied,
-                  sent: item.tick.sent,
-                  storeJobs: item.tick.storeJobs,
-                  pending: item.tick.pending,
+                  pullAttempted: number("pull.attempted"),
+                  pushAccepted: number("push.accepted"),
+                  pushAttempted: number("push.attempted"),
+                  pushConflicts: number("push.conflicts"),
+                  pushRebases: number("push.rebases"),
+                  pushFailed: number("push.failed"),
+                  pushed: number("pushed"),
+                  received: number("received"),
+                  reconnected: attributes.reconnected === true,
+                  retainedRevisions: number("retained_revisions"),
+                  rowsApplied: number("rows_applied"),
+                  sent: number("sent"),
+                  storeJobs: number("store.jobs"),
                 },
               }),
         };
@@ -476,6 +479,8 @@ export async function installHostedDevicePage(
         stopWatch = undefined;
         stopEvents?.();
         stopEvents = undefined;
+        stopConnection?.();
+        stopConnection = undefined;
         await Promise.all([...bodyFields.values()].map((field) => field.close()));
         bodyFields.clear();
         const closing = client;
@@ -489,9 +494,25 @@ export async function installHostedDevicePage(
         ) as BrowserClient;
         client = created;
         stopEvents = created.trace.subscribe((event) => {
+          if (event.end === undefined) return;
           const summary = summarizeEvent(event);
           pushEvent(summary);
         });
+        let previousStatus: string | undefined;
+        const observeConnection = (state: ReturnType<BrowserClient["connection"]["get"]>) => {
+          const replication = state.replication;
+          const status =
+            replication.status === "online"
+              ? replication.sync === "idle"
+                ? "idle"
+                : "connected"
+              : replication.status;
+          if (status === previousStatus) return;
+          previousStatus = status;
+          pushEvent({ type: "remote", status });
+        };
+        stopConnection = created.connection.subscribe(observeConnection);
+        observeConnection(created.connection.get());
         await created.open();
         startWatch();
       };

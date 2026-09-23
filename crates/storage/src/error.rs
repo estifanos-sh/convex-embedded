@@ -16,6 +16,9 @@ pub enum StorageError {
         source: Box<turso_core::LimboError>,
     },
 
+    #[error("commit outcome is indeterminate; reopen before resolving its outcome: {0}")]
+    CommitIndeterminate(#[source] Box<Self>),
+
     #[error("invalid identifier: {0:?}")]
     InvalidIdent(String),
 
@@ -60,6 +63,7 @@ impl StorageError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
+            Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -78,6 +82,7 @@ impl StorageError {
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
             ),
             Self::Clock
+            | Self::CommitIndeterminate(_)
             | Self::Decode { .. }
             | Self::Desync { .. }
             | Self::IncompatibleStore(_)
@@ -107,12 +112,26 @@ fn is_transient_turso(error: &turso_core::LimboError) -> bool {
 }
 
 impl StorageError {
+    pub(crate) fn commit(self) -> Self {
+        match &self {
+            Self::Turso(source) | Self::IoStep { source, .. }
+                if matches!(source.as_ref(), turso_core::LimboError::CompletionError(_)) =>
+            {
+                Self::CommitIndeterminate(Box::new(self))
+            }
+            _ => self,
+        }
+    }
+
     /// This error after the rollback it forced, which either succeeded or compounds it.
     pub(crate) fn with_rollback(self, rollback: Result<(), Self>) -> Self {
-        match rollback {
-            Ok(()) => self,
-            Err(rb) => Self::Unsatisfiable(format!(
-                "operation failed ({self}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
+        match (self, rollback) {
+            (error, Ok(())) => error,
+            (Self::CommitIndeterminate(source), Err(rb)) => {
+                Self::CommitIndeterminate(Box::new(source.with_rollback(Err(rb))))
+            }
+            (error, Err(rb)) => Self::Unsatisfiable(format!(
+                "operation failed ({error}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
             )),
         }
     }
@@ -121,6 +140,52 @@ impl StorageError {
 #[cfg(test)]
 mod tests {
     use super::StorageError;
+
+    #[test]
+    fn commit_io_errors_remain_indeterminate_after_rollback() {
+        for rollback in [
+            Ok(()),
+            Err(StorageError::Unsatisfiable("rollback refused".to_owned())),
+        ] {
+            let error = StorageError::from(turso_core::LimboError::CompletionError(
+                turso_core::CompletionError::ShortWrite,
+            ))
+            .commit()
+            .with_rollback(rollback);
+            assert_eq!(error.code(), "EMBEDDED_COMMIT_INDETERMINATE");
+            assert!(!error.is_transient());
+            assert!(error.to_string().contains("partial write"));
+        }
+        let error = StorageError::IoStep {
+            operation: "execute",
+            sql: "COMMIT".to_owned(),
+            source: Box::new(turso_core::LimboError::CompletionError(
+                turso_core::CompletionError::IOError(std::io::ErrorKind::Other, "write failed"),
+            )),
+        }
+        .commit();
+        assert_eq!(error.code(), "EMBEDDED_COMMIT_INDETERMINATE");
+    }
+
+    #[test]
+    fn commit_rejections_and_noncommit_io_keep_their_category() {
+        for source in [
+            turso_core::LimboError::Busy,
+            turso_core::LimboError::Constraint("constraint refused".to_owned()),
+        ] {
+            assert_eq!(
+                StorageError::from(source).commit().code(),
+                "EMBEDDED_STORAGE"
+            );
+        }
+        assert_eq!(
+            StorageError::from(turso_core::LimboError::CompletionError(
+                turso_core::CompletionError::ShortWrite,
+            ))
+            .code(),
+            "EMBEDDED_STORAGE"
+        );
+    }
 
     #[test]
     fn concurrency_and_io_failures_are_transient() {

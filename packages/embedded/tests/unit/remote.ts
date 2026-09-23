@@ -1406,6 +1406,27 @@ test("a restart keeps the adopted configuration, so a different one is still ref
   }
 });
 
+test("equivalent attaches during resident close start one replacement actor", async () => {
+  const ingress = new RecordingIngress();
+  const starts: RemoteStartOptions[] = [];
+  const state = restartableState(ingress, starts);
+  let release: (() => void) | undefined;
+  const closed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  fields(state.store.remote).close = async () => await closed;
+
+  const closing = state.remote.close();
+  const first = state.remote.ensure({ ...RESTART_REMOTE }, () => undefined);
+  const second = state.remote.ensure({ ...RESTART_REMOTE }, () => undefined);
+  release?.();
+  await Promise.all([closing, first, second]);
+
+  expect(starts).toHaveLength(1);
+  expect(state.remote.active).toBe(true);
+  await state.remote.close();
+});
+
 test("a stopped connection cannot break the socket the next incarnation opens", async () => {
   const sockets = stubWebSocket();
   try {

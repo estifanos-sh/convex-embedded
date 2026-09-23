@@ -1,5 +1,6 @@
 import { Value } from "./value";
 import { Failure } from "./failure";
+import { storageError } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -511,7 +512,7 @@ export class Mutations {
         replay.nextOrdinal = replayMark.nextOrdinal;
         replay.checkpoints.length = replayMark.checkpointCount;
       }
-      throw error;
+      throw storageError(error);
     }
   }
 }

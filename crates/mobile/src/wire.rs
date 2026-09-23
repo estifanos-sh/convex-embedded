@@ -348,8 +348,13 @@ mod tests {
         assert_eq!(bytes.json, r#"{"$buffer":0}"#);
         assert_eq!(bytes.buffers, [vec![4, 5]]);
         assert_eq!(Response::bytes(None).json, "null");
-        let failure = Response::failure(&crate::BridgeError::Storage("write rejected".to_owned()));
-        assert_eq!(failure.error.expect("failure error").code, "storage");
+        let failure = Response::failure(&crate::BridgeError::Storage(
+            storage::StorageError::Unsatisfiable("write rejected".to_owned()),
+        ));
+        assert_eq!(
+            failure.error.expect("failure error").code,
+            "EMBEDDED_STORAGE"
+        );
     }
 
     fn request_corpus() -> Corpus {

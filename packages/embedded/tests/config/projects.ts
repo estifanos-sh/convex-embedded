@@ -127,6 +127,15 @@ export const causalProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+export const walFenceProject = {
+  test: {
+    environment: "node",
+    fileParallelism: false,
+    include: ["tests/bench/wal-fence.ts"],
+    name: "wal-fence",
+  },
+} satisfies TestProjectInlineConfiguration;
+
 export const defaultProjectNames = [
   "unit",
   "demo-unit",

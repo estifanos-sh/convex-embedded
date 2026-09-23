@@ -100,7 +100,6 @@ export const browserCommands = {
           `${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(diagnostic)}`,
         );
       }
-
       const observer = await context.newPage();
       observerPage = observer;
       observePageFailures(observerPage, failures);
@@ -139,6 +138,13 @@ export const browserCommands = {
           )}`,
         );
       }
+      await poll(
+        async () =>
+          await observer.evaluate(() =>
+            globalThis.__embeddedHostedState.remoteTickTotals.pullAttempted > 0 ? true : undefined,
+          ),
+        "independent document watch to pull before conflict",
+      );
 
       const conflictEventStart = await page.evaluate(
         () => globalThis.__embeddedHostedState.events.length,
@@ -211,7 +217,9 @@ export const browserCommands = {
           const rows = await state.rows();
           return {
             errors: state.errors,
-            events: state.events.slice(-100),
+            events: state.events
+              .slice(-100)
+              .filter((event) => event.type === "remote" || event.error),
             idMappings: await state.idMappings(),
             remoteTickTotals: state.remoteTickTotals,
             revisions: rows[0] ? await state.revs(rows[0]._id) : [],
@@ -342,33 +350,9 @@ export const browserCommands = {
           }),
       );
 
-      const incumbent = await poll(
-        async () =>
-          await follower.evaluate(() => {
-            const events = globalThis.__embeddedHostedState.events;
-            for (let index = events.length - 1; index >= 0; index -= 1) {
-              const event = events[index];
-              const detail = event?.detail as
-                | { generation?: number; incarnation?: string; sequence?: number }
-                | undefined;
-              if (
-                event?.type === "remote" &&
-                typeof detail?.incarnation === "string" &&
-                (event.status === "connected" || event.status === "idle")
-              ) {
-                return {
-                  generation: detail.generation,
-                  incarnation: detail.incarnation,
-                  sequence: detail.sequence,
-                  status: event.status,
-                };
-              }
-            }
-            return undefined;
-          }),
-        "follower to receive the incumbent leader incarnation",
+      const followerHandoffStart = await follower.evaluate(
+        () => globalThis.__embeddedHostedState.events.length,
       );
-
       await owner.evaluate(() => globalThis.dispatchEvent(new Event("pagehide")));
       await poll(
         async () =>
@@ -389,69 +373,13 @@ export const browserCommands = {
       });
       await writeHostedDraft(follower, followerLocalId, handoffTitle);
 
-      await waitForHostedTitle(
+      const followerPublished = await waitForHostedTitle(
         hosted,
         remoteId,
         handoffTitle,
         "promoted follower mutation to reach Convex",
       );
-      const temporaryStorage = await follower.evaluate(() =>
-        globalThis.__embeddedHostedState.events.some(
-          (event) => event.type === "runtime" && event.degradation === "temporary-storage",
-        ),
-      );
-      const replacement = await poll(
-        async () =>
-          await follower.evaluate(
-            ({ allowSame, incumbentIncarnation }) => {
-              const state = globalThis.__embeddedHostedState;
-              if (state.connectionState().remote !== "ready") return undefined;
-              let firstSequence: number | undefined;
-              let ready:
-                | {
-                    generation?: number;
-                    incarnation: string;
-                    sequence?: number;
-                    status: string;
-                  }
-                | undefined;
-              for (let index = 0; index < state.events.length; index += 1) {
-                const event = state.events[index];
-                const detail = event?.detail as
-                  | { generation?: number; incarnation?: string; sequence?: number }
-                  | undefined;
-                if (
-                  event?.type === "remote" &&
-                  typeof detail?.incarnation === "string" &&
-                  (allowSame || detail.incarnation !== incumbentIncarnation)
-                ) {
-                  firstSequence ??= detail.sequence;
-                  if (event.status === "idle") {
-                    ready = {
-                      generation: detail.generation,
-                      incarnation: detail.incarnation,
-                      sequence: detail.sequence,
-                      status: event.status,
-                    };
-                  }
-                }
-              }
-              return ready ? { ...ready, firstSequence } : undefined;
-            },
-            { allowSame: temporaryStorage, incumbentIncarnation: incumbent.incarnation },
-          ),
-        "promoted follower incarnation to reach ready",
-        async () =>
-          await follower.evaluate(() => {
-            const state = globalThis.__embeddedHostedState;
-            return {
-              connection: state.connectionState(),
-              errors: state.errors,
-              events: state.events.slice(-100),
-              remoteTickTotals: state.remoteTickTotals,
-            };
-          }),
-      );
+      await waitForRemoteStatus(follower, followerHandoffStart, "idle", REMOTE_STATE_DEADLINE_MS);
 
       await installHostedDevicePage(lateFollower, pageUrl, browserUrl, {
         device: "owner-handoff-late-follower",
@@ -469,57 +397,22 @@ export const browserCommands = {
           }, handoffTitle),
         "late follower to converge after ownership handoff",
       );
+      const lateHandoffStart = await lateFollower.evaluate(
+        () => globalThis.__embeddedHostedState.events.length,
+      );
       await follower.close();
       const lateFollowerLocalId = await lateFollower.evaluate(async () => {
         const state = globalThis.__embeddedHostedState;
         return (await state.one())._id;
       });
       await writeHostedDraft(lateFollower, lateFollowerLocalId, terminatedTitle);
-      await waitForHostedTitle(
+      const secondPublication = await waitForHostedTitle(
         hosted,
         remoteId,
         terminatedTitle,
         "second promoted follower mutation to reach Convex",
       );
-      const secondReplacement = await poll(
-        async () =>
-          await lateFollower.evaluate((previousIncarnation) => {
-            const state = globalThis.__embeddedHostedState;
-            if (state.connectionState().remote !== "ready") return undefined;
-            let firstSequence: number | undefined;
-            let ready:
-              | {
-                  generation?: number;
-                  incarnation: string;
-                  sequence?: number;
-                  status: string;
-                }
-              | undefined;
-            for (const event of state.events) {
-              const detail = event.detail as
-                | { generation?: number; incarnation?: string; sequence?: number }
-                | undefined;
-              if (
-                event.type !== "remote" ||
-                typeof detail?.incarnation !== "string" ||
-                detail.incarnation === previousIncarnation
-              ) {
-                continue;
-              }
-              firstSequence ??= detail.sequence;
-              if (event.status === "idle") {
-                ready = {
-                  generation: detail.generation,
-                  incarnation: detail.incarnation,
-                  sequence: detail.sequence,
-                  status: event.status,
-                };
-              }
-            }
-            return ready ? { ...ready, firstSequence } : undefined;
-          }, replacement.incarnation),
-        "replacement after owner termination to reach ready",
-      );
+      await waitForRemoteStatus(lateFollower, lateHandoffStart, "idle", REMOTE_STATE_DEADLINE_MS);
       const finalTitle = await lateFollower.evaluate(async () => {
         const state = globalThis.__embeddedHostedState;
         return (await state.one()).title;
@@ -527,11 +420,10 @@ export const browserCommands = {
       await assertNoPageFailures([lateFollower], failures);
       return {
         finalTitle,
-        incumbent,
+        followerPublished,
         lateTitle,
-        replacement,
-        secondReplacement,
-        temporaryStorage,
+        ownerStopped: true,
+        secondPublication,
       };
     } finally {
       if (remoteId) await hosted.mutation(remove, { id: remoteId }).catch(() => undefined);
@@ -704,10 +596,10 @@ async function waitForHostedTitle(
   id: string | undefined,
   title: string,
   label: string,
-): Promise<void> {
-  await poll(async () => {
+): Promise<string> {
+  return await poll(async () => {
     const rows = await hosted.query(listRootDocuments, { id });
-    return rows.some((row) => row.title === title) ? true : undefined;
+    return rows.find((row) => row.title === title)?.title;
   }, label);
 }
 

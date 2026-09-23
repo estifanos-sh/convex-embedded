@@ -147,6 +147,7 @@ export class Watch {
   private notifyQueued = false;
   private queued = new Change();
   private remoteScopeKey: string | null = null;
+  private remoteScopeRefresh = 0;
   private remoteScopeVersion = 0;
   private remoteScopePublish: Promise<void> | null = null;
   private remoteScopeQueued = false;
@@ -212,7 +213,8 @@ export class Watch {
     }
   }
 
-  publish(): Promise<void> {
+  publish(refresh = false): Promise<void> {
+    if (refresh) this.remoteScopeRefresh += 1;
     if (this.remoteScopePublish) {
       this.remoteScopeQueued = true;
       return this.remoteScopePublish;
@@ -354,6 +356,7 @@ export class Watch {
     const remote = this.core.store.remote;
     if (remote === undefined || this.remoteScopeIdle) return;
     const version = ++this.remoteScopeVersion;
+    const refresh = this.remoteScopeRefresh;
     try {
       const scoped = [...this.watchers.values()].filter((watcher) => watcher.remoteScope());
       const identity = await this.identityKey();
@@ -371,13 +374,15 @@ export class Watch {
           .map(([, subscription]) => subscription),
       };
       const key = canonicalJson(scope);
-      if (key === this.remoteScopeKey) return;
+      if (key === this.remoteScopeKey && refresh === 0) return;
       const previousKey = this.remoteScopeKey;
       this.remoteScopeKey = key;
       await remote.scope.write(scope).catch((error) => {
         if (this.remoteScopeKey === key) this.remoteScopeKey = previousKey;
+        this.remoteScopeRefresh += 1;
         this.remoteError(error);
       });
+      if (this.remoteScopeRefresh === refresh) this.remoteScopeRefresh = 0;
     } catch (error) {
       if (version !== this.remoteScopeVersion) return;
       this.remoteError(error);

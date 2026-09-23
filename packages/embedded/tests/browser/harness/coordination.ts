@@ -61,7 +61,9 @@ export const coordinationCommands = {
       await follower.evaluate((count) => {
         const state = globalThis.__embeddedPageState;
         const settled: Array<{ error?: string; ok: boolean }> = [];
-        state.burst = { settled, total: count };
+        const spans: Array<{ name: string; end?: number; error?: string }> = [];
+        state.burst = { settled, spans, total: count };
+        state.client.trace.subscribe((span) => spans.push(span));
         for (let index = 0; index < count; index += 1) {
           state.writeDocument(`burst-${index}`).then(
             () => settled.push({ ok: true }),
@@ -81,10 +83,26 @@ export const coordinationCommands = {
       const settled = await follower.evaluate(
         () => globalThis.__embeddedPageState.burst?.settled ?? [],
       );
-      const report = await poll(async () => {
-        const current = await lockReport(follower);
-        return current.held.includes(current.me) ? current : undefined;
-      }, "the follower to own storage after the leader closed");
+      const report = await poll(
+        async () => {
+          const current = await lockReport(follower);
+          return current.held.includes(current.me) ? current : undefined;
+        },
+        "the follower to own storage after the leader closed",
+        async () => ({
+          lock: await lockReport(follower),
+          settled: await follower.evaluate(
+            () => globalThis.__embeddedPageState.burst?.settled ?? [],
+          ),
+          errors: await follower.evaluate(() => globalThis.__embeddedPageState.errors),
+          connection: await follower.evaluate(() =>
+            globalThis.__embeddedPageState.client.connection.get(),
+          ),
+          spans: await follower.evaluate(
+            () => globalThis.__embeddedPageState.burst?.spans.slice(-100) ?? [],
+          ),
+        }),
+      );
       const slugs = await follower.evaluate(async (prefix) => {
         const rows = await globalThis.__embeddedPageState.client.query("documents:read", {
           limit: 64,

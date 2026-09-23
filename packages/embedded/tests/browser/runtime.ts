@@ -4,6 +4,8 @@ import { commands } from "vitest/browser";
 
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
+import type { BootResult, WriteFaultResult } from "./boot";
+import { Value } from "../../src/runtime/value";
 import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
@@ -695,17 +697,6 @@ function hostedRemoteUrl(): string {
   return url;
 }
 
-interface OpenEvent {
-  at: number;
-  attributes?: Record<string, unknown>;
-  name: string;
-}
-
-interface BootResult {
-  rows: number;
-  open: { end?: number; events: OpenEvent[]; name: string } | undefined;
-}
-
 type BootMessage<T> = { error: string; ok: false } | { ok: true; result: T };
 
 const UNCLEAN_ROUNDS = 8;
@@ -742,13 +733,17 @@ async function seedStore(storageId: string, rows: number): Promise<void> {
 
 async function bootStore(
   storageId: string,
-  options: { storageWaitNoticeMs?: number } = {},
+  options: {
+    documents?: boolean;
+    recover?: { mutationId: string; index: number };
+    storageWaitNoticeMs?: number;
+  } = {},
 ): Promise<BootResult> {
   const worker = spawnBootWorker();
   try {
     return await bootRequest<BootResult>(
       worker,
-      { op: "boot", storageId, storageWaitNoticeMs: options.storageWaitNoticeMs },
+      { op: "boot", storageId, ...options },
       "boot open",
     );
   } finally {
@@ -757,6 +752,75 @@ async function bootStore(
 }
 
 describe("browser boot stress", () => {
+  test.each([
+    { fault: "short", path: "scalar" },
+    { fault: "overreported", path: "scalar" },
+    { fault: "short", path: "vectored" },
+    { fault: "overreported", path: "vectored" },
+  ] as const)(
+    "refuses a $fault OPFS $path write and recovers one atomic outcome",
+    async ({ fault, path }) => {
+      const rows = 5;
+      const storageId = `write-fault-${path}-${fault}-${getTimerTime()}`;
+      const worker = spawnBootWorker();
+      let result: WriteFaultResult;
+      try {
+        result = await bootRequest(
+          worker,
+          { op: "writeFault", fault, path, rows, storageId },
+          `OPFS ${path} ${fault} write`,
+        );
+      } finally {
+        worker.terminate();
+      }
+      expect(result.writes).toHaveLength(1);
+      if (fault === "short") {
+        expect(result.writes[0]?.stored).toBeLessThan(result.writes[0]?.requested ?? 0);
+      } else {
+        expect(result.writes[0]?.stored).toBe(result.writes[0]?.requested);
+        expect(result.writes[0]?.reported).toBeGreaterThan(result.writes[0]?.requested ?? 0);
+      }
+      expect(result.accepted).toEqual([result.mutationId]);
+      expect(result.acknowledged).toBe(false);
+      expect(result.error).toBeDefined();
+      const reopened = await bootStore(storageId, {
+        documents: true,
+        recover: { mutationId: result.mutationId, index: rows },
+      });
+      const recovery = reopened.recovery;
+      expect(recovery).toBeDefined();
+      if (recovery === undefined) throw new Error("fault recovery was not exercised");
+      if (recovery.record.status === "committed") {
+        const committed = Value.decode(recovery.record.result ?? "null");
+        expect(reopened.rows).toBe(rows + 1);
+        expect(reopened.documents).toHaveLength(rows + 1);
+        expect(reopened.documents).toEqual(expect.arrayContaining([...result.baseline, committed]));
+        expect(recovery.record.commitSeq).toBeDefined();
+        expect(recovery.result).toEqual(committed);
+      } else {
+        expect(recovery.record.status).toBe("accepted");
+        expect(reopened.rows).toBe(rows);
+        expect(reopened.documents).toEqual(result.baseline);
+      }
+      expect(recovery.terminal.status).toBe("committed");
+      expect(recovery.terminal.mutationId).toBe(result.mutationId);
+      expect(Value.decode(recovery.terminal.result ?? "null")).toEqual(recovery.result);
+      expect(recovery.replay).toEqual(recovery.result);
+      expect(recovery.documents).toHaveLength(rows + 1);
+      expect(recovery.documents).toEqual(
+        expect.arrayContaining([...result.baseline, recovery.result]),
+      );
+      await seedStore(storageId, 1);
+      expect((await bootStore(storageId)).rows).toBe(rows + 2);
+      if (fault === "overreported" && path === "vectored") {
+        expect(result.error?.name, JSON.stringify(result.error)).toBe(
+          "ConvexEmbeddedMutationIndeterminateError",
+        );
+      }
+    },
+    60_000,
+  );
+
   test("reopens after unclean worker termination every round", async () => {
     const storageId = `boot-unclean-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     await withTimeout(seedStore(storageId, 200), "seed unclean store");

@@ -865,7 +865,9 @@ impl Txn<'_> {
         self.creation_time_floor_raise(creation_time)?;
         let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
-        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
+        self.driver
+            .execute(sql::bootstrap::COMMIT, Vec::new())
+            .map_err(StorageError::commit)?;
         self.store().hydrated_field_staged.lock().clear();
         self.store().merge_writer_staged.lock().clear();
         Ok(())

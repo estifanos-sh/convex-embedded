@@ -150,6 +150,38 @@ describe("OPFS ownership", () => {
     // The second call is the compatibility fallback without the readwrite option, not a retry.
     expect(attempts).toBe(2);
   });
+
+  test.each([
+    { name: "short", result: 2 },
+    { name: "failed", result: -1 },
+  ])("reports a $name synchronous write without retrying it", async ({ result }) => {
+    const writes: { bytes: number[]; offset: number }[] = [];
+    const handle = accessHandle();
+    const opfs = new Opfs(undefined, async () => ({
+      getFileHandle: async () => ({
+        createSyncAccessHandle: async () => ({
+          ...handle.handle,
+          write: (bytes: Uint8Array, { at }: { at: number }) => {
+            writes.push({ bytes: [...bytes], offset: at });
+            if (result < 0) throw new Error("OPFS write failed");
+            return result;
+          },
+        }),
+      }),
+    }));
+    await opfs.open("documents.db");
+    const memory = { buffer: Uint8Array.from([7, 8, 9, 10]).buffer };
+    const write = opfs.imports(memory).opfs_write as (
+      handle: number,
+      ptr: number,
+      len: number,
+      offset: number,
+    ) => number;
+
+    expect(write(1, 0, 4, 4096)).toBe(result);
+    expect(writes).toEqual([{ bytes: [7, 8, 9, 10], offset: 4096 }]);
+    opfs.close();
+  });
 });
 
 function directory(

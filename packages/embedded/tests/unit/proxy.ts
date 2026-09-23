@@ -206,6 +206,47 @@ describe("worker runner death surfacing", () => {
     expect(held()).toBe(false);
   });
 
+  test("a refused owner promotion fails the runner before releasing its storage lock", async () => {
+    const worker = fakeWorker();
+    let held = false;
+    const locks = pageLocks({
+      request: async <T>(
+        _name: string,
+        options: { ifAvailable: true } | { signal: AbortSignal },
+        callback: (lock: object | null) => T | Promise<T>,
+      ) => {
+        if ("ifAvailable" in options) return await callback(null);
+        held = true;
+        try {
+          return await callback({});
+        } finally {
+          held = false;
+        }
+      },
+    });
+    const runner = new WorkerRunner(
+      { bundle, requestTimeoutMs: 100 },
+      undefined,
+      { navigator: { locks } },
+      () => worker,
+    );
+    const frames: ConnectionFrame[] = [];
+    runner.connection.subscribe((frame) => frames.push(frame));
+    const opened = runner.open(undefined);
+    await settled();
+    worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
+    await opened;
+    await vi.waitFor(() =>
+      expect(worker.requests.some((request) => request.op === "owner")).toBe(true),
+    );
+    expect(held).toBe(true);
+
+    await vi.waitFor(() => expect(worker.terminated).toBe(true));
+
+    expect(held).toBe(false);
+    expect(frames.at(-1)?.local?.status).toBe("failed");
+  });
+
   test("a terminal store event disposes the runner and releases page ownership", async () => {
     const worker = fakeWorker();
     const { held, opened } = runnerOver(worker);

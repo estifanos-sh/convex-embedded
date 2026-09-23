@@ -12,7 +12,11 @@ export async function disposeBrowserPages(
 
 export interface EmbeddedPageState {
   /** Writes fired without awaiting, and how each one settled. */
-  burst?: { settled: Array<{ error?: string; ok: boolean }>; total: number };
+  burst?: {
+    settled: Array<{ error?: string; ok: boolean }>;
+    spans: Array<{ name: string; end?: number; error?: string }>;
+    total: number;
+  };
   channel: string;
   client: {
     close(): Promise<void>;
@@ -20,6 +24,11 @@ export interface EmbeddedPageState {
     doc: { write(table: string, id: string, fields: Record<string, unknown>): Promise<void> };
     mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
     query(name: string, args: Record<string, unknown>): Promise<unknown>;
+    trace: {
+      subscribe(
+        listener: (span: { name: string; end?: number; error?: string }) => void,
+      ): () => void;
+    };
   };
   errors: string[];
   updates: Array<Array<{ text: string }>>;

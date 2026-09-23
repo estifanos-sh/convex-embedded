@@ -14,6 +14,8 @@ struct OpfsFile {
     handle: i32,
 }
 
+const WRITE_BATCH_BYTES: usize = 256 * 1024;
+
 unsafe impl Send for Opfs {}
 unsafe impl Sync for Opfs {}
 
@@ -114,13 +116,100 @@ impl File for OpfsFile {
 
     fn pwrite(&self, pos: u64, buffer: Arc<Buffer>, c: Completion) -> Result<Completion> {
         ensure_worker("write")?;
+        let expected = i32::try_from(buffer.len())
+            .map_err(|_| LimboError::InternalError("OPFS write exceeds completion count".into()))?;
+        let final_pos = pos
+            .checked_add(buffer.len() as u64)
+            .ok_or_else(|| LimboError::InternalError("OPFS write offset overflow".into()))?;
+        offset(final_pos)?;
         c.keep_write_buffer_alive(buffer.clone());
         let buffer = buffer.as_slice();
         // SAFETY: The buffer is kept alive by the completion. The JS import copies from shared
         // WASM memory synchronously before returning.
         let result =
             unsafe { opfs_write(self.handle, buffer.as_ptr(), buffer.len(), offset(pos)?) };
-        settle(&c, result, "OPFS write failed");
+        if result < 0 {
+            c.error(CompletionError::IOError(
+                std::io::ErrorKind::Other,
+                "OPFS write failed",
+            ));
+        } else if result != expected {
+            c.error(CompletionError::ShortWrite);
+        } else {
+            c.complete(result);
+        }
+        Ok(c)
+    }
+
+    fn pwritev(&self, pos: u64, buffers: Vec<Arc<Buffer>>, c: Completion) -> Result<Completion> {
+        ensure_worker("write")?;
+        let total = buffers.iter().try_fold(0_usize, |total, buffer| {
+            total.checked_add(buffer.len()).ok_or_else(|| {
+                LimboError::InternalError("OPFS vectored write length overflow".into())
+            })
+        })?;
+        i32::try_from(total).map_err(|_| {
+            LimboError::InternalError("OPFS vectored write exceeds completion count".into())
+        })?;
+        let final_pos = pos
+            .checked_add(u64::try_from(total).map_err(|_| {
+                LimboError::InternalError("OPFS vectored write length exceeds u64".into())
+            })?)
+            .ok_or_else(|| {
+                LimboError::InternalError("OPFS vectored write offset overflow".into())
+            })?;
+        offset(final_pos)?;
+
+        let mut at = pos;
+        let mut written = 0_i32;
+        let mut batch = Vec::with_capacity(total.min(WRITE_BATCH_BYTES));
+        for bytes in buffers
+            .iter()
+            .flat_map(|buffer| buffer.as_slice().chunks(WRITE_BATCH_BYTES))
+            .chain(std::iter::once(&[][..]))
+        {
+            if (!bytes.is_empty() && batch.len() + bytes.len() <= WRITE_BATCH_BYTES)
+                || batch.is_empty()
+            {
+                batch.extend_from_slice(bytes);
+                continue;
+            }
+            // SAFETY: This dedicated-worker import copies from live WASM memory synchronously.
+            let result =
+                unsafe { opfs_write(self.handle, batch.as_ptr(), batch.len(), offset(at)?) };
+            let Ok(count) = usize::try_from(result) else {
+                c.error(CompletionError::IOError(
+                    std::io::ErrorKind::Other,
+                    "OPFS write failed",
+                ));
+                return Ok(c);
+            };
+            let Some(next) = written.checked_add(result) else {
+                c.error(CompletionError::IOError(
+                    std::io::ErrorKind::Other,
+                    "OPFS vectored write count overflow",
+                ));
+                return Ok(c);
+            };
+            written = next;
+            if count > batch.len() {
+                c.error(CompletionError::IOError(
+                    std::io::ErrorKind::Other,
+                    "OPFS write exceeded vectored batch length",
+                ));
+                return Ok(c);
+            }
+            if count < batch.len() {
+                c.error(CompletionError::ShortWrite);
+                return Ok(c);
+            }
+            at += u64::try_from(batch.len()).map_err(|_| {
+                LimboError::InternalError("OPFS vectored write batch length exceeds u64".into())
+            })?;
+            batch.clear();
+            batch.extend_from_slice(bytes);
+        }
+        c.complete(written);
         Ok(c)
     }
 

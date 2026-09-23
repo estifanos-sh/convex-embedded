@@ -38,7 +38,9 @@ enum BridgeError {
     #[error("{0}")]
     Remote(String),
     #[error("{0}")]
-    Storage(String),
+    RegisteredRemote(::remote::RemoteError),
+    #[error("{0}")]
+    Storage(storage::StorageError),
     #[error("JSON codec failed: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -50,7 +52,8 @@ impl BridgeError {
             Self::Host(_) => "host",
             Self::Protocol(_) | Self::Json(_) => "protocol",
             Self::Remote(_) => "remote",
-            Self::Storage(_) => "storage",
+            Self::RegisteredRemote(error) => error.code(),
+            Self::Storage(error) => error.code(),
         }
     }
 
@@ -61,7 +64,7 @@ impl BridgeError {
 
 impl From<storage::StorageError> for BridgeError {
     fn from(error: storage::StorageError) -> Self {
-        Self::Storage(error.to_string())
+        Self::Storage(error)
     }
 }
 

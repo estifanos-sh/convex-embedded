@@ -63,18 +63,10 @@ hosted(
     const runId = `owner-handoff-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const result = await browserCommands().embeddedOwnerHandoff(remoteUrl, runId);
 
-    if (result.temporaryStorage) {
-      expect(result.incumbent.incarnation).toBe(result.replacement.incarnation);
-    } else {
-      expect(result.incumbent.incarnation).not.toBe(result.replacement.incarnation);
-    }
-    expect(result.incumbent.sequence).toBeGreaterThan(1);
-    expect(result.replacement.firstSequence).toBe(1);
-    expect(result.replacement.status).toBe("idle");
+    expect(result.ownerStopped).toBe(true);
+    expect(result.followerPublished).toBe(`${runId}:follower`);
     expect(result.lateTitle).toBe(`${runId}:follower`);
-    expect(result.replacement.incarnation).not.toBe(result.secondReplacement.incarnation);
-    expect(result.secondReplacement.firstSequence).toBe(1);
-    expect(result.secondReplacement.status).toBe("idle");
+    expect(result.secondPublication).toBe(`${runId}:terminated-follower`);
     expect(result.finalTitle).toBe(`${runId}:terminated-follower`);
   },
   70_000,
@@ -140,28 +132,10 @@ interface BrowserProtocolCommands {
     runId: string,
   ): Promise<{
     finalTitle: string;
-    incumbent: {
-      generation?: number;
-      incarnation: string;
-      sequence?: number;
-      status: string;
-    };
+    followerPublished: string;
     lateTitle: string;
-    replacement: {
-      firstSequence?: number;
-      generation?: number;
-      incarnation: string;
-      sequence?: number;
-      status: string;
-    };
-    secondReplacement: {
-      firstSequence?: number;
-      generation?: number;
-      incarnation: string;
-      sequence?: number;
-      status: string;
-    };
-    temporaryStorage: boolean;
+    ownerStopped: boolean;
+    secondPublication: string;
   }>;
 }
 

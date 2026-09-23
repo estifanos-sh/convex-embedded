@@ -1397,6 +1397,13 @@ describe("runtime", () => {
     return { name: "no throw", dom: false };
   };
 
+  test("deterministic Date.now stays an integer when the store clock has a fractional tick", async () => {
+    const realNow = Date.now;
+    const now = await withEntropy(1_790_170_756_004.0156, "fractional-clock", () => Date.now());
+    expect(now).toBe(1_790_170_756_004);
+    expect(Date.now).toBe(realNow);
+  });
+
   test("rejects non-integer getRandomValues views with the platform error", async () => {
     const platform = platformFillError(new Float64Array(2));
     expect(platform).toEqual({ name: "TypeMismatchError", dom: true });

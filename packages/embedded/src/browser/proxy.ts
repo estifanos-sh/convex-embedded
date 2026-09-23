@@ -11,7 +11,7 @@ import type {
   LocalSetup,
 } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
-import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
+import { EmbeddedClosedError, EmbeddedError, IndeterminateMutationError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import type {
@@ -118,13 +118,6 @@ const OFFLINE_HINT_RELEASE_MS = 60_000;
 
 const mutation = (request: WorkerRequest): boolean =>
   request.op === "call" && request.path === "mutation";
-
-export class IndeterminateMutationError extends Error {
-  constructor(message = "Mutation was accepted but its final result is indeterminate.") {
-    super(message);
-    this.name = "ConvexEmbeddedMutationIndeterminateError";
-  }
-}
 
 declare const Worker:
   | undefined
@@ -557,7 +550,15 @@ export class WorkerRunner implements EmbeddedRunner {
     const hold = async (): Promise<void> => {
       if (link.ended) return;
       link.claim.resolve(true);
-      await this.own(link);
+      try {
+        await this.own(link);
+      } catch (error) {
+        if (this.link === link) {
+          this.connection.write(failed(error));
+          this.fail(link, asError(error));
+        }
+        return;
+      }
       await link.released.promise;
     };
     void locks

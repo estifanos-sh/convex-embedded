@@ -16,6 +16,8 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import type { Span } from "../../src/runtime/trace";
+import type { MutationRecord } from "../../src/storage/types";
+import { Value } from "../../src/runtime/value";
 import { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
 
@@ -25,6 +27,10 @@ const createDocument = makeFunctionReference<
   { _id: string }
 >("documents:write");
 
+const listDocuments = makeFunctionReference<"query", { limit: number }, unknown[]>(
+  "documents:read",
+);
+
 interface SeedRequest {
   op: "seed";
   storageId: string;
@@ -33,6 +39,8 @@ interface SeedRequest {
 
 interface BootRequest {
   op: "boot";
+  documents?: boolean;
+  recover?: { mutationId: string; index: number };
   storageId: string;
   storageWaitNoticeMs?: number;
 }
@@ -78,6 +86,23 @@ interface QuotaResult {
   walError: string | undefined;
 }
 
+interface WriteFaultRequest {
+  op: "writeFault";
+  fault: "short" | "overreported";
+  path: "scalar" | "vectored";
+  rows: number;
+  storageId: string;
+}
+
+export interface WriteFaultResult {
+  accepted: string[];
+  acknowledged: boolean;
+  baseline: unknown[];
+  error: { name: string; message: string; code?: unknown } | undefined;
+  mutationId: string;
+  writes: Array<{ offset: number; requested: number; stored: number; reported: number }>;
+}
+
 interface ReleaseRequest {
   op: "release";
 }
@@ -92,8 +117,16 @@ interface InspectRequest {
   storageId: string;
 }
 
-interface BootResult {
+export interface BootResult {
   rows: number;
+  documents?: unknown[];
+  recovery?: {
+    record: MutationRecord;
+    terminal: MutationRecord;
+    result: unknown;
+    replay: unknown;
+    documents: unknown[];
+  };
   /** The closed `runtime.open` span, with the boot milestones as its events. */
   open: Span | undefined;
 }
@@ -112,6 +145,7 @@ self.onmessage = (
     | InspectRequest
     | TemporaryRequest
     | QuotaRequest
+    | WriteFaultRequest
   >,
 ) => {
   const request = event.data;
@@ -136,9 +170,11 @@ self.onmessage = (
                 ? temporary(request)
                 : request.op === "quota"
                   ? quota(request)
-                  : request.op === "woundStage"
-                    ? woundStage(request)
-                    : wound(request);
+                  : request.op === "writeFault"
+                    ? writeFault(request)
+                    : request.op === "woundStage"
+                      ? woundStage(request)
+                      : wound(request);
   replyToWorkerRequest(handler);
 };
 
@@ -275,6 +311,56 @@ async function quota(request: QuotaRequest): Promise<QuotaResult> {
   }
 }
 
+async function writeFault(request: WriteFaultRequest): Promise<WriteFaultResult> {
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
+  const path = storagePath(request.storageId);
+  const state = await Worker.open({ modules, storagePath: path, storeSchema, wasm });
+  for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
+  await state.store.wal.write();
+  const baseline = await readDocuments(state);
+  const wal = state.opfs.file(`${path}-wal`);
+  if (wal === undefined) throw new Error("fault target has no WAL handle");
+  const write = wal.write.bind(wal);
+  const writes: WriteFaultResult["writes"] = [];
+  wal.write = (buffer, options) => {
+    const selected =
+      request.path === "scalar"
+        ? options.at === 0 && buffer.length === 32
+        : options.at >= 32 && buffer.length > 32;
+    if (!selected || writes.length !== 0) return write(buffer, options);
+    const stored = write(
+      request.fault === "short" ? buffer.subarray(0, Math.floor(buffer.length / 2)) : buffer,
+      options,
+    );
+    const reported = request.fault === "short" ? stored : buffer.length + 1;
+    writes.push({ offset: options.at, requested: buffer.length, stored, reported });
+    return reported;
+  };
+  const mutationId = `${request.storageId}:fault`;
+  const accepted: string[] = [];
+  let acknowledged = false;
+  let error: WriteFaultResult["error"];
+  try {
+    await state.runner.mutation(createDocument, seedFields(request.rows), {
+      mutationId,
+      mutationIsFresh: true,
+      onAccepted: (id) => accepted.push(id),
+    });
+    acknowledged = true;
+  } catch (failure) {
+    error =
+      failure instanceof Error
+        ? {
+            name: failure.name,
+            message: failure.message,
+            ...("code" in failure ? { code: failure.code } : {}),
+          }
+        : { name: "unknown", message: String(failure) };
+  }
+  // The caller terminates this worker so close cannot repair the failed WAL before recovery.
+  return { accepted, acknowledged, baseline, error, mutationId, writes };
+}
+
 async function seed(request: SeedRequest): Promise<{ rows: number }> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
@@ -312,13 +398,36 @@ async function boot(request: BootRequest): Promise<BootResult> {
     wasm,
   });
   let rows = 0;
+  let documents: unknown[] | undefined;
+  let recovery: BootResult["recovery"];
   try {
     rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
+    if (request.documents) documents = await readDocuments(state);
+    if (request.recover) {
+      const { mutationId, index } = request.recover;
+      const args = seedFields(index);
+      const call = { mutationId, name: "documents:write", args: Value.encode(args) };
+      const record = await state.store.mutation.write(call);
+      const result = await state.runner.mutation(createDocument, args, { mutationId });
+      const replay = await state.runner.mutation(createDocument, args, { mutationId });
+      recovery = {
+        record,
+        terminal: await state.store.mutation.write(call),
+        result,
+        replay,
+        documents: await readDocuments(state),
+      };
+    }
   } finally {
     await state.store.close().catch(() => undefined);
     state.opfs.close();
   }
-  return { rows, open };
+  return {
+    rows,
+    open,
+    ...(documents === undefined ? {} : { documents }),
+    ...(recovery === undefined ? {} : { recovery }),
+  };
 }
 
 async function wound(request: WoundRequest): Promise<never> {
@@ -384,6 +493,12 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
 
 async function writeSeedRow(state: Worker, index: number): Promise<void> {
   await state.runner.mutation(createDocument, seedFields(index));
+}
+
+async function readDocuments(state: Worker): Promise<unknown[]> {
+  const documents = await state.runner.query(listDocuments, { limit: 64 });
+  if (!Array.isArray(documents)) throw new Error("document query did not return an array");
+  return documents;
 }
 
 function seedFields(index: number): {

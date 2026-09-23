@@ -29,6 +29,7 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_DEPENDENCY_FAILED: "required insert, upload, or schedule producer cannot apply",
   EMBEDDED_PROTOCOL_MISMATCH: "client and deployment wire contracts differ",
   EMBEDDED_STORAGE: "local durable storage could not open or commit",
+  EMBEDDED_COMMIT_INDETERMINATE: "local commit outcome requires reopening and mutation-id recovery",
   EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
   EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
@@ -53,6 +54,7 @@ export const EMBEDDED_RESIDUAL_ERROR_CODES = [
 ] as const satisfies readonly EmbeddedErrorCode[];
 
 export const EMBEDDED_NARROWER_CONNECTION_ERROR_CODES = [
+  "EMBEDDED_COMMIT_INDETERMINATE",
   "EMBEDDED_DESYNC",
   "EMBEDDED_PROTOCOL_MISMATCH",
   "EMBEDDED_STORAGE",
@@ -96,8 +98,22 @@ export function storageError(error: unknown): Error {
   const message = errorMessage(error);
   const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
   const code = embeddedErrorCode(marker);
+  if (code === "EMBEDDED_COMMIT_INDETERMINATE") {
+    return new IndeterminateMutationError(message, { cause: error });
+  }
   if (code !== undefined) return new EmbeddedError(code, message, { cause: error });
   return error instanceof Error ? error : new EmbeddedError("EMBEDDED_STORAGE", message);
+}
+
+/** @internal */
+export class IndeterminateMutationError extends EmbeddedError {
+  constructor(
+    message = "Mutation was accepted but its final result is indeterminate.",
+    options?: ErrorOptions,
+  ) {
+    super("EMBEDDED_COMMIT_INDETERMINATE", message, options);
+    this.name = "ConvexEmbeddedMutationIndeterminateError";
+  }
 }
 
 /** @internal */

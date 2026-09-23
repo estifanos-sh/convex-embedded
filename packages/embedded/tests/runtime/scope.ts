@@ -206,6 +206,56 @@ describe("local-only watch scope", () => {
     expect(cost.idRead).toBeLessThan(watcherCount * 8);
   });
 
+  test("replays the same scope after an actor start while a publish is in flight", async () => {
+    const path = temporaryPath("scope-replay");
+    const inner = await nativeModule().Store.open(path, undefined, undefined);
+    const published: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const remote = inner.remote();
+    Object.defineProperty(remote, "scopeWrite", {
+      configurable: true,
+      value: (json: string): Promise<void> => {
+        published.push(json);
+        if (published.length !== 1) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+      writable: true,
+    });
+    Object.defineProperty(inner, "remote", {
+      configurable: true,
+      value: () => remote,
+      writable: true,
+    });
+    const store = new Store(new NativeStore(inner));
+    try {
+      await store.setup(runtimeSchema);
+      const { runner } = runnerWithEvents(store);
+      const stop = runner.watch(
+        list,
+        { channel: "c0" },
+        () => undefined,
+        () => undefined,
+        { remoteScope: () => true },
+      );
+      for (let attempt = 0; attempt < 50 && published.length === 0; attempt += 1) await tick();
+      expect(published).toHaveLength(1);
+      const replay = runner.remote.scope.write();
+      releaseFirst?.();
+      await replay;
+      expect(published).toEqual([published[0], published[0]]);
+
+      await runner.remote.scope.write();
+      expect(published).toEqual([published[0], published[0], published[0]]);
+      stop();
+    } finally {
+      releaseFirst?.();
+      await store.close();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+    }
+  });
+
   /**
    * The published scope is one `Promise.all` over every remote-scoped watcher, so before the fix a
    * single watcher whose descriptor threw rejected the whole array: `remoteScopeKey` kept its

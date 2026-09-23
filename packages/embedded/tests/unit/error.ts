@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { EmbeddedError } from "../../src/lib/error";
+import { EmbeddedError, IndeterminateMutationError, storageError } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
 
 test("preserves typed embedded codes across the browser worker boundary", () => {
@@ -11,4 +11,31 @@ test("preserves typed embedded codes across the browser worker boundary", () => 
   const roundtrip = deserializeError(serializeError(source));
   expect(roundtrip).toBeInstanceOf(EmbeddedError);
   expect(roundtrip).toMatchObject({ code: "EMBEDDED_STORAGE", message: source.message });
+});
+
+test("preserves indeterminate commit outcomes across the binding and worker boundaries", () => {
+  const cause = new Error(
+    "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] write completion failed",
+  );
+  const error = storageError(cause);
+  expect(error).toBeInstanceOf(IndeterminateMutationError);
+  expect(error.cause).toBe(cause);
+  const roundtrip = deserializeError(serializeError(error));
+  expect(roundtrip).toBeInstanceOf(IndeterminateMutationError);
+  expect(roundtrip).toMatchObject({
+    code: "EMBEDDED_COMMIT_INDETERMINATE",
+    name: "ConvexEmbeddedMutationIndeterminateError",
+    message: cause.message,
+  });
+});
+
+test("does not infer indeterminate outcomes from diagnostic text or ordinary storage failures", () => {
+  const rejected = new Error("write completion failed; commit outcome is indeterminate");
+  expect(storageError(rejected)).toBe(rejected);
+  expect(storageError(new Error("[convex-embedded:EMBEDDED_STORAGE] write refused"))).toMatchObject(
+    {
+      code: "EMBEDDED_STORAGE",
+      name: "ConvexEmbeddedError",
+    },
+  );
 });
