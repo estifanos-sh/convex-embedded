@@ -58,6 +58,13 @@ printSemanticSurface();
 const browserId = semanticContractId("browser-coordination", semanticSurfaces.get("browser"));
 const mobileId = semanticContractId("mobile-bridge", semanticSurfaces.get("mobile"));
 const storageId = semanticContractId("storage-binding", semanticSurfaces.get("storage"));
+if (process.argv.includes("--print-contract-ids")) {
+  writeFileSync(
+    1,
+    `${JSON.stringify({ wire: id, browser: browserId, mobile: mobileId, storage: storageId })}\n`,
+  );
+  process.exit(0);
+}
 const outputs = new Map([
   [
     resolve(root, "packages/embedded/src/contract/generated.ts"),
@@ -394,14 +401,10 @@ function normalizeRust(source: string): string {
       pendingSpace = true;
       continue;
     }
-    if (current === '"') {
-      const start = index;
-      index += 1;
-      while (index < input.length) {
-        if (input[index] === "\\\\") index += 2;
-        else if (input[index++] === '"') break;
-      }
-      write(input.slice(start, index));
+    const literalEnd = rustLiteralEnd(input, index);
+    if (literalEnd !== undefined) {
+      write(input.slice(index, literalEnd));
+      index = literalEnd;
       continue;
     }
     write(current);
@@ -414,14 +417,26 @@ function stripRustTestItems(source: string): string {
   let output = "";
   let index = 0;
   while (index < source.length) {
-    const attribute = source.indexOf("#[cfg(test)]", index);
-    if (attribute < 0) return output + source.slice(index);
-    output += source.slice(index, attribute);
-    const open = source.indexOf("{", attribute);
-    if (open < 0) return output;
-    const close = rustBlockEnd(source, open);
-    if (close < 0) return output;
-    index = close + 1;
+    const literalEnd = rustLiteralEnd(source, index);
+    if (literalEnd !== undefined) {
+      output += source.slice(index, literalEnd);
+      index = literalEnd;
+      continue;
+    }
+    if (source.startsWith("#[cfg(test)]", index)) {
+      const after = index + "#[cfg(test)]".length;
+      const module = /^\s*mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/.exec(source.slice(after));
+      // Unknown cfg-gated syntax stays hashed; guessing its extent can erase production code.
+      if (module) {
+        const open = after + module[0].length - 1;
+        const close = rustBlockEnd(source, open);
+        if (close < 0) throw new Error("unterminated Rust test module");
+        index = close + 1;
+        continue;
+      }
+    }
+    output += source[index];
+    index += 1;
   }
   return output;
 }
@@ -430,12 +445,9 @@ function rustBlockEnd(source: string, open: number): number {
   let depth = 0;
   let index = open;
   while (index < source.length) {
-    if (source[index] === '"') {
-      index += 1;
-      while (index < source.length) {
-        if (source[index] === "\\\\") index += 2;
-        else if (source[index++] === '"') break;
-      }
+    const literalEnd = rustLiteralEnd(source, index);
+    if (literalEnd !== undefined) {
+      index = literalEnd;
       continue;
     }
     if (source[index] === "{") depth += 1;
@@ -443,6 +455,52 @@ function rustBlockEnd(source: string, open: number): number {
     index += 1;
   }
   return -1;
+}
+
+function rustLiteralEnd(source: string, start: number): number | undefined {
+  if (source.startsWith("//", start)) {
+    const end = source.indexOf("\n", start + 2);
+    return end < 0 ? source.length : end;
+  }
+  if (source.startsWith("/*", start)) {
+    let depth = 1;
+    let index = start + 2;
+    while (index < source.length && depth > 0) {
+      if (source.startsWith("/*", index)) {
+        depth += 1;
+        index += 2;
+      } else if (source.startsWith("*/", index)) {
+        depth -= 1;
+        index += 2;
+      } else index += 1;
+    }
+    if (depth !== 0) throw new Error("unterminated Rust block comment");
+    return index;
+  }
+  if (source[start] === "r") {
+    const raw = /^r(#+)?"/.exec(source.slice(start));
+    if (raw) {
+      const delimiter = `"${raw[1] ?? ""}`;
+      const end = source.indexOf(delimiter, start + raw[0].length);
+      if (end < 0) throw new Error("unterminated Rust raw string");
+      return end + delimiter.length;
+    }
+  }
+  if (source[start] === '"') {
+    let index = start + 1;
+    while (index < source.length) {
+      if (source[index] === "\\") index += 2;
+      else if (source[index++] === '"') return index;
+    }
+    throw new Error("unterminated Rust string");
+  }
+  if (source[start] === "'") {
+    const character = /^'(?:\\(?:u\{[a-fA-F0-9_]+\}|x[a-fA-F0-9]{2}|.)|[^'\\\r\n])'/u.exec(
+      source.slice(start),
+    );
+    if (character) return start + character[0].length;
+  }
+  return undefined;
 }
 
 function exportedRustFunctions(file: string): string[] {
