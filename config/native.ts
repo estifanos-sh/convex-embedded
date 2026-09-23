@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -5,7 +6,9 @@ import { environmentValue, workspaceRoot } from "./workspace.ts";
 
 export function cargoTargetDir(): string {
   const configured = environmentValue("CARGO_TARGET_DIR");
-  return configured ? resolve(workspaceRoot, configured) : resolve(tmpdir(), "embedded-target");
+  if (configured) return resolve(workspaceRoot, configured);
+  const workspace = createHash("sha256").update(workspaceRoot).digest("hex").slice(0, 16);
+  return resolve(tmpdir(), "embedded-target", workspace);
 }
 
 export function skipWasmOpt(): boolean {
