@@ -179,6 +179,7 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "merge.field.read",
   "merge.field.visibility",
   "merge.manifest.read",
+  "merge.wal.fence.write",
   "mutation",
   "query",
   "remote.identity.read",
@@ -228,8 +229,9 @@ export class LocalRunner implements Runner {
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.pump = !core.remoteEnabled && core.mode !== "setup" ? new Pump(core, calls) : undefined;
     this.pump?.wake(0);
-    const { manifest, field, change } = store.merge;
-    const port = field && change ? { manifest, field, change } : undefined;
+    const { manifest, field, change, wal } = store.merge;
+    if (field && change && !wal) throw new Error("Merge field has no WAL durability port");
+    const port = field && change && wal ? { manifest, field, change, wal } : undefined;
     this.merge = port;
     this.field = port && {
       open: (address, apply, released) =>

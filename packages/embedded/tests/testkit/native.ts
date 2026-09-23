@@ -2,13 +2,19 @@ import { storageError } from "../../src/lib/error";
 import { createRequire } from "node:module";
 
 import { Artifact, type ArtifactHost, type ArtifactModule } from "../../src/storage/artifact";
-import { NativeStore, type NativeBinding, type NativeMerge } from "../../src/storage/native";
+import {
+  NativeStore,
+  type NativeBinding,
+  type NativeMerge,
+  type NativeWal,
+} from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { FieldRef, MergeFieldPort, MergeManifest } from "../../src/storage/types";
 import { type Drawn, FakeBinding } from "./fake/binding";
 
 type FieldDrawn = Partial<Omit<NativeMerge, "manifestRead">> & {
   manifestRead?: (at: FieldRef) => Promise<Partial<MergeManifest> | null | undefined>;
+  fenceWrite?: NativeWal["fenceWrite"];
   /** One read answered at a time; the batch the port sends is answered request by request. */
   fieldRead?: (at: FieldRef, requestJson: string) => Promise<string | null>;
 };
@@ -84,7 +90,7 @@ export async function openNativeStore(
  * a manifest completed to the shape the artifact answers with and no pending work by default.
  */
 export function surface(partial: FieldDrawn): MergeFieldPort {
-  const { manifestRead, fieldRead, ...drawn } = partial;
+  const { manifestRead, fieldRead, fenceWrite, ...drawn } = partial;
   const merge: Partial<NativeMerge> = { fieldHas: async () => false, ...drawn };
   if (fieldRead) {
     merge.fieldReadBatch = (at, requests) =>
@@ -114,5 +120,7 @@ export function surface(partial: FieldDrawn): MergeFieldPort {
       };
     };
   }
-  return new NativeStore(new FakeBinding({ merge: () => merge })).merge;
+  return new NativeStore(
+    new FakeBinding({ merge: () => merge, wal: () => ({ fenceWrite: fenceWrite ?? (() => {}) }) }),
+  ).merge;
 }

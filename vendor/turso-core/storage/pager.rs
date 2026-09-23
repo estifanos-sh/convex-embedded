@@ -3500,6 +3500,17 @@ impl Pager {
         })
     }
 
+    pub fn wal_sync(&self) -> Result<()> {
+        let wal = self
+            .wal
+            .as_ref()
+            .ok_or_else(|| LimboError::InternalError("wal_sync() called without WAL".into()))?;
+        if wal.is_dirty() {
+            self.io.wait_for_completion(wal.sync(self.get_sync_type())?)?;
+        }
+        Ok(())
+    }
+
     /// Flush all dirty pages to disk (async/re-entrant).
     /// Unlike commit_wal, this function does not commit, checkpoint nor sync the WAL/Database.
     #[instrument(skip_all, level = Level::DEBUG)]

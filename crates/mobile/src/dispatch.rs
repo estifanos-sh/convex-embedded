@@ -65,6 +65,7 @@ pub(crate) fn operation(path: &str) -> Option<Operation> {
         "schedule.write" => Some(super::schedule_write),
         "setup" => Some(super::setup),
         "upload.list" => Some(super::upload_list),
+        "wal.fenceWrite" => Some(super::wal_fence_write),
         "wal.write" => Some(super::wal_write),
         _ => None,
     }

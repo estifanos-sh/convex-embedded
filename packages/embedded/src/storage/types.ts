@@ -379,6 +379,7 @@ export interface MergeReads {
 export interface MergeFieldPort {
   manifest: { read(at: FieldRef): Promise<MergeManifest | undefined> };
   field(at: FieldRef): MergeField;
+  wal: { fence: { write(): Promise<void> } };
   change: {
     list(at: FieldRef, page: MergeChangePageRequest): Promise<MergeChangePage>;
     cursor(at: FieldRef): Promise<string>;
@@ -434,6 +435,7 @@ export interface MutationSurface {
 }
 
 export interface WalSurface {
+  fence: { write(): Promise<void> };
   write(): Promise<void>;
   /** The store's own demand for a checkpoint, set by the last commit and cleared by `write`. */
   checkpointDue(): boolean;
@@ -676,7 +678,7 @@ export interface RuntimeStorage {
   };
   readonly doc: DocSurface;
   /** A store without the field slice opens no collaborative field handles. */
-  readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "change">>;
+  readonly merge: MergeReads & Partial<Pick<MergeFieldPort, "field" | "change" | "wal">>;
   readonly local?: LocalSurface;
   readonly clock: ClockSurface;
   readonly id: IdSurface;

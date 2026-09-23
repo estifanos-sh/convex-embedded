@@ -74,6 +74,7 @@ export class FakeRunner implements Runner {
     this.merge = drawn.merge && {
       manifest: { read: undrawn("merge.manifest.read") },
       field: undrawn("merge.field"),
+      wal: { fence: { write: undrawn("merge.wal.fence.write") } },
       ...drawn.merge,
       change: {
         list: undrawn("merge.change.list"),

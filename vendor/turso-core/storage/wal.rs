@@ -3954,7 +3954,9 @@ impl Wal for WalFile {
         });
         let file = self.coordination.wal_file()?;
         self.syncing.store(true, Ordering::Release);
-        let c = file.sync(completion, sync_type)?;
+        let c = file.sync(completion, sync_type).inspect_err(|_| {
+            self.syncing.store(false, Ordering::Release);
+        })?;
         Ok(c)
     }
 

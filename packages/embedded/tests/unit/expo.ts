@@ -141,6 +141,31 @@ describe("Expo native bridge", () => {
     ]);
   });
 
+  test("sends the durability fence over the WAL receiver and propagates a sync error", async () => {
+    const { native, requests } = recordingNative();
+    const binding = new ExpoBinding(native);
+
+    await new NativeStore(binding).wal.fence.write();
+    expect(requests).toEqual([
+      {
+        bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
+        buffers: [],
+        json: "[]",
+        operation: "wal.fenceWrite",
+      },
+    ]);
+
+    const failed = new ExpoBinding({
+      ...native,
+      call: async () => {
+        throw new Error("native WAL sync failed");
+      },
+    });
+    await expect(new NativeStore(failed).wal.fence.write()).rejects.toThrow(
+      "native WAL sync failed",
+    );
+  });
+
   test("preserves bounded queue-policy completion booleans", async () => {
     const native: NativeStoreObject = {
       call: async (bytes) => {

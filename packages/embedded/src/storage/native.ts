@@ -229,6 +229,7 @@ export interface NativeLedger {
 }
 
 export interface NativeWal {
+  fenceWrite(): Promise<void> | void;
   write(): Promise<void> | void;
   checkpointDue(): boolean;
 }
@@ -366,6 +367,11 @@ export class NativeStore implements StoreBinding {
     this.local = {
       fields: { read: async (table, id) => Doc.fields(await doc.localFieldsRead(table, id)) },
     };
+    this.wal = {
+      fence: { write: async () => wal.fenceWrite() },
+      write: async () => wal.write(),
+      checkpointDue: () => wal.checkpointDue(),
+    };
     this.merge = {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
       materialize: {
@@ -388,13 +394,13 @@ export class NativeStore implements StoreBinding {
           ),
       },
       field: (at) => new NativeMergeField(merge, at),
+      wal: this.wal,
       change: {
         list: async (at, page) => merge.changeList({ ...at, ...page }),
         cursor: async (at) => merge.changeCursor(at),
       },
     };
     this.ledger = native.ledger();
-    this.wal = { write: async () => wal.write(), checkpointDue: () => wal.checkpointDue() };
     this.blob = native.blob();
     this.result = {
       read: async (key) => maybe(await result.read(key)),

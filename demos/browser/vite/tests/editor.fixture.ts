@@ -490,6 +490,7 @@ export function createEditorField(): EditorFieldFixture {
     return encodePage(result, encodeRun);
   };
   const port: MergeFieldPort = {
+    wal: { fence: { write: async () => undefined } },
     manifest: {
       read: async (at) => ({
         ...at,

@@ -248,6 +248,7 @@ export class Field<
   );
   readonly #changes = new Signal<undefined>(undefined);
   #pending: Promise<unknown> | undefined;
+  readonly #fences = new Set<Promise<void>>();
   #closing: Promise<void> | undefined;
   #closed = false;
   #stamp: { epoch: bigint; version: bigint | undefined };
@@ -451,17 +452,35 @@ export class Field<
     },
   });
 
+  /** Fences local storage through work already authored; it does not await remote settlement. */
   readonly flush = async (): Promise<void> => {
     this.#ready();
-    await this.#pending;
+    const pending = this.#pending;
+    const fence = (async () => {
+      await pending;
+      await this.port.wal.fence.write();
+    })();
+    this.#fences.add(fence);
+    void fence.then(
+      () => this.#fences.delete(fence),
+      () => this.#fences.delete(fence),
+    );
+    return fence;
   };
 
+  /** Terminal for this handle; waits for already-started fences but does not initiate one. */
   readonly close = (): Promise<void> => {
     this.#closing ??= (async () => {
       this.#closed = true;
       this.#stops[1]?.();
       try {
-        await this.#pending;
+        const settled = await Promise.allSettled([
+          ...(this.#pending === undefined ? [] : [this.#pending]),
+          ...this.#fences,
+        ]);
+        for (const result of settled) {
+          if (result.status === "rejected") throw result.reason;
+        }
       } finally {
         this.#update({ lifecycle: "closed" });
         this.#stops[0]?.();

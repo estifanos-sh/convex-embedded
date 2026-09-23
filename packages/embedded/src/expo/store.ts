@@ -144,7 +144,11 @@ export class ExpoBinding implements NativeBinding {
 
   // The mobile worker folds its own WAL after idle; no commit asks the runtime for a checkpoint.
   wal(): NativeWal {
-    return { write: () => this.invoke("wal.write", []), checkpointDue: () => false };
+    return {
+      fenceWrite: () => this.invoke("wal.fenceWrite", []),
+      write: () => this.invoke("wal.write", []),
+      checkpointDue: () => false,
+    };
   }
 
   blob(): NativeBlob {

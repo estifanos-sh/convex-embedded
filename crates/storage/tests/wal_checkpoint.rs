@@ -705,6 +705,55 @@ fn normal_commit_remains_unsynced_until_checkpoint() {
 }
 
 #[test]
+fn normal_commit_becomes_durable_at_a_wal_fence_without_checkpointing() {
+    let fixture = Fixture::new("NORMAL");
+    fixture.connection.checkpoint(TRUNCATE).unwrap();
+    fixture.connection.execute("UPDATE a SET value=1").unwrap();
+    let writer = fixture.db.connect().unwrap();
+    writer.wal_auto_actions_disable();
+    writer.execute("PRAGMA synchronous=NORMAL").unwrap();
+    writer.execute("UPDATE a SET value=3").unwrap();
+    {
+        let mut record = fixture.io.record.lock().unwrap();
+        record.wal_syncs = 0;
+        record.db_writes = 0;
+        assert_eq!(record.durable().values(), [1, 1]);
+    }
+    writer.wal_sync().unwrap();
+    let record = fixture.io.record.lock().unwrap();
+    assert_eq!(record.wal_syncs, 1);
+    assert_eq!(record.db_writes, 0);
+    assert_eq!(record.durable().values(), [3, 1]);
+}
+
+#[test]
+fn wal_fence_reports_sync_failures_without_claiming_durability() {
+    for deferred in [false, true] {
+        let fixture = Fixture::new("NORMAL");
+        fixture.connection.checkpoint(TRUNCATE).unwrap();
+        fixture.connection.execute("UPDATE a SET value=1").unwrap();
+        let writer = fixture.db.connect().unwrap();
+        writer.wal_auto_actions_disable();
+        writer.execute("PRAGMA synchronous=NORMAL").unwrap();
+        writer.execute("UPDATE a SET value=3").unwrap();
+        {
+            let mut record = fixture.io.record.lock().unwrap();
+            record.defer_wal = deferred;
+            record.fault = if deferred {
+                SyncFault::Completion
+            } else {
+                SyncFault::Submission
+            };
+        }
+        assert!(writer.wal_sync().is_err());
+        assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [1, 1]);
+        fixture.io.record.lock().unwrap().defer_wal = false;
+        writer.wal_sync().unwrap();
+        assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [3, 1]);
+    }
+}
+
+#[test]
 fn normal_partial_checkpoint_recovers_a_complete_transaction() {
     let fixture = Fixture::new("NORMAL");
     assert_eq!(fixture.io.record.lock().unwrap().image().wal.len(), 32);

@@ -495,6 +495,11 @@ fn wal_write(host: &host::StoreHost, _request: &Request) -> BridgeResult<Respons
     unit()
 }
 
+fn wal_fence_write(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
+    host.run(|store| store.wal().fence_write())?;
+    unit()
+}
+
 fn blob_read(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     let (key,): (String,) = wire::payload(request)?;
     Ok(Response::bytes(

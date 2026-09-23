@@ -13,6 +13,11 @@ pub struct Wal {
 #[napi]
 impl Wal {
     #[napi]
+    pub fn fence_write(&self, env: Env) -> napi::Result<Reply<()>> {
+        self.lane.run(env, |store| store.wal().fence_write())
+    }
+
+    #[napi]
     pub fn write(&self, env: Env) -> napi::Result<Reply<()>> {
         self.lane.run(env, |store| store.wal().write())
     }

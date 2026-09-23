@@ -56,6 +56,125 @@ const subscribe = (field: Field, listener: (event: Event) => void): (() => void)
 
 const group = (field: Field) => field.author(() => null);
 
+test("flush waits for a durable fence and reports its failure", async () => {
+  let rejectFence!: (error: Error) => void;
+  const fence = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectFence = reject;
+      }),
+  );
+  const backend = await open(
+    {
+      ...surface({ manifestRead: vi.fn(async () => undefined) }),
+      wal: { fence: { write: fence } },
+    },
+    address,
+    async () => undefined,
+  );
+
+  const flushed = backend.flush();
+  await vi.waitFor(() => expect(fence).toHaveBeenCalledOnce());
+  rejectFence(new Error("WAL sync failed"));
+  await expect(flushed).rejects.toThrow("WAL sync failed");
+  await backend.close();
+});
+
+test("flush follows the in-flight publication and close waits for its fence", async () => {
+  let finishApply!: () => void;
+  let finishFence!: () => void;
+  const fence = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finishFence = resolve;
+      }),
+  );
+  const apply = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        finishApply = resolve;
+      }),
+  );
+  const backend = await open(
+    surface({
+      manifestRead: vi.fn(async () => undefined),
+      fieldAuthor: vi.fn(async () => ({
+        groupId: { bytes: Uint8Array.of(1), key: "group" },
+        result: "null",
+        update: Uint8Array.of(2),
+      })),
+      fenceWrite: fence,
+    }),
+    address,
+    apply,
+  );
+
+  const authored = group(backend);
+  const flushed = backend.flush();
+  await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
+  expect(fence).not.toHaveBeenCalled();
+  const closed = backend.close();
+  finishApply();
+  await authored;
+  await vi.waitFor(() => expect(fence).toHaveBeenCalledOnce());
+  let closeSettled = false;
+  void closed.then(() => {
+    closeSettled = true;
+  });
+  await Promise.resolve();
+  expect(closeSettled).toBe(false);
+  finishFence();
+  await flushed;
+  await closed;
+});
+
+test("two concurrent flushes each fence and terminal close reports a failed fence", async () => {
+  const fences: Array<PromiseWithResolvers<void>> = [];
+  const fence = vi.fn(() => {
+    const pending = Promise.withResolvers<void>();
+    fences.push(pending);
+    return pending.promise;
+  });
+  const backend = await open(
+    {
+      ...surface({ manifestRead: vi.fn(async () => undefined) }),
+      wal: { fence: { write: fence } },
+    },
+    address,
+    async () => undefined,
+  );
+
+  const first = backend.flush();
+  const second = backend.flush();
+  const closing = backend.close();
+  const firstFailed = expect(first).rejects.toThrow("first WAL sync failed");
+  const closingFailed = expect(closing).rejects.toThrow("first WAL sync failed");
+  await vi.waitFor(() => expect(fence).toHaveBeenCalledTimes(2));
+  fences[0].reject(new Error("first WAL sync failed"));
+  fences[1].resolve();
+  await firstFailed;
+  await second;
+  await closingFailed;
+  expect(backend.status.get().lifecycle).toBe("closed");
+  await expect(backend.flush()).rejects.toThrow("Field is closed");
+});
+
+test("close is terminal without claiming a storage durability fence", async () => {
+  const fence = vi.fn(async () => undefined);
+  const backend = await open(
+    {
+      ...surface({ manifestRead: vi.fn(async () => undefined) }),
+      wal: { fence: { write: fence } },
+    },
+    address,
+    async () => undefined,
+  );
+
+  await backend.close();
+  expect(fence).not.toHaveBeenCalled();
+  await expect(backend.flush()).rejects.toThrow("Field is closed");
+});
+
 test("an authorized field reads before its first causal operation", async () => {
   const backend = await open(
     surface({

@@ -113,6 +113,16 @@ impl Driver {
         Ok(())
     }
 
+    pub(crate) fn wal_fence_write(&self) -> Result<(), StorageError> {
+        if self.transaction_active() {
+            return Err(StorageError::Unsatisfiable(
+                "WAL durability fence requires no active transaction".into(),
+            ));
+        }
+        self.conn.wal_sync()?;
+        Ok(())
+    }
+
     /// Frames appended to the WAL since its last reset. An in-memory read of the shared WAL header.
     pub(crate) fn wal_frames(&self) -> Result<u64, StorageError> {
         Ok(self.conn.wal_state()?.max_frame)
