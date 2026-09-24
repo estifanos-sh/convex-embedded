@@ -142,6 +142,25 @@ impl TreeRead {`,
     before: ".fetch_add(1, std::sync::atomic::Ordering::Relaxed);",
     after: ".fetch_add(2, std::sync::atomic::Ordering::Relaxed);",
   },
+  {
+    name: "a test-only thread_local! block",
+    file: "crates/merge/src/engine/contributions.rs",
+    before: "static SAW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };",
+    after: "static SAW: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };",
+  },
+  {
+    name: "a test-only macro_rules! definition",
+    file: "crates/merge/src/engine/contributions.rs",
+    before: "#[cfg(test)]\nthread_local! {",
+    after:
+      "#[cfg(test)]\nmacro_rules! probe {\n    () => { 1; };\n}\n#[cfg(test)]\nthread_local! {",
+  },
+  {
+    name: "a file only a test module declares",
+    file: "crates/merge/src/engine/text_work.rs",
+    before: "pub(super) struct TextWork {",
+    after: "pub(crate) struct TextWork {",
+  },
 ].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
 
 const NATIVE_CLOCK = "export interface NativeClock {\n  read(): number;";
@@ -255,6 +274,18 @@ const hostedInert = [
 ].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
 
 const storageRotations = [
+  {
+    name: "a production function after a test-only thread_local! block",
+    file: "crates/merge/src/engine/contributions.rs",
+    before: "    later.saw(earlier)\n",
+    after: "    earlier.saw(later)\n",
+  },
+  {
+    name: "a production thread_local! block",
+    file: "crates/merge/src/checkpoint.rs",
+    before: "std::cell::RefCell::new(std::collections::HashMap::new());",
+    after: "std::cell::RefCell::new(std::collections::HashMap::with_capacity(1));",
+  },
   {
     name: "the production caller of a testkit function",
     file: "crates/storage/src/store/core.rs",

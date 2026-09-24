@@ -546,12 +546,19 @@ function typescriptImplementations(files: string[]): Array<{ file: string; sourc
   });
 }
 
+/**
+ * What ships from `directories`. A file is left out when the module that declares it is gated on
+ * `cfg(test)` or the `testkit` feature — `mod tests;`, `#[path = "…"] mod scale_tests;`,
+ * `pub mod testkit;` — together with everything beneath that module. The rule is the declaration,
+ * not a list of names, so a new test module needs nothing here. Left-out files are still read, so
+ * a test mutation aimed at one is seen reaching the digest and changing nothing.
+ */
 function rustImplementations(directories: string[]): Array<{ file: string; source: string }> {
-  return directories
+  const files = directories
     .flatMap((directory) =>
       readdirSync(resolve(root, directory), { recursive: true })
         .filter((entry): entry is string => typeof entry === "string" && entry.endsWith(".rs"))
-        .map((entry) => `${directory}/${entry}`.replaceAll("\\\\", "/")),
+        .map((entry) => `${directory}/${entry}`.replaceAll("\\", "/")),
     )
     .filter(
       (file) =>
@@ -560,19 +567,37 @@ function rustImplementations(directories: string[]): Array<{ file: string; sourc
         !file.includes("/contract/"),
     )
     .sort(compareStrings)
-    .flatMap((file) => {
-      const source = sourceText(file);
-      // A testkit module compiles only under the `testkit` feature, which no release enables. It
-      // is still read, so a test mutation aimed at it is seen reaching the digest and changing
-      // nothing rather than vacuously never applied.
-      return /(?:^|\/)testkit(?:\.rs|\/)/.test(file)
-        ? []
-        : [{ file, source: normalizeRust(source) }];
+    .map((file) => {
+      const removed: string[] = [];
+      const source = stripRustTestItems(sourceText(file), removed);
+      return { file, source, modules: removed.flatMap((item) => rustGatedModules(file, item)) };
     });
+  const gated = files.flatMap(({ modules }) => modules);
+  return files
+    .filter(({ file }) => !gated.some((module) => file === module || file.startsWith(`${module}/`)))
+    .map(({ file, source }) => ({ file, source: normalizeRust(source) }));
 }
 
-function normalizeRust(source: string): string {
-  const input = stripRustTestItems(source);
+/**
+ * The file and directory a gated `mod name;` declaration in `file` names, each without `.rs`
+ * where it is a directory: `name.rs` and `name/` beside a `mod.rs` or `lib.rs`, under the
+ * declaring file's own directory otherwise, or the `#[path]` it carries.
+ */
+function rustGatedModules(file: string, item: string): string[] {
+  const declared =
+    /^\s*((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/.exec(item);
+  if (!declared) return [];
+  const directory = posix.dirname(file);
+  const path = /#\[\s*path\s*=\s*"([^"]+)"\s*\]/.exec(declared[1] ?? "")?.[1];
+  if (path !== undefined) return [posix.normalize(posix.join(directory, path))];
+  const stem = posix.basename(file, ".rs");
+  const owner = ["lib", "main", "mod"].includes(stem) ? directory : posix.join(directory, stem);
+  const module = posix.join(owner, declared[2] ?? "");
+  return [`${module}.rs`, module];
+}
+
+/** `source` already stripped of its test-only items. */
+function normalizeRust(input: string): string {
   let output = "";
   let pendingSpace = false;
   let index = 0;
@@ -630,7 +655,7 @@ function normalizeRust(source: string): string {
  * its own depth — `;` or `,`, the close of the block an item such as `fn` or `mod` opens, or the
  * close of the enclosing block for a trailing field — so a gated line cannot reach past itself.
  */
-function stripRustTestItems(source: string): string {
+function stripRustTestItems(source: string, removed: string[]): string {
   const testGate =
     /#\[\s*cfg\s*\(\s*(?:test|feature\s*=\s*"testkit"|any\s*\(\s*(?:test\s*,\s*feature\s*=\s*"testkit"|feature\s*=\s*"testkit"\s*,\s*test)\s*\))\s*\)\s*\]/y;
   let output = "";
@@ -646,7 +671,9 @@ function stripRustTestItems(source: string): string {
       testGate.lastIndex = index;
       const gate = testGate.exec(source);
       if (gate) {
-        index = rustItemEnd(source, index + gate[0].length);
+        const start = index + gate[0].length;
+        index = rustItemEnd(source, start);
+        removed.push(source.slice(start, index));
         continue;
       }
     }
@@ -673,7 +700,7 @@ function rustItemEnd(source: string, start: number): number {
     index = rustBracketEnd(source, index + 1) + 1;
   }
   const block =
-    /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(?:(?:fn|mod|impl|struct|enum|trait|union|macro_rules!)\b|[A-Za-z_]\w*!\s*\{)|^\{/.test(
+    /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(?:(?:fn|mod|impl|struct|enum|trait|union)\b|macro_rules!\s*[A-Za-z_]\w*\s*\{|[A-Za-z_]\w*!\s*\{)|^\{/.test(
       source.slice(index),
     );
   let depth = 0;
