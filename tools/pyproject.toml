@@ -28,3 +28,7 @@ testpaths = ["tests"]
 
 [tool.ty.environment]
 python-version = "3.14"
+
+# `tool` and its subpackages are implicit namespace packages: no empty `__init__.py` markers.
+[tool.uv.build-backend]
+namespace = true
