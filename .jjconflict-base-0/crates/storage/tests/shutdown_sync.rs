@@ -163,3 +163,32 @@ fn close_reports_a_failed_shutdown_checkpoint() {
         "checkpoint failure was replaced: {error}",
     );
 }
+
+/// Close stays terminal on an instance a failed durable sync ended: it attempts no fence or
+/// checkpoint, still closes the connection and releases the file lease, and answers the end both
+/// times. A reopen on the same path then succeeds while the ended handle is still alive.
+#[test]
+fn close_ends_an_ended_instance_and_releases_its_lease() {
+    let (store, faults, path) = open("shutdown_ended.db");
+    faults.fail_sync.store(true, Ordering::SeqCst);
+    let failed = store.wal().fence_write().unwrap_err();
+    assert_eq!(failed.code(), "EMBEDDED_COMMIT_INDETERMINATE", "{failed}");
+    faults.fail_sync.store(false, Ordering::SeqCst);
+    let syncs = faults.syncs.load(Ordering::SeqCst);
+
+    let first = store.close().unwrap_err();
+    assert_eq!(first.code(), "EMBEDDED_STORE_ENDED", "{first}");
+    let second = store.close().unwrap_err();
+    assert_eq!(second.code(), "EMBEDDED_STORE_ENDED", "{second}");
+    assert_eq!(
+        faults.syncs.load(Ordering::SeqCst),
+        syncs,
+        "close ran durable work on an ended instance",
+    );
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert!(reopened.doc().read("issues", "kept").unwrap().is_some());
+    reopened.close().unwrap();
+    drop(store);
+}

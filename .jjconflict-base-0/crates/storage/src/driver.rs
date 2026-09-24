@@ -182,16 +182,28 @@ impl Driver {
 
     /// Fence every deferred commit and checkpoint it into the database, then close the connection.
     /// Either failure is returned rather than left to a destructor that cannot report it. An ended
-    /// instance answers with its end and attempts no durable work: only a reopen may read storage.
+    /// instance attempts no durable work, since only a reopen may read storage, and answers with its
+    /// end. Either way the statements are cleared and the connection closed, so close is terminal.
     pub(crate) fn close(&self, durable: bool) -> Result<(), StorageError> {
-        self.live()?;
-        if durable {
-            self.wal_fence_write()?;
-            self.checkpoint(Checkpoint::Truncate)?;
-        }
+        let durable = match self.live() {
+            Err(ended) => Err(ended),
+            Ok(()) if durable => self
+                .wal_fence_write()
+                .and_then(|()| self.checkpoint(Checkpoint::Truncate).map(drop)),
+            Ok(()) => Ok(()),
+        };
         self.clear_statements();
-        self.conn.close()?;
-        Ok(())
+        let closed = if self.ended() {
+            Ok(())
+        } else {
+            self.conn.close().map_err(StorageError::from)
+        };
+        durable.and(closed)
+    }
+
+    /// Whether a failed durable sync ended this instance.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// Frames appended to the WAL since its last reset. An in-memory read of the shared WAL header.
