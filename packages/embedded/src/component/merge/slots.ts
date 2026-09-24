@@ -110,6 +110,10 @@ const jsonBytes = (value: MergeScalar): number => {
  */
 export class Slots {
   readonly #overlay = new Map<string, Slot>();
+  /** The row each overlay entry was read from, so writing it back reads nothing again. */
+  readonly #rows = new Map<string, SlotRow | null>();
+  /** Containers the groups this view places create; they cannot have rows yet. */
+  readonly #created = new Set<string>();
 
   constructor(
     private readonly ctx: QueryCtx,
@@ -124,8 +128,9 @@ export class Slots {
   async #slot(container: string, key: string): Promise<Slot> {
     const cached = this.#overlay.get(slotKey(container, key));
     if (cached !== undefined) return cached;
-    const row = await this.#row(container, key);
+    const row = this.#created.has(container) ? null : await this.#row(container, key);
     const slot: Slot = row === null ? { unanswerable: false } : Slots.#decode(row);
+    this.#rows.set(slotKey(container, key), row);
     this.#overlay.set(slotKey(container, key), slot);
     return slot;
   }
@@ -221,6 +226,8 @@ export class Slots {
     const { group } = frame;
     if (group.operations.some((operation) => operation.type === "groupVisibilityAssign"))
       return false;
+    for (const operation of group.operations)
+      if (operation.type === "containerCreate") slots.#created.add(operation.id);
     for (const operation of group.operations) {
       const change = Slots.#change(operation);
       if (change === undefined) continue;
@@ -392,7 +399,7 @@ export class Slots {
       const split = key.indexOf("\u0000");
       const container = key.slice(0, split);
       const name = key.slice(split + 1);
-      const row = await this.#row(container, name);
+      const row = this.#rows.get(key) ?? null;
       const value = {
         unanswerable: slot.unanswerable,
         ...(slot.best === undefined ? {} : { best: slot.best }),

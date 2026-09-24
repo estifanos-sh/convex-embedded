@@ -203,10 +203,18 @@ async function walk(seed: number, steps: number) {
   return { host, verdicts };
 }
 
-async function push(host: Host, authored: Frame, id: string): Promise<string> {
+const keys = (from: number, to: number): AuthoredOperation[] =>
+  Array.from({ length: to - from }, (_, index) => ({
+    type: "mapAssign" as const,
+    address: null,
+    key: encoder.encode(`k${from + index}`),
+    value: { kind: "string" as const, value: "v" },
+  }));
+
+async function effect(authored: Frame, id: string): Promise<MergeEffect> {
   const payload = authored.bytes.slice().buffer;
   const hash = await bytesHash(payload);
-  const effect: MergeEffect = {
+  return {
     effectId: `slots:${id}`,
     actorId: authored.group.actorId,
     ...at,
@@ -216,8 +224,11 @@ async function push(host: Host, authored: Frame, id: string): Promise<string> {
     hash,
     intent: { op: "merge", updateHash: hash },
   };
+}
+
+async function push(host: Host, authored: Frame, id: string): Promise<string> {
   try {
-    const pushed = await host.push([effect]);
+    const pushed = await host.push([await effect(authored, id)]);
     return pushed.result.outcome;
   } catch (error) {
     if (!(error instanceof ConvexError)) throw error;
@@ -262,14 +273,6 @@ describe("a map or cell requirement judged from slot rows agrees with the folded
 });
 
 describe("a push whose field would project past a Convex document's bounds is refused", () => {
-  const keys = (from: number, to: number): AuthoredOperation[] =>
-    Array.from({ length: to - from }, (_, index) => ({
-      type: "mapAssign" as const,
-      address: null,
-      key: encoder.encode(`k${from + index}`),
-      value: { kind: "string" as const, value: "v" },
-    }));
-
   test("1024 keys fit one map; the push that would make 1025 lands nothing", async () => {
     const host = new Host();
     const leaves: ContextLeaf[] = [];
@@ -291,4 +294,58 @@ describe("a push whose field would project past a Convex document's bounds is re
     const fits = frame(ACTOR, counter, leaves, keys(1_020, 1_024));
     expect(await push(host, fits, "limit:fits")).toBe("applied");
   }, 120_000);
+});
+
+/** The queries each push of `groups` costs, the groups authored in order by one actor. */
+async function queried(
+  groups: ReadonlyArray<(counter: bigint) => AuthoredOperation[]>,
+): Promise<number[]> {
+  const host = new Host();
+  const leaves: ContextLeaf[] = [];
+  const queries: number[] = [];
+  for (const [index, operations] of groups.entries()) {
+    const counter = BigInt(index);
+    const authored = frame(ACTOR, counter, leaves, operations(counter));
+    queries.push((await host.push([await effect(authored, `reads:${index}`)])).cost.queries);
+    leaves.splice(0, leaves.length, { actor: ACTOR, counter, height: counter + 1n });
+  }
+  expect(await slotted(host)).toBe(true);
+  return queries;
+}
+
+/** A map created, published under `key`, and given `count` keys, all in one group. */
+const published =
+  (key: string, count: number) =>
+  (counter: bigint): AuthoredOperation[] => [
+    { type: "containerCreate", kind: CONTAINER_KINDS.indexOf("map") },
+    {
+      type: "mapAssign",
+      address: null,
+      key: encoder.encode(key),
+      value: { kind: "container", operationId: operationId(ACTOR, counter, 0) },
+    },
+    ...keys(0, count).map((operation) => ({
+      ...operation,
+      address: operationId(ACTOR, counter, 0),
+    })),
+  ];
+
+describe("a push reads only the slot rows that can exist, each once", () => {
+  test("a new root key costs one query", async () => {
+    const [, sixteen = 0, fortyEight = 0] = await queried([
+      () => keys(0, 1),
+      () => keys(1, 17),
+      () => keys(17, 65),
+    ]);
+    expect(fortyEight - sixteen).toBeLessThanOrEqual(48 - 16);
+  });
+
+  test("a key of a map its own group created costs no query", async () => {
+    const [, sixteen, fortyEight] = await queried([
+      () => keys(0, 1),
+      published("m16", 16),
+      published("m48", 48),
+    ]);
+    expect(fortyEight).toBe(sixteen);
+  });
 });
