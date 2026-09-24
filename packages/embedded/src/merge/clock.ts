@@ -344,6 +344,9 @@ export class Clock {
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf);
     }
+    // The root is derived from the leaves, so a stored clock whose leaves or epoch were altered
+    // no longer digests to the root it names.
+    if (usable && clock.#trie.root(LINEAGE, clock.#epoch).slice(3) !== root) return malformed();
     clock.#root = root;
     clock.#usable = usable;
     return { clock, withheld };

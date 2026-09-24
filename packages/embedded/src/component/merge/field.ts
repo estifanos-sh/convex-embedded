@@ -1,7 +1,9 @@
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { Clock } from "../../merge/clock";
 import { Checkpoint as Frames, Update } from "../../merge/frame";
-import { Lineage as lineage, unhex } from "../../merge/identity";
+import { hex, Lineage as lineage, unhex } from "../../merge/identity";
+import { bytesHash } from "../../lib/hash";
+import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
 import {
   MAX_MERGE_FIELDS_PER_ROW,
@@ -161,6 +163,20 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
           .take(1)
       : [];
     if (blob && !chunk) throw new Error("merge checkpoint blob is incomplete.");
+    // The resumed digest covers only what this fold reads, so the chunk and the state it resumes
+    // from are checked against the digest the checkpoint was published under before they extend it.
+    if (
+      blob &&
+      chunk &&
+      (blob.hash !== checkpoint?.hash ||
+        hex(
+          new Sha256(new Uint8Array(blob.state), from * WIRE_BLOB_CHUNK_BYTES).finish(
+            new Uint8Array(chunk.bytes),
+          ),
+        ) !== blob.hash)
+    ) {
+      throw new Error("merge checkpoint blob does not match its digest.");
+    }
     const rest = new Uint8Array((chunk?.bytes.byteLength ?? 0) + appended.length);
     if (chunk) rest.set(new Uint8Array(chunk.bytes));
     rest.set(appended, rest.length - appended.length);
@@ -193,6 +209,9 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
     const appended = new Frames(await this.#appended(field, after, tail)).encode();
     const base = new Uint8Array(Blobs.join(chunks));
+    if (checkpoint !== undefined && (await bytesHash(base)) !== checkpoint.hash) {
+      throw new Error("merge checkpoint blob does not match its digest.");
+    }
     if (base.length + appended.length === 0) return null;
     if (base.length + appended.length > WIRE_CHECKPOINT_MAX_BYTES) return null;
     const bytes = new Uint8Array(base.length + appended.length);
@@ -221,13 +240,36 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
           : range.gt("appendCursor", after);
       }))
       placed.set(group.groupId, group.effectId);
-    return tail.flatMap((effect) =>
+    const joined = new Set<string>();
+    const again: string[] = [];
+    const frames = tail.flatMap((effect) =>
       Update.frames(Update.decode(new Uint8Array(effect.bytes))).filter((frame) => {
-        if (placed.get(frame.group.id) !== effect.effectId) return false;
-        placed.delete(frame.group.id);
+        const id = frame.group.id;
+        if (placed.get(id) !== effect.effectId) {
+          if (!joined.has(id)) again.push(id);
+          return false;
+        }
+        placed.delete(id);
+        joined.add(id);
         return true;
       }),
     );
+    // The log and its index agree, or the fold refuses: every row past the checkpoint is joined by
+    // its own effect's frame, and a frame arriving again was held before the checkpoint.
+    if (placed.size > 0) throw new Error("merge field index names a group its log does not carry.");
+    for (const id of again) {
+      const row = await this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", id),
+        )
+        .unique();
+      const cursor = row?.appendCursor;
+      if (!row || (typeof cursor === "bigint" && (after === undefined || cursor > after))) {
+        throw new Error("merge field log carries a group its index does not place.");
+      }
+    }
+    return frames;
   }
 
   /** Write the folded checkpoint over the one it read, unless another fold moved the field first. */

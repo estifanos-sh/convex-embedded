@@ -11,6 +11,7 @@ import { sha256Bytes } from "../../src/lib/sha";
 import { FieldEngine } from "../../src/component/merge/engine";
 
 const FOLD_EVERY_HEIGHT = 32;
+type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
 // 16k groups spends ~20 minutes in convex-test's in-memory store, so it runs beside 100k on demand.
 const sizes = [
   1_024,
@@ -136,8 +137,9 @@ async function stored(host: Host, at: Address) {
       chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
     );
     let offset = 0;
+    let pages = true;
     for (const chunk of chunks) {
-      expect(sha256Bytes(new Uint8Array(chunk.bytes))).toBe(chunk.hash);
+      pages &&= sha256Bytes(new Uint8Array(chunk.bytes)) === chunk.hash;
       bytes.set(new Uint8Array(chunk.bytes), offset);
       offset += chunk.bytes.byteLength;
     }
@@ -153,6 +155,7 @@ async function stored(host: Host, at: Address) {
       checkpoint,
       blob,
       chunks: chunks.length,
+      pages,
       bytes: bytes.buffer,
       last: effects.at(-1),
       canonical: {
@@ -226,6 +229,7 @@ test.each([1, 2, 3])(
     const folded = await stored(host, at);
     expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
     expect(folded.chunks).toBeGreaterThan(1);
+    expect(folded.pages).toBe(true);
     expect(new Uint8Array(folded.bytes)).toEqual(
       new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
     );
@@ -276,17 +280,20 @@ async function pushPath(groups: number) {
 }
 
 test("push-path reads decode the tail; only materializing decodes the field", async () => {
-  const small = await pushPath(1_024);
-  const large = await pushPath(4_096);
-  console.log(JSON.stringify({ small, large }));
-  for (const sample of [small, large]) {
+  const samples = [];
+  for (const groups of sizes) samples.push(await pushPath(groups));
+  console.log(JSON.stringify(samples));
+  for (const sample of samples) {
     expect(sample.push.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
     expect(sample.revision.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
     // A revision's output is the field's whole checkpoint; it reads that once and the tail.
     expect(sample.revision.bytesRead).toBeLessThanOrEqual(2 * sample.checkpointBytes + 64 * 1024);
     expect(sample.materialize.decoded).toBeLessThanOrEqual(sample.groups + 2 * FOLD_EVERY_HEIGHT);
   }
-  expect(large.push.bytesRead).toBeLessThanOrEqual(small.push.bytesRead + 4 * 1024);
+  const [small] = samples;
+  for (const sample of samples) {
+    expect(sample.push.bytesRead).toBeLessThanOrEqual((small?.push.bytesRead ?? 0) + 4 * 1024);
+  }
 });
 
 test("a group pushed before its dependency is deferred across a fold, then folds canonically", async () => {
@@ -329,4 +336,137 @@ test("a group pushed before its dependency is deferred across a fold, then folds
     new Uint8Array(folded.bytes),
   );
   expect(new TextDecoder().decode(restored.exportClock())).toBe(folded.canonical.clock);
+});
+
+/** Two chunks of checkpoint and a tail due to fold, then each stored index or page corrupted in turn. */
+test("a fold refuses a corrupt page or index; one it cannot see fails the published digest", async () => {
+  const at: Address = { table: "documents", rowId: "documents:corrupt", field: "body" };
+  const host = new Host();
+  const author = new Author(at, "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e", "x".repeat(400));
+  for (let placed = 0; placed < 640; placed += 16) {
+    const effects = [];
+    for (let index = 0; index < 16; index += 1) effects.push(await author.next());
+    expect((await host.push(effects)).result.outcome).toBe("applied");
+    await host.folds();
+  }
+  for (let index = 0; index < 8; index += 1) {
+    expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+  }
+  const fieldId = await host.fieldId(at);
+  const base = await stored(host, at);
+  expect(base.chunks).toBeGreaterThan(1);
+  const fold = () => host.convex.action(internal.protocol.fold, { fieldId, epoch: 0 });
+  const flip = (bytes: ArrayBuffer, at = 0) => {
+    const out = new Uint8Array(bytes.slice(0));
+    out[at] = (out[at] ?? 0) ^ 1;
+    return out.buffer;
+  };
+
+  const chunk = async (ordinal: number) =>
+    await host.convex.run(async (ctx) => {
+      const row = await ctx.db
+        .query("chunks")
+        .withIndex("by_blobid_and_ordinal", (q) =>
+          q.eq("blobId", base.checkpoint.blobId).eq("ordinal", ordinal),
+        )
+        .unique();
+      if (row === null) throw new Error("chunk missing");
+      return row;
+    });
+  const last = await chunk(base.chunks - 1);
+  const group = await host.convex.run(async (ctx) => {
+    const row = await ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
+        q
+          .eq("fieldId", fieldId)
+          .eq("epoch", 0)
+          .gt("appendCursor", base.checkpoint.throughCursor ?? 0n),
+      )
+      .first();
+    if (row === null) throw new Error("group missing");
+    return row;
+  });
+  const cases: Array<
+    [string, (ctx: MutationRun) => Promise<void>, (ctx: MutationRun) => Promise<void>, RegExp]
+  > = [
+    [
+      "the last page",
+      (ctx) => ctx.db.patch("chunks", last._id, { bytes: flip(last.bytes, 5) }),
+      (ctx) => ctx.db.patch("chunks", last._id, { bytes: last.bytes }),
+      /does not match its digest/,
+    ],
+    [
+      "the digest state",
+      (ctx) =>
+        ctx.db.patch("blobs", base.checkpoint.blobId, {
+          state: flip(base.blob?.state ?? new ArrayBuffer(32)),
+        }),
+      (ctx) =>
+        ctx.db.patch("blobs", base.checkpoint.blobId, {
+          state: base.blob?.state ?? new ArrayBuffer(32),
+        }),
+      /does not match its digest/,
+    ],
+    [
+      "the clock",
+      (ctx) =>
+        ctx.db.patch("checkpoints", base.checkpoint._id, {
+          clock: new TextEncoder()
+            .encode(
+              new TextDecoder()
+                .decode(base.checkpoint.clock)
+                .replace(/"(\d+)"\]/, (_, n: string) => `"${BigInt(n) + 1n}"]`),
+            )
+            .slice().buffer,
+        }),
+      (ctx) => ctx.db.patch("checkpoints", base.checkpoint._id, { clock: base.checkpoint.clock }),
+      /clock is malformed/,
+    ],
+    [
+      "a group's effect",
+      (ctx) => ctx.db.patch("groups", group._id, { effectId: "another" }),
+      (ctx) => ctx.db.patch("groups", group._id, { effectId: group.effectId }),
+      /index|log/,
+    ],
+    [
+      "a group's row",
+      (ctx) => ctx.db.delete("groups", group._id),
+      async (ctx) => {
+        const { _id, _creationTime, ...row } = group;
+        void _id;
+        void _creationTime;
+        await ctx.db.insert("groups", row);
+      },
+      /index|log/,
+    ],
+  ];
+  for (const [name, corrupt, repair, message] of cases) {
+    await host.convex.run(async (ctx) => await corrupt(ctx));
+    await expect(fold(), name).rejects.toThrow(message);
+    await host.convex.run(async (ctx) => await repair(ctx));
+  }
+  // An earlier page the fold never reads: the fold extends it, and the digest it publishes, the one
+  // every replica checks its bytes against, no longer matches them; a revision refuses it outright.
+  const early = await chunk(0);
+  await host.convex.run(
+    async (ctx) => await ctx.db.patch("chunks", early._id, { bytes: flip(early.bytes, 9) }),
+  );
+  await expect(
+    host.convex.mutation(api.rev.create, { table: at.table, rowId: at.rowId, deleted: false }),
+  ).rejects.toThrow(/does not match its digest/);
+  await fold();
+  const folded = await stored(host, at);
+  expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
+  expect(sha256Bytes(new Uint8Array(folded.bytes))).not.toBe(folded.checkpoint.hash);
+  expect(folded.pages).toBe(false);
+  await host.convex.run(
+    async (ctx) => await ctx.db.patch("chunks", early._id, { bytes: early.bytes }),
+  );
+  const repaired = await stored(host, at);
+  expect(new Uint8Array(repaired.bytes)).toEqual(
+    new Uint8Array(repaired.canonical.bytes ?? new ArrayBuffer(0)),
+  );
+  expect(sha256Bytes(new Uint8Array(repaired.bytes))).toBe(repaired.checkpoint.hash);
+  expect(repaired.pages).toBe(true);
 });
