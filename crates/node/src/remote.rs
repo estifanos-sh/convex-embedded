@@ -417,9 +417,9 @@ impl Resident {
 impl Remote {
     /// Run the browser remote driver as a resident actor for the store's lifetime.
     ///
-    /// `execute_boxed_future` puts the future on its own thread with a `block_on`, exactly as
-    /// napi's wasm codegen does for an `async fn`; this one simply never resolves until the actor
-    /// is closed, so the driver stays alive across calls instead of being rebuilt for each one.
+    /// The driver runs alone on a thread of its own, and the returned promise waits for its exit
+    /// on another. A wasm panic aborts, so the actor's thread traps without unwinding: the promise
+    /// is settled from the exit its panic hook published, never from a thread that no longer runs.
     #[napi]
     pub fn run(&self, env: Env) -> napi::Result<JsObject> {
         let remote = self.resident()?;
@@ -432,19 +432,24 @@ impl Remote {
             };
             (driver, state.notify.take())
         };
-        execute_boxed_future(
-            env,
-            driver
-                .run(move |tick| {
+        let end = driver.end();
+        std::thread::Builder::new()
+            .name("convex-embedded-remote".to_owned())
+            .spawn(move || {
+                napi::bindgen_prelude::block_on(driver.run(move |tick| {
                     if let Some(notify) = notify.as_ref() {
                         notify.call(
                             JsRemoteTick::encode(tick),
                             ThreadsafeFunctionCallMode::NonBlocking,
                         );
                     }
-                })
-                .map(|result| result.map_err(remote_error))
-                .boxed(),
+                }))
+                .ok();
+            })
+            .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+        execute_boxed_future(
+            env,
+            async move { end.finished().await.map_err(remote_error) }.boxed(),
         )
     }
 

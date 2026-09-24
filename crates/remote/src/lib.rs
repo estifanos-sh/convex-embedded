@@ -26,7 +26,10 @@ use std::collections::BTreeMap;
 pub use client::RemoteClient;
 pub use codec::Number;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
-pub use driver::{RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope, RemoteSubscription};
+pub use driver::{
+    RemoteCursor, RemoteDriver, RemoteEnd, RemoteExit, RemoteHandle, RemoteScope,
+    RemoteSubscription,
+};
 pub use error::RemoteError;
 pub use push::RuntimeWireIdentity;
 #[cfg(not(target_arch = "wasm32"))]

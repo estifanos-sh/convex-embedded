@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::future::{select, Either};
 use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -17,6 +18,7 @@ use crate::{
 };
 
 mod dispatch;
+mod exit;
 mod history;
 pub(crate) mod session;
 mod subscription;
@@ -24,6 +26,8 @@ mod uploads;
 mod verdict;
 
 use dispatch::PushLane;
+use exit::ExitSender;
+pub use exit::{RemoteEnd, RemoteExit};
 use session::Session;
 use subscription::PullLane;
 use uploads::Uploads;
@@ -134,6 +138,7 @@ const REMOTE_COMMAND_CAPACITY: usize = 64;
 #[derive(Clone)]
 pub struct RemoteHandle {
     commands: mpsc::Sender<RemoteCommand>,
+    exit: RemoteEnd,
 }
 
 impl RemoteHandle {
@@ -182,20 +187,32 @@ impl RemoteHandle {
                 mpsc::error::TrySendError::Full(_) => {
                     RemoteError::Command("remote command queue is full".to_owned())
                 }
-                mpsc::error::TrySendError::Closed(_) => RemoteError::Closed,
+                mpsc::error::TrySendError::Closed(_) => self
+                    .exit
+                    .read()
+                    .map_or(RemoteError::Closed, RemoteError::Exited),
             })
     }
 
+    async fn exited(&self) -> RemoteError {
+        self.exit.error(self.commands.closed()).await
+    }
+
+    /// A trapped wasm actor neither answers nor drops a command it holds, so the reply races the
+    /// exit its panic hook published.
     async fn request<T, B>(&self, build: B) -> RemoteResult<T>
     where
         B: FnOnce(oneshot::Sender<RemoteResult<T>>) -> RemoteCommand,
     {
         let (response, result) = oneshot::channel();
-        self.commands
-            .send(build(response))
-            .await
-            .map_err(|_| RemoteError::Closed)?;
-        result.await.map_err(|_| RemoteError::Closed)?
+        let reply = async {
+            self.commands.send(build(response)).await.ok()?;
+            result.await.ok()
+        };
+        match select(std::pin::pin!(reply), std::pin::pin!(self.exit.published())).await {
+            Either::Left((Some(reply), _)) => reply,
+            _ => Err(self.exited().await),
+        }
     }
 }
 
@@ -223,6 +240,7 @@ pub struct RemoteDriver {
     /// The command stream [`Self::run`] consumes; [`Self::handle`] feeds it.
     commands: mpsc::Receiver<RemoteCommand>,
     handle: RemoteHandle,
+    exit: ExitSender,
     session: Session,
     pushes: PushLane,
     subscriptions: PullLane,
@@ -296,9 +314,14 @@ impl RemoteDriver {
     ) -> Self {
         let store_writes_before = store.jobs().writes;
         let (sender, commands) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
+        let (exit, exit_receiver) = ExitSender::new();
         Self {
             commands,
-            handle: RemoteHandle { commands: sender },
+            handle: RemoteHandle {
+                commands: sender,
+                exit: exit_receiver,
+            },
+            exit,
             session: Session::new(
                 config,
                 Box::new(store),
@@ -670,20 +693,44 @@ impl RemoteDriver {
         self.handle.clone()
     }
 
+    #[must_use]
+    pub fn end(&self) -> RemoteEnd {
+        self.handle.exit.clone()
+    }
+
     /// Run the driver as a resident actor until it is closed or its host drops every handle.
+    ///
+    /// The command stream outlives the drive so that its terminal error, or its panic, is
+    /// published before any caller sees the stream close.
     pub async fn run<F>(mut self, observe: F) -> RemoteResult<()>
     where
         F: Fn(RemoteTick),
     {
-        self.require_attempts_resolved()?;
+        self.exit.watch_panics();
         let (_, claimed) = mpsc::channel(1);
         let mut commands = std::mem::replace(&mut self.commands, claimed);
+        let result = self.drive(&mut commands, observe).await;
+        self.exit
+            .write(result.as_ref().copied().map_err(RemoteExit::from));
+        drop(commands);
+        result
+    }
+
+    async fn drive<F>(
+        &mut self,
+        commands: &mut mpsc::Receiver<RemoteCommand>,
+        observe: F,
+    ) -> RemoteResult<()>
+    where
+        F: Fn(RemoteTick),
+    {
+        self.require_attempts_resolved()?;
         let mut deferred_commands = VecDeque::new();
         loop {
             let write_active = self.subscriptions.writes.active.is_some();
             if !write_active {
                 if let Some(command) = deferred_commands.pop_front() {
-                    if self.run_command(command, &commands).await? {
+                    if self.run_command(command, commands).await? {
                         return Ok(());
                     }
                     let tick = self.complete_actor_turn(RemoteTick::default()).await?;
@@ -720,18 +767,18 @@ impl RemoteDriver {
                 self.session.reconnect_wake_armed = true;
             }
 
-            let event = self.wait_for_actor_event(Some(&mut commands)).await;
+            let event = self.wait_for_actor_event(Some(commands)).await;
             match event {
                 ActorEvent::Command(Some(command)) if write_active => match command {
                     command @ (RemoteCommand::Close { .. } | RemoteCommand::ScopeWrite { .. }) => {
-                        if self.run_command(command, &commands).await? {
+                        if self.run_command(command, commands).await? {
                             return Ok(());
                         }
                     }
                     command => deferred_commands.push_back(command),
                 },
                 ActorEvent::Command(Some(command)) => {
-                    if self.run_command(command, &commands).await? {
+                    if self.run_command(command, commands).await? {
                         return Ok(());
                     }
                     let tick = self.complete_actor_turn(RemoteTick::default()).await?;

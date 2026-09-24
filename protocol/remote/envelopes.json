@@ -512,5 +512,27 @@
       }
     },
     { "name": "trailing-envelope-json", "target": "envelope", "json": "{} {}" }
-  ]
+  ],
+  "frames": {
+    "mutationResponse": {
+      "applied": {
+        "type": "MutationResponse",
+        "requestId": 0,
+        "success": true,
+        "result": {
+          "mutationId": "mutation:1",
+          "outcome": "applied",
+          "result": null,
+          "inserts": [{ "ordinal": 0, "table": "documents", "id": "documents:1" }],
+          "schedules": [],
+          "uploads": [],
+          "revisions": [],
+          "merge": [],
+          "authoritative": []
+        },
+        "ts": "AQAAAAAAAAA=",
+        "logLines": []
+      }
+    }
+  }
 }

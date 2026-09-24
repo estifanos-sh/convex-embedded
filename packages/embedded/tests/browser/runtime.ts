@@ -5,6 +5,12 @@ import { commands } from "vitest/browser";
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { BootResult, WriteFaultResult } from "./boot";
+import type {
+  FaultResult,
+  MalformedResult,
+  PageFaultRequest,
+  PageRecoverResult,
+} from "./pagefault";
 import { Value } from "../../src/runtime/value";
 import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
@@ -512,6 +518,71 @@ describe("browser runtime", () => {
     }
   }, 45_000);
 
+  test.each(["short", "overreported"] as const)(
+    "recovers a %s OPFS write of a remote page commit with every write applied once",
+    async (fault) => {
+      const storageId = `page-fault-${fault}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+      const writes = { before: OFFLINE_BEFORE, after: OFFLINE_AFTER };
+      const faulted = await pageFaultPhase<FaultResult>({
+        fault,
+        phase: "fault",
+        storageId,
+        writes,
+      });
+      const recovered = await pageFaultPhase<PageRecoverResult>({
+        fault,
+        phase: "recover",
+        storageId,
+        writes,
+      });
+
+      expect(faulted.write).toBeDefined();
+      if (fault === "short")
+        expect(faulted.write?.stored).toBeLessThan(faulted.write?.requested ?? 0);
+      else expect(faulted.write?.stored).toBe(faulted.write?.requested);
+      expect(faulted.before).toHaveLength(OFFLINE_BEFORE);
+      expect(recovered.after).toEqual(
+        [
+          ...faulted.before,
+          ...Array.from({ length: OFFLINE_AFTER }, (_, index) => `after-${index}`),
+        ].sort(),
+      );
+      expect(new Set(faulted.pushes).size).toBe(OFFLINE_BEFORE);
+      expect(faulted.pushes).toHaveLength(OFFLINE_BEFORE);
+      expect(new Set(recovered.pushes).size).toBe(OFFLINE_AFTER);
+      expect(recovered.pushes).toHaveLength(OFFLINE_AFTER);
+      expect(recovered.pushes.filter((id) => faulted.pushes.includes(id))).toEqual([]);
+      const page = recovered.wire.indexOf("page");
+      expect(page, JSON.stringify(recovered.wire)).toBeGreaterThanOrEqual(0);
+      const beforePage = recovered.wire.slice(0, page);
+      const evidence = JSON.stringify({ faulted, wire: recovered.wire });
+      if (fault === "short") {
+        // The cut page never committed: the reopened driver fences replay until it repulls.
+        expect(faulted.pullError?.message, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
+        expect(beforePage, evidence).toEqual([]);
+      } else {
+        // Every byte landed, so the page committed and its receipt resolves as applied: replay
+        // is not fenced behind a repull.
+        expect(faulted.pullError?.message, evidence).toContain("EMBEDDED_COMMIT_INDETERMINATE");
+        expect(beforePage, evidence).toEqual(recovered.pushes.map((id) => `push:${id}`));
+      }
+    },
+    60_000,
+  );
+
+  test("ends the remote actor on a malformed settlement with its typed error on pull and run", async () => {
+    const storageId = `malformed-settlement-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+    const ended = await pageFaultPhase<MalformedResult>({
+      fault: "short",
+      phase: "malformed",
+      storageId,
+      writes: { before: 0, after: 0 },
+    });
+    const typed =
+      "[convex-embedded:EMBEDDED_REPLICATION] remote actor exited: Convex protocol error: remote push settlement mutation ID does not match its queued envelope";
+    expect(ended).toEqual({ pullError: typed, runError: typed });
+  }, 30_000);
+
   test("truncates the OPFS write-ahead log on wal.write", async () => {
     const storageId = `wal-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const worker = new Worker(new URL("./wal.ts", import.meta.url), { type: "module" });
@@ -733,6 +804,8 @@ function hostedRemoteUrl(): string {
 
 type BootMessage<T> = { error: string; ok: false } | { ok: true; result: T };
 
+const OFFLINE_BEFORE = 4;
+const OFFLINE_AFTER = 3;
 const UNCLEAN_ROUNDS = 8;
 const UNCLEAN_WOUND_ROWS = 40;
 const UNCLEAN_REOPEN_BUDGET_MS = 8_000;
@@ -1196,4 +1269,22 @@ function browserCommands(): {
     embeddedRemoteDocumentMatches(url: string, slug: string, title: string): Promise<boolean>;
     embeddedWatchOnlyLateSubscriber(channel: string): Promise<void>;
   };
+}
+
+async function pageFaultPhase<T>(request: PageFaultRequest): Promise<T> {
+  const worker = new Worker(new URL("./pagefault.ts", import.meta.url), { type: "module" });
+  try {
+    const message = await withTimeout(
+      new Promise<{ ok: true; result: T } | { ok: false; error: string }>((resolve, reject) => {
+        worker.onmessage = (event) => resolve(event.data);
+        worker.onerror = (event) => reject(new Error(event.message || "page fault worker error"));
+        worker.postMessage(request);
+      }),
+      `page fault ${request.phase}`,
+    );
+    if (!message.ok) throw new Error(message.error);
+    return message.result;
+  } finally {
+    worker.terminate();
+  }
 }
