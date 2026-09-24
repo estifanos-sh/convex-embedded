@@ -1,0 +1,181 @@
+import { describe, expect, test } from "vitest";
+
+import workloads from "../../../../protocol/storage/crash.json";
+import { getTimerTime } from "../../src/lib/time";
+import type { Ack, Recording, SyncFaultResult, Verdict, Workload } from "./durability-worker";
+
+type Reply<T> = { error: string; ok: false } | { ok: true; result: T };
+
+const REQUEST_TIMEOUT_MS = 60_000;
+
+/** One worker for one request; a fresh worker per reopen keeps no state from the one before. */
+async function once<T>(message: unknown): Promise<T> {
+  const worker = spawn();
+  try {
+    return await request<T>(worker, message);
+  } finally {
+    worker.terminate();
+  }
+}
+
+function spawn(): Worker {
+  return new Worker(new URL("./durability-worker.ts", import.meta.url), { type: "module" });
+}
+
+function request<T>(worker: Worker, message: unknown): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`durability worker timed out on ${JSON.stringify(message)}`)),
+      REQUEST_TIMEOUT_MS,
+    );
+    worker.onmessage = (event: MessageEvent<Reply<T>>) => {
+      clearTimeout(timer);
+      if (event.data.ok) resolve(event.data.result);
+      else reject(new Error(event.data.error));
+    };
+    worker.onerror = (event) => {
+      clearTimeout(timer);
+      reject(new Error(event.message || "durability worker error"));
+    };
+    worker.postMessage(message);
+  });
+}
+
+function id(label: string): string {
+  return `durability-${label}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * Reopens an image in a fresh worker against the oracle, then reopens the power-cut image of that
+ * recovered session's own durable commit in another.
+ */
+async function certify(
+  storageId: string,
+  acked: Ack,
+  workload: Workload,
+  label: string,
+): Promise<Verdict> {
+  const verdict = await once<Verdict>({
+    op: "certify",
+    storageId,
+    acked,
+    durability: workload.durability,
+    recover: true,
+  }).catch((error: unknown) => {
+    throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  const { after, afterAck } = verdict;
+  if (after === undefined || afterAck === undefined) throw new Error(`${label}: no recovery image`);
+  const again = await once<Verdict>({
+    op: "certify",
+    storageId: after,
+    acked: afterAck,
+    durability: workload.durability,
+    recover: false,
+  }).catch((error: unknown) => {
+    throw new Error(
+      `${label} after recovery: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
+  expect(again.rows, `${label}: the post-recovery commit did not survive a power cut`).toBe(
+    afterAck.key,
+  );
+  await once({ op: "delete", storageIds: [storageId, after] });
+  return verdict;
+}
+
+async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
+  const workload: Workload = {
+    ...workloads[name],
+    durability: workloads[name].durability === "full" ? "full" : "fence",
+  };
+  const storageId = id(name);
+  const recorder = spawn();
+  try {
+    const recording = await request<Recording>(recorder, { op: "record", workload, storageId });
+    for (const [index, image] of recording.images.entries()) {
+      const imageId = `${storageId}-${index}`;
+      await request(recorder, { op: "image", index, storageId: imageId });
+      await certify(
+        imageId,
+        image.acked,
+        workload,
+        `${name} ${image.power ? "power cut" : "kill"} ${image.at}/${recording.operations}`,
+      );
+    }
+    // The oracle must be able to fail: the image before any commit, held to the last
+    // acknowledgement, has lost every acknowledged transaction.
+    const last = recording.images.at(-1)?.acked;
+    if (last === undefined || last.key !== workload.commits) {
+      throw new Error(`${name}: the workload acknowledged ${last?.key ?? 0} commits`);
+    }
+    const control = `${storageId}-control`;
+    await request(recorder, { op: "image", index: 0, storageId: control });
+    await expect(
+      once({
+        op: "certify",
+        storageId: control,
+        acked: last,
+        durability: workload.durability,
+        recover: false,
+      }),
+    ).rejects.toThrow(`acknowledged ${last.key} but recovered 0`);
+    await once({ op: "delete", storageIds: [control] });
+    return recording;
+  } finally {
+    await request(recorder, { op: "delete", storageIds: [storageId] }).catch(() => undefined);
+    recorder.terminate();
+  }
+}
+
+describe("OPFS crash images", () => {
+  test("a fenced store survives a kill and a power cut at every OPFS operation", async () => {
+    const recording = await sweep("fence");
+    expect(recording.images.filter((image) => image.power).length).toBeGreaterThan(0);
+    expect(recording.images.filter((image) => !image.power).length).toBeGreaterThan(0);
+  }, 900_000);
+
+  test("every FULL commit, first after open and after each checkpoint, survives a kill and a power cut at every OPFS operation", async () => {
+    const recording = await sweep("full");
+    expect(recording.images.filter((image) => image.power).length).toBeGreaterThan(0);
+    expect(recording.checkpoints.completed).toBe(
+      Math.floor(workloads.full.commits / workloads.full.every),
+    );
+  }, 900_000);
+
+  test("a store whose checkpoints are cancelled survives a kill and a power cut at every OPFS operation", async () => {
+    const recording = await sweep("cancel");
+    expect(recording.checkpoints.cancelled).toBe(recording.checkpoints.completed);
+    expect(recording.checkpoints.cancelled).toBeGreaterThan(0);
+  }, 900_000);
+
+  test.each([
+    { durability: "full", mode: "submit" },
+    { durability: "full", mode: "completion" },
+    { durability: "fence", mode: "submit" },
+    { durability: "fence", mode: "completion" },
+  ] as const)(
+    "a $durability commit whose WAL flush fails at $mode is never acknowledged, and the next one is durable",
+    async ({ durability, mode }) => {
+      const storageId = id(`sync-${durability}-${mode}`);
+      const workload: Workload = { ...workloads.fence, durability };
+      const result = await once<SyncFaultResult>({ op: "syncFault", durability, mode, storageId });
+      expect(result.acknowledged).toBe(false);
+      expect(result.error).toBeDefined();
+      if (durability === "full") {
+        expect(result.panic).toContain("fsync error (data_sync_retry=off)");
+        expect(result.retried).toBeUndefined();
+      } else {
+        expect(result.panic).toBeUndefined();
+      }
+      const label = `${durability} ${mode} sync failure`;
+      await certify(result.images.kill, result.failed, workload, `${label} kill`);
+      await certify(result.images.power, result.failed, workload, `${label} power cut`);
+      if (result.retried !== undefined) {
+        await certify(result.retried.image, result.retried.ack, workload, `${label} retry`);
+      }
+      await once({ op: "delete", storageIds: [storageId] });
+    },
+    120_000,
+  );
+});

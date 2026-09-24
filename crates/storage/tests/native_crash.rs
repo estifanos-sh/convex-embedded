@@ -162,7 +162,8 @@ impl File for KillFile {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Durability {
     /// `synchronous=FULL`: a commit is durable when it returns.
     Full,
@@ -170,7 +171,9 @@ enum Durability {
     Fence,
 }
 
-#[derive(Clone, Copy, Debug)]
+/// One workload of `protocol/storage/crash.json`, which the OPFS sweep in the browser lane runs
+/// against the same names.
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
 struct Workload {
     durability: Durability,
     commits: i64,
@@ -186,35 +189,10 @@ struct Workload {
 }
 
 impl Workload {
-    fn env(&self, command: &mut Command) {
-        command
-            .env(
-                "CRASH_DURABILITY",
-                match self.durability {
-                    Durability::Full => "full",
-                    Durability::Fence => "fence",
-                },
-            )
-            .env("CRASH_COMMITS", self.commits.to_string())
-            .env("CRASH_EVERY", self.every.to_string())
-            .env("CRASH_VACUUM", if self.vacuum { "1" } else { "0" })
-            .env("CRASH_CANCEL", if self.cancel { "1" } else { "0" })
-            .env("CRASH_REARRANGE", if self.rearrange { "1" } else { "0" });
-    }
-
-    fn from_env() -> Self {
-        let var = |name: &str| std::env::var(name).unwrap();
-        Self {
-            durability: match var("CRASH_DURABILITY").as_str() {
-                "full" => Durability::Full,
-                _ => Durability::Fence,
-            },
-            commits: var("CRASH_COMMITS").parse().unwrap(),
-            every: var("CRASH_EVERY").parse().unwrap(),
-            vacuum: var("CRASH_VACUUM") == "1",
-            cancel: var("CRASH_CANCEL") == "1",
-            rearrange: var("CRASH_REARRANGE") == "1",
-        }
+    fn named(name: &str) -> Self {
+        let mut workloads: std::collections::HashMap<String, Self> =
+            serde_json::from_str(include_str!("../../../protocol/storage/crash.json")).unwrap();
+        workloads.remove(name).unwrap()
     }
 }
 
@@ -361,11 +339,12 @@ fn crash_child() {
     let kill = std::env::var("CRASH_KILL")
         .ok()
         .map(|at| at.parse().unwrap());
-    child(Path::new(&dir), Workload::from_env(), kill);
+    let workload = Workload::named(&std::env::var("CRASH_WORKLOAD").unwrap());
+    child(Path::new(&dir), workload, kill);
     std::process::exit(0);
 }
 
-fn spawn(dir: &Path, workload: Workload, kill: Option<usize>) -> Command {
+fn spawn(dir: &Path, name: &str, kill: Option<usize>) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
@@ -375,7 +354,7 @@ fn spawn(dir: &Path, workload: Workload, kill: Option<usize>) -> Command {
     if let Some(at) = kill {
         command.env("CRASH_KILL", at.to_string());
     }
-    workload.env(&mut command);
+    command.env("CRASH_WORKLOAD", name);
     command
 }
 
@@ -448,9 +427,10 @@ fn scratch(label: &str) -> PathBuf {
 }
 
 /// Every write, sync, and truncate the workload issues is a kill point.
-fn sweep(workload: Workload, label: &str) -> (usize, usize) {
+fn sweep(label: &str) -> (usize, usize) {
+    let workload = Workload::named(label);
     let base = scratch(label);
-    assert!(spawn(&base, workload, None).status().unwrap().success());
+    assert!(spawn(&base, label, None).status().unwrap().success());
     let total: usize = fs::read_to_string(base.join("operations"))
         .unwrap()
         .parse()
@@ -466,7 +446,7 @@ fn sweep(workload: Workload, label: &str) -> (usize, usize) {
     let mut killed = 0;
     for at in (0..total).step_by(stride) {
         let dir = scratch(label);
-        let status = spawn(&dir, workload, Some(at)).status().unwrap();
+        let status = spawn(&dir, label, Some(at)).status().unwrap();
         assert!(
             !status.success(),
             "{label}: kill point {at} of {total} did not fire"
@@ -494,85 +474,35 @@ fn sweep(workload: Workload, label: &str) -> (usize, usize) {
 
 #[test]
 fn a_fenced_store_survives_a_kill_at_every_file_operation() {
-    let (total, killed) = sweep(
-        Workload {
-            durability: Durability::Fence,
-            commits: 16,
-            every: 3,
-            vacuum: false,
-            cancel: false,
-            rearrange: false,
-        },
-        "fence",
-    );
+    let (total, killed) = sweep("fence");
     eprintln!("fence: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
 
 #[test]
 fn a_full_store_survives_a_kill_at_every_file_operation() {
-    let (total, killed) = sweep(
-        Workload {
-            durability: Durability::Full,
-            commits: 16,
-            every: 3,
-            vacuum: false,
-            cancel: false,
-            rearrange: false,
-        },
-        "full",
-    );
+    let (total, killed) = sweep("full");
     eprintln!("full: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
 
 #[test]
 fn a_vacuumed_store_survives_a_kill_at_every_file_operation() {
-    let (total, killed) = sweep(
-        Workload {
-            durability: Durability::Fence,
-            commits: 18,
-            every: 2,
-            vacuum: true,
-            cancel: false,
-            rearrange: false,
-        },
-        "vacuum",
-    );
+    let (total, killed) = sweep("vacuum");
     eprintln!("vacuum: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
 
 #[test]
 fn a_store_whose_checkpoints_are_cancelled_survives_a_kill_at_every_file_operation() {
-    let (total, killed) = sweep(
-        Workload {
-            durability: Durability::Fence,
-            commits: 12,
-            every: 2,
-            vacuum: false,
-            cancel: true,
-            rearrange: false,
-        },
-        "cancel",
-    );
+    let (total, killed) = sweep("cancel");
     eprintln!("cancel: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
 
 #[test]
 fn a_store_whose_vacuum_moves_its_roots_survives_a_kill_at_every_file_operation() {
-    let (total, killed) = sweep(
-        Workload {
-            durability: Durability::Fence,
-            commits: 12,
-            every: 2,
-            vacuum: true,
-            cancel: false,
-            rearrange: true,
-        },
-        "rearrange",
-    );
+    let (total, killed) = sweep("rearrange");
     eprintln!("rearrange: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
@@ -580,14 +510,7 @@ fn a_store_whose_vacuum_moves_its_roots_survives_a_kill_at_every_file_operation(
 /// Kills from outside at arbitrary moments, including mid-syscall, over a longer workload.
 #[test]
 fn a_store_survives_asynchronous_kills() {
-    let workload = Workload {
-        durability: Durability::Fence,
-        commits: 400,
-        every: 7,
-        vacuum: false,
-        cancel: false,
-        rearrange: false,
-    };
+    let workload = Workload::named("async");
     let rounds: u64 = std::env::var("CRASH_ROUNDS")
         .ok()
         .and_then(|rounds| rounds.parse().ok())
@@ -595,7 +518,7 @@ fn a_store_survives_asynchronous_kills() {
     let dir = scratch("async");
     let mut recovered = 0;
     for round in 0..rounds {
-        let mut child = spawn(&dir, workload, None).spawn().unwrap();
+        let mut child = spawn(&dir, "async", None).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(5 + round * 37 % 90));
         child.kill().unwrap();
         child.wait().unwrap();
@@ -610,13 +533,8 @@ fn crash_certify_dir() {
     let Ok(dir) = std::env::var("CRASH_CERTIFY_DIR") else {
         return;
     };
-    let workload = Workload {
-        durability: Durability::Fence,
-        commits: 0,
-        every: 1,
-        vacuum: false,
-        cancel: false,
-        rearrange: false,
-    };
-    eprintln!("recovered {}", certify(Path::new(&dir), workload, "probe"));
+    eprintln!(
+        "recovered {}",
+        certify(Path::new(&dir), Workload::named("fence"), "probe")
+    );
 }
