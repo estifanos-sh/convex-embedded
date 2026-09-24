@@ -16,10 +16,10 @@ use super::{
 use crate::{codec, protocol, pull, ConvexArgs, RemoteError, RemoteResult};
 
 /// The page's write for one merge field, or `None` for a field the manifest already holds.
-pub(super) type PreparedMerge = Option<storage::RemoteMergeChange>;
+pub type PreparedMerge = Option<storage::RemoteMergeChange>;
 
 /// What the durable manifest read decided for one merge field, before any round trip.
-pub(super) enum MergePlan {
+pub enum MergePlan {
     Converged,
     /// The tail this replica lacks arrived on the result itself; no round trip is needed.
     Inline(storage::RemoteMergeChange),
@@ -28,19 +28,19 @@ pub(super) enum MergePlan {
 
 /// One field's in-progress history transfer: the manifest it is installing, the continuation cursor
 /// its next request carries, and everything assembled so far.
-pub(super) struct MergeFetch {
-    pub(super) accepted_matches_latest: bool,
-    pub(super) checkpoint: Option<pull::PullCheckpoint>,
-    pub(super) cursor: Option<String>,
-    pub(super) bytes: Vec<u8>,
-    pub(super) chunk_count: usize,
-    pub(super) ordinal: usize,
-    pub(super) effects: Vec<storage::RemoteMergeEffect>,
+pub struct MergeFetch {
+    pub accepted_matches_latest: bool,
+    pub checkpoint: Option<pull::PullCheckpoint>,
+    pub cursor: Option<String>,
+    pub bytes: Vec<u8>,
+    pub chunk_count: usize,
+    pub ordinal: usize,
+    pub effects: Vec<storage::RemoteMergeEffect>,
 }
 
 /// The arguments that distinguish one merge history request from another within a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MergeRequestKey {
+pub struct MergeRequestKey {
     table: String,
     row_id: String,
     field: String,
@@ -51,12 +51,12 @@ pub(super) struct MergeRequestKey {
 
 /// The merge history lane: the bounded window of hosted history pulls a page holds open.
 #[derive(Default)]
-pub(super) struct History {
+pub struct History {
     /// Held here rather than local to the window so a close or a scope clear can retire a window
     /// whose page was abandoned.
-    pub(super) inflight: BTreeMap<SubscriberId, MergeRequestKey>,
-    #[cfg(test)]
-    pub(super) window_trace: Vec<(usize, usize)>,
+    pub inflight: BTreeMap<SubscriberId, MergeRequestKey>,
+    #[cfg(feature = "testkit")]
+    pub window_trace: Vec<(usize, usize)>,
 }
 
 impl History {
@@ -65,7 +65,7 @@ impl History {
     ///
     /// History `carried` over from an earlier result of the same page is moved into the fields it
     /// still covers; on failure it is put back so a restart can carry it again.
-    pub(super) async fn prepare_page(
+    pub async fn prepare_page(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -165,7 +165,7 @@ impl History {
                 queue.push_front(index);
             }
             session.flush_outbound().await?;
-            #[cfg(test)]
+            #[cfg(feature = "testkit")]
             self.window_trace.push((window.len(), queue.len()));
             if window.is_empty() {
                 return Ok(());
@@ -210,7 +210,7 @@ impl History {
         }
     }
 
-    pub(super) fn retire_window(&mut self, session: &mut Session) {
+    pub fn retire_window(&mut self, session: &mut Session) {
         for subscriber_id in std::mem::take(&mut self.inflight).into_keys() {
             session.base.unsubscribe(subscriber_id);
         }
@@ -280,7 +280,7 @@ fn manifests(
 
 /// What the durable manifest `local` settles for one field before any round trip: a field the
 /// replica has already accepted costs no hosted round trip.
-pub(super) fn plan(
+pub fn plan(
     merge: &pull::PullMerge,
     local: Option<&storage::MergeFieldManifest>,
 ) -> RemoteResult<MergePlan> {
@@ -431,7 +431,7 @@ fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeReques
 }
 
 /// Fold one history page into its fetch, reporting whether the field's transfer is complete.
-pub(super) fn apply_merge_history_page(
+pub fn apply_merge_history_page(
     fetch: &mut MergeFetch,
     offered: Option<&pull::PullCheckpoint>,
     result: FunctionResult,
@@ -588,7 +588,7 @@ fn change(
     }
 }
 
-pub(super) fn append_checkpoint_chunks(
+pub fn append_checkpoint_chunks(
     chunks: Vec<pull::CheckpointChunk>,
     bytes: &mut Vec<u8>,
     ordinal: &mut usize,
@@ -615,7 +615,7 @@ pub(super) fn append_checkpoint_chunks(
     Ok(())
 }
 
-pub(super) fn append_causal_effects(
+pub fn append_causal_effects(
     incoming: Vec<pull::PullEffect>,
     effects: &mut Vec<storage::RemoteMergeEffect>,
 ) -> RemoteResult<()> {

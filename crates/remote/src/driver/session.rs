@@ -25,14 +25,14 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
-pub(crate) struct AcceptedIdentity {
-    pub(crate) identity_json: Option<String>,
-    pub(crate) identity_key: String,
-    pub(crate) json: String,
-    pub(crate) contract_id: String,
+pub struct AcceptedIdentity {
+    pub identity_json: Option<String>,
+    pub identity_key: String,
+    pub json: String,
+    pub contract_id: String,
 }
 
-pub(crate) fn parse_identity_response(
+pub fn parse_identity_response(
     json: &serde_json::Value,
     expected_contract_ids: &[&str],
 ) -> RemoteResult<AcceptedIdentity> {
@@ -86,35 +86,36 @@ pub(crate) fn parse_identity_response(
 
 /// The hosted session: the sync client, the socket it speaks over, and the local store its
 /// traffic settles into.
-pub(crate) struct Session {
-    pub(super) base: BaseConvexClient,
-    pub(super) transport: Box<dyn RemoteTransport + Send>,
-    pub(super) store: Box<dyn RemoteStore + Send>,
-    pub(super) clock: Box<dyn RemoteClock + Send>,
-    pub(super) config: RemoteConfig,
+pub struct Session {
+    pub base: BaseConvexClient,
+    pub transport: Box<dyn RemoteTransport + Send>,
+    pub store: Box<dyn RemoteStore + Send>,
+    pub clock: Box<dyn RemoteClock + Send>,
+    pub config: RemoteConfig,
     auth_configured: bool,
-    pub(super) connected: bool,
+    pub connected: bool,
     connection_count: u32,
     /// Whether a [`RemoteTransport::arm_wake`] is outstanding. Arms are advisory and cheap to
     /// duplicate, but a disconnected actor that re-armed on every command would leave one host
     /// timer behind per command in a storm.
-    pub(super) reconnect_wake_armed: bool,
-    pub(super) last_close_reason: String,
+    pub reconnect_wake_armed: bool,
+    pub last_close_reason: String,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
-    pub(super) results_ts: Option<f64>,
+    pub results_ts: Option<f64>,
     /// Commit timestamps of mutation responses not yet settled, by session request id.
-    pub(super) mutation_ts: HashMap<SessionRequestSeqNumber, f64>,
+    pub mutation_ts: HashMap<SessionRequestSeqNumber, f64>,
     /// Work an earlier turn completed but had no tick to report it on, held until the next tick
     /// leaves the driver. See [`Session::carry_tick`].
-    pub(super) carried_tick: RemoteTick,
-    #[cfg(test)]
-    pub(super) actor_trace: Arc<Mutex<Vec<&'static str>>>,
+    pub carried_tick: RemoteTick,
+    #[cfg(feature = "testkit")]
+    pub actor_trace: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl Session {
-    pub(super) fn new(
+    #[must_use]
+    pub fn new(
         config: RemoteConfig,
         store: Box<dyn RemoteStore + Send>,
         transport: Box<dyn RemoteTransport + Send>,
@@ -134,25 +135,25 @@ impl Session {
             results_ts: None,
             mutation_ts: HashMap::new(),
             carried_tick: RemoteTick::default(),
-            #[cfg(test)]
+            #[cfg(feature = "testkit")]
             actor_trace: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn trace(&self, step: &'static str) {
+    #[cfg(feature = "testkit")]
+    pub fn trace(&self, step: &'static str) {
         self.actor_trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(step);
     }
 
-    pub(super) fn replica(&self) -> RemoteResult<ReplicaId> {
+    pub fn replica(&self) -> RemoteResult<ReplicaId> {
         ReplicaId::decode(self.store.read(|store| Ok(store.replica().id()?))?)
             .ok_or_else(|| RemoteError::Protocol("the store has no replica identity".to_owned()))
     }
 
-    pub(super) fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
+    pub fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
         tick.store_jobs += self.store.jobs().count.saturating_sub(before);
     }
 
@@ -163,11 +164,11 @@ impl Session {
     /// settlement is durable before either of them returns, and its tick is the only carrier for
     /// the mutation settlements, changed tables, retained revisions, and counters it produced.
     /// Dropping it loses them permanently: nothing re-derives a settlement that already committed.
-    pub(super) fn carry_tick(&mut self, tick: RemoteTick) {
+    pub fn carry_tick(&mut self, tick: RemoteTick) {
         self.carried_tick.merge(tick);
     }
 
-    pub(super) fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
+    pub fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
         if self.clock.monotonic_ms() >= deadline {
             Err(RemoteError::Timeout(operation))
         } else {
@@ -175,16 +176,18 @@ impl Session {
         }
     }
 
-    pub(super) fn deadline_after(&self, duration: Duration) -> u64 {
+    #[must_use]
+    pub fn deadline_after(&self, duration: Duration) -> u64 {
         let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         self.clock.monotonic_ms().saturating_add(millis)
     }
 
-    pub(super) fn operation_deadline(&self) -> u64 {
+    #[must_use]
+    pub fn operation_deadline(&self) -> u64 {
         self.deadline_after(self.config.timing.operation_timeout)
     }
 
-    pub(super) async fn query(
+    pub async fn query(
         &mut self,
         pushes: &mut PushLane,
         path: RemoteFunction,
@@ -222,7 +225,7 @@ impl Session {
         }
     }
 
-    pub(super) async fn identity(&mut self, pushes: &mut PushLane) -> RemoteResult<String> {
+    pub async fn identity(&mut self, pushes: &mut PushLane) -> RemoteResult<String> {
         self.refresh_auth().await?;
         let (result, _) = self
             .query(
@@ -244,7 +247,7 @@ impl Session {
         Ok(accepted.json)
     }
 
-    pub(super) async fn mutation(
+    pub async fn mutation(
         &mut self,
         pushes: &mut PushLane,
         path: RemoteFunction,
@@ -289,7 +292,7 @@ impl Session {
         }
     }
 
-    pub(super) async fn ensure_connected(&mut self) -> RemoteResult<usize> {
+    pub async fn ensure_connected(&mut self) -> RemoteResult<usize> {
         if !self.auth_configured {
             self.refresh_auth().await?;
         }
@@ -334,7 +337,7 @@ impl Session {
         Ok(())
     }
 
-    pub(super) async fn flush_outbound(&mut self) -> RemoteResult<usize> {
+    pub async fn flush_outbound(&mut self) -> RemoteResult<usize> {
         let mut sent = 0;
         while let Some(message) = self.base.pop_next_message() {
             if let Err(e) = self.transport.send(message).await {
@@ -346,7 +349,7 @@ impl Session {
         Ok(sent)
     }
 
-    pub(super) async fn receive_once_before(
+    pub async fn receive_once_before(
         &mut self,
         pushes: &mut PushLane,
         deadline: u64,
@@ -365,7 +368,7 @@ impl Session {
     }
 
     /// One bounded receive, with whatever push verdict it delivered settled before it returns.
-    pub(super) async fn receive_once(
+    pub async fn receive_once(
         &mut self,
         pushes: &mut PushLane,
         timeout: Duration,
@@ -377,7 +380,7 @@ impl Session {
         Ok(tick)
     }
 
-    pub(super) async fn receive_event(
+    pub async fn receive_event(
         &mut self,
         event: RemoteResult<TransportEvent>,
     ) -> RemoteResult<RemoteTick> {
@@ -406,7 +409,7 @@ impl Session {
                     }
                     _ => {}
                 }
-                #[cfg(test)]
+                #[cfg(feature = "testkit")]
                 let trace_step = match &message {
                     convex_sync_types::ServerMessage::MutationResponse { .. } => {
                         "mutation_response"
@@ -416,7 +419,7 @@ impl Session {
                 };
                 match self.base.receive_message(message) {
                     Ok(Some(_) | None) => {
-                        #[cfg(test)]
+                        #[cfg(feature = "testkit")]
                         self.trace(trace_step);
                     }
                     Err(reason) => self.reconnect_into(&mut tick, reason).await?,
@@ -439,7 +442,7 @@ impl Session {
         Ok(())
     }
 
-    pub(super) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
+    pub async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
         self.connected = false;
         self.connection_count = self.connection_count.saturating_add(1);
         self.last_close_reason = reason;
@@ -465,7 +468,7 @@ impl Session {
 
     /// Pump the socket until the subscription holds a result; what arrived meanwhile rides on
     /// the returned tick, or is carried when the wait fails.
-    pub(super) async fn wait_for_query_result(
+    pub async fn wait_for_query_result(
         &mut self,
         pushes: &mut PushLane,
         subscriber_id: SubscriberId,
@@ -486,7 +489,7 @@ impl Session {
         }
     }
 
-    pub(super) async fn wait_once_for_query(
+    pub async fn wait_once_for_query(
         &mut self,
         pushes: &mut PushLane,
         deadline: u64,
@@ -496,7 +499,8 @@ impl Session {
     }
 }
 
-pub(super) fn function_result_error(function_name: &str, result: &FunctionResult) -> RemoteError {
+#[must_use]
+pub fn function_result_error(function_name: &str, result: &FunctionResult) -> RemoteError {
     match result {
         FunctionResult::Value(_) => RemoteError::Protocol(format!(
             "{function_name} failed: expected Convex application error but received value"

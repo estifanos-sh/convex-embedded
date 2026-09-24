@@ -41,6 +41,8 @@ convex = { version = "=0.10.4", default-features = false, features = ["base-clie
 
 [dev-dependencies]
 hegeltest = "=0.47.0"
+# The crate's own tests reach the driver's lanes through its testkit seams.
+remote = { path = ".", features = ["testkit"] }
 storage = { path = "../storage", features = ["testkit"] }
 convex = { version = "=0.10.4", default-features = false, features = [
   "native-client",

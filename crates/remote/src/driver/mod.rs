@@ -17,6 +17,7 @@ use crate::{
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 
+seam! {
 mod dispatch;
 mod exit;
 mod history;
@@ -24,6 +25,9 @@ pub(crate) mod session;
 mod subscription;
 mod uploads;
 mod verdict;
+}
+#[cfg(feature = "testkit")]
+pub mod testkit;
 
 use dispatch::PushLane;
 use exit::ExitSender;
@@ -106,6 +110,7 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<St
     })
 }
 
+seam! {
 pub(crate) enum RemoteCommand {
     /// Only [`crate::RemoteClient`] sends this, and that client is native-only: a browser host has
     /// no executor to await a convergence pull on, so it drives the actor with `PullReady`.
@@ -128,9 +133,11 @@ pub(crate) enum RemoteCommand {
         response: oneshot::Sender<RemoteResult<()>>,
     },
 }
+}
 
 const REMOTE_COMMAND_CAPACITY: usize = 64;
 
+seam! {
 /// Host end of a resident actor.
 ///
 /// Every operation is a command the running driver serializes against its own socket work, so a
@@ -139,6 +146,7 @@ const REMOTE_COMMAND_CAPACITY: usize = 64;
 pub struct RemoteHandle {
     commands: mpsc::Sender<RemoteCommand>,
     exit: RemoteEnd,
+}
 }
 
 impl RemoteHandle {
@@ -216,6 +224,7 @@ impl RemoteHandle {
     }
 }
 
+seam! {
 /// Whether a drive loop may start the next queued remote write once the active one completes.
 ///
 /// Scoped lexically rather than remembered on the driver: the restore cannot be skipped, and
@@ -229,6 +238,7 @@ enum WriteAdmission {
     /// queued remote-write backlog drains first and the replay starves behind it.
     ActiveOnly,
 }
+}
 
 enum ActorEvent {
     Command(Option<RemoteCommand>),
@@ -236,6 +246,7 @@ enum ActorEvent {
     Transport(RemoteResult<TransportEvent>),
 }
 
+seam! {
 pub struct RemoteDriver {
     /// The command stream [`Self::run`] consumes; [`Self::handle`] feeds it.
     commands: mpsc::Receiver<RemoteCommand>,
@@ -256,6 +267,7 @@ pub struct RemoteDriver {
     attempts_checked: bool,
     recovery_pending: BTreeSet<String>,
     scope_written: bool,
+}
 }
 
 impl RemoteDriver {
@@ -691,8 +703,8 @@ impl RemoteDriver {
     }
 
     /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
-    #[cfg(test)]
-    pub(crate) fn trapping(&mut self) {
+    #[cfg(feature = "testkit")]
+    pub fn trapping(&mut self) {
         self.exit.trapping();
     }
 
@@ -709,7 +721,7 @@ impl RemoteDriver {
     where
         F: Fn(RemoteTick),
     {
-        #[cfg(any(target_arch = "wasm32", test))]
+        #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
         if self.exit.traps() {
             self.exit.watch_panics();
         }
@@ -1087,6 +1099,3 @@ fn server_ts_ms(ts: convex_sync_types::Timestamp) -> f64 {
     let nanos = i64::try_from(u64::from(ts)).unwrap_or(i64::MAX);
     crate::codec::Number::encode(nanos) / 1_000_000.0
 }
-
-#[cfg(test)]
-mod tests;

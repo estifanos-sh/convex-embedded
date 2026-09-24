@@ -3,16 +3,55 @@
 //! This crate owns networking and Convex protocol progress for native runtimes. The durable
 //! local engine remains [`storage`]; this crate depends on it, and storage stays network-free.
 
+/// An item whose visibility, and a struct's fields', widen to `pub` under the testkit feature so
+/// `tests/` can drive the actor's lanes; without it the item keeps the visibility it declares.
+macro_rules! seam {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $($(#[$field_meta:meta])* $field_vis:vis $field:ident: $ty:ty),* $(,)?
+        }
+    ) => {
+        #[cfg(feature = "testkit")]
+        $(#[$meta])*
+        pub struct $name { $($(#[$field_meta])* pub $field: $ty),* }
+        #[cfg(not(feature = "testkit"))]
+        $(#[$meta])*
+        $vis struct $name { $($(#[$field_meta])* $field_vis $field: $ty),* }
+    };
+    ($($(#[$meta:meta])* $vis:vis mod $name:ident;)+) => {
+        $(
+            #[cfg(feature = "testkit")]
+            $(#[$meta])*
+            pub mod $name;
+            #[cfg(not(feature = "testkit"))]
+            #[expect(unreachable_pub, reason = "public to tests/ through the testkit feature")]
+            $(#[$meta])*
+            $vis mod $name;
+        )+
+    };
+    ($(#[$meta:meta])* $vis:vis enum $($rest:tt)*) => {
+        #[cfg(feature = "testkit")]
+        $(#[$meta])*
+        pub enum $($rest)*
+        #[cfg(not(feature = "testkit"))]
+        $(#[$meta])*
+        $vis enum $($rest)*
+    };
+}
+
 mod chunk;
 #[cfg(not(target_arch = "wasm32"))]
 mod client;
+seam! {
 mod codec;
 mod config;
+}
 pub mod driver;
 mod error;
-#[cfg(test)]
-mod parity;
+seam! {
 mod protocol;
+}
 pub mod pull;
 pub mod push;
 mod store;

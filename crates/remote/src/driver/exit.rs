@@ -1,4 +1,4 @@
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(target_arch = "wasm32", feature = "testkit"))]
 use std::{panic::PanicHookInfo, sync::Weak};
 use std::{pin::pin, sync::Arc};
 
@@ -34,11 +34,11 @@ impl RemoteExit {
     }
 
     /// The panic that unwound out of the actor's run loop.
-    pub(super) fn unwound(payload: &(dyn std::any::Any + Send)) -> Self {
+    pub fn unwound(payload: &(dyn std::any::Any + Send)) -> Self {
         Self::panic(payload, None)
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
     fn trapped(info: &PanicHookInfo<'_>) -> Self {
         Self::panic(
             info.payload(),
@@ -64,37 +64,39 @@ impl From<&RemoteError> for RemoteExit {
 type Ended = Option<Result<(), RemoteExit>>;
 
 /// The actor's end of its exit cell.
-pub(super) struct ExitSender {
+pub struct ExitSender {
     cell: Arc<watch::Sender<Ended>>,
     /// Whether a panic halts the actor's thread where it is raised, as wasm's abort does, rather
     /// than unwinding out of its run loop.
-    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
     traps: bool,
 }
 
 impl ExitSender {
-    pub(super) fn new() -> (Self, RemoteEnd) {
+    #[must_use]
+    pub fn new() -> (Self, RemoteEnd) {
         let (sender, receiver) = watch::channel(None);
         let exit = Self {
             cell: Arc::new(sender),
-            #[cfg(any(target_arch = "wasm32", test))]
+            #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
             traps: cfg!(target_arch = "wasm32"),
         };
         (exit, RemoteEnd(receiver))
     }
 
     /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
-    #[cfg(test)]
-    pub(super) fn trapping(&mut self) {
+    #[cfg(feature = "testkit")]
+    pub fn trapping(&mut self) {
         self.traps = true;
     }
 
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) const fn traps(&self) -> bool {
+    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+    #[must_use]
+    pub const fn traps(&self) -> bool {
         self.traps
     }
 
-    pub(super) fn write(&self, ended: Result<(), RemoteExit>) {
+    pub fn write(&self, ended: Result<(), RemoteExit>) {
         self.cell.send_replace(Some(ended));
     }
 
@@ -108,8 +110,8 @@ impl ExitSender {
     /// escapes. The hook is process-wide, so it chains to the previous one and acts only on this
     /// thread; a `ThreadId` is never reused, and the weak cell lets a finished actor's layer do
     /// nothing.
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn watch_panics(&self) {
+    #[cfg(any(target_arch = "wasm32", feature = "testkit"))]
+    pub fn watch_panics(&self) {
         let thread = std::thread::current().id();
         let exit: Weak<watch::Sender<Ended>> = Arc::downgrade(&self.cell);
         let previous = std::panic::take_hook();
@@ -137,18 +139,18 @@ impl RemoteEnd {
             .map_or(Ok(()), |exit| Err(RemoteError::Exited(exit)))
     }
 
-    pub(super) fn read(&self) -> Option<RemoteExit> {
+    pub fn read(&self) -> Option<RemoteExit> {
         self.0.borrow().clone().and_then(Result::err)
     }
 
     /// Resolves once the actor has ended or its cell is gone.
-    pub(super) async fn published(&self) {
+    pub async fn published(&self) {
         let mut receiver = self.0.clone();
         receiver.wait_for(Option::is_some).await.ok();
     }
 
     /// Resolves once the actor has ended, by `closed` or by a published end, with its error.
-    pub(super) async fn error(&self, closed: impl std::future::Future<Output = ()>) -> RemoteError {
+    pub async fn error(&self, closed: impl std::future::Future<Output = ()>) -> RemoteError {
         let _ = select(pin!(closed), pin!(self.published())).await;
         self.read().map_or(RemoteError::Closed, RemoteError::Exited)
     }

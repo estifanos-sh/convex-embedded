@@ -1,7 +1,7 @@
 use hegel::generators as gs;
 use serde_json::{json, Value as JsonValue};
 
-use crate::push::PushEnvelope;
+use remote::push::PushEnvelope;
 
 fn word(tc: &hegel::TestCase) -> String {
     tc.draw(gs::text().min_size(1).max_size(8))
@@ -46,7 +46,7 @@ fn envelope(tc: &hegel::TestCase) -> JsonValue {
             "kind": "text",
             "epoch": tc.draw(gs::integers::<u32>()),
             "payload": { "$bytes": base64::encode(&payload) },
-            "hash": crate::codec::sha256_hex(&payload),
+            "hash": remote::codec::sha256_hex(&payload),
             "intent": { "op": "splice", "index": 0, "delete": 0, "insert": word(tc) },
         }],
         "revisionCheckpoints": [{

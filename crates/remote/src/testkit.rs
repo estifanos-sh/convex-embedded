@@ -12,6 +12,17 @@ use crate::{
     upload, ConvexArgs,
 };
 
+pub const PUSH_REASON_MAX: usize = crate::push::PUSH_REASON_MAX;
+
+/// The standalone consumed-progress report a replica sends when no push carries the sequence.
+pub fn progress(
+    replica: &ReplicaId,
+    consumed_seq: i64,
+    runtime: &RuntimeWireIdentity,
+) -> crate::RemoteResult<ConvexArgs> {
+    replica.progress(consumed_seq, runtime)
+}
+
 fn field<'a>(input: &'a JsonValue, name: &str) -> Result<&'a JsonValue, String> {
     input.get(name).ok_or_else(|| format!("missing {name}"))
 }

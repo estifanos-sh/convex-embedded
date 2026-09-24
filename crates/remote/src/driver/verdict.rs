@@ -18,7 +18,7 @@ use crate::{
 };
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum AuthoritativeLocalAddress {
+pub enum AuthoritativeLocalAddress {
     Matched(String),
     SoleDurable(String),
     AdoptHosted,
@@ -79,7 +79,7 @@ impl PushLane {
     /// count conflicts, and drain the settled envelope from the durable queue by `op_id`. LWW is
     /// demoted to pull-adoption order (e1 §8) — the server verdict is authoritative here, and the
     /// pull response delivers the authoritative rows the client converges on.
-    pub(super) fn complete(
+    pub fn complete(
         &mut self,
         session: &Session,
         envelope: PushEnvelope,
@@ -209,7 +209,7 @@ impl PushLane {
     /// retained, and the replica takes a fresh id so the rest of the queue, and every later
     /// commit, is pushed under sequences the deployment has never consumed. Retrying under the
     /// old id could only be refused again.
-    pub(super) fn reclaim(
+    pub fn reclaim(
         session: &Session,
         consumed_seq: i64,
         hosted_ms: u64,
@@ -270,7 +270,7 @@ impl PushLane {
     /// shape, which stays closed to `code` alone. It rides only on this tick, bounded by
     /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
     /// conditions that reach here.
-    pub(super) fn reject(
+    pub fn reject(
         session: &Session,
         envelope: &PushEnvelope,
         cause: Option<&RemoteMutationCause>,
@@ -355,7 +355,7 @@ fn queued_front(
     Ok(queued)
 }
 
-pub(super) fn authoritative_projections(
+pub fn authoritative_projections(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     prepared: &PushEnvelope,
@@ -436,7 +436,7 @@ pub(super) fn authoritative_projections(
     Ok(projections)
 }
 
-pub(super) fn local_id_for_authoritative(
+pub fn local_id_for_authoritative(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     prepared: &PushEnvelope,
@@ -940,7 +940,8 @@ fn validate_upload_settlement(
     Ok(())
 }
 
-pub(super) fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(&str, &str)> {
+#[must_use]
+pub fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(&str, &str)> {
     envelope
         .after_images
         .iter()
@@ -954,7 +955,8 @@ pub(super) fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(&str,
         .collect()
 }
 
-pub(super) fn rejected_target_should_retain(
+#[must_use]
+pub fn rejected_target_should_retain(
     envelope: &PushEnvelope,
     revisions: &BTreeMap<(String, String), String>,
     key: (&str, &str),

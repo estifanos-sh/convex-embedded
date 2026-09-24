@@ -18,58 +18,58 @@ use crate::{
     RemoteResult, RemoteTick,
 };
 
-pub(super) struct PullSubscription {
-    pub(super) last_result: Option<FunctionResult>,
+pub struct PullSubscription {
+    pub last_result: Option<FunctionResult>,
     /// The most recent retained result whose application failed for a permanent (non-transient)
     /// reason. A live manifest that keeps re-delivering unchanged — e.g. one whose checkpoint prefix no
     /// longer exists server-side — is reported once and then skipped until it changes, so the one-shot
     /// pull lane cannot hot-loop. Cleared as soon as any result applies cleanly.
-    pub(super) last_failed_result: Option<FunctionResult>,
-    pub(super) key: String,
-    pub(super) subscriber_id: SubscriberId,
-    pub(super) cursor: Option<String>,
+    pub last_failed_result: Option<FunctionResult>,
+    pub key: String,
+    pub subscriber_id: SubscriberId,
+    pub cursor: Option<String>,
 }
 
-pub(super) struct PendingRemoteWrite {
-    pub(super) pull_changes: usize,
-    pub(super) result: Option<FunctionResult>,
-    pub(super) subscription: String,
-    pub(super) write: RemoteWrite,
+pub struct PendingRemoteWrite {
+    pub pull_changes: usize,
+    pub result: Option<FunctionResult>,
+    pub subscription: String,
+    pub write: RemoteWrite,
 }
 
-pub(super) enum RemoteWrite {
+pub enum RemoteWrite {
     Page(storage::RemotePageWrite, storage::RemotePageReceipt),
     SubscriptionDelete { now_ms: i64 },
 }
 
 /// A page write the store is applying. The page itself went into the future; what stays is what
 /// its completion settles on the driver.
-pub(super) struct ActiveRemoteWrite {
-    pub(super) future: RemoteStoreFuture<storage::RemotePageWriteResult>,
-    pub(super) pull_changes: usize,
-    pub(super) result: Option<FunctionResult>,
-    pub(super) subscription: String,
+pub struct ActiveRemoteWrite {
+    pub future: RemoteStoreFuture<storage::RemotePageWriteResult>,
+    pub pull_changes: usize,
+    pub result: Option<FunctionResult>,
+    pub subscription: String,
 }
 
 /// The page writes a turn owes the store: at most one active, the rest queued per subscription.
 #[derive(Default)]
-pub(super) struct WriteQueue {
-    pub(super) active: Option<ActiveRemoteWrite>,
+pub struct WriteQueue {
+    pub active: Option<ActiveRemoteWrite>,
     /// Monotonic start of the active page write, for the tick's `page_write_ms`.
-    pub(super) started_at: u64,
-    pub(super) order: VecDeque<String>,
-    pub(super) pending: BTreeMap<String, PendingRemoteWrite>,
+    pub started_at: u64,
+    pub order: VecDeque<String>,
+    pub pending: BTreeMap<String, PendingRemoteWrite>,
 }
 
 impl WriteQueue {
-    pub(super) fn receipt(
+    pub fn receipt(
         page: &storage::RemotePageWrite,
     ) -> RemoteResult<storage::RemotePageReceipt> {
         let page_id = codec::sha256_serializable(page, b"convex-embedded-remote-page\0")?;
         Ok(storage::RemotePageReceipt { page_id })
     }
 
-    pub(super) fn stage(&mut self, pending: PendingRemoteWrite) {
+    pub fn stage(&mut self, pending: PendingRemoteWrite) {
         if !self.pending.contains_key(&pending.subscription) {
             self.order.push_back(pending.subscription.clone());
         }
@@ -98,25 +98,25 @@ impl WriteQueue {
 }
 
 #[derive(Default)]
-pub(super) struct PullLane {
-    pub(super) scope: RemoteScope,
-    pub(super) scope_pending_removals: BTreeSet<String>,
-    pub(super) active: Vec<PullSubscription>,
+pub struct PullLane {
+    pub scope: RemoteScope,
+    pub scope_pending_removals: BTreeSet<String>,
+    pub active: Vec<PullSubscription>,
     /// Subscriptions whose hosted cursor boundary a full scan could not find. The boundary names a
     /// row the deployment has already evicted, so re-scanning it every tick is 1024 `embedded:pull`
     /// queries that can never converge. Held until the key leaves the scope, which is the only event
     /// that can produce a different boundary.
-    pub(super) cursor_boundary_missing: BTreeSet<String>,
+    pub cursor_boundary_missing: BTreeSet<String>,
     /// Subscriptions whose page already spent its one drop-and-reprocess recovery from a
     /// page-commit disclosure violation. A second violation on the same page is the failure state,
     /// not another retry.
     desync_reprocessing: BTreeSet<String>,
-    pub(super) writes: WriteQueue,
-    pub(super) history: History,
+    pub writes: WriteQueue,
+    pub history: History,
 }
 
 impl PullLane {
-    pub(super) async fn queue_changed_results(
+    pub async fn queue_changed_results(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -135,7 +135,7 @@ impl PullLane {
         Ok(tick)
     }
 
-    pub(super) async fn ensure_live(
+    pub async fn ensure_live(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -169,7 +169,7 @@ impl PullLane {
         Ok(tick)
     }
 
-    pub(super) async fn subscribe_missing(
+    pub async fn subscribe_missing(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -236,7 +236,7 @@ impl PullLane {
         }
     }
 
-    pub(super) fn remove_retired(&mut self, session: &mut Session) -> RemoteResult<()> {
+    pub fn remove_retired(&mut self, session: &mut Session) -> RemoteResult<()> {
         let desired = self
             .scope
             .subscriptions
@@ -365,7 +365,8 @@ impl PullLane {
     }
 
     /// True while some hosted result has not yet been planned into a page write.
-    pub(super) fn has_unobserved_result(&self, session: &Session) -> bool {
+    #[must_use]
+    pub fn has_unobserved_result(&self, session: &Session) -> bool {
         self.active.iter().any(|subscription| {
             session
                 .base
@@ -375,14 +376,14 @@ impl PullLane {
         })
     }
 
-    pub(super) fn clear(&mut self, session: &mut Session) {
+    pub fn clear(&mut self, session: &mut Session) {
         self.history.retire_window(session);
         for subscription in self.active.drain(..) {
             session.base.unsubscribe(subscription.subscriber_id);
         }
     }
 
-    pub(super) async fn enqueue_result(
+    pub async fn enqueue_result(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -458,7 +459,8 @@ impl PullLane {
         Ok(())
     }
 
-    pub(super) fn active(&self, key: &str) -> Option<&PullSubscription> {
+    #[must_use]
+    pub fn active(&self, key: &str) -> Option<&PullSubscription> {
         self.active.iter().find(|active| active.key == key)
     }
 
@@ -482,7 +484,8 @@ impl PullLane {
     }
 
     /// The result this lane last planned for a subscription: queued, being written, or committed.
-    pub(super) fn observed_result(&self, subscription: &str) -> Option<&FunctionResult> {
+    #[must_use]
+    pub fn observed_result(&self, subscription: &str) -> Option<&FunctionResult> {
         self.writes
             .pending
             .get(subscription)
@@ -521,7 +524,7 @@ impl PullLane {
         }
     }
 
-    pub(super) async fn prepare_result(
+    pub async fn prepare_result(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
@@ -608,7 +611,7 @@ impl PullLane {
         Ok(result)
     }
 
-    pub(super) fn prepare_write(
+    pub fn prepare_write(
         &mut self,
         session: &Session,
         page: pull::PullPage,
@@ -740,7 +743,7 @@ impl PullLane {
         })
     }
 
-    pub(super) fn start_next_write(
+    pub fn start_next_write(
         &mut self,
         session: &Session,
         pushes: &PushLane,
@@ -778,13 +781,13 @@ impl PullLane {
         });
     }
 
-    pub(super) async fn complete_write(
+    pub async fn complete_write(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         session.trace("remote_write");
         let active = self.writes.active.take().ok_or_else(|| {
             RemoteError::Protocol("remote write completed without active work".to_owned())

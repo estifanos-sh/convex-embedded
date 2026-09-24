@@ -1877,6 +1877,7 @@ dependencies = [
  "convex_sync_types",
  "futures-util",
  "hegeltest",
+ "remote",
  "reqwest",
  "serde",
  "serde_json",

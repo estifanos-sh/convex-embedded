@@ -5,7 +5,7 @@ use storage::{WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD};
 
 use crate::{config::RemoteFunction, ConvexArgs, RemoteResult};
 
-pub(crate) fn pull_function() -> RemoteResult<RemoteFunction> {
+pub fn pull_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PULL)
 }
 

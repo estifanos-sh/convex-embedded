@@ -9,7 +9,7 @@ use crate::push::RuntimeWireIdentity;
 use crate::{RemoteError, RemoteResult};
 
 /// Reserved local partition key for unauthenticated data; non-hex so it never collides with a `hashValue` digest.
-pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
+pub const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
 
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {
@@ -153,10 +153,10 @@ impl RemoteConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RemoteFunction(UdfPath);
+pub struct RemoteFunction(UdfPath);
 
 impl RemoteFunction {
-    pub(crate) fn parse(input: &str) -> RemoteResult<Self> {
+    pub fn parse(input: &str) -> RemoteResult<Self> {
         input
             .parse()
             .map(Self)
@@ -164,7 +164,7 @@ impl RemoteFunction {
     }
 
     #[must_use]
-    pub(crate) fn into_udf_path(self) -> UdfPath {
+    pub fn into_udf_path(self) -> UdfPath {
         self.0
     }
 }
