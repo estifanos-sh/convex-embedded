@@ -12,7 +12,14 @@ use support::*;
 
 #[test]
 fn blobs_round_trip() {
-    let store = EmbeddedStore::open(tmp_path("rs_blobs.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_blobs.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     assert!(store.blob().read("missing").unwrap().is_none());

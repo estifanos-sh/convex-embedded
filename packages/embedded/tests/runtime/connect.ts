@@ -1,4 +1,3 @@
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { v } from "convex/values";
@@ -17,6 +16,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import { nativeModule } from "../testkit/native";
 import { FrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
+import { Scratch } from "../testkit/scratch";
 
 async function replicatingClient(): Promise<{
   client: EmbeddedClient;
@@ -50,8 +50,7 @@ const faultSchema = defineEmbeddedSchema({ notes: replicatedTable({ title: v.str
  */
 async function blockedOpen(name: string): Promise<EmbeddedConnectionState> {
   const path = join(
-    tmpdir(),
-    `convex-embedded-blocked-${name}-${crypto.randomUUID()}`,
+    Scratch.path(`convex-embedded-blocked-${name}-${crypto.randomUUID()}`),
     "db.sqlite3",
   );
   const client = new ConvexEmbeddedClient({

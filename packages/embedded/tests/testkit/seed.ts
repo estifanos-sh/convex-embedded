@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Scratch } from "./scratch";
 
 import { ConvexHttpClient } from "convex/browser";
 import type { FunctionReturnType } from "convex/server";
@@ -26,7 +26,7 @@ export async function seedDocument(fields: {
   updatedAt?: number;
 }): Promise<Document> {
   const url = fixtureRemoteUrl();
-  const directory = await mkdtemp(join(tmpdir(), "embedded-seed-"));
+  const directory = await Promise.resolve(Scratch.directory("embedded-seed-"));
   const client = new ConvexEmbeddedClient({
     modules: { documents },
     path: join(directory, "embedded.sqlite3"),

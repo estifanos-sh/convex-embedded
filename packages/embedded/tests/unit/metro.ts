@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { describe, expect, test, vi } from "vitest";
@@ -12,6 +11,7 @@ import { withConvexEmbedded } from "../../src/bundler/metro";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { embedded } from "../testkit/schema";
 import { writeEmbeddedEntrypoint, writeFixtureFile as file } from "../testkit/files";
+import { Scratch } from "../testkit/scratch";
 
 const fixtureSchema = defineEmbeddedSchema({});
 
@@ -248,7 +248,7 @@ export const echo = action({ args: {}, handler: async () => null });
   });
 
   test("returns the original config without scanning when disabled", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "embedded-metro-disabled-"));
+    const root = Scratch.directory("embedded-metro-disabled-");
     try {
       const config = { projectRoot: root };
       await expect(
@@ -263,7 +263,7 @@ export const echo = action({ args: {}, handler: async () => null });
 async function withFixture(
   run: (fixture: { convexDir: string; root: string }) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(path.join(tmpdir(), "embedded-metro-"));
+  const root = Scratch.directory("embedded-metro-");
   try {
     const convexDir = path.join(root, "convex");
     await run({ convexDir, root });

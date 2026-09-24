@@ -6,7 +6,7 @@ use storage::{
 };
 use support::device_options;
 use support::remote_options;
-use support::{doc_writes, issue, parse_docs, tmp_path};
+use support::{doc_writes, issue, parse_docs};
 
 fn schema() -> StoreSchema {
     let mut issues = support::schema().tables.remove(0);
@@ -42,8 +42,14 @@ fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
 
 #[test]
 fn overlay_is_a_separate_identity_scoped_page_sidecar() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_overlay.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_overlay.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .doc()
@@ -114,7 +120,9 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
 #[test]
 fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
     let store = EmbeddedStore::open(
-        tmp_path("device_overlay_commit_ts.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("device_overlay_commit_ts.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -154,7 +162,14 @@ fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
 
 #[test]
 fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
-    let store = EmbeddedStore::open(tmp_path("device_table.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_table.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let row = DocWrite {
         table: "preferences".into(),
@@ -178,7 +193,9 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
 #[test]
 fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
     let store = EmbeddedStore::open(
-        tmp_path("device_schema_cleanup.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("device_schema_cleanup.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -251,8 +268,14 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
 
 #[test]
 fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_preserve.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_preserve.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .doc()
@@ -320,8 +343,14 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
 
 #[test]
 fn placement_is_enforced_at_the_transaction_boundary() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_placement.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_placement.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     let replicated_row = issue(&store, "i1", "first", "open");
@@ -380,8 +409,14 @@ fn placement_is_enforced_at_the_transaction_boundary() {
 
 #[test]
 fn replicated_base_rows_reject_declared_device_fields() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_base_field.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_base_field.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let mut row = issue(&store, "i1", "first", "open");
     row.data = serde_json::json!({
@@ -400,7 +435,7 @@ fn replicated_base_rows_reject_declared_device_fields() {
 
 #[test]
 fn setup_rejects_table_placement_changes_in_place() {
-    let path = tmp_path("device_table_flip.db");
+    let path = storage::testkit::Scratch::path("device_table_flip.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let current = schema();
     store.setup(&current).unwrap();
@@ -410,7 +445,7 @@ fn setup_rejects_table_placement_changes_in_place() {
     flipped.hash = "1".repeat(64);
     assert!(store.setup(&flipped).is_err());
 
-    let path = tmp_path("device_table_flip_reverse.db");
+    let path = storage::testkit::Scratch::path("device_table_flip_reverse.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut replicated = schema();
     replicated.tables[1].placement = TablePlacement::Replicated;
@@ -426,8 +461,14 @@ fn setup_rejects_table_placement_changes_in_place() {
 
 #[test]
 fn device_tables_reject_id_mapping_replication_metadata() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_id_mapping.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_id_mapping.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let mapping = IdMapping {
         table: "preferences".into(),
@@ -493,7 +534,14 @@ fn device_tables_reject_id_mapping_replication_metadata() {
 fn pull_id_adoption_rekeys_the_overlay_in_the_same_transaction() {
     const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
     const LOCAL_ID: &str = "issues|11111111111111111111111111111111";
-    let store = EmbeddedStore::open(tmp_path("device_rekey.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("device_rekey.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .doc()
@@ -556,7 +604,7 @@ fn pull_id_adoption_rekeys_the_overlay_in_the_same_transaction() {
 
 #[test]
 fn adding_a_device_field_uses_a_new_generation() {
-    let path = tmp_path("device_additive_field.db");
+    let path = storage::testkit::Scratch::path("device_additive_field.db");
     let p = path.to_str().unwrap();
     {
         let store = EmbeddedStore::open(p, "", "").unwrap();
@@ -607,7 +655,7 @@ fn adding_a_device_field_uses_a_new_generation() {
 
 #[test]
 fn converting_an_indexed_field_to_device_only_preserves_the_store() {
-    let path = tmp_path("device_indexed_conversion.db");
+    let path = storage::testkit::Scratch::path("device_indexed_conversion.db");
     let p = path.to_str().unwrap();
     {
         let store = EmbeddedStore::open(p, "", "").unwrap();

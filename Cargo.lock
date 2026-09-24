@@ -2474,6 +2474,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "storage",
  "thiserror 2.0.18",
  "turso_core",
  "uuid",

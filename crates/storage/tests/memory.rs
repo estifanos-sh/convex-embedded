@@ -177,7 +177,7 @@ fn full_scan(store: &EmbeddedStore) -> usize {
 
 #[test]
 fn scenario_boot_reopen_existing_store() {
-    let path = tmp_path("mem_boot.db");
+    let path = storage::testkit::Scratch::path("mem_boot.db");
     let path_str = path.to_str().unwrap();
     {
         let store = EmbeddedStore::open(path_str, "", "").unwrap();
@@ -200,7 +200,14 @@ fn scenario_boot_reopen_existing_store() {
 
 #[test]
 fn scenario_steady_state_100_docs() {
-    let store = EmbeddedStore::open(tmp_path("mem_steady.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("mem_steady.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&merge_schema()).unwrap();
     let (net, peak, ()) = measure(|| {
         seed_merge_docs(&store, 100);
@@ -218,7 +225,14 @@ fn scenario_steady_state_100_docs() {
 
 #[test]
 fn scenario_heavy_pull_10k_rows() {
-    let store = EmbeddedStore::open(tmp_path("mem_pull.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("mem_pull.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&vals_schema()).unwrap();
     let (net, peak, ()) = measure(|| {
         seed_plain_rows(&store, 10_000);
@@ -239,8 +253,14 @@ fn scenario_heavy_pull_10k_rows() {
 /// doc 500 times is flat.
 #[test]
 fn scenario_document_residency_flat_across_doc_count() {
-    let small =
-        EmbeddedStore::open(tmp_path("mem_resident_100.db").to_str().unwrap(), "", "").unwrap();
+    let small = EmbeddedStore::open(
+        storage::testkit::Scratch::path("mem_resident_100.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     small.setup(&merge_schema()).unwrap();
     let (small_net, _, ()) = measure(|| {
         seed_merge_docs(&small, 100);
@@ -250,8 +270,14 @@ fn scenario_document_residency_flat_across_doc_count() {
     });
     record("residency_100docs", small_net, 0);
 
-    let large =
-        EmbeddedStore::open(tmp_path("mem_resident_500.db").to_str().unwrap(), "", "").unwrap();
+    let large = EmbeddedStore::open(
+        storage::testkit::Scratch::path("mem_resident_500.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     large.setup(&merge_schema()).unwrap();
     let (large_net, _, ()) = measure(|| {
         seed_merge_docs(&large, 500);

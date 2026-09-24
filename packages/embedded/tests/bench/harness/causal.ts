@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -13,6 +12,7 @@ import { getTimerTime } from "../../../src/lib/time";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
 import type { EmbeddedSpanEvent } from "../../../src/runtime/client";
 import { setTimeout as sleep } from "node:timers/promises";
+import { Scratch } from "../../testkit/scratch";
 
 /** What the settlement timer starts and stops on. Printed and embedded in every report. */
 export const CAUSAL_TIMER_CONTRACT = [
@@ -263,7 +263,7 @@ export async function runCausalBench(
 }
 
 async function deviceOpen(remoteUrl: string, index: number): Promise<Device> {
-  const directory = await mkdtemp(join(tmpdir(), `embedded-causal-${index}-`));
+  const directory = Scratch.directory(`embedded-causal-${index}-`);
   const client = new ConvexEmbeddedClient({
     modules: { documents },
     path: join(directory, "embedded.sqlite3"),

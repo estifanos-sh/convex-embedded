@@ -3,7 +3,7 @@
 mod support;
 
 use storage::{ColValue, CommitOptions, DocWrite, EmbeddedStore, WalWrite, WriteBatch};
-use support::{tmp_path, vals_schema};
+use support::vals_schema;
 
 fn commit(store: &EmbeddedStore, round: i64) {
     let payload = "a".repeat(64 * 1024);
@@ -30,7 +30,7 @@ fn commit(store: &EmbeddedStore, round: i64) {
 /// neither lose data nor stall the drain.
 #[test]
 fn bounded_wal_writes_drain_the_log_in_bounded_steps() {
-    let path = tmp_path("wal-bounded.db");
+    let path = storage::testkit::Scratch::path("wal-bounded.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
     let mut round = 0;

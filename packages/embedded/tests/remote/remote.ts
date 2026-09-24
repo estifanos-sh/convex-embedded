@@ -1,9 +1,9 @@
 import { ConvexHttpClient } from "convex/browser";
 import { type FunctionArgs, type FunctionReturnType, makeFunctionReference } from "convex/server";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { Scratch } from "../testkit/scratch";
 
 import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../fixture/convex/documents";
@@ -195,7 +195,7 @@ describe("current real Convex vertical slice", () => {
   });
 
   test("routes actions and hosted-only functions through Convex", async () => {
-    const offlineDirectory = await mkdtemp(join(tmpdir(), "embedded-offline-"));
+    const offlineDirectory = await Promise.resolve(Scratch.directory("embedded-offline-"));
     const offline = new ConvexEmbeddedClient({
       modules: { documents, rev, schedule, upload },
       path: join(offlineDirectory, "embedded.sqlite3"),
@@ -211,7 +211,7 @@ describe("current real Convex vertical slice", () => {
       await rm(offlineDirectory, { recursive: true, force: true });
     }
 
-    const directory = await mkdtemp(join(tmpdir(), "embedded-hosted-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-hosted-"));
     const client = await openRemoteClient(directory);
     try {
       expect(await client.action(api.hosted.echo, { value: "hosted" })).toBe("hosted");
@@ -230,7 +230,7 @@ describe("current real Convex vertical slice", () => {
   }, 20_000);
 
   test("dispatches a single documents:write intent and rejects ambiguous combinations", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-write-intent-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-write-intent-"));
     const client = new ConvexEmbeddedClient({
       modules: { documents, rev, schedule, upload },
       path: join(directory, "embedded.sqlite3"),
@@ -420,7 +420,7 @@ describe("current real Convex vertical slice", () => {
   }, 20_000);
 
   test("replays one local Node mutation through the native remote", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-native-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-native-"));
     const slug = `native-${crypto.randomUUID()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
     const client = await openRemoteClient(directory);
@@ -474,7 +474,7 @@ describe("current real Convex vertical slice", () => {
   }, 20_000);
 
   test("watches a server-only query through the hosted Convex subscription", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-hosted-watch-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-hosted-watch-"));
     const slug = `hosted-watch-${crypto.randomUUID()}`;
     const hosted = new ConvexHttpClient(remoteUrl);
     const created = await seedDocument({
@@ -519,8 +519,8 @@ describe("current real Convex vertical slice", () => {
   test("rebases concurrent merge edits by pulling opaque payloads and retrying", async () => {
     const { hosted, slug, created } = await createHostedText("merge-rebase");
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-merge-a-")),
-      mkdtemp(join(tmpdir(), "embedded-merge-b-")),
+      Promise.resolve(Scratch.directory("embedded-merge-a-")),
+      Promise.resolve(Scratch.directory("embedded-merge-b-")),
     ]);
     const clients = await Promise.all(directories.map(openRemoteClient));
     const events: unknown[][] = clients.map(() => []);
@@ -610,8 +610,8 @@ describe("current real Convex vertical slice", () => {
   test("delivers the effects one mutation applied to one field to another replica", async () => {
     const { hosted, slug, created } = await createHostedText("merge-run");
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-run-a-")),
-      mkdtemp(join(tmpdir(), "embedded-run-b-")),
+      Promise.resolve(Scratch.directory("embedded-run-a-")),
+      Promise.resolve(Scratch.directory("embedded-run-b-")),
     ]);
     const clients = await Promise.all([
       openRemoteClient(directories[0]),
@@ -722,7 +722,7 @@ describe("current real Convex vertical slice", () => {
       title: "seed",
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-merge-revision-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-merge-revision-"));
     const client = await openRemoteClient(directory);
     const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
@@ -813,8 +813,8 @@ describe("current real Convex vertical slice", () => {
   test("retains a deleted row's merge history for its revision", async () => {
     const { hosted, slug, created } = await createHostedText("merge-checkpoint");
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-checkpoint-a-")),
-      mkdtemp(join(tmpdir(), "embedded-checkpoint-b-")),
+      Promise.resolve(Scratch.directory("embedded-checkpoint-a-")),
+      Promise.resolve(Scratch.directory("embedded-checkpoint-b-")),
     ]);
     const first = await openRemoteClient(directories[0]!);
     const firstWatch = first.watch(api.documents.read, { prefix: slug });
@@ -925,7 +925,7 @@ describe("current real Convex vertical slice", () => {
       title: slug,
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-schedule-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-schedule-"));
     const client = await openRemoteClient(directory);
     const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
@@ -970,7 +970,7 @@ describe("current real Convex vertical slice", () => {
       title: slug,
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-schedule-cancel-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-schedule-cancel-"));
     const client = await openRemoteClient(directory);
     const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
@@ -1018,7 +1018,7 @@ describe("current real Convex vertical slice", () => {
   }, 40_000);
 
   test("replays generated upload URLs by ordinal", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "embedded-upload-url-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-upload-url-"));
     const client = await openRemoteClient(directory);
     const watch = client.watch(api.documents.read, { prefix: crypto.randomUUID() });
     const stop = watch.onUpdate(() => undefined);
@@ -1074,7 +1074,7 @@ describe("current real Convex vertical slice", () => {
 
   test("returns only merge payloads after the durable client frontier", async () => {
     const { hosted, slug, created } = await createHostedText("merge-delta");
-    const directory = await mkdtemp(join(tmpdir(), "embedded-merge-delta-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-merge-delta-"));
     const embedded = await openRemoteClient(directory);
     const events: unknown[] = [];
     const stopEvents = embedded.trace.subscribe((span) => {
@@ -1684,7 +1684,7 @@ describe("current real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const title = `rev-${crypto.randomUUID()}`;
     const document = await seedDocument({ slug: title, title });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-rev-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-rev-"));
     const device = await openRemoteClient(directory);
     const stopWatch = device.watch(api.documents.read, { prefix: title }).onUpdate(() => undefined);
     try {

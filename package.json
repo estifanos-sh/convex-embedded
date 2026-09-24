@@ -16,6 +16,7 @@
     "rust:nextest": "cargo nextest run --workspace --all-features --locked",
     "rust:affected": "node scripts/affected.ts",
     "rust:fuzz": "node scripts/fuzz.ts",
+    "rust:hygiene": "node scripts/tmp-hygiene.ts",
     "mutants:diff": "node scripts/mutants.ts",
     "test:unit": "vp run @estifanos-sh/convex-embedded#test:unit",
     "test:runtime": "vp run @estifanos-sh/convex-embedded#test:runtime",

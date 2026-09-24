@@ -11,7 +11,7 @@ use proptest::prelude::*;
 mod support;
 use storage::{Bound, ColValue, CountSpec, DocWrite, EmbeddedStore, Order, ReadSpec, WriteBatch};
 use support::remote_options;
-use support::{doc_ids, paged_ids, tmp_path, vals_schema};
+use support::{doc_ids, paged_ids, vals_schema};
 
 static DB: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,7 +20,9 @@ static DB: AtomicUsize = AtomicUsize::new(0);
 fn fresh() -> EmbeddedStore {
     let n = DB.fetch_add(1, AtomicOrdering::Relaxed);
     let store = EmbeddedStore::open(
-        tmp_path(&format!("prop_paging_{n}.db")).to_str().unwrap(),
+        storage::testkit::Scratch::path(&format!("prop_paging_{n}.db"))
+            .to_str()
+            .unwrap(),
         "",
         "",
     )

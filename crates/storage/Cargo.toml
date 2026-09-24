@@ -48,6 +48,8 @@ uuid = { version = "1", features = ["rng-getrandom"] }
 # Test-only: the merge engine's work counters, for cost gates in this crate's own tests.
 merge = { path = "../merge", features = ["testkit"] }
 criterion = "0.5"
+# The crate's own tests take their store paths from its testkit.
+storage = { path = ".", features = ["testkit"] }
 # Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown;
 # integrity_check certifies crash images.
 # Dev-dependency features are not unified into the shipped cdylib build (resolver = "2").

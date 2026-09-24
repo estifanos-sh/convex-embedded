@@ -1,8 +1,6 @@
-use std::{
-    panic::PanicHookInfo,
-    pin::pin,
-    sync::{Arc, Weak},
-};
+#[cfg(any(target_arch = "wasm32", test))]
+use std::{panic::PanicHookInfo, sync::Weak};
+use std::{pin::pin, sync::Arc};
 
 use futures_util::future::select;
 use tokio::sync::watch;
@@ -21,21 +19,32 @@ pub struct RemoteExit {
 }
 
 impl RemoteExit {
-    fn panic(info: &PanicHookInfo<'_>) -> Self {
-        let payload = info.payload();
+    /// A panic that ended the actor, with where it was raised when the hook saw it.
+    fn panic(payload: &(dyn std::any::Any + Send), location: Option<String>) -> Self {
         let reason = payload
             .downcast_ref::<&str>()
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("non-string panic payload");
-        let location = info
-            .location()
-            .map(|location| format!(" at {}:{}", location.file(), location.line()))
-            .unwrap_or_default();
+        let location = location.map(|at| format!(" at {at}")).unwrap_or_default();
         Self {
             code: "EMBEDDED_REPLICATION",
             message: format!("remote actor panicked: {reason}{location}"),
         }
+    }
+
+    /// The panic that unwound out of the actor's run loop.
+    pub(super) fn unwound(payload: &(dyn std::any::Any + Send)) -> Self {
+        Self::panic(payload, None)
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn trapped(info: &PanicHookInfo<'_>) -> Self {
+        Self::panic(
+            info.payload(),
+            info.location()
+                .map(|location| format!("{}:{}", location.file(), location.line())),
+        )
     }
 }
 
@@ -55,33 +64,59 @@ impl From<&RemoteError> for RemoteExit {
 type Ended = Option<Result<(), RemoteExit>>;
 
 /// The actor's end of its exit cell.
-pub(super) struct ExitSender(Arc<watch::Sender<Ended>>);
+pub(super) struct ExitSender {
+    cell: Arc<watch::Sender<Ended>>,
+    /// Whether a panic halts the actor's thread where it is raised, as wasm's abort does, rather
+    /// than unwinding out of its run loop.
+    #[cfg(any(target_arch = "wasm32", test))]
+    traps: bool,
+}
 
 impl ExitSender {
     pub(super) fn new() -> (Self, RemoteEnd) {
         let (sender, receiver) = watch::channel(None);
-        (Self(Arc::new(sender)), RemoteEnd(receiver))
+        let exit = Self {
+            cell: Arc::new(sender),
+            #[cfg(any(target_arch = "wasm32", test))]
+            traps: cfg!(target_arch = "wasm32"),
+        };
+        (exit, RemoteEnd(receiver))
+    }
+
+    /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
+    #[cfg(test)]
+    pub(super) fn trapping(&mut self) {
+        self.traps = true;
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) const fn traps(&self) -> bool {
+        self.traps
     }
 
     pub(super) fn write(&self, ended: Result<(), RemoteExit>) {
-        self.0.send_replace(Some(ended));
+        self.cell.send_replace(Some(ended));
     }
 
-    /// Publishes a panic on the calling thread as this actor's exit.
+    /// Publishes a panic on the calling thread as this actor's exit, for an actor that traps.
     ///
-    /// A panic hook runs before the panic unwinds, and in wasm, where panics abort, before the
-    /// thread traps with every channel it holds still open: without it a trapped actor leaves its
-    /// callers and its run promise waiting forever. The hook is process-wide, so it chains to the
-    /// previous one and acts only on this thread; a `ThreadId` is never reused, and the weak cell
-    /// lets a finished actor's layer do nothing.
+    /// In wasm a panic aborts: the thread traps where the panic is raised, with every channel it
+    /// holds still open, and nothing unwinds to the run loop that would otherwise publish the exit.
+    /// The panic hook runs before the trap, so it is the one place that can answer the trapped
+    /// actor's callers and its run promise. Only a trapping actor installs it: where panics unwind,
+    /// a panic caught inside the actor ends nothing, and the run loop publishes the one that
+    /// escapes. The hook is process-wide, so it chains to the previous one and acts only on this
+    /// thread; a `ThreadId` is never reused, and the weak cell lets a finished actor's layer do
+    /// nothing.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub(super) fn watch_panics(&self) {
         let thread = std::thread::current().id();
-        let exit: Weak<watch::Sender<Ended>> = Arc::downgrade(&self.0);
+        let exit: Weak<watch::Sender<Ended>> = Arc::downgrade(&self.cell);
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             if std::thread::current().id() == thread {
                 if let Some(exit) = exit.upgrade() {
-                    exit.send_replace(Some(Err(RemoteExit::panic(info))));
+                    exit.send_replace(Some(Err(RemoteExit::trapped(info))));
                 }
             }
             previous(info);

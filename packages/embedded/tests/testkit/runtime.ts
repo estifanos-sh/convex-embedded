@@ -1,6 +1,3 @@
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import {
   EmbeddedClient,
   type EmbeddedClientOptions,
@@ -17,6 +14,7 @@ import { FakeRunner, type RunnerDrawn } from "./fake/runner";
 import { FakeStore, type StoreDrawn } from "./fake/store";
 
 import { getTimerTime } from "../../src/lib/time";
+import { Scratch } from "./scratch";
 
 let counter = 0;
 
@@ -26,7 +24,7 @@ export function uniqueName(prefix: string): string {
 }
 
 export function temporaryPath(prefix = "embedded-test"): string {
-  return join(tmpdir(), `${uniqueName(prefix)}.sqlite`);
+  return Scratch.path(`${prefix}.sqlite`);
 }
 
 /**

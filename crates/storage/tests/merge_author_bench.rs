@@ -10,7 +10,7 @@ use storage::{
     MergeTokenizedChangePage, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement,
     WriteBatch,
 };
-use support::{terminal_options, tmp_path};
+use support::terminal_options;
 
 thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
@@ -73,7 +73,7 @@ fn counted<R>(run: impl FnOnce() -> R) -> (Cost, R) {
 const AT: FieldAt<'static> = FieldAt::new("notes", "note-1", "body");
 
 fn store(name: &str) -> EmbeddedStore {
-    store_at(&tmp_path(name))
+    store_at(&storage::testkit::Scratch::path(name))
 }
 
 fn open_schema(path: &std::path::Path) -> EmbeddedStore {
@@ -343,7 +343,7 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
 #[test]
 fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
     let measure = |groups: usize| {
-        let path = tmp_path(&format!("merge-cold-open-{groups}.db"));
+        let path = storage::testkit::Scratch::path(&format!("merge-cold-open-{groups}.db"));
         let store = store_at(&path);
         let text = text_field(&store);
         for index in 0..groups {
@@ -372,7 +372,7 @@ fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
 /// again the counter of a group that never committed.
 #[test]
 fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
-    let path = tmp_path("merge-author-deferred-writer.db");
+    let path = storage::testkit::Scratch::path("merge-author-deferred-writer.db");
     let store = store_at(&path);
     let title = |value: &str| {
         plan(json!({"commands": [

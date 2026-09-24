@@ -1,8 +1,5 @@
 #![allow(dead_code, clippy::must_use_candidate, clippy::missing_panics_doc)]
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use storage::{
     ColValue, ColumnDef, CommitOptions, CommitResult, DocWrite, EmbeddedStore, IndexDef,
     MigrationCandidate, MutationCall, Page, ReadSpec, StorageError, StoreSchema, TableDef,
@@ -11,23 +8,6 @@ use storage::{
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
 pub(crate) const DOMINATING_CLOCK: f64 = 4.0e15;
-
-/// A unique temp db path, with any stale WAL/SHM sidecar files removed first. The process id plus a
-/// monotonic counter make the name collision-free even when concurrent tests across crates pass the
-/// same `name`.
-pub(crate) fn tmp_path(name: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let unique = format!(
-        "{}-{}-{name}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    let p = std::env::temp_dir().join(&unique);
-    for suffix in ["", "-wal", "-shm"] {
-        std::fs::remove_file(p.with_file_name(format!("{unique}{suffix}"))).ok();
-    }
-    p
-}
 
 /// `issues` with a `by_status` index, plus a column-less `t`.
 pub(crate) fn schema() -> StoreSchema {

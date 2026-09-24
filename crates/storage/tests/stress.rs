@@ -9,7 +9,7 @@ use storage::{
     ResultEntry, StoreSchema, TableDef, TablePlacement,
 };
 use support::device_options;
-use support::{doc_writes, tmp_path};
+use support::doc_writes;
 
 fn schema(indexed_value: bool) -> StoreSchema {
     StoreSchema {
@@ -59,7 +59,7 @@ struct CandidateMigrationTiming {
 }
 
 fn seed_candidate_stress_store(rows: usize) -> EmbeddedStore {
-    let path = tmp_path(&format!("candidate_stress_{rows}.db"));
+    let path = storage::testkit::Scratch::path(&format!("candidate_stress_{rows}.db"));
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema(false)).unwrap();
     let first = rows / 3;
@@ -282,7 +282,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
     for rows in [1_000_usize, 10_000] {
         let seed_started = Instant::now();
         let store = EmbeddedStore::open(
-            tmp_path(&format!("result_path_stress_{rows}.db"))
+            storage::testkit::Scratch::path(&format!("result_path_stress_{rows}.db"))
                 .to_str()
                 .unwrap(),
             "",

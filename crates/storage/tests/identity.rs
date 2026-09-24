@@ -25,7 +25,7 @@ fn id_mapping_content_rejects_impossible_field_combinations() {
 
 #[test]
 fn identity_switch_preserves_and_isolates_each_partition() {
-    let path = tmp_path("embedded_identity_partitions.db");
+    let path = storage::testkit::Scratch::path("embedded_identity_partitions.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
     store.setup(&schema()).unwrap();
     let id = "issues|00000000000000000000000000000001";
@@ -99,7 +99,7 @@ fn envelope_options(mutation_id: &str, partition: &str, now_ms: i64) -> CommitOp
 
 #[test]
 fn cached_identity_reopens_the_last_server_accepted_partition() {
-    let path = tmp_path("embedded_cached_identity.db");
+    let path = storage::testkit::Scratch::path("embedded_cached_identity.db");
     let selector = "browser-storage";
     let pending_id = "issues|00000000000000000000000000000000";
     let id = "issues|00000000000000000000000000000001";

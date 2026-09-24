@@ -693,6 +693,12 @@ impl RemoteDriver {
         self.handle.clone()
     }
 
+    /// A native test standing in for a wasm actor, whose panics trap instead of unwinding.
+    #[cfg(test)]
+    pub(crate) fn trapping(&mut self) {
+        self.exit.trapping();
+    }
+
     #[must_use]
     pub fn end(&self) -> RemoteEnd {
         self.handle.exit.clone()
@@ -706,14 +712,28 @@ impl RemoteDriver {
     where
         F: Fn(RemoteTick),
     {
-        self.exit.watch_panics();
+        #[cfg(any(target_arch = "wasm32", test))]
+        if self.exit.traps() {
+            self.exit.watch_panics();
+        }
         let (_, claimed) = mpsc::channel(1);
         let mut commands = std::mem::replace(&mut self.commands, claimed);
-        let result = self.drive(&mut commands, observe).await;
-        self.exit
-            .write(result.as_ref().copied().map_err(RemoteExit::from));
-        drop(commands);
-        result
+        // The exit is published when the run loop ends: by returning, or by a panic unwinding out
+        // of it. A panic caught inside the actor ends nothing and publishes nothing.
+        let run = std::panic::AssertUnwindSafe(self.drive(&mut commands, observe));
+        match futures_util::FutureExt::catch_unwind(run).await {
+            Ok(result) => {
+                self.exit
+                    .write(result.as_ref().copied().map_err(RemoteExit::from));
+                drop(commands);
+                result
+            }
+            Err(payload) => {
+                self.exit.write(Err(RemoteExit::unwound(payload.as_ref())));
+                drop(commands);
+                std::panic::resume_unwind(payload)
+            }
+        }
     }
 
     async fn drive<F>(

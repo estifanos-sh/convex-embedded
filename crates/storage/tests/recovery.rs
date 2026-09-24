@@ -37,7 +37,12 @@ fn schema() -> StoreSchema {
 }
 
 fn store(name: &str) -> EmbeddedStore {
-    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path(name).to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
 }
@@ -499,7 +504,7 @@ fn pushed(store: &EmbeddedStore, row: &str, mutation: &str, now_ms: i64) -> Comm
 
 #[test]
 fn a_rejected_draft_survives_reopen_and_exports_as_a_terminal_draft() {
-    let path = tmp_path("recovery_rejected.db");
+    let path = storage::testkit::Scratch::path("recovery_rejected.db");
     {
         let store = reopen(&path);
         let row = pulled(&store, "a", Some(&folded("x")));
@@ -528,7 +533,7 @@ fn a_rejected_draft_survives_reopen_and_exports_as_a_terminal_draft() {
 
 #[test]
 fn an_expired_draft_survives_reopen_and_exports_as_a_pending_draft() {
-    let path = tmp_path("recovery_expired.db");
+    let path = storage::testkit::Scratch::path("recovery_expired.db");
     {
         let store = reopen(&path);
         let row = pulled(&store, "a", Some(&folded("x")));
@@ -542,7 +547,7 @@ fn an_expired_draft_survives_reopen_and_exports_as_a_pending_draft() {
         .iter()
         .any(|group| group.status == "pending"));
 
-    let fresh = tmp_path("recovery_unexpired.db");
+    let fresh = storage::testkit::Scratch::path("recovery_unexpired.db");
     {
         let store = reopen(&fresh);
         let row = pulled(&store, "a", Some(&folded("x")));
@@ -553,7 +558,7 @@ fn an_expired_draft_survives_reopen_and_exports_as_a_pending_draft() {
 
 #[test]
 fn a_stranded_draft_survives_reopen_and_exports_beside_its_ended_epoch() {
-    let path = tmp_path("recovery_stranded.db");
+    let path = storage::testkit::Scratch::path("recovery_stranded.db");
     {
         let store = reopen(&path);
         let row = pulled(&store, "a", Some(&folded("hello")));
@@ -571,7 +576,7 @@ fn a_stranded_draft_survives_reopen_and_exports_beside_its_ended_epoch() {
 
 #[test]
 fn an_unheld_field_survives_reopen_inventoried_and_refuses_an_export_it_cannot_make() {
-    let path = tmp_path("recovery_unheld.db");
+    let path = storage::testkit::Scratch::path("recovery_unheld.db");
     {
         let store = reopen(&path);
         let mut lazy = RemotePageWrite {
@@ -616,7 +621,7 @@ fn an_unheld_field_survives_reopen_inventoried_and_refuses_an_export_it_cannot_m
 /// every fresh process: its files are its export, for the build whose layout it names.
 #[test]
 fn a_store_under_a_rotated_layout_contract_is_refused_and_preserved_across_reopens() {
-    let path = tmp_path("recovery_layout.db");
+    let path = storage::testkit::Scratch::path("recovery_layout.db");
     {
         let store = reopen(&path);
         let row = pulled(&store, "a", Some(&folded("x")));

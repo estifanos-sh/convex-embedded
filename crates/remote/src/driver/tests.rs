@@ -510,7 +510,7 @@ impl RemoteTransport for IngressTransport {
 }
 
 fn test_store(name: &str) -> Arc<storage::EmbeddedStore> {
-    let path = storage::testkit::tmp_path(name);
+    let path = storage::testkit::Scratch::path(name);
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     store.setup(&storage::testkit::schema()).unwrap();
     store
@@ -2342,7 +2342,7 @@ async fn an_indeterminate_page_commit_requires_recovery_instead_of_refusal() {
 
 #[test]
 fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
-    let path = storage::testkit::tmp_path("remote-unresolved-attempt-reopen.db");
+    let path = storage::testkit::Scratch::path("remote-unresolved-attempt-reopen.db");
     let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&storage::testkit::schema()).unwrap();
     let page_id = "a".repeat(64);
@@ -2419,7 +2419,7 @@ fn a_driver_cannot_resolve_an_attempt_on_its_authoring_store_instance() {
 
 #[test]
 fn a_reopened_driver_accepts_the_exact_committed_page_receipt() {
-    let path = storage::testkit::tmp_path("remote-applied-attempt-reopen.db");
+    let path = storage::testkit::Scratch::path("remote-applied-attempt-reopen.db");
     let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&storage::testkit::schema()).unwrap();
     let RemoteWrite::Page(page, receipt) = empty_remote_write("watch") else {
@@ -2461,7 +2461,7 @@ fn a_reopened_driver_accepts_the_exact_committed_page_receipt() {
 
 #[test]
 fn a_reopened_driver_schedules_retirement_for_an_unwatched_failed_page() {
-    let path = storage::testkit::tmp_path("remote-unwatched-attempt-reopen.db");
+    let path = storage::testkit::Scratch::path("remote-unwatched-attempt-reopen.db");
     let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&storage::testkit::schema()).unwrap();
     store
@@ -2882,7 +2882,7 @@ async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
 
 #[tokio::test]
 async fn native_actor_waits_for_socket_without_a_pull_command() {
-    let path = std::env::temp_dir().join(format!("embedded-remote-{}.db", uuid::Uuid::new_v4()));
+    let path = storage::testkit::Scratch::path("embedded-remote.db");
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     store.setup(&storage::testkit::schema()).unwrap();
     let waited = Arc::new(Notify::new());
@@ -3523,7 +3523,7 @@ fn documents_merge_schema() -> storage::StoreSchema {
 }
 
 fn documents_merge_store(name: &str) -> Arc<storage::EmbeddedStore> {
-    let path = storage::testkit::tmp_path(name);
+    let path = storage::testkit::Scratch::path(name);
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     store.setup(&documents_merge_schema()).unwrap();
     store
@@ -6876,6 +6876,70 @@ impl RemoteTransport for PanickingTransport {
     }
 }
 
+/// A transport whose every call raises a panic and catches it, as a dependency that recovers
+/// from its own panics does: the actor never sees it.
+struct RecoveringTransport;
+
+impl RecoveringTransport {
+    fn recover() {
+        assert!(std::panic::catch_unwind(|| panic!("recovered inside the actor")).is_err());
+    }
+}
+
+impl RemoteTransport for RecoveringTransport {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
+        Self::recover();
+        future::ready(Ok(())).boxed()
+    }
+
+    fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        Self::recover();
+        future::ready(Ok(())).boxed()
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        Self::recover();
+        future::ready(Ok(TransportEvent::Timeout)).boxed()
+    }
+
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        Self::recover();
+        future::pending().boxed()
+    }
+
+    fn arm_wake(&mut self, _delay: Duration) {}
+
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+/// An actor ends when its run loop ends. A panic raised and caught inside it ends nothing: it
+/// publishes no exit, and the actor keeps answering its callers.
+#[tokio::test]
+async fn a_panic_caught_inside_the_actor_publishes_no_exit() {
+    let mut driver = test_driver(
+        test_store("remote-actor-recovered-panic.db"),
+        RecoveringTransport,
+    );
+    driver.session.connected = true;
+    let handle = driver.handle();
+    let end = driver.end();
+    let _running = run_on_own_thread(driver);
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), handle.pull_ready(false))
+            .await
+            .expect("the actor answers")
+            .expect("a recovered panic is not the actor's exit");
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), end.finished())
+            .await
+            .is_err(),
+        "a recovered panic published an exit"
+    );
+}
+
 /// Runs `driver` the way both hosts do: alone on a thread of its own.
 fn run_on_own_thread(driver: RemoteDriver) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
@@ -6889,14 +6953,16 @@ fn run_on_own_thread(driver: RemoteDriver) -> std::thread::JoinHandle<()> {
     })
 }
 
+/// The exit a panic publishes. A trapping actor's hook sees where the panic was raised; a panic
+/// unwinding out of the run loop carries only its payload.
 fn assert_panic_exit(error: &RemoteError, reason: &str) {
     let RemoteError::Exited(exit) = error else {
         panic!("expected the actor's typed exit, got {error:?}");
     };
     assert_eq!(exit.code, "EMBEDDED_REPLICATION");
+    let panicked = format!("remote actor panicked: {reason}");
     assert!(
-        exit.message
-            .starts_with(&format!("remote actor panicked: {reason} at ")),
+        exit.message == panicked || exit.message.starts_with(&format!("{panicked} at ")),
         "{}",
         exit.message
     );
@@ -6974,6 +7040,7 @@ async fn a_trapped_actor_still_answers_its_callers_and_its_run_with_the_panic() 
         test_store("remote-actor-trap-exit.db"),
         PanickingTransport::new(true),
     );
+    driver.trapping();
     driver.session.connected = true;
     let handle = driver.handle();
     let end = driver.end();
@@ -6998,6 +7065,7 @@ async fn a_caller_queued_before_the_trap_is_answered_with_the_panic() {
     let transport = PanickingTransport::new(true);
     let after = Arc::clone(&transport.after);
     let mut driver = test_driver(test_store("remote-actor-trap-queued.db"), transport);
+    driver.trapping();
     driver.session.connected = true;
     let handle = driver.handle();
     let end = driver.end();

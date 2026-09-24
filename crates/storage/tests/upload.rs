@@ -13,7 +13,9 @@ use support::*;
 #[test]
 fn upload_complete_sets_storage_mapping_and_removes_upload() {
     let store = EmbeddedStore::open(
-        tmp_path("embedded_upload_complete.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("embedded_upload_complete.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -85,7 +87,7 @@ fn upload_complete_sets_storage_mapping_and_removes_upload() {
 #[test]
 fn upload_lease_write_reclaims_expired_claimed_upload() {
     let store = EmbeddedStore::open(
-        tmp_path("embedded_upload_missing_lease.db")
+        storage::testkit::Scratch::path("embedded_upload_missing_lease.db")
             .to_str()
             .unwrap(),
         "",

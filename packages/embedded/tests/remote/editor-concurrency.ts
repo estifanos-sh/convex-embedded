@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Scratch } from "../testkit/scratch";
 
 import { ConvexHttpClient } from "convex/browser";
 import type { Id } from "../fixture/convex/_generated/dataModel";
@@ -73,8 +73,8 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
   const hosted = new ConvexHttpClient(remoteUrl);
   const slug = `editor-concurrency-${crypto.randomUUID()}`;
   const directories = await Promise.all([
-    mkdtemp(join(tmpdir(), "embedded-editor-left-")),
-    mkdtemp(join(tmpdir(), "embedded-editor-right-")),
+    Promise.resolve(Scratch.directory("embedded-editor-left-")),
+    Promise.resolve(Scratch.directory("embedded-editor-right-")),
   ]);
   const [left, right] = await Promise.all(directories.map(openRemoteClient));
   const watches = [left, right].map((client) =>

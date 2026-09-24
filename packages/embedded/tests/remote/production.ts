@@ -1,9 +1,9 @@
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference, type FunctionArgs, type FunctionReturnType } from "convex/server";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { Scratch } from "../testkit/scratch";
 
 import { api } from "../../../../convex/_generated/api";
 import schema from "../../../../convex/schema";
@@ -136,7 +136,7 @@ describe("production pull contract", () => {
       slug: prefix,
       title: prefix,
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-production-transition-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-production-transition-"));
     const embedded = new ConvexEmbeddedClient({
       modules: { documents },
       path: join(directory, "embedded.sqlite3"),
@@ -195,7 +195,7 @@ describe("production pull contract", () => {
       slug: prefix,
       title: "abc",
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-production-merge-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-production-merge-"));
     const embedded = new ConvexEmbeddedClient({
       modules: { documents },
       path: join(directory, "embedded.sqlite3"),
@@ -310,8 +310,8 @@ describe("production pull contract", () => {
       title: text,
     });
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-production-large-a-")),
-      mkdtemp(join(tmpdir(), "embedded-production-large-b-")),
+      Promise.resolve(Scratch.directory("embedded-production-large-a-")),
+      Promise.resolve(Scratch.directory("embedded-production-large-b-")),
     ]);
     const first = new ConvexEmbeddedClient({
       modules: { documents },
@@ -392,7 +392,7 @@ describe("production pull contract", () => {
   test("resolves an offline pagination boundary before retaining the hosted page", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const prefix = `production-cursor-${crypto.randomUUID()}`;
-    const directory = await mkdtemp(join(tmpdir(), "embedded-production-cursor-"));
+    const directory = await Promise.resolve(Scratch.directory("embedded-production-cursor-"));
     const path = join(directory, "embedded.sqlite3");
     let offline: ConvexEmbeddedClient | undefined;
     let live: ConvexEmbeddedClient | undefined;

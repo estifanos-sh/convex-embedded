@@ -9,7 +9,7 @@ use storage::{
     MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
-use support::{terminal_options, tmp_path};
+use support::terminal_options;
 
 thread_local! {
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
@@ -46,7 +46,9 @@ const AT: FieldAt<'static> = FieldAt::new("lists", "list-1", "body");
 
 fn store(name: &str) -> EmbeddedStore {
     let store = EmbeddedStore::open(
-        tmp_path(name).to_str().expect("temporary path is UTF-8"),
+        storage::testkit::Scratch::path(name)
+            .to_str()
+            .expect("temporary path is UTF-8"),
         "",
         "",
     )

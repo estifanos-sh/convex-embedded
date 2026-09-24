@@ -73,7 +73,7 @@ fn current_document_schema() -> StoreSchema {
 
 #[test]
 fn round_trips_and_persists() {
-    let path = tmp_path("rs_roundtrip.db");
+    let path = storage::testkit::Scratch::path("rs_roundtrip.db");
     let p = path.to_str().unwrap();
 
     let first_ct;
@@ -118,8 +118,14 @@ fn round_trips_and_persists() {
 
 #[test]
 fn commit_reports_row_changes_for_observability() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_commit_changes.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_commit_changes.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     let result = commit(
@@ -172,8 +178,14 @@ fn commit_reports_row_changes_for_observability() {
 
 #[test]
 fn data_only_update_changes_body_without_rewriting_index_columns() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_data_only_update.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_data_only_update.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let first = issue(&store, "i1", "before", "open");
     let creation_time = first.creation_time;
@@ -226,8 +238,14 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
 
 #[test]
 fn supports_camel_case_indexed_fields() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_camel_case_index.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_camel_case_index.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let schema = StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -291,8 +309,14 @@ fn supports_camel_case_indexed_fields() {
 
 #[test]
 fn setup_preserves_data_when_exact_layout_identity_matches() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_layout_match.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_layout_match.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -305,8 +329,14 @@ fn setup_preserves_data_when_exact_layout_identity_matches() {
 
 #[test]
 fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_schema_signature.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_schema_signature.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -350,7 +380,9 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
 #[test]
 fn migration_rebuilds_new_index_columns_from_originated_documents() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_schema_index_backfill.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_schema_index_backfill.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -394,7 +426,7 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
 
 #[test]
 fn identity_keys_are_isolated() {
-    let path = tmp_path("rs_identity.db");
+    let path = storage::testkit::Scratch::path("rs_identity.db");
     let p = path.to_str().unwrap();
     let store = EmbeddedStore::open(p, "", "a").unwrap();
     store.setup(&schema()).unwrap();
@@ -417,7 +449,7 @@ fn identity_keys_are_isolated() {
 
 #[test]
 fn concurrent_openers_observe_the_lifetime_owner() {
-    let path = tmp_path("rs_concurrent_same_identity.db");
+    let path = storage::testkit::Scratch::path("rs_concurrent_same_identity.db");
     let p = path.to_string_lossy().into_owned();
     let store = EmbeddedStore::open(&p, "", "same").unwrap();
     store.setup(&schema()).unwrap();
@@ -443,7 +475,14 @@ fn concurrent_openers_observe_the_lifetime_owner() {
 
 #[test]
 fn setup_rejects_invalid_and_reserved_schema_names() {
-    let store = EmbeddedStore::open(tmp_path("rs_idents.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_idents.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     for name in ["issues; DROP TABLE x", "", "1abc"] {
         let bad = StoreSchema {
             hash: "0".repeat(64),
@@ -487,7 +526,14 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
 
 #[test]
 fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
-    let store = EmbeddedStore::open(tmp_path("rs_commit.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_commit.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&bool_schema()).unwrap();
     commit(
         &store,
@@ -532,8 +578,14 @@ fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
 
 #[test]
 fn splices_empty_documents_without_a_trailing_comma() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_splice_empty.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_splice_empty.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -564,8 +616,14 @@ fn splices_empty_documents_without_a_trailing_comma() {
 
 #[test]
 fn splices_ids_that_need_json_escaping() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_splice_escape.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_splice_escape.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let id = "t|quote\"back\\slash\u{1}end";
     commit(
@@ -595,8 +653,14 @@ fn splices_ids_that_need_json_escaping() {
 
 #[test]
 fn creation_times_round_trip_exactly_through_page_text() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_splice_f64.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_splice_f64.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let times = [
         1_749_740_000_000.0 + 1.0 / 128.0,
@@ -625,8 +689,14 @@ fn creation_times_round_trip_exactly_through_page_text() {
 
 #[test]
 fn rejects_corrupt_non_object_data_when_splicing() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_splice_corrupt.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_splice_corrupt.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let result = store.doc().commit(
         doc_writes(vec![DocWrite {
@@ -646,7 +716,7 @@ fn rejects_corrupt_non_object_data_when_splicing() {
 /// The WAL folds into the main file and truncates on checkpoint, and the data survives a reopen.
 #[test]
 fn wal_write_truncates_and_preserves_data() {
-    let path = tmp_path("wal_write_truncates.db");
+    let path = storage::testkit::Scratch::path("wal_write_truncates.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     for index in 0..50 {
@@ -700,7 +770,7 @@ fn wal_write_truncates_and_preserves_data() {
 /// database file untouched until `wal_write` moves the frames across.
 #[test]
 fn commits_only_append_to_the_wal() {
-    let path = tmp_path("wal_append_only.db");
+    let path = storage::testkit::Scratch::path("wal_append_only.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let wal = path.with_extension("db-wal");
@@ -740,7 +810,7 @@ fn commits_only_append_to_the_wal() {
 
 #[test]
 fn reopening_above_the_auto_checkpoint_threshold_preserves_the_wal() {
-    let path = tmp_path("wal_reopen_above_auto_checkpoint.db");
+    let path = storage::testkit::Scratch::path("wal_reopen_above_auto_checkpoint.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     for index in 0..1_100 {
@@ -804,8 +874,14 @@ fn a_required_merge_field_without_causal_state_materializes_its_empty_value() {
         (MergeFieldKind::Set, serde_json::json!([])),
         (MergeFieldKind::Doc, serde_json::json!({})),
     ] {
-        let store =
-            EmbeddedStore::open(tmp_path("rs_merge_empty.db").to_str().unwrap(), "", "").unwrap();
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_merge_empty.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
         store.setup(&merge_note_schema('1', false, kind)).unwrap();
         commit(&store, note_write(&store, r#"{"title":"draft"}"#));
 
@@ -817,7 +893,9 @@ fn a_required_merge_field_without_causal_state_materializes_its_empty_value() {
 #[test]
 fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_merge_empty_lineage.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_merge_empty_lineage.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -867,8 +945,14 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
 
 #[test]
 fn an_optional_merge_field_without_causal_state_stays_absent() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_merge_optional.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_merge_optional.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store
         .setup(&merge_note_schema('1', true, MergeFieldKind::Text))
         .unwrap();
@@ -886,7 +970,7 @@ fn an_optional_merge_field_without_causal_state_stays_absent() {
 
 #[test]
 fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
-    let path = tmp_path("merge_field_validators.db");
+    let path = storage::testkit::Scratch::path("merge_field_validators.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut schema = merge_note_schema('1', false, MergeFieldKind::Doc);
     schema.tables[0].merge_fields[0].projection =
@@ -1016,7 +1100,9 @@ fn body_merge(store: &EmbeddedStore, update: Vec<u8>) {
 #[test]
 fn a_fresh_local_row_reads_its_empty_field_before_any_group() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_merge_fresh_local.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_merge_fresh_local.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -1037,7 +1123,9 @@ fn a_fresh_local_row_reads_its_empty_field_before_any_group() {
 #[test]
 fn a_field_whose_history_arrives_only_by_a_foreign_merge_reads_the_merged_value() {
     let author = EmbeddedStore::open(
-        tmp_path("rs_merge_foreign_author.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_merge_foreign_author.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -1051,7 +1139,9 @@ fn a_field_whose_history_arrives_only_by_a_foreign_merge_reads_the_merged_value(
         .update;
 
     let reader = EmbeddedStore::open(
-        tmp_path("rs_merge_foreign_reader.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_merge_foreign_reader.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -1068,7 +1158,9 @@ fn a_field_whose_history_arrives_only_by_a_foreign_merge_reads_the_merged_value(
 #[test]
 fn a_fresh_mapped_row_reads_its_empty_field_before_any_group() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_merge_fresh_mapped.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_merge_fresh_mapped.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -1108,7 +1200,12 @@ fn a_fresh_mapped_row_reads_its_empty_field_before_any_group() {
 }
 
 fn tag_store(name: &str, member: Option<serde_json::Value>) -> EmbeddedStore {
-    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path(name).to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let mut schema = merge_note_schema('1', false, MergeFieldKind::Set);
     schema.tables[0].merge_fields[0].member = member;
     store.setup(&schema).unwrap();
@@ -1217,7 +1314,7 @@ fn a_set_member_outside_the_declared_member_schema_is_refused_on_every_device_pa
 
 #[test]
 fn a_store_written_under_another_layout_contract_is_refused_and_preserved() {
-    let path = tmp_path("rs_rotated_contract.db");
+    let path = storage::testkit::Scratch::path("rs_rotated_contract.db");
     {
         let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&schema()).unwrap();

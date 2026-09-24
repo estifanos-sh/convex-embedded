@@ -17,7 +17,7 @@ fn a_text_insert_plan_initializes_the_field_manifest() {
         EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldAuthorRequest,
         MergeFieldDef, MergeFieldKind, StoreSchema, TableDef, TablePlacement,
     };
-    let path = support::tmp_path("merge_author_plan_empty.db");
+    let path = storage::testkit::Scratch::path("merge_author_plan_empty.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut schema: StoreSchema = support::schema();
     schema.tables.push(TableDef {

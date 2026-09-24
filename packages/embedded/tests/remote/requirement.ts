@@ -1,6 +1,6 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Scratch } from "../testkit/scratch";
 
 import { ConvexHttpClient } from "convex/browser";
 import type { Value } from "convex/values";
@@ -32,8 +32,8 @@ test("a refused requirement publishes nothing and every device converges without
   const hosted = new ConvexHttpClient(remoteUrl);
   const slug = `requirement-${crypto.randomUUID()}`;
   const directories = await Promise.all([
-    mkdtemp(join(tmpdir(), "embedded-requirement-left-")),
-    mkdtemp(join(tmpdir(), "embedded-requirement-right-")),
+    Promise.resolve(Scratch.directory("embedded-requirement-left-")),
+    Promise.resolve(Scratch.directory("embedded-requirement-right-")),
   ]);
   const [left, right] = await Promise.all(directories.map(openRemoteClient));
   const outcomes: Array<Readonly<Record<string, unknown>>> = [];
@@ -135,8 +135,8 @@ test("a rejected group's contributions leave every listing on every device", asy
   const hosted = new ConvexHttpClient(remoteUrl);
   const slug = `rejected-listing-${crypto.randomUUID()}`;
   const directories = await Promise.all([
-    mkdtemp(join(tmpdir(), "embedded-requirement-left-")),
-    mkdtemp(join(tmpdir(), "embedded-requirement-right-")),
+    Promise.resolve(Scratch.directory("embedded-requirement-left-")),
+    Promise.resolve(Scratch.directory("embedded-requirement-right-")),
   ]);
   const [left, right] = await Promise.all(directories.map(openRemoteClient));
   const outcomes: Array<Readonly<Record<string, unknown>>> = [];

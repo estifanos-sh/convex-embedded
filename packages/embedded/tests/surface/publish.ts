@@ -1,14 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -27,6 +18,7 @@ import {
   verifyPackageTree,
   verifyPackedFiles,
 } from "../../scripts/publish.js";
+import { Scratch } from "../testkit/scratch";
 
 const temporary: string[] = [];
 
@@ -68,7 +60,7 @@ describe("Embedded package publication", () => {
   });
 
   test("requires npm's package-page README to match the exact qualified directory", () => {
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-npm-readme-"));
+    const directory = Scratch.directory("convex-embedded-npm-readme-");
     temporary.push(directory);
     const readme = packageReadme();
     writeFileSync(join(directory, "README.md"), readme);
@@ -82,7 +74,7 @@ describe("Embedded package publication", () => {
   });
 
   test("preserves the package identity and strips lifecycle builds", () => {
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-publish-"));
+    const directory = Scratch.directory("convex-embedded-publish-");
     temporary.push(directory);
     writeFileSync(
       join(directory, "package.json"),
@@ -115,7 +107,7 @@ describe("Embedded package publication", () => {
   });
 
   test("stamps the release version before build without changing package identity", () => {
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-build-version-"));
+    const directory = Scratch.directory("convex-embedded-build-version-");
     temporary.push(directory);
     writeFileSync(
       join(directory, "package.json"),
@@ -167,9 +159,9 @@ describe("Embedded package publication", () => {
 
   test("packs and re-verifies the exact prepared payload", () => {
     vi.stubEnv("npm_config_offline", "true");
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-package-"));
-    const destination = mkdtempSync(join(tmpdir(), "convex-embedded-tarball-"));
-    const consumer = mkdtempSync(join(tmpdir(), "convex-embedded-consumer-"));
+    const directory = Scratch.directory("convex-embedded-package-");
+    const destination = Scratch.directory("convex-embedded-tarball-");
+    const consumer = Scratch.directory("convex-embedded-consumer-");
     temporary.push(directory, destination, consumer);
     vi.stubEnv("npm_config_cache", join(consumer, ".npm-cache"));
     writeFileSync(
@@ -248,7 +240,7 @@ describe("Embedded package publication", () => {
   }, 20_000);
 
   test("requires release metadata, documentation, and runtime artifacts to agree", () => {
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-artifact-version-"));
+    const directory = Scratch.directory("convex-embedded-artifact-version-");
     temporary.push(directory);
     writeFileSync(
       join(directory, "package.json"),
@@ -297,7 +289,7 @@ describe("Embedded package publication", () => {
   });
 
   test("assigns a prerelease version in the assembled package tree", () => {
-    const directory = mkdtempSync(join(tmpdir(), "convex-embedded-prerelease-"));
+    const directory = Scratch.directory("convex-embedded-prerelease-");
     temporary.push(directory);
     writeFileSync(
       join(directory, "package.json"),

@@ -53,12 +53,7 @@ fn schema() -> StoreSchema {
 }
 
 fn db_path(tag: &str) -> std::path::PathBuf {
-    let name = format!("explain_diag_{}_{tag}.db", std::process::id());
-    let path = std::env::temp_dir().join(&name);
-    for suffix in ["", "-wal", "-shm"] {
-        std::fs::remove_file(path.with_file_name(format!("{name}{suffix}"))).ok();
-    }
-    path
+    crate::testkit::Scratch::path(&format!("explain_diag_{tag}.db"))
 }
 
 fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {

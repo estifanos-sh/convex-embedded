@@ -65,7 +65,7 @@ fn rows(store: &EmbeddedStore) -> Vec<serde_json::Value> {
 
 #[test]
 fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
-    let path = tmp_path("remote-page-attempt-baseline.db");
+    let path = storage::testkit::Scratch::path("remote-page-attempt-baseline.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let first = snapshot(
@@ -253,7 +253,7 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
 
 #[test]
 fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
-    let path = tmp_path("remote-page-receipt.db");
+    let path = storage::testkit::Scratch::path("remote-page-receipt.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let mut page = snapshot(
@@ -346,7 +346,7 @@ fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
 
 #[test]
 fn page_receipt_is_absent_when_page_effects_roll_back() {
-    let path = tmp_path("remote-page-receipt-rollback.db");
+    let path = storage::testkit::Scratch::path("remote-page-receipt-rollback.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let page = snapshot("issues:list", vec![member(SERVER_ID)], vec![], "same", 1);
@@ -403,7 +403,7 @@ fn page_receipt_is_absent_when_page_effects_roll_back() {
 
 #[test]
 fn page_receipt_and_projection_survive_reopen_together() {
-    let path = tmp_path("remote-page-receipt-reopen.db");
+    let path = storage::testkit::Scratch::path("remote-page-receipt-reopen.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let page = snapshot(
@@ -446,7 +446,7 @@ fn page_receipt_and_projection_survive_reopen_together() {
 
 #[test]
 fn an_untracked_page_clears_the_previous_receipt() {
-    let path = tmp_path("remote-page-receipt-untracked.db");
+    let path = storage::testkit::Scratch::path("remote-page-receipt-untracked.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let page = snapshot(
@@ -513,7 +513,9 @@ fn merge_schema() -> StoreSchema {
 
 fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
     let source = EmbeddedStore::open(
-        tmp_path("membership_merge_source.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("membership_merge_source.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -610,7 +612,7 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
 
 fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
     let source = EmbeddedStore::open(
-        tmp_path("membership_merge_increment_source.db")
+        storage::testkit::Scratch::path("membership_merge_increment_source.db")
             .to_str()
             .unwrap(),
         "",
@@ -657,7 +659,7 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
 
 fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect; 2] {
     let source = EmbeddedStore::open(
-        tmp_path("membership_merge_increment_pair_source.db")
+        storage::testkit::Scratch::path("membership_merge_increment_pair_source.db")
             .to_str()
             .unwrap(),
         "",
@@ -712,7 +714,7 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
 fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
     let checkpoint = text_checkpoint("remote");
     let store = EmbeddedStore::open(
-        tmp_path("membership_merge_import_versions.db")
+        storage::testkit::Scratch::path("membership_merge_import_versions.db")
             .to_str()
             .unwrap(),
         "",
@@ -753,7 +755,7 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
 fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
     let checkpoint = text_checkpoint("remote");
     let store = EmbeddedStore::open(
-        tmp_path("membership_merge_shared_cursor.db")
+        storage::testkit::Scratch::path("membership_merge_shared_cursor.db")
             .to_str()
             .unwrap(),
         "",
@@ -821,7 +823,7 @@ fn dropped_merge_schema() -> StoreSchema {
 fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_page_standing() {
     let checkpoint = text_checkpoint("remote");
     let store = EmbeddedStore::open(
-        tmp_path("membership_merge_dropped_field.db")
+        storage::testkit::Scratch::path("membership_merge_dropped_field.db")
             .to_str()
             .unwrap(),
         "",
@@ -852,7 +854,7 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
 fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     let checkpoint = text_checkpoint("remote");
     let store = EmbeddedStore::open(
-        tmp_path("membership_merge_pending_delete.db")
+        storage::testkit::Scratch::path("membership_merge_pending_delete.db")
             .to_str()
             .unwrap(),
         "",
@@ -921,7 +923,9 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     let update = text_increment(&checkpoint);
 
     let store = EmbeddedStore::open(
-        tmp_path("membership_merge_lazy.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("membership_merge_lazy.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -1013,7 +1017,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
 fn first_remote_merge_cursor_is_written_with_its_manifest() {
     let checkpoint = text_checkpoint("remote");
     let store = EmbeddedStore::open(
-        tmp_path("membership_merge_initial_cursor.db")
+        storage::testkit::Scratch::path("membership_merge_initial_cursor.db")
             .to_str()
             .unwrap(),
         "",
@@ -1040,7 +1044,7 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
 #[test]
 fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
     let checkpoint = text_checkpoint("remote");
-    let path = tmp_path("remote-page-attempt-merge-frontier.db");
+    let path = storage::testkit::Scratch::path("remote-page-attempt-merge-frontier.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&merge_schema()).unwrap();
     let first = merge_pull(SERVER_ID, &checkpoint, 1.0);
@@ -1106,8 +1110,14 @@ fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
 
 #[test]
 fn clear_removes_durable_subscription_memberships() {
-    let store =
-        EmbeddedStore::open(tmp_path("membership_clear.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("membership_clear.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -1170,7 +1180,7 @@ fn authored_lineage(store: &EmbeddedStore, row_id: &str) -> Result<[u8; 32], Sto
 #[test]
 fn a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen() {
     let checkpoint = text_checkpoint("remote");
-    let path = tmp_path("membership_canonical_lineage.db");
+    let path = storage::testkit::Scratch::path("membership_canonical_lineage.db");
     let local_id = {
         let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
@@ -1195,7 +1205,9 @@ fn a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen() {
 #[test]
 fn a_field_neither_created_nor_pulled_refuses_to_author_until_its_lineage_is_disclosed() {
     let store = EmbeddedStore::open(
-        tmp_path("membership_lineage_pending.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("membership_lineage_pending.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -1210,7 +1222,7 @@ fn a_field_neither_created_nor_pulled_refuses_to_author_until_its_lineage_is_dis
 #[test]
 fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical_lineage() {
     let store = EmbeddedStore::open(
-        tmp_path("membership_history_less_lineage.db")
+        storage::testkit::Scratch::path("membership_history_less_lineage.db")
             .to_str()
             .unwrap(),
         "",

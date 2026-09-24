@@ -143,7 +143,7 @@ fn child(dir: &Path, edge: Edge) -> ! {
 }
 
 fn killed_at(child: &str, edge: impl std::fmt::Debug) -> PathBuf {
-    let dir = tmp_path(&format!("{child}_{edge:?}"));
+    let dir = storage::testkit::Scratch::path(&format!("{child}_{edge:?}"));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
@@ -266,7 +266,7 @@ fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
 
 #[test]
 fn unknown_and_failed_ids_have_terminal_dispositions() {
-    let dir = tmp_path("disposition_disagree");
+    let dir = storage::testkit::Scratch::path("disposition_disagree");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let store = open(&dir);
@@ -597,7 +597,7 @@ fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writ
 
 #[test]
 fn a_rejected_field_group_leaves_its_field_authorable() {
-    let dir = tmp_path("reject_then_author");
+    let dir = storage::testkit::Scratch::path("reject_then_author");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let store = open_merge(&dir);

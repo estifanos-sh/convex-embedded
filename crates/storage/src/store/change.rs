@@ -1273,8 +1273,6 @@ impl Txn<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
     use merge::change::{ChangeOrigin, OrdinaryKindTag, OrdinaryOrigin, OriginSource};
     use merge::protocol::CanonicalValue;
     use merge::{AuthoredOperation, GroupHeader};
@@ -1312,15 +1310,10 @@ mod tests {
         })
     }
 
-    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
     const ACTOR: [u8; 16] = [0x31; 16];
 
     fn store() -> EmbeddedStore {
-        let path = std::env::temp_dir().join(format!(
-            "convex_embedded_change_journal_{}_{}.db",
-            std::process::id(),
-            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = crate::testkit::Scratch::path("convex_embedded_change_journal.db");
         let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
             .expect("open store");
         store

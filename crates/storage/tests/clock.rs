@@ -14,7 +14,7 @@
 mod support;
 use storage::{DocWrite, EmbeddedStore};
 use support::remote_options;
-use support::{doc_writes, issue, schema, tmp_path};
+use support::{doc_writes, issue, schema};
 
 fn opened(path: &std::path::Path) -> EmbeddedStore {
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
@@ -24,7 +24,7 @@ fn opened(path: &std::path::Path) -> EmbeddedStore {
 
 #[test]
 fn watermark_takes_a_creation_time_this_store_did_not_mint() {
-    let path = tmp_path("watermark-remote.db");
+    let path = storage::testkit::Scratch::path("watermark-remote.db");
     let remote_time = 3.0e14;
     {
         let store = opened(&path);

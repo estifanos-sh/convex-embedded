@@ -20,7 +20,12 @@ fn entry(key: &str, skeleton_hash: &str, clock: f64) -> ResultEntry {
 }
 
 fn open(name: &str) -> EmbeddedStore {
-    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path(name).to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
 }

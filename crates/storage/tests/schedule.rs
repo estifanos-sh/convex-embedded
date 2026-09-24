@@ -13,7 +13,7 @@ use support::*;
 #[test]
 fn a_scheduled_row_folded_into_a_commit_batch_is_visible_after_commit() {
     let store = EmbeddedStore::open(
-        tmp_path("embedded_schedule_batch_commit.db")
+        storage::testkit::Scratch::path("embedded_schedule_batch_commit.db")
             .to_str()
             .unwrap(),
         "",
@@ -47,7 +47,9 @@ fn a_scheduled_row_folded_into_a_commit_batch_is_visible_after_commit() {
 #[test]
 fn schedule_cancel_returns_canceled_row() {
     let store = EmbeddedStore::open(
-        tmp_path("embedded_schedule_cancel.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("embedded_schedule_cancel.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -87,7 +89,9 @@ fn scheduled_state_rejects_impossible_lease_combinations() {
 #[test]
 fn the_next_due_instant_ignores_terminal_jobs() {
     let store = EmbeddedStore::open(
-        tmp_path("embedded_schedule_wake_read.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("embedded_schedule_wake_read.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -155,7 +159,7 @@ fn the_next_due_instant_ignores_terminal_jobs() {
 #[test]
 fn the_next_due_instant_matches_the_row_scan_it_replaces() {
     let store = EmbeddedStore::open(
-        tmp_path("embedded_schedule_wake_read_parity.db")
+        storage::testkit::Scratch::path("embedded_schedule_wake_read_parity.db")
             .to_str()
             .unwrap(),
         "",

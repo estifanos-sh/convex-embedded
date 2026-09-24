@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -11,11 +10,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, test } from "vitest";
+import { Scratch } from "../testkit/scratch";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const packageJson = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
@@ -135,8 +134,8 @@ describe("package entrypoint contract", () => {
   });
 
   test("a packed consumer has the intended local and bundler APIs", () => {
-    const destination = mkdtempSync(join(tmpdir(), "convex-embedded-entrypoint-tarball-"));
-    const consumer = mkdtempSync(join(tmpdir(), "convex-embedded-entrypoint-consumer-"));
+    const destination = Scratch.directory("convex-embedded-entrypoint-tarball-");
+    const consumer = Scratch.directory("convex-embedded-entrypoint-consumer-");
     temporary.push(destination, consumer);
     execFileSync(
       "pnpm",

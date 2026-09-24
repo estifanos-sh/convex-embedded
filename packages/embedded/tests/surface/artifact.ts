@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { nativeTarget } from "../../../../config/native.ts";
 import { Artifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { host } from "../testkit/native";
+import { Scratch } from "../testkit/scratch";
 
 const MISMATCHED_BINDING_CONTRACT_DIGEST = "0".repeat(64);
 /**
@@ -134,7 +135,7 @@ describe("Node native artifact loading", () => {
     { timeout: 30_000 },
     () => {
       const packaged = packagedArtifact();
-      const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
+      const directory = Scratch.directory("convex-embedded-mismatch-");
       try {
         const mismatched = writeMismatchedArtifact(packaged, directory);
         expect(() => Artifact.open(host(mismatched))).toThrow(

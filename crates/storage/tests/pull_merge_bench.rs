@@ -70,8 +70,14 @@ fn schema() -> StoreSchema {
 }
 
 fn open(name: &str) -> EmbeddedStore {
-    let store =
-        EmbeddedStore::open(tmp_path(name).to_str().expect("utf-8 path"), "", name).expect("open");
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path(name)
+            .to_str()
+            .expect("utf-8 path"),
+        "",
+        name,
+    )
+    .expect("open");
     store.setup(&schema()).expect("setup");
     store
 }

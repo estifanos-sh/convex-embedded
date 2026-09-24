@@ -2,7 +2,6 @@ import { emptyRemoteTick } from "../testkit/fake/remote";
 import { prebuiltClient } from "../testkit/runtime";
 import { messages as messageFunctions } from "../testkit/messages";
 import { existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
@@ -32,6 +31,7 @@ import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
 import { scheduler } from "../testkit/context";
 import { at, fields, method } from "../testkit/value";
 import { withScriptedSocketServer } from "../testkit/socket";
+import { Scratch } from "../testkit/scratch";
 
 const schema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -338,7 +338,7 @@ describe("current embedded client", () => {
     await expect(client.devtools.rows("messages", null)).rejects.toThrow("closed");
   });
   test("does not acquire the runtime and rejects operations before explicit open", async () => {
-    const path = join(tmpdir(), `convex-embedded-not-open-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-not-open-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -364,7 +364,7 @@ describe("current embedded client", () => {
   });
 
   test("rejects an unstamped setup action before acquiring a native store", async () => {
-    const path = join(tmpdir(), `convex-embedded-unstamped-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-unstamped-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -420,7 +420,7 @@ describe("current embedded client", () => {
   });
 
   test("reopens the cached accepted identity and clears it offline", async () => {
-    const path = join(tmpdir(), `convex-embedded-auth-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-auth-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const anonymousKey = await hashValue("anonymous");
     const accepted = {
@@ -451,7 +451,7 @@ describe("current embedded client", () => {
   });
 
   test("opens a text field handle over the store's own field backend", async () => {
-    const path = join(tmpdir(), `convex-embedded-text-field-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-text-field-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema: mergeSchema,
       modules: { documents: mergeModules },
@@ -478,7 +478,7 @@ describe("current embedded client", () => {
   });
 
   test("carries merge field state through a compatible schema upgrade", async () => {
-    const path = join(tmpdir(), `convex-embedded-merge-upgrade-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-merge-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const first = new ConvexEmbeddedClient({
       schema: mergeSchema,
@@ -527,8 +527,7 @@ describe("current embedded client", () => {
 
   test("plain open does not expose a candidate ledger", async () => {
     const path = join(
-      tmpdir(),
-      `convex-embedded-plain-compatibility-${crypto.randomUUID()}.sqlite3`,
+      Scratch.path(`convex-embedded-plain-compatibility-${crypto.randomUUID()}.sqlite3`),
     );
     const client = new ConvexEmbeddedClient({
       schema,
@@ -550,7 +549,7 @@ describe("current embedded client", () => {
   });
 
   test("blocks cutover when carried local data violates the target validator", async () => {
-    const path = join(tmpdir(), `convex-embedded-invalid-upgrade-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-invalid-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const originalOptions = {
       schema,
@@ -590,7 +589,7 @@ describe("current embedded client", () => {
   });
 
   test("a setup action cannot write a replicated row", async () => {
-    const path = join(tmpdir(), `convex-embedded-setup-placement-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-setup-placement-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -609,7 +608,7 @@ describe("current embedded client", () => {
   });
 
   test("runs a stamped internal local action before first publication and reuses its identity", async () => {
-    const path = join(tmpdir(), `convex-embedded-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-setup-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const options = {
       schema,
@@ -642,7 +641,7 @@ describe("current embedded client", () => {
   });
 
   test("quarantines a validator-incompatible queued suffix before setup materialization", async () => {
-    const path = join(tmpdir(), `convex-embedded-queue-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-queue-setup-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const original = new ConvexEmbeddedClient({
       schema,
@@ -672,7 +671,7 @@ describe("current embedded client", () => {
   });
 
   test("rejects a setup reference copied from a different local module graph", async () => {
-    const path = join(tmpdir(), `convex-embedded-stale-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-stale-setup-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -691,7 +690,7 @@ describe("current embedded client", () => {
   });
 
   test("rejects nested local actions at runtime even through an untyped setup context", async () => {
-    const path = join(tmpdir(), `convex-embedded-nested-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-nested-setup-${crypto.randomUUID()}.sqlite3`);
     const client = new ConvexEmbeddedClient({
       schema,
       modules: { messages: modules },
@@ -710,7 +709,7 @@ describe("current embedded client", () => {
   });
 
   test("keeps the published generation unchanged and makes a failed setup open terminal", async () => {
-    const path = join(tmpdir(), `convex-embedded-setup-failure-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-setup-failure-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const baselineOptions = {
       schema,
@@ -753,7 +752,7 @@ describe("current embedded client", () => {
    * that will not exit — node unrefs the timer.
    */
   test("issues no scheduler lease after close", async () => {
-    const path = join(tmpdir(), `convex-embedded-pump-stop-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-pump-stop-${crypto.randomUUID()}.sqlite3`);
     const counts = { lease: 0 };
     const client = new ConvexEmbeddedClient({
       schema,
@@ -871,7 +870,7 @@ describe("current embedded client device-only functions", () => {
   });
 
   test("imports device modules while the store sets up", async () => {
-    const path = join(tmpdir(), `convex-embedded-device-setup-${crypto.randomUUID()}.sqlite3`);
+    const path = Scratch.path(`convex-embedded-device-setup-${crypto.randomUUID()}.sqlite3`);
     const store = await openNativeStore(nativeModule().Store, path, {
       defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       selectorKey: path,
@@ -1362,7 +1361,7 @@ function leaseCountingNative(counts: { lease: number }): unknown {
 }
 
 async function createClient(name: string, local?: Record<string, () => Promise<unknown>>) {
-  const path = join(tmpdir(), `convex-embedded-${name}-${crypto.randomUUID()}.sqlite3`);
+  const path = Scratch.path(`convex-embedded-${name}-${crypto.randomUUID()}.sqlite3`);
   const options = { schema, local, modules: { messages: modules }, path };
   const client = new ConvexEmbeddedClient({ ...options, native: nativeModule() });
   const close = client.close.bind(client);
@@ -1383,7 +1382,7 @@ function reopenableClient(
   remote: RemoteSurface,
   refuseAt?: number,
 ): { client: EmbeddedClient; path: string; opens: () => number; closes: () => number } {
-  const path = join(tmpdir(), `convex-embedded-remote-${name}-${crypto.randomUUID()}.sqlite3`);
+  const path = Scratch.path(`convex-embedded-remote-${name}-${crypto.randomUUID()}.sqlite3`);
   let opens = 0;
   let closes = 0;
   const client = new EmbeddedClient({
@@ -1416,7 +1415,7 @@ async function createRemoteClient(
   remote: RemoteSurface,
   observe?: (client: EmbeddedClient) => void,
 ): Promise<{ client: EmbeddedClient; path: string }> {
-  const path = join(tmpdir(), `convex-embedded-remote-${name}-${crypto.randomUUID()}.sqlite3`);
+  const path = Scratch.path(`convex-embedded-remote-${name}-${crypto.randomUUID()}.sqlite3`);
   const store = await openNativeStore(nativeModule().Store, path, {
     defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     selectorKey: path,

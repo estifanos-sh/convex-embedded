@@ -93,7 +93,7 @@ unlinked_napi!(
 async fn native_remote_store_counts_only_successful_write_jobs() {
     use remote::{RemoteStore, StoreJob};
 
-    let path = storage::testkit::tmp_path("node_remote_store_write_count.db");
+    let path = storage::testkit::Scratch::path("node_remote_store_write_count.db");
     let thread_path = path.clone();
     let (jobs, work) = std::sync::mpsc::channel::<Job>();
     let thread = std::thread::spawn(move || {
@@ -134,7 +134,7 @@ async fn native_remote_store_counts_only_successful_write_jobs() {
 fn native_remote_store_reads_a_merge_manifest_from_storage() {
     use remote::{RemoteStore, StoreJob};
 
-    let path = storage::testkit::tmp_path("node_remote_merge_manifest.db");
+    let path = storage::testkit::Scratch::path("node_remote_merge_manifest.db");
     let thread_path = path.clone();
     let (jobs, work) = std::sync::mpsc::channel::<Job>();
     let thread = std::thread::spawn(move || {
@@ -247,12 +247,7 @@ fn pull(projections: Vec<AuthoritativeRow>, received_time: i64) -> storage::Remo
 #[test]
 #[allow(clippy::too_many_lines)]
 fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
-    let dir = std::env::temp_dir();
-    let path = dir.join(format!(
-        "node_real_pull_reroot_{}.db",
-        u64::from(std::process::id()) * 1_000
-            + u64::try_from(storage::clock::wall_ns().unwrap() % 1_000).unwrap()
-    ));
+    let path = storage::testkit::Scratch::path("node_real_pull_reroot.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&reroot_schema()).unwrap();
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";

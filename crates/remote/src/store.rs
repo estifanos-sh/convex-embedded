@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_native_store_reads_a_real_merge_manifest() {
-        let path = storage::testkit::tmp_path("remote_store_merge_manifest.db");
+        let path = storage::testkit::Scratch::path("remote_store_merge_manifest.db");
         let store = Arc::new(
             EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
                 .expect("test store should open"),

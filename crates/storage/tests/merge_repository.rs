@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 mod support;
 use storage::FieldAt;
 
@@ -7,49 +6,6 @@ use storage::{
     TablePlacement, WriteBatch,
 };
 use storage::{EmbeddedStore, MergeFieldKind, MergeOperation, StoreSchema};
-
-static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
-
-/// A store path for one test. It is named by the process id, and ids are reused, so a store an
-/// earlier process left there is cleared first: every test starts from an empty store.
-fn fresh(label: &str) -> std::path::PathBuf {
-    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "convex_embedded_{label}_{}_{sequence}.db",
-        std::process::id()
-    ));
-    clear(&path);
-    path
-}
-
-/// Removes the store at `path` and every file beside it that names it.
-fn clear(path: &std::path::Path) {
-    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
-        return;
-    };
-    let name = name.to_string_lossy();
-    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(name.as_ref())
-        {
-            std::fs::remove_file(entry.path()).ok();
-        }
-    }
-}
-
-/// Whatever an earlier process left at a reused path is gone before the next test opens it; a
-/// store seeded there twice would read its seed doubled.
-#[test]
-fn a_store_left_at_a_reused_path_does_not_carry_into_the_next_test() {
-    let path = fresh("reused_path");
-    seed_text_document(&document_store(&path, MergeFieldKind::Text));
-    clear(&path);
-    let store = document_store(&path, MergeFieldKind::Text);
-    seed_text_document(&store);
-    assert_eq!(document_body(&store, "the reopened body"), "history");
-}
 
 fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore {
     let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
@@ -108,7 +64,7 @@ fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
 ///
 #[test]
 fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once() {
-    let path = fresh("merge_insert_splice");
+    let path = storage::testkit::Scratch::path("merge_insert_splice.db");
     let store = document_store(&path, MergeFieldKind::Text);
     let row = RowKey {
         table: "issues".to_owned(),
@@ -159,7 +115,7 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
 
 #[test]
 fn same_batch_operations_seed_once_then_apply_in_order() {
-    let path = fresh("merge_two_splices");
+    let path = storage::testkit::Scratch::path("merge_two_splices.db");
     let store = document_store(&path, MergeFieldKind::Text);
     let row = RowKey {
         table: "issues".to_owned(),
@@ -278,7 +234,7 @@ fn seed_text_document(store: &EmbeddedStore) {
 /// replays over rows that already exist. Every copy write must therefore be an idempotent upsert.
 #[test]
 fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing() {
-    let path = fresh("merge_replayed_copy");
+    let path = storage::testkit::Scratch::path("merge_replayed_copy.db");
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
@@ -356,7 +312,7 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
 /// interpret.
 #[test]
 fn a_merge_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store() {
-    let path = fresh("merge_kind_change");
+    let path = storage::testkit::Scratch::path("merge_kind_change.db");
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let target = document_target('3', MergeFieldKind::Doc);
@@ -389,7 +345,7 @@ fn a_merge_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store
 /// migration through rather than treat it as the kind change it superficially resembles.
 #[test]
 fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy() {
-    let path = fresh("merge_seeded_kind");
+    let path = storage::testkit::Scratch::path("merge_seeded_kind.db");
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
@@ -462,7 +418,7 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
 /// dormant in the new generation, so a later release can declare it again and reclaim it.
 #[test]
 fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant() {
-    let path = fresh("merge_dormant");
+    let path = storage::testkit::Scratch::path("merge_dormant.db");
     let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
@@ -547,7 +503,7 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
 fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
     use storage::{AuthoritativeRow, RemoteMember, RemotePageWrite};
 
-    let path = fresh("cold_seed");
+    let path = storage::testkit::Scratch::path("cold_seed.db");
     let store = document_store(&path, MergeFieldKind::Text);
 
     // The seed path engages only on a cold store and only above its batch floor.

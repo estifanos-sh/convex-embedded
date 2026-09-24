@@ -8,7 +8,7 @@ use storage::*;
 use support::*;
 
 fn store(name: &str) -> EmbeddedStore {
-    open(&tmp_path(name))
+    open(&storage::testkit::Scratch::path(name))
 }
 
 fn open(path: &std::path::Path) -> EmbeddedStore {
@@ -157,7 +157,7 @@ fn a_group_authored_for_one_field_is_refused_by_another() {
 
 #[test]
 fn a_committed_group_stays_bound_to_its_field_across_reopen() {
-    let path = tmp_path("reference_cross_field_reopen.db");
+    let path = storage::testkit::Scratch::path("reference_cross_field_reopen.db");
     let update = {
         let store = open(&path);
         let update = author(&store, "list-1", &published("text")).unwrap();

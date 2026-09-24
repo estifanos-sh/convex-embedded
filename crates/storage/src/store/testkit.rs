@@ -3,7 +3,7 @@
 //! only ever writes as part of a larger operation (a commit's push envelope, a pull's manifest,
 //! an authored intent), so a test can start from that state without replaying the whole flow.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{merge_hydrated_field_key, text_value, OriginKind, Value, REMOTE_PUSH_ENVELOPE_PREFIX};
@@ -19,20 +19,64 @@ pub fn dominating_clock() -> Option<f64> {
     Some(4.0e15)
 }
 
-/// A unique temp db path, with any stale WAL/SHM sidecar files removed first.
-#[must_use]
-pub fn tmp_path(name: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let unique = format!(
-        "{}-{}-{name}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
-    let p = std::env::temp_dir().join(&unique);
-    for suffix in ["", "-wal", "-shm"] {
-        std::fs::remove_file(p.with_file_name(format!("{unique}{suffix}"))).ok();
+/// A directory one test owns: named by a random id, never by the process id (ids are reused), and
+/// removed with everything in it when the guard drops, unless `CRASH_KEEP` asks to keep it.
+pub struct Scratch {
+    dir: PathBuf,
+    names: AtomicU64,
+}
+
+thread_local! {
+    /// The scratch of the test running on this thread. A test's thread ends with the test, and a
+    /// thread-local drops when its thread ends, so every path a test takes is gone after it,
+    /// however the test ended.
+    static CURRENT: Scratch = Scratch::new();
+}
+
+impl Scratch {
+    /// A fresh directory under the system temp dir.
+    #[must_use]
+    pub fn new() -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("convex-embedded-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create a test scratch directory");
+        Self {
+            dir,
+            names: AtomicU64::new(0),
+        }
     }
-    p
+
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// A path for `name` in this directory, distinct from every other it has handed out.
+    #[must_use]
+    pub fn join(&self, name: &str) -> PathBuf {
+        let at = self.names.fetch_add(1, Ordering::Relaxed);
+        self.dir.join(format!("{at}-{name}"))
+    }
+
+    /// A store path for `name` in the calling test's own scratch.
+    #[must_use]
+    pub fn path(name: &str) -> PathBuf {
+        CURRENT.with(|scratch| scratch.join(name))
+    }
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if std::env::var_os("CRASH_KEEP").is_none() {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
 }
 
 /// `issues` with a `by_status` index, plus a column-less `t`.

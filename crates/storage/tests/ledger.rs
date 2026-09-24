@@ -12,7 +12,14 @@ use support::*;
 
 #[test]
 fn ledger_delete_keeps_local_dirty_commit_sequence() {
-    let store = EmbeddedStore::open(tmp_path("rs_prune.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_prune.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     for i in 0..3 {
         commit(
@@ -32,8 +39,14 @@ fn ledger_delete_keeps_local_dirty_commit_sequence() {
 
 #[test]
 fn ledger_delete_uses_the_public_consumer_watermark() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_prune_watermark.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_prune_watermark.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     for i in 0..3 {
         commit(
@@ -64,7 +77,7 @@ fn opened_ledger(path: &std::path::Path) -> EmbeddedStore {
 
 #[test]
 fn a_reopened_store_never_reissues_a_commit_sequence() {
-    let path = tmp_path("seq_no_reuse.db");
+    let path = storage::testkit::Scratch::path("seq_no_reuse.db");
     let mut issued = Vec::new();
     for round in 0..4 {
         let store = opened_ledger(&path);

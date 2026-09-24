@@ -80,11 +80,7 @@ mod tests {
     use serde_json::{json, Value};
 
     fn store() -> EmbeddedStore {
-        let path = std::env::temp_dir().join(format!(
-            "convex_embedded_rejected_listing_{}_{}.db",
-            std::process::id(),
-            crate::clock::wall_ns().unwrap_or_default()
-        ));
+        let path = crate::testkit::Scratch::path("convex_embedded_rejected_listing.db");
         let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
         store
             .setup(&StoreSchema {

@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn remote_store_forwards_replay_id_rotation_to_storage() {
-        let path = storage::testkit::tmp_path("mobile_remote_replay_rotation.db");
+        let path = storage::testkit::Scratch::path("mobile_remote_replay_rotation.db");
         let thread_path = path.clone();
         let (jobs, work) = mpsc::channel::<Job>();
         let thread = std::thread::spawn(move || {
@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn remote_store_reads_a_merge_manifest_from_storage() {
-        let path = storage::testkit::tmp_path("mobile_remote_merge_manifest.db");
+        let path = storage::testkit::Scratch::path("mobile_remote_merge_manifest.db");
         let thread_path = path.clone();
         let (jobs, work) = mpsc::channel::<Job>();
         let thread = std::thread::spawn(move || {

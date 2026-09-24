@@ -52,8 +52,14 @@ fn pull(
 
 #[test]
 fn local_commit_writes_its_push_envelope_atomically() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_commit.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_commit.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let options = terminal_options(
         MutationCall {
@@ -100,8 +106,14 @@ fn local_commit_writes_its_push_envelope_atomically() {
 
 #[test]
 fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_sidecar.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_sidecar.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -147,7 +159,14 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
 
 #[test]
 fn a_higher_seq_pull_change_wins_over_a_lower_one() {
-    let store = EmbeddedStore::open(tmp_path("envelope_lww.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_lww.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -185,7 +204,14 @@ fn a_higher_seq_pull_change_wins_over_a_lower_one() {
 
 #[test]
 fn a_complete_membership_exit_removes_the_row() {
-    let store = EmbeddedStore::open(tmp_path("envelope_del.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_del.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     store

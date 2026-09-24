@@ -13,7 +13,7 @@ use storage::{
     MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
-use support::{terminal_options, tmp_path};
+use support::terminal_options;
 
 thread_local! {
     static LIVE: Cell<usize> = const { Cell::new(0) };
@@ -60,7 +60,7 @@ fn measure<R>(f: impl FnOnce() -> R) -> (isize, usize, R) {
 }
 
 fn store() -> EmbeddedStore {
-    let path = tmp_path("paged-field-cost");
+    let path = storage::testkit::Scratch::path("paged-field-cost");
     let store =
         EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "").expect("open");
     store

@@ -464,14 +464,7 @@ mod tests {
     /// rows that a scan spans several pages, and with `SCAN` already resident in the statement
     /// cache so the half-step below abandons a *reused* prepared statement, not a fresh one.
     fn seeded_driver(name: &str) -> Driver {
-        let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
-        for suffix in ["", "-wal", "-shm"] {
-            std::fs::remove_file(path.with_file_name(format!(
-                "{}{suffix}",
-                path.file_name().expect("file name").to_string_lossy()
-            )))
-            .ok();
-        }
+        let path = crate::testkit::Scratch::path(name);
         let driver = Driver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
         driver
             .execute("CREATE TABLE half_step (id INTEGER PRIMARY KEY) STRICT", [])

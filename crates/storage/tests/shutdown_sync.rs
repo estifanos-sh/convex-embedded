@@ -107,7 +107,7 @@ impl File for FaultFile {
 }
 
 fn open(name: &str) -> (EmbeddedStore, Arc<Faults>, std::path::PathBuf) {
-    let path = tmp_path(name);
+    let path = storage::testkit::Scratch::path(name);
     let faults = Arc::new(Faults::default());
     let io = Arc::new(FaultIo {
         inner: PlatformIO::new().unwrap(),

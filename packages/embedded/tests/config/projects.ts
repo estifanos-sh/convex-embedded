@@ -11,7 +11,7 @@ const unitProject = {
     include: ["tests/unit/**/*.ts"],
     name: "unit",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
   },
 } satisfies TestProjectInlineConfiguration;
 
@@ -33,7 +33,7 @@ const storageProject = {
     include: ["tests/storage/**/*.ts"],
     name: "storage",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
     testTimeout: 15_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -44,7 +44,7 @@ const runtimeProject = {
     include: ["tests/runtime/**/*.ts"],
     name: "runtime",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
     testTimeout: 15_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -55,7 +55,7 @@ const serverProject = {
     include: ["tests/server/**/*.ts"],
     name: "server",
     sequence: shuffledSequence,
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
   },
 } satisfies TestProjectInlineConfiguration;
 
@@ -65,6 +65,7 @@ const surfaceProject = {
     include: ["tests/surface/**/*.ts"],
     name: "surface",
     sequence: shuffledSequence,
+    setupFiles: ["tests/testkit/scratch.setup.ts"],
   },
 } satisfies TestProjectInlineConfiguration;
 
@@ -75,6 +76,7 @@ export const remoteProject = {
     globalSetup: ["tests/testkit/remote.ts"],
     include: ["tests/remote/**/*.ts"],
     name: "remote",
+    setupFiles: ["tests/testkit/scratch.setup.ts"],
     testTimeout: 70_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -87,7 +89,7 @@ export const demoProject = {
     hookTimeout: 180_000,
     include: ["tests/browser/demo.ts"],
     name: "demo",
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
     testTimeout: 300_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -100,7 +102,7 @@ export const gauntletProject = {
     hookTimeout: 180_000,
     include: ["tests/browser/gauntlet.ts"],
     name: "gauntlet",
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
     testTimeout: 600_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -116,7 +118,7 @@ export const costProject = {
     fileParallelism: false,
     include: ["tests/server/hosted-cost.ts"],
     name: "cost",
-    setupFiles: ["tests/testkit/matchers.ts"],
+    setupFiles: ["tests/testkit/matchers.ts", "tests/testkit/scratch.setup.ts"],
   },
 } satisfies TestProjectInlineConfiguration;
 

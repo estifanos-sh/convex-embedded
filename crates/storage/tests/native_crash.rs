@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use storage::testkit::Scratch;
 use turso_core::io::{FileId, FileSyncType};
 use turso_core::{
     Buffer, CheckpointMode, Clock, Completion, Connection, Database, DatabaseOpts, File,
@@ -425,9 +426,14 @@ fn crash_child() {
 
 fn spawn(dir: &Path, name: &str, kill: Option<usize>) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
+    // A killed child drops nothing, so the engine's own temporaries (VACUUM's copy, a temp store)
+    // stay where it made them: inside the directory the parent owns.
+    let temporaries = dir.join("tmp");
+    fs::create_dir_all(&temporaries).unwrap();
     command
         .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
         .env("CRASH_DIR", dir)
+        .env("TMPDIR", &temporaries)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     if let Some(at) = kill {
@@ -521,25 +527,17 @@ fn certify(dir: &Path, workload: Workload, label: &str) -> i64 {
     rows
 }
 
-fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "embedded-native-crash-{label}-{}",
-        uuid::Uuid::new_v4()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 /// Every write, sync, and truncate the workload issues is a kill point.
 fn sweep(label: &str) -> (usize, usize) {
     let workload = Workload::named(label);
-    let base = scratch(label);
-    assert!(spawn(&base, label, None).status().unwrap().success());
+    let scratch = Scratch::new();
+    let base = scratch.dir();
+    assert!(spawn(base, label, None).status().unwrap().success());
     let total: usize = fs::read_to_string(base.join("operations"))
         .unwrap()
         .parse()
         .unwrap();
-    fs::remove_dir_all(&base).unwrap();
+    drop(scratch);
     let stride = usize::try_from(
         std::env::var("CRASH_STRIDE")
             .ok()
@@ -549,13 +547,14 @@ fn sweep(label: &str) -> (usize, usize) {
     .unwrap();
     let mut killed = 0;
     for at in (0..total).step_by(stride) {
-        let dir = scratch(label);
-        let status = spawn(&dir, label, Some(at)).status().unwrap();
+        let scratch = Scratch::new();
+        let dir = scratch.dir();
+        let status = spawn(dir, label, Some(at)).status().unwrap();
         assert!(
             !status.success(),
             "{label}: kill point {at} of {total} did not fire"
         );
-        certify(&dir, workload, &format!("{label} cut {at}/{total}"));
+        certify(dir, workload, &format!("{label} cut {at}/{total}"));
         let power = dir.join("power");
         fs::create_dir_all(&power).unwrap();
         fs::copy(dir.join("acks"), power.join("acks")).ok();
@@ -571,7 +570,6 @@ fn sweep(label: &str) -> (usize, usize) {
         }
         certify(&power, workload, &format!("{label} power cut {at}/{total}"));
         killed += 1;
-        fs::remove_dir_all(&dir).unwrap();
     }
     (total, killed)
 }
@@ -619,10 +617,11 @@ fn a_store_survives_asynchronous_kills() {
         .ok()
         .and_then(|rounds| rounds.parse().ok())
         .unwrap_or(24);
-    let dir = scratch("async");
+    let scratch = Scratch::new();
+    let dir = scratch.dir();
     let mut recovered = 0;
     for round in 0..rounds {
-        let mut child = spawn(&dir, "async", None).spawn().unwrap();
+        let mut child = spawn(dir, "async", None).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(5 + round * 37 % 90));
         child.kill().unwrap();
         child.wait().unwrap();
@@ -636,10 +635,9 @@ fn a_store_survives_asynchronous_kills() {
             }
             eprintln!("kept {}", kept.display());
         }
-        recovered = certify(&dir, workload, &format!("async round {round}"));
+        recovered = certify(dir, workload, &format!("async round {round}"));
     }
     eprintln!("async: {rounds} kills, {recovered} rows recovered at the end");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -651,7 +649,8 @@ fn a_store_that_refuses_mvcc_survives_a_kill_at_every_file_operation() {
 
 #[test]
 fn coherence_refuses_an_index_that_lost_its_entries() {
-    let dir = scratch("coherence");
+    let scratch = Scratch::new();
+    let dir = scratch.dir();
     let path = dir.join("store.db");
     let (root, size) = {
         let (_db, connection) = open(Arc::new(PlatformIO::new().unwrap()), &path, true);
@@ -681,16 +680,15 @@ fn coherence_refuses_an_index_that_lost_its_entries() {
         coherent(&connection, "cut");
     }));
     drop(connection);
-    fs::remove_dir_all(&dir).unwrap();
     assert!(refused.is_err());
 }
 
 #[test]
 fn a_torn_ack_file_is_refused_rather_than_read_as_a_larger_ack() {
-    let dir = scratch("torn");
+    let scratch = Scratch::new();
+    let dir = scratch.dir();
     fs::write(dir.join("acks"), "36\n3739\n40\n").unwrap();
-    let torn = std::panic::catch_unwind(|| acknowledged(&dir));
-    fs::remove_dir_all(&dir).unwrap();
+    let torn = std::panic::catch_unwind(|| acknowledged(dir));
     assert!(torn.is_err());
 }
 

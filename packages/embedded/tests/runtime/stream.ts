@@ -1,6 +1,4 @@
 import { rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
@@ -11,6 +9,7 @@ import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { at, fields, pluck, rows, text } from "../testkit/value";
 import { embedded } from "../testkit/schema";
+import { Scratch } from "../testkit/scratch";
 
 const appSchema = defineSchema({
   items: defineTable({
@@ -302,7 +301,7 @@ async function runner(name: string): Promise<Runner> {
 }
 
 function tmp(name: string): string {
-  const p = join(tmpdir(), name);
+  const p = Scratch.path(name);
   for (const f of [p, `${p}-wal`, `${p}-shm`]) rmSync(f, { force: true });
   return p;
 }

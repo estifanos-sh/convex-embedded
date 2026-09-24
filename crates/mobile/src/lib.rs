@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn store_round_trips_setup_blob_and_close() {
-        let path = storage::testkit::tmp_path("mobile-round-trip.db");
+        let path = storage::testkit::Scratch::path("mobile-round-trip.db");
         let handle =
             open_path(path.to_string_lossy().into_owned(), None, None).expect("store should open");
         let schema = serde_json::json!([{
@@ -987,7 +987,7 @@ mod tests {
 
     #[test]
     fn a_prepared_candidate_without_a_stale_generation_omits_the_member() {
-        let path = storage::testkit::tmp_path("mobile-prepare-candidate.db");
+        let path = storage::testkit::Scratch::path("mobile-prepare-candidate.db");
         let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
         let host = host::read(handle).unwrap();
         let schema = serde_json::json!([{
@@ -1013,7 +1013,7 @@ mod tests {
 
     #[test]
     fn migration_queue_policy_bridge_preserves_false_then_true_completion() {
-        let path = storage::testkit::tmp_path("mobile-policy-completion.db");
+        let path = storage::testkit::Scratch::path("mobile-policy-completion.db");
         let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
         let host = host::read(handle).unwrap();
         let source = storage::StoreSchema {
@@ -1062,7 +1062,7 @@ mod tests {
 
     #[test]
     fn manifest_bridge_returns_frontiers_as_buffers_and_rejects_unknown_fields() {
-        let path = storage::testkit::tmp_path("mobile-merge-manifest.db");
+        let path = storage::testkit::Scratch::path("mobile-merge-manifest.db");
         let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
         let host = host::read(handle).unwrap();
         host.run(|store| {
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn materialized_read_bridge_returns_absent_documents_and_rejects_malformed_requests() {
-        let path = storage::testkit::tmp_path("mobile-merge-materialized-read.db");
+        let path = storage::testkit::Scratch::path("mobile-merge-materialized-read.db");
         let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
         let host = host::read(handle).unwrap();
         host.run(|store| {
@@ -1189,7 +1189,7 @@ mod tests {
 
     #[test]
     fn the_storage_worker_folds_the_wal_after_idle_and_keeps_committed_rows() {
-        let path = storage::testkit::tmp_path("mobile-idle-checkpoint.db");
+        let path = storage::testkit::Scratch::path("mobile-idle-checkpoint.db");
         let path_string = path.to_string_lossy().into_owned();
         let handle = host::open_with_idle(
             path_string.clone(),

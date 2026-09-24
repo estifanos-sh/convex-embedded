@@ -78,7 +78,7 @@ fn write_pages(store: &EmbeddedStore, clock: f64, label: &str) -> u64 {
 #[test]
 fn a_pull_adopts_rows_at_a_fixed_cost_whether_cold_warm_or_changed() {
     let store = EmbeddedStore::open(
-        tmp_path("remote-page-bench.db")
+        storage::testkit::Scratch::path("remote-page-bench.db")
             .to_str()
             .expect("utf-8 path"),
         "",
@@ -108,7 +108,7 @@ fn page_attempt_staging_cost_at_one_and_four_page_units() {
     const SAMPLES: usize = 8;
     for rows_per_page in [64, 256] {
         for staged in [false, true] {
-            let path = tmp_path(&format!(
+            let path = storage::testkit::Scratch::path(&format!(
                 "remote-page-attempt-bench-{rows_per_page}-{staged}.db"
             ));
             let store =
@@ -275,7 +275,7 @@ mod rows {
 /// — pinned by digest. A change to how a page is adopted must not change what it leaves.
 #[test]
 fn a_page_write_leaves_the_same_rows() {
-    let path = tmp_path("remote-page-rows.db");
+    let path = storage::testkit::Scratch::path("remote-page-rows.db");
     let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
     let mut pages: Vec<RemotePageWrite> = (0..3)

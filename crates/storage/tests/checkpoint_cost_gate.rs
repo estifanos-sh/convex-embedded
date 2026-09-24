@@ -11,7 +11,7 @@ use std::{
 };
 
 use storage::{ColValue, CommitOptions, DocWrite, EmbeddedStore, WriteBatch};
-use support::{tmp_path, vals_schema};
+use support::vals_schema;
 
 struct CountingAllocator;
 
@@ -70,7 +70,7 @@ fn checkpoint_cost_at_wal_depth() {
         .unwrap_or_else(|_| "4096".into())
         .parse()
         .unwrap();
-    let path = tmp_path("checkpoint-cost.db");
+    let path = storage::testkit::Scratch::path("checkpoint-cost.db");
     let p = path.to_str().unwrap();
     let store = EmbeddedStore::open(p, "", "").unwrap();
     store.setup(&vals_schema()).unwrap();

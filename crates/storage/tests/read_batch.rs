@@ -14,7 +14,7 @@ use storage::{
 };
 use support::device_options;
 use support::remote_options;
-use support::{doc_writes, parse_docs, tmp_path};
+use support::{doc_writes, parse_docs};
 
 fn projection(server_id: &str, rank: i64, clock: Option<f64>) -> AuthoritativeRow {
     AuthoritativeRow {
@@ -120,8 +120,14 @@ fn page(store: &EmbeddedStore) -> (Vec<String>, Vec<Value>) {
     reason = "one fixture seeds the pulled, local, and overlaid rows the equivalence check covers"
 )]
 fn batched_page_sidecars_match_every_per_row_read() {
-    let store =
-        EmbeddedStore::open(tmp_path("read_batch_sidecars.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("read_batch_sidecars.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&sidecar_schema()).unwrap();
 
     // Two pulled rows adopt distinct clocks; the third is a local document with no projection.
@@ -244,8 +250,14 @@ fn batched_page_sidecars_match_every_per_row_read() {
 
 #[test]
 fn batched_page_stays_exact_across_chunk_boundaries() {
-    let store =
-        EmbeddedStore::open(tmp_path("read_batch_chunks.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("read_batch_chunks.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&manifest_schema()).unwrap();
 
     // More rows than one batch chunk, so the projection, overlay, and manifest statements all

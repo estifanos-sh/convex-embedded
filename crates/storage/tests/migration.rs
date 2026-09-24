@@ -1,6 +1,6 @@
 mod support;
 use storage::{EmbeddedStore, ResultEntry, StoreSchema, TableDef, TablePlacement};
-use support::{read_doc, tmp_path};
+use support::read_doc;
 
 fn schema(hash: char) -> StoreSchema {
     StoreSchema {
@@ -107,7 +107,7 @@ fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, res
 
 #[test]
 fn remote_authoritative_view_survives_candidate_cutover_without_network() {
-    let path = tmp_path("migration_remote_view.db");
+    let path = storage::testkit::Scratch::path("migration_remote_view.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
@@ -210,7 +210,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
 
 #[test]
 fn public_contract_persists_a_monotonic_leader_fence() {
-    let path = tmp_path("migration_public_leader_fence.db");
+    let path = storage::testkit::Scratch::path("migration_public_leader_fence.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     assert_eq!(store.fence().write().unwrap(), "1");
@@ -224,7 +224,7 @@ fn public_contract_persists_a_monotonic_leader_fence() {
 
 #[test]
 fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projection() {
-    let path = tmp_path("migration_remote_delete.db");
+    let path = storage::testkit::Scratch::path("migration_remote_delete.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let local_id = "issues|22222222222222222222222222222222";
@@ -270,7 +270,7 @@ fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projec
 
 #[test]
 fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active() {
-    let path = tmp_path("migration_remote_cursor_guard.db");
+    let path = storage::testkit::Scratch::path("migration_remote_cursor_guard.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
@@ -345,7 +345,7 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
 #[test]
 #[allow(clippy::too_many_lines)]
 fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
-    let path = tmp_path("migration_result_projection_guard.db");
+    let path = storage::testkit::Scratch::path("migration_result_projection_guard.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
@@ -458,7 +458,7 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
 
 #[test]
 fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
-    let path = tmp_path("migration_cursorless_result_paths.db");
+    let path = storage::testkit::Scratch::path("migration_cursorless_result_paths.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
@@ -513,7 +513,7 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
 
 #[test]
 fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
-    let path = tmp_path("migration_queue_threshold_limit.db");
+    let path = storage::testkit::Scratch::path("migration_queue_threshold_limit.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let target = schema('1');
@@ -543,7 +543,7 @@ fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
 
 #[test]
 fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
-    let path = tmp_path("migration_setup_complete.db");
+    let path = storage::testkit::Scratch::path("migration_setup_complete.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
@@ -573,7 +573,7 @@ fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
 
 #[test]
 fn one_native_runtime_owns_a_physical_store_for_its_lifetime() {
-    let path = tmp_path("migration_owner.db");
+    let path = storage::testkit::Scratch::path("migration_owner.db");
     let owner = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let error = EmbeddedStore::open(path.to_str().unwrap(), "", "")
         .err()
@@ -632,7 +632,7 @@ fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
 /// to fall back on, so anything this round trip drops is unrecoverable on the TypeScript side.
 #[test]
 fn migration_source_schema_carries_document_and_local_field_validators() {
-    let path = tmp_path("migration_source_schema_validators.db");
+    let path = storage::testkit::Scratch::path("migration_source_schema_validators.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&wire_schema('0', "", false)).unwrap();
 

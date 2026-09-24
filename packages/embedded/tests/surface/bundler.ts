@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +22,7 @@ import {
 import { call, hooks, resolved } from "../testkit/bundler";
 import { at, first, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
+import { Scratch } from "../testkit/scratch";
 
 const convexServerPath = fileURLToPath(import.meta.resolve("convex/server"));
 const convexValuesPath = fileURLToPath(import.meta.resolve("convex/values"));
@@ -1707,7 +1707,7 @@ async function withEmbeddedFixture(run: Parameters<typeof withFixture>[0]): Prom
 async function withFixture(
   run: (fixture: { convexDir: string; localDir: string; root: string }) => Promise<void>,
 ): Promise<void> {
-  const root = await mkdtemp(path.join(tmpdir(), "embedded-bundler-"));
+  const root = Scratch.directory("embedded-bundler-");
   try {
     const convexDir = path.join(root, "convex");
     await run({ convexDir, localDir: path.join(root, "local"), root });

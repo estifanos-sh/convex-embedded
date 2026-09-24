@@ -64,8 +64,14 @@ fn commit_metadata_rejects_partial_and_cross_source_variants() {
 
 #[test]
 fn mutation_id_commit_requires_accepted_record() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_unbegun_mutation.db").to_str().unwrap(), "", "").unwrap();
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_unbegun_mutation.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let err = store.doc().commit(
         doc_writes(vec![issue(&store, "missing", "missing", "open")]),
@@ -79,7 +85,9 @@ fn mutation_id_commit_requires_accepted_record() {
 #[test]
 fn first_seen_mutation_id_commits_terminal_record() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_terminal_mutation_commit.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_terminal_mutation_commit.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )
@@ -120,7 +128,7 @@ fn first_seen_mutation_id_commits_terminal_record() {
 #[test]
 fn lookup_absent_mutation_id_commits_terminal_record() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_lookup_terminal_mutation_commit.db")
+        storage::testkit::Scratch::path("rs_lookup_terminal_mutation_commit.db")
             .to_str()
             .unwrap(),
         "",
@@ -160,7 +168,7 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
 #[test]
 fn lookup_absent_mutation_id_fails_terminal_record() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_lookup_terminal_mutation_fail.db")
+        storage::testkit::Scratch::path("rs_lookup_terminal_mutation_fail.db")
             .to_str()
             .unwrap(),
         "",
@@ -205,7 +213,9 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
 #[test]
 fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     let store = EmbeddedStore::open(
-        tmp_path("rs_commit_timestamp_push.db").to_str().unwrap(),
+        storage::testkit::Scratch::path("rs_commit_timestamp_push.db")
+            .to_str()
+            .unwrap(),
         "",
         "",
     )

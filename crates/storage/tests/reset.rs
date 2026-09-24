@@ -5,7 +5,7 @@ use std::path::Path;
 
 mod support;
 use storage::{CommitOptions, EmbeddedStore};
-use support::{doc_writes, issue, schema, tmp_path};
+use support::{doc_writes, issue, schema};
 
 /// A 512-byte `SQLite` header with a valid magic string but a zero page-size field (bytes 16..18).
 /// turso parses this as `invalid page size in database header: 0` — the exact failure seen in
@@ -18,7 +18,7 @@ fn write_unreadable_store(path: &Path) {
 
 #[test]
 fn open_preserves_an_unreadable_store_for_explicit_recovery() {
-    let path = tmp_path("reset-unreadable.db");
+    let path = storage::testkit::Scratch::path("reset-unreadable.db");
     write_unreadable_store(&path);
     let before = std::fs::read(&path).unwrap();
     assert!(EmbeddedStore::open(path.to_str().unwrap(), "", "").is_err());
@@ -27,7 +27,7 @@ fn open_preserves_an_unreadable_store_for_explicit_recovery() {
 
 #[test]
 fn open_preserves_a_readable_store_with_data() {
-    let path = tmp_path("reset-preserve.db");
+    let path = storage::testkit::Scratch::path("reset-preserve.db");
     let p = path.to_str().unwrap();
     {
         let store = EmbeddedStore::open(p, "", "").unwrap();
