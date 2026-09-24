@@ -6,25 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from tool.core.error import ToolError
+
 type Arg = str | Path
 type Env = Mapping[str, str | None]
 
 
-class Failure(Exception):
-    """A step that cannot continue; the CLI prints it and exits non-zero."""
-
-
-def _environment(base: Mapping[str, str], overrides: Env) -> dict[str, str]:
-    merged = dict(base)
-    for name, value in overrides.items():
-        if value is None:
-            merged.pop(name, None)
-        else:
-            merged[name] = value
-    return merged
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Shell:
     """Runs tools in a directory; with a `log`, their output goes to that file instead."""
 
@@ -34,11 +22,22 @@ class Shell:
     # Descriptors every command inherits, such as the budget's build lock.
     keep: tuple[int, ...] = ()
 
+    @staticmethod
+    def merge(base: Mapping[str, str], overrides: Env) -> dict[str, str]:
+        """Return `base` with `overrides` applied; a `None` override unsets its variable."""
+        merged = dict(base)
+        for name, value in overrides.items():
+            if value is None:
+                merged.pop(name, None)
+            else:
+                merged[name] = value
+        return merged
+
     def at(self, cwd: Path) -> Shell:
         return replace(self, cwd=cwd)
 
     def with_env(self, overrides: Env) -> Shell:
-        return replace(self, env=_environment(self.env, overrides))
+        return replace(self, env=self.merge(self.env, overrides))
 
     def logged(self, log: Path | None) -> Shell:
         return replace(self, log=log)
@@ -59,7 +58,7 @@ class Shell:
         command = [str(arg) for arg in args]
         where = cwd or self.cwd
         self.say(f"$ {shlex.join(command)}  ({where})")
-        environment = _environment(self.env, env or {})
+        environment = self.merge(self.env, env or {})
         if self.log is None:
             code = subprocess.run(
                 command, cwd=where, env=environment, pass_fds=self.keep, check=False
@@ -76,7 +75,7 @@ class Shell:
                     check=False,
                 ).returncode
         if check and code != 0:
-            raise Failure(f"`{shlex.join(command)}` exited {code}")
+            raise ToolError(f"`{shlex.join(command)}` exited {code}")
         return code
 
     def read(
@@ -86,14 +85,14 @@ class Shell:
         result = subprocess.run(
             command,
             cwd=cwd or self.cwd,
-            env=_environment(self.env, env or {}),
+            env=self.merge(self.env, env or {}),
             capture_output=True,
             text=True,
             pass_fds=self.keep,
             check=False,
         )
         if check and result.returncode != 0:
-            raise Failure(
+            raise ToolError(
                 f"`{shlex.join(command)}` exited {result.returncode}: {result.stderr.strip()}"
             )
         return result.stdout
@@ -101,6 +100,6 @@ class Shell:
     def succeeds(self, *args: Arg) -> bool:
         try:
             self.read(*args)
-        except Failure, OSError:
+        except ToolError, OSError:
             return False
         return True

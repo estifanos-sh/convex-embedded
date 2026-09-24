@@ -20,24 +20,28 @@ import select
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tool.core.lock import Lock
-from tool.core.shell import Shell
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from tool.core.shell import Shell
 
 IDLE = 600.0
 TOKEN = b"+"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Owner:
     pid: int
     tokens: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Jobserver:
     directory: Path
     tokens: int
@@ -53,7 +57,7 @@ class Jobserver:
 
     @property
     def owner(self) -> Owner | None:
-        """The process serving the FIFO, or `None` when none does."""
+        """Return the process serving the FIFO, or `None` when none does."""
         fields = Lock.holder(self.directory / "owner.lock")
         if fields is None:
             return None
@@ -61,7 +65,7 @@ class Jobserver:
         return Owner(pid if isinstance(pid, int) else 0, tokens if isinstance(tokens, int) else 0)
 
     def serve(self) -> None:
-        """Owns the FIFO: fills it, refills it while no build runs, and exits once idle."""
+        """Own the FIFO: fill it, refill it while no build runs, and exit once idle."""
         owner = Lock.open(self.directory / "owner.lock", block=False)
         if owner is None:
             print("ready", flush=True)
@@ -92,8 +96,6 @@ class Jobserver:
 
     def _start(self) -> None:
         start = Lock.open(self.directory / "start.lock")
-        if start is None:
-            raise AssertionError("a blocking flock returned without the lock")
         try:
             if self.owner is not None and self.fifo.is_fifo():
                 return
@@ -119,7 +121,7 @@ class Jobserver:
 
     @contextlib.contextmanager
     def acquire(self, shell: Shell, what: str = "this build") -> Iterator[Shell]:
-        """A shell whose cargo draws its jobs from the jobserver, holding one token."""
+        """Yield a shell whose cargo draws its jobs from the jobserver, holding one token."""
         if str(self.fifo) in shell.env.get("MAKEFLAGS", ""):
             yield shell
             return
@@ -131,8 +133,6 @@ class Jobserver:
                 # A waiting build must not hold `users.lock`, or a pool that lost every token to
                 # killed builds would never be refilled.
                 users = Lock.open(self.directory / "users.lock", shared=True)
-                if users is None:
-                    raise AssertionError("a blocking flock returned without the lock")
                 self._start()
                 if pipe is None:
                     pipe = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)

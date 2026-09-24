@@ -1,4 +1,4 @@
-"""Installs the pinned toolchain a mobile build needs on a bare machine (an EAS or CI builder)."""
+"""Install the pinned toolchain a mobile build needs on a bare machine (an EAS or CI builder)."""
 
 import hashlib
 import os
@@ -9,36 +9,36 @@ import sys
 import tempfile
 import urllib.request
 from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING
 
-from tool import mobile
-from tool.core.shell import Failure, Shell
-from tool.core.workspace import Workspace
+from tool.core.error import ToolError
+from tool.core.shell import Shell
+from tool.mobile.sdk import Sdk
+
+if TYPE_CHECKING:
+    from tool.core.workspace import Workspace
 
 RUSTUP_VERSION = "1.28.2"
-RUSTUP_INSTALLERS = {
-    "aarch64-apple-darwin": "20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5",
-    "x86_64-apple-darwin": "9c331076f62b4d0edeae63d9d1c9442d5fe39b37b05025ec8d41c5ed35486496",
-    "x86_64-unknown-linux-gnu": "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c",
-}
-ANDROID_TARGETS = {
-    "arm64-v8a": "aarch64-linux-android",
-    "armeabi-v7a": "armv7-linux-androideabi",
-    "x86": "i686-linux-android",
-    "x86_64": "x86_64-linux-android",
-}
+RUSTUP_INSTALLERS = MappingProxyType(
+    {
+        "aarch64-apple-darwin": "20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5",
+        "x86_64-apple-darwin": "9c331076f62b4d0edeae63d9d1c9442d5fe39b37b05025ec8d41c5ed35486496",
+        "x86_64-unknown-linux-gnu": "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c",
+    }
+)
+ANDROID_TARGETS = MappingProxyType(
+    {
+        "arm64-v8a": "aarch64-linux-android",
+        "armeabi-v7a": "armv7-linux-androideabi",
+        "x86": "i686-linux-android",
+        "x86_64": "x86_64-linux-android",
+    }
+)
 JAVA_HOMES = (
     "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
     "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
 )
-
-
-def _pinned_ndk(candidate: Path | None) -> bool:
-    properties = candidate / "source.properties" if candidate else None
-    return bool(
-        properties
-        and properties.exists()
-        and f"Pkg.Revision = {mobile.ANDROID_NDK_VERSION}" in properties.read_text()
-    )
 
 
 class Toolchain:
@@ -47,8 +47,9 @@ class Toolchain:
     `dry_run` prints every command instead of running it.
     """
 
-    def __init__(self, workspace: Workspace, shell: Shell, dry_run: bool) -> None:
+    def __init__(self, workspace: Workspace, shell: Shell, *, dry_run: bool) -> None:
         self.workspace = workspace
+        self.sdk = Sdk(workspace)
         self.dry_run = dry_run
         self.env = dict(shell.env)
         self.shell = shell
@@ -66,7 +67,7 @@ class Toolchain:
             return ""
         try:
             return self.current().read(*args)
-        except Failure, OSError:
+        except ToolError, OSError:
             return ""
 
     def _path(self, *directories: str) -> None:
@@ -78,13 +79,11 @@ class Toolchain:
         channel = re.search(r'channel\s*=\s*"([^"]+)"', toolchain)
         components = re.search(r"components\s*=\s*\[([^\]]+)\]", toolchain)
         if channel is None or components is None:
-            raise Failure("rust-toolchain.toml names no channel or components")
+            raise ToolError("rust-toolchain.toml names no channel or components")
         slices = (
-            mobile.slices(self.workspace, mobile.IOS_TRIPLES)
+            self.sdk.slices(Sdk.IOS_TRIPLES)
             if target == "ios"
-            else [
-                ANDROID_TARGETS[abi] for abi in mobile.slices(self.workspace, mobile.ANDROID_ABIS)
-            ]
+            else [ANDROID_TARGETS[abi] for abi in self.sdk.slices(Sdk.ANDROID_ABIS)]
         )
         component_flags = [
             flag
@@ -117,7 +116,7 @@ class Toolchain:
             ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
         }.get((sys.platform, platform.machine()))
         if host is None:
-            raise Failure(
+            raise ToolError(
                 f"rustup {RUSTUP_VERSION} bootstrap supports macOS arm64, macOS x64 and Linux x64"
             )
         url = f"https://static.rust-lang.org/rustup/archive/{RUSTUP_VERSION}/{host}/rustup-init"
@@ -130,7 +129,7 @@ class Toolchain:
                 installer.write_bytes(response.read())
             digest = hashlib.sha256(installer.read_bytes()).hexdigest()
             if digest != RUSTUP_INSTALLERS[host]:
-                raise Failure(
+                raise ToolError(
                     f"rustup installer SHA-256 mismatch: expected {RUSTUP_INSTALLERS[host]}, "
                     f"received {digest}"
                 )
@@ -151,27 +150,27 @@ class Toolchain:
             if home is not None:
                 self.env["JAVA_HOME"] = home
                 self._path(str(Path(home) / "bin"))
-        if mobile.CARGO_NDK_VERSION not in self.read("cargo", "ndk", "--version"):
+        if Sdk.CARGO_NDK_VERSION not in self.read("cargo", "ndk", "--version"):
             self.run(
                 "cargo",
                 f"+{channel}",
                 "install",
                 "cargo-ndk",
                 "--version",
-                mobile.CARGO_NDK_VERSION,
+                Sdk.CARGO_NDK_VERSION,
                 "--locked",
                 "--force",
             )
-        sdk = mobile.android_sdk(self.workspace)
+        sdk = self.sdk.android_sdk()
         if sdk is not None:
             self.env["ANDROID_HOME"] = self.env["ANDROID_SDK_ROOT"] = str(sdk)
         configured = self.env.get("ANDROID_NDK_HOME") or self.env.get("ANDROID_NDK_ROOT")
-        pinned = sdk / "ndk" / mobile.ANDROID_NDK_VERSION if sdk else None
+        pinned = sdk / "ndk" / Sdk.ANDROID_NDK_VERSION if sdk else None
         found = next(
             (
                 path
                 for path in (Path(configured) if configured else None, pinned)
-                if _pinned_ndk(path)
+                if self.sdk.pinned(path)
             ),
             None,
         )
@@ -180,15 +179,15 @@ class Toolchain:
             return
         if sdk is None or pinned is None:
             if self.dry_run:
-                print(f"+ sdkmanager 'ndk;{mobile.ANDROID_NDK_VERSION}'")
+                print(f"+ sdkmanager 'ndk;{Sdk.ANDROID_NDK_VERSION}'")
                 return
-            raise Failure("ANDROID_HOME or ANDROID_SDK_ROOT must point to the Android SDK")
+            raise ToolError("ANDROID_HOME or ANDROID_SDK_ROOT must point to the Android SDK")
         tools = sdk / "cmdline-tools"
         if tools.exists():
             self._path(
                 *(str(entry / "bin") for entry in tools.iterdir() if (entry / "bin").exists())
             )
-        self.run("sdkmanager", "--install", f"ndk;{mobile.ANDROID_NDK_VERSION}")
-        if not self.dry_run and not _pinned_ndk(pinned):
-            raise Failure(f"Android NDK {mobile.ANDROID_NDK_VERSION} was not installed at {pinned}")
+        self.run("sdkmanager", "--install", f"ndk;{Sdk.ANDROID_NDK_VERSION}")
+        if not self.dry_run and not self.sdk.pinned(pinned):
+            raise ToolError(f"Android NDK {Sdk.ANDROID_NDK_VERSION} was not installed at {pinned}")
         self.env["ANDROID_NDK_HOME"] = self.env["ANDROID_NDK_ROOT"] = str(pinned)

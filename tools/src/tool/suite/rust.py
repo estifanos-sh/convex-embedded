@@ -1,0 +1,80 @@
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from tool.commands.mutants import Mutants
+from tool.core.error import ToolError
+
+if TYPE_CHECKING:
+    from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
+
+
+class Rust:
+    """The Rust tests under nextest, or the release-profile cost gates.
+
+    Either runs under a private TMPDIR that it must leave empty.
+    """
+
+    SELECTION = ("--workspace", "--all-features", "--locked")
+    COST = ("engine_bench", "merge_author_bench", "remote_page_bench")
+    WHOLE = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"})
+    LISTED = 20
+
+    def __init__(self, workspace: Workspace, shell: Shell) -> None:
+        self.workspace = workspace
+        self.shell = shell
+
+    def run(self, extra: list[str], *, changed: bool, cost: bool) -> None:
+        if cost:
+            gates = [arg for gate in self.COST for arg in ("--test", gate)]
+            self.hygienic(["cargo", "test", "--release", *self.SELECTION, *gates], extra)
+            return
+        selected: list[str] = []
+        if changed:
+            affected = self.affected()
+            if affected is None:
+                self.shell.say("No Rust crate changed in the working-copy change.")
+                return
+            self.shell.say(f"nextest filter: {affected}")
+            selected = ["-E", affected]
+        self.hygienic(["cargo", "nextest", "run", *self.SELECTION, *selected], extra)
+
+    def affected(self) -> str | None:
+        """Return a nextest filter over the crates the working-copy change touches and their dependents."""
+        root = self.workspace.root
+        crates: set[str] = set()
+        patch = Mutants(self.workspace, self.shell).change().read_text()
+        # cargo-fuzz keeps `crates/fuzz` out of the workspace, so nextest cannot name it.
+        members = set(re.findall(r'"crates/([^"]+)"', (root / "Cargo.toml").read_text()))
+        for path in re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE):
+            if (match := re.match(r"^crates/([^/]+)/", path)) and match.group(1) in members:
+                manifest = (root / "crates" / match.group(1) / "Cargo.toml").read_text()
+                if name := re.search(r'^name\s*=\s*"([^"]+)"', manifest, re.MULTILINE):
+                    crates.add(name.group(1))
+                    continue
+            # turso_core is excluded from the workspace, so nextest can only name what depends on it.
+            if path.startswith("vendor/turso-core/"):
+                crates.add("storage")
+            elif path in self.WHOLE:
+                return "all()"
+        return " | ".join(f"rdeps({crate})" for crate in sorted(crates)) or None
+
+    def hygienic(self, command: list[str], extra: list[str]) -> None:
+        """Run `command` under a private TMPDIR; fail if it fails or leaves anything there."""
+        # The build runs under the usual TMPDIR first: the compiler's own temporaries are not the tests'.
+        self.shell.run(*command, "--no-run", *extra)
+        root = Path(tempfile.mkdtemp(prefix="convex-embedded-hygiene-"))
+        try:
+            code = self.shell.run(*command, *extra, env={"TMPDIR": str(root)}, check=False)
+            left = sorted(entry.name for entry in root.iterdir())
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+        if left:
+            listed = "\n".join(left[: self.LISTED])
+            raise ToolError(f"tests left {len(left)} entries in TMPDIR:\n{listed}")
+        self.shell.say("tests left no entries in TMPDIR")
+        if code != 0:
+            raise ToolError(f"cargo exited {code}")

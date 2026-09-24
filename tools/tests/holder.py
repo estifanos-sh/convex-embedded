@@ -19,9 +19,11 @@ class Holder:
 
     @classmethod
     def decode(cls, argv: list[str]) -> Holder | None:
-        if len(argv) != 3 or argv[0] not in ("compile", "slot"):
-            return None
-        return cls(argv[0], float(argv[1]), Path(argv[2]))
+        match argv:
+            case [("compile" | "slot") as kind, seconds, record]:
+                return cls(kind, float(seconds), Path(record))
+            case _:
+                return None
 
     def run(self) -> None:
         shell = Shell(Path.cwd(), dict(os.environ))

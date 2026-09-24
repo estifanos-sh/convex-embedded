@@ -1,88 +1,110 @@
-import argparse
 import os
+from enum import StrEnum
+from typing import TYPE_CHECKING, ClassVar, override
 
-from tool.commands import build
-from tool.core.command import Commands, command
-from tool.core.shell import Failure, Shell
-from tool.core.workspace import Workspace
+from tool.commands.build import Build
+from tool.core.command import Command
+from tool.core.error import ToolError
 
-BROWSER = "@estifanos-sh/convex-embedded-demo-browser-vite"
-EXPO = "@estifanos-sh/convex-embedded-demo-expo"
-DIST = "demos/browser/vite/dist"
-
-
-def _package(workspace: Workspace, shell: Shell) -> None:
-    shell.run(workspace.vp, "run", "build:ts", cwd=workspace.package)
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
 
 
-def _expo(workspace: Workspace) -> dict[str, str | None]:
-    """Expo reads its deployment from `EXPO_PUBLIC_CONVEX_URL`; the workspace's `.env.local`
-    supplies it unless the environment or the demo's own `.env` already does."""
-    if os.environ.get("EXPO_PUBLIC_CONVEX_URL", "").strip():
-        return {}
-    return {"EXPO_PUBLIC_CONVEX_URL": workspace.deployment_url() or None}
+class Action(StrEnum):
+    DEV = "dev"
+    BUILD = "build"
+    PREVIEW = "preview"
+    UPLOAD = "upload"
+    DEPLOY = "deploy"
+    IOS = "ios"
+    ANDROID = "android"
+    CONVEX = "convex"
 
 
-def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
-    demo = args.demo or ("expo" if args.action in {"ios", "android"} else "browser")
-    match args.action, demo:
-        case "dev", "browser":
-            shell.run("pnpm", "--filter", BROWSER, "dev")
-        case "dev", "expo":
-            shell.run(
-                "pnpm",
-                "--filter",
-                EXPO,
-                "start:optimized" if args.optimized else "start",
-                env=_expo(workspace),
-            )
-        case ("build" | "preview") as action, "browser":
-            shell.run("pnpm", "--filter", BROWSER, action)
-        case ("ios" | "android") as action, "expo":
-            shell.run("pnpm", "--filter", EXPO, action, env=_expo(workspace))
-        case "upload", "browser":
-            shell.run(workspace.vp, "exec", "static-hosting", "upload", "--dist", DIST)
-        case "deploy", "browser":
-            _package(workspace, shell)
-            build.wasm(workspace, shell)
-            shell.run(
-                workspace.vp,
-                "exec",
-                "convex",
-                "deploy",
-                "--cmd",
-                f"pnpm --filter {BROWSER} build",
-                "--cmd-url-env-var-name",
-                "VITE_CONVEX_URL",
-            )
-            shell.run(
-                workspace.vp,
-                "exec",
-                "static-hosting",
-                "deploy",
-                "--skip-build",
-                "--skip-convex",
-                "--dist",
-                DIST,
-            )
-        case "convex", _:
-            _package(workspace, shell)
-            shell.run(workspace.vp, "exec", "convex", "dev")
-        case action, demo:
-            raise Failure(f"the {demo} demo has no {action} action")
+class App(StrEnum):
+    BROWSER = "browser"
+    EXPO = "expo"
 
 
-def register(commands: Commands) -> None:
-    parser = command(
-        commands,
-        "demo",
+class Demo(Command):
+    name = "demo"
+    summary = (
         "The demos: dev, build, preview, upload, deploy (browser); dev, ios, android (expo); "
-        "convex runs `convex dev` for the demo app (demos/app) after building the package.",
-        _run,
+        "convex runs `convex dev` for the demo app (demos/app) after building the package."
     )
-    parser.add_argument(
-        "action",
-        choices=["dev", "build", "preview", "upload", "deploy", "ios", "android", "convex"],
-    )
-    parser.add_argument("demo", nargs="?", choices=["browser", "expo"])
-    parser.add_argument("--optimized", action="store_true", help="expo dev: the optimized bundle")
+
+    BROWSER: ClassVar[str] = "@estifanos-sh/convex-embedded-demo-browser-vite"
+    EXPO: ClassVar[str] = "@estifanos-sh/convex-embedded-demo-expo"
+    DIST: ClassVar[str] = "demos/browser/vite/dist"
+
+    @override
+    @classmethod
+    def arguments(cls, parser: ArgumentParser) -> None:
+        parser.add_argument("action", choices=list(Action))
+        parser.add_argument("demo", nargs="?", choices=list(App))
+        parser.add_argument(
+            "--optimized", action="store_true", help="expo dev: the optimized bundle"
+        )
+
+    @override
+    def run(self, args: Namespace) -> None:
+        demo = args.demo or (
+            App.EXPO if args.action in {Action.IOS, Action.ANDROID} else App.BROWSER
+        )
+        match args.action, demo:
+            case Action.DEV, App.BROWSER:
+                self.shell.run("pnpm", "--filter", self.BROWSER, "dev")
+            case Action.DEV, App.EXPO:
+                start = "start:optimized" if args.optimized else "start"
+                self.shell.run("pnpm", "--filter", self.EXPO, start, env=self.expo())
+            case (Action.BUILD | Action.PREVIEW) as action, App.BROWSER:
+                self.shell.run("pnpm", "--filter", self.BROWSER, action)
+            case (Action.IOS | Action.ANDROID) as action, App.EXPO:
+                self.shell.run("pnpm", "--filter", self.EXPO, action, env=self.expo())
+            case Action.UPLOAD, App.BROWSER:
+                self.shell.run(
+                    self.workspace.vp, "exec", "static-hosting", "upload", "--dist", self.DIST
+                )
+            case Action.DEPLOY, App.BROWSER:
+                self.deploy()
+            case Action.CONVEX, _:
+                self.package()
+                self.shell.run(self.workspace.vp, "exec", "convex", "dev")
+            case action, demo:
+                raise ToolError(f"the {demo} demo has no {action} action")
+
+    def package(self) -> None:
+        self.shell.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
+
+    def deploy(self) -> None:
+        self.package()
+        Build(self.workspace, self.shell).wasm()
+        self.shell.run(
+            self.workspace.vp,
+            "exec",
+            "convex",
+            "deploy",
+            "--cmd",
+            f"pnpm --filter {self.BROWSER} build",
+            "--cmd-url-env-var-name",
+            "VITE_CONVEX_URL",
+        )
+        self.shell.run(
+            self.workspace.vp,
+            "exec",
+            "static-hosting",
+            "deploy",
+            "--skip-build",
+            "--skip-convex",
+            "--dist",
+            self.DIST,
+        )
+
+    def expo(self) -> dict[str, str | None]:
+        """Return Expo's deployment, `EXPO_PUBLIC_CONVEX_URL`, from the workspace `.env.local`.
+
+        The environment or the demo's own `.env` wins when either already sets it.
+        """
+        if os.environ.get("EXPO_PUBLIC_CONVEX_URL", "").strip():
+            return {}
+        return {"EXPO_PUBLIC_CONVEX_URL": self.workspace.deployment_url() or None}

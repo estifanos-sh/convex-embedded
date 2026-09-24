@@ -3,7 +3,7 @@ name = "tool"
 version = "0.0.0"
 description = "Orchestration for convex-embedded: builds, test lanes, validation and integration."
 requires-python = ">=3.14,<3.15"
-dependencies = ["brotli>=1.2.0"]
+dependencies = ["brotli>=1.2.0", "defusedxml>=0.7.1"]
 
 [project.scripts]
 tool = "tool.cli:main"
@@ -20,8 +20,46 @@ line-length = 100
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "PTH", "C4", "RET", "ANN"]
-ignore = ["E501", "PLR0913", "PLR2004", "PLR0911", "PLR0912", "PLR0915"]
+select = ["ALL"]
+# Each ignore is a deliberate project policy; everything else is fixed, never waived.
+ignore = [
+  # Docstrings are not required: a comment or docstring says only what the code cannot (CLAUDE.md).
+  # The D2xx/D4xx rules still format the docstrings that exist.
+  "D100",
+  "D101",
+  "D102",
+  "D103",
+  "D104",
+  "D105",
+  "D106",
+  "D107",
+  # D203 and D213 contradict D211 and D212; ruff keeps one of each pair.
+  "D203",
+  "D213",
+  # No per-file copyright header; the license is the repository's.
+  "CPY001",
+  # They conflict with `ruff format`, per ruff's documentation.
+  "COM812",
+  "ISC001",
+  # `tool` and its subpackages are implicit namespace packages, deliberately.
+  "INP001",
+  # The formatter owns line length.
+  "E501",
+  # A CLI prints.
+  "T201",
+  # Running tools as subprocesses, found on PATH, is this package's job.
+  "S603",
+  "S607",
+  # `ToolError` is the CLI's one user-facing error, printed as `tool <command>: <message>`. The
+  # message is written where the facts are; a class per message would add types nothing catches.
+  "TRY003",
+  "EM101",
+  "EM102",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# pytest's assertions are `assert`.
+"tests/**" = ["S101"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

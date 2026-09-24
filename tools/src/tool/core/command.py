@@ -1,15 +1,29 @@
-import argparse
-from collections.abc import Callable
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, ClassVar
 
-from tool.core.report import Outcome
-from tool.core.shell import Shell
-from tool.core.workspace import Workspace
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
 
-type Handler = Callable[[argparse.Namespace, Workspace, Shell], Outcome | None]
-type Commands = argparse._SubParsersAction[argparse.ArgumentParser]
+    from tool.core.outcome import Outcome
+    from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
 
 
-def command(commands: Commands, name: str, help: str, run: Handler) -> argparse.ArgumentParser:
-    parser = commands.add_parser(name, help=help, description=help)
-    parser.set_defaults(run=run)
-    return parser
+class Command(ABC):
+    """A `tool` subcommand: the arguments it declares, and `run` over what was parsed."""
+
+    name: ClassVar[str]
+    summary: ClassVar[str]
+    # A command that passes hands every argument it does not know to the tool it wraps.
+    passthrough: ClassVar[bool] = False
+
+    def __init__(self, workspace: Workspace, shell: Shell) -> None:
+        self.workspace = workspace
+        self.shell = shell
+
+    @classmethod
+    @abstractmethod
+    def arguments(cls, parser: ArgumentParser) -> None: ...
+
+    @abstractmethod
+    def run(self, args: Namespace) -> Outcome | None: ...

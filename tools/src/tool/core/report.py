@@ -1,92 +1,23 @@
 import json
+import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
-from xml.etree import ElementTree
+from typing import TYPE_CHECKING
 
-from tool.core.shell import Failure
+from tool.core.error import ToolError
+from tool.core.outcome import Outcome
+from tool.core.shell import Shell
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-@dataclass(frozen=True)
-class Tally:
-    """What a test run executed, from its machine-readable report."""
+    from tool.core.tally import Tally
 
-    executed: int = 0
-    failed: int = 0
-    skipped: int = 0
-    failures: tuple[str, ...] = ()
-
-    def __add__(self, other: Tally) -> Tally:
-        return Tally(
-            self.executed + other.executed,
-            self.failed + other.failed,
-            self.skipped + other.skipped,
-            self.failures + other.failures,
-        )
-
-    @staticmethod
-    def vitest(path: Path) -> Tally | None:
-        """A vitest `--reporter=json` report, or `None` when the run wrote none."""
-        try:
-            report = json.loads(path.read_text())
-        except OSError, ValueError:
-            return None
-        failed = report.get("numFailedTests", 0)
-        failures = tuple(
-            f"{Path(suite.get('name', '')).name} > {test.get('fullName', test.get('title', ''))}"
-            for suite in report.get("testResults", [])
-            for test in suite.get("assertionResults", [])
-            if test.get("status") == "failed"
-        )
-        return Tally(
-            executed=report.get("numPassedTests", 0) + failed,
-            failed=failed,
-            skipped=report.get("numPendingTests", 0) + report.get("numTodoTests", 0),
-            failures=failures,
-        )
-
-    @staticmethod
-    def junit(path: Path) -> Tally | None:
-        """A nextest JUnit report, or `None` when the run wrote none."""
-        try:
-            root = ElementTree.parse(path).getroot()
-        except OSError, ElementTree.ParseError:
-            return None
-        executed = skipped = 0
-        failures: list[str] = []
-        for case in root.iter("testcase"):
-            if case.find("skipped") is not None:
-                skipped += 1
-                continue
-            executed += 1
-            if case.find("failure") is not None or case.find("error") is not None:
-                failures.append(f"{case.get('classname', '')} {case.get('name', '')}".strip())
-        return Tally(executed, len(failures), skipped, tuple(failures))
+type Body = Callable[[Shell], Outcome | None]
 
 
-@dataclass(frozen=True)
-class Outcome:
-    """A step's result: the tests it ran, if it ran any, and why it failed, if it did."""
-
-    tally: Tally | None = None
-    problems: tuple[str, ...] = ()
-
-    @property
-    def ok(self) -> bool:
-        return not self.problems
-
-    def __add__(self, other: Outcome) -> Outcome:
-        tallies = [tally for tally in (self.tally, other.tally) if tally is not None]
-        tally = sum(tallies[1:], tallies[0]) if tallies else None
-        return Outcome(tally, self.problems + other.problems)
-
-    def raise_problems(self) -> None:
-        if self.problems:
-            raise Failure("\n".join(self.problems))
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Step:
     name: str
     ok: bool
@@ -111,13 +42,25 @@ class Report:
     directory: Path
     steps: list[Step] = field(default_factory=list)
 
+    @classmethod
+    def open(cls, name: str, directory: Path) -> Report:
+        directory.mkdir(parents=True, exist_ok=True)
+        return cls(name, directory)
+
+    def run(self, bodies: Mapping[str, Body], shell: Shell) -> None:
+        """Run each body as a step, its output logged to the step's own file."""
+        for name, body in bodies.items():
+            print(f"== {name} {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+            done = self.step(name, lambda log, body=body: body(shell.logged(log)))
+            print(done.line(), file=sys.stderr, flush=True)
+
     def step(self, name: str, body: Callable[[Path], Outcome | None]) -> Step:
         log = self.directory / f"{name}.txt"
         log.write_text("")
         started = time.monotonic()
         try:
             outcome = body(log) or Outcome()
-        except Failure as failure:
+        except ToolError as failure:
             outcome = Outcome(problems=(str(failure),))
         step = Step(
             name,
@@ -139,10 +82,15 @@ class Report:
         lines = [f"{self.name}: {'ok' if self.ok else 'FAILED'}"]
         for step in self.steps:
             lines.append(step.line())
-            lines.extend(f"     {problem}" for problem in _clip(step.problems, 5))
+            lines.extend(f"     {problem}" for problem in self.clip(step.problems, 5))
             if step.tally is not None:
-                lines.extend(f"     - {failure}" for failure in _clip(step.tally.failures, 20))
+                lines.extend(f"     - {failure}" for failure in self.clip(step.tally.failures, 20))
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def clip(items: Iterable[str], limit: int) -> list[str]:
+        listed = list(items)
+        return listed[:limit] + ([f"... {len(listed) - limit} more"] if len(listed) > limit else [])
 
     def write(self) -> None:
         document = {
@@ -152,8 +100,3 @@ class Report:
         }
         (self.directory / "report.json").write_text(json.dumps(document, indent=2) + "\n")
         (self.directory / "summary.txt").write_text(self.summary())
-
-
-def _clip(items: Iterable[str], limit: int) -> list[str]:
-    listed = list(items)
-    return listed[:limit] + ([f"... {len(listed) - limit} more"] if len(listed) > limit else [])

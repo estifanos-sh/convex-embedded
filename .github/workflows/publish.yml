@@ -182,8 +182,7 @@ jobs:
         run: |
           uv run tool check contract
           vp check
-          uv run tool check dead
-          uv run tool check clippy
+          uv run tool check dead rust
 
       - name: Verify storage migrations and release stress
         run: |

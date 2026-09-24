@@ -1,170 +1,217 @@
-import argparse
 import json
 import re
+from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, override
 
-from tool import size
-from tool.commands import build
-from tool.core.command import Commands, command
-from tool.core.shell import Failure, Shell
-from tool.core.workspace import Workspace
+from tool.commands.build import Build
+from tool.core.command import Command
+from tool.core.error import ToolError
+from tool.size.report import Sizes
 
-RUNTIME_FLAGS = {
-    "--rows": "EMBEDDED_BENCH_ROWS",
-    "--iterations": "EMBEDDED_BENCH_ITERATIONS",
-    "--layer": "EMBEDDED_BENCH_LAYER",
-    "--out": "EMBEDDED_BENCH_OUT",
-    "--warmups": "EMBEDDED_BENCH_WARMUPS",
-}
-CAUSAL_FLAGS = {
-    "--depths": "EMBEDDED_CAUSAL_BENCH_DEPTHS",
-    "--budget-ms": "EMBEDDED_CAUSAL_BENCH_BUDGET_MS",
-    "--hard-limit-ms": "EMBEDDED_CAUSAL_BENCH_HARD_LIMIT_MS",
-    "--operations": "EMBEDDED_CAUSAL_BENCH_OPERATIONS",
-    "--out": "EMBEDDED_CAUSAL_BENCH_OUT",
-    "--rounds": "EMBEDDED_CAUSAL_BENCH_ROUNDS",
-    "--seed-batch": "EMBEDDED_CAUSAL_BENCH_SEED_BATCH",
-    "--target-ms": "EMBEDDED_CAUSAL_BENCH_TARGET_MS",
-    "--timeout-ms": "EMBEDDED_CAUSAL_BENCH_TIMEOUT_MS",
-    "--writers": "EMBEDDED_CAUSAL_BENCH_WRITERS",
-}
-MERGE_SMOKE = (
-    ("merge", "engine", "engine/text_apply_linear/64", "--exact"),
-    ("merge", "engine", "engine/text_apply_concurrent_reverse/1024", "--exact"),
-    ("storage", "merge", "storage/merge/"),
-)
-SMOKE_TIMING = (
-    "--sample-size",
-    "10",
-    "--warm-up-time",
-    "0.01",
-    "--measurement-time",
-    "0.05",
-    "--noplot",
-)
-NODE_BENCH = (
-    "--config",
-    "tests/config/bench.ts",
-    "--project",
-    "bench",
-    "--disableConsoleIntercept",
-)
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
 
 
-def _flags(args: list[str], names: dict[str, str]) -> dict[str, str | None]:
-    """The environment a suite reads, from `--flag value` pairs; an unknown flag is refused."""
-    env: dict[str, str | None] = {}
-    rest = iter(args)
-    for flag in rest:
-        if flag not in names:
-            raise Failure(f"unknown flag {flag}; the suite takes {', '.join(names)}")
-        value = next(rest, None)
-        if value is None:
-            raise Failure(f"{flag} requires a value")
-        env[names[flag]] = value
-    return env
+class Suite(StrEnum):
+    RUN = "run"
+    CAUSAL = "causal"
+    SIZE = "size"
+    FOLD_COST = "fold-cost"
+    MERGE = "merge"
 
 
-def runtime(workspace: Workspace, shell: Shell, args: list[str]) -> None:
-    """The node runtime benchmarks, then the cold-start pass; native layers build the addon."""
-    smoke = "--smoke" in args
-    env = {
-        **workspace.environment(),
-        **_flags([arg for arg in args if arg != "--smoke"], RUNTIME_FLAGS),
-    }
-    if smoke:
-        env["EMBEDDED_BENCH_SMOKE"] = "1"
-    layers = (env.get("EMBEDDED_BENCH_LAYER") or "all").split(",")
-    if any(layer.strip() != "memory" for layer in layers):
-        build.native(workspace, shell)
-    out = env.get("EMBEDDED_BENCH_OUT")
-    shell.run(
-        workspace.vp,
-        "test",
-        "bench",
-        *NODE_BENCH,
-        *(["--outputJson", str(workspace.package / out)] if out else []),
-        cwd=workspace.package,
-        env=env,
-    )
-    if out:
-        env["EMBEDDED_BENCH_OUT"] = re.sub(r"(\.json)?$", ".cold.json", out, count=1)
-    shell.run(
-        workspace.vp,
-        "test",
-        "run",
-        *NODE_BENCH,
-        "tests/bench/runtime.ts",
-        cwd=workspace.package,
-        env=env,
-    )
-
-
-def causal(workspace: Workspace, shell: Shell, args: list[str]) -> None:
-    env = {**workspace.environment(), "EMBEDDED_BENCH_CAUSAL": "1", **_flags(args, CAUSAL_FLAGS)}
-    shell.run(
-        workspace.vp,
-        "test",
-        "run",
-        "--config",
-        "tests/vite.config.ts",
-        "--project",
-        "causal",
-        "--disableConsoleIntercept",
-        "tests/bench/causal.ts",
-        cwd=workspace.package,
-        env=env,
-    )
-
-
-def sizes(workspace: Workspace, shell: Shell, args: list[str]) -> None:
-    parser = argparse.ArgumentParser(prog="tool bench size")
-    parser.add_argument("--out", type=Path, help="write the report as JSON here")
-    parser.add_argument("--compare", type=Path, help="a previous JSON report to compare with")
-    parser.add_argument("--json", action="store_true", help="print the report as JSON")
-    parser.add_argument("--no-cargo", action="store_true", help="skip the cargo tree evidence")
-    options = parser.parse_args(args)
-    value = size.report(workspace, shell, cargo=not options.no_cargo)
-    if options.out:
-        options.out.write_text(json.dumps(value, indent=2) + "\n")
-    if options.json:
-        print(json.dumps(value, indent=2))
-        return
-    previous = json.loads(options.compare.read_text()) if options.compare else None
-    print(size.render(value, previous, str(options.compare) if options.compare else None))
-
-
-def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
-    match args.suite:
-        case "run":
-            runtime(workspace, shell, args.args)
-        case "causal":
-            causal(workspace, shell, args.args)
-        case "size":
-            sizes(workspace, shell, args.args)
-        case "fold-cost":
-            env = {"EMBEDDED_FOLD_COST_100K": "1"} if "--full" in args.args else {}
-            shell.run(
-                workspace.bin("tsx"), "tests/bench/fold-cost.ts", cwd=workspace.package, env=env
-            )
-        case _:
-            for crate, bench, *filters in MERGE_SMOKE:
-                shell.run(
-                    "cargo", "bench", "-p", crate, "--bench", bench, "--", *filters, *SMOKE_TIMING
-                )
-
-
-def register(commands: Commands) -> None:
-    parser = command(
-        commands,
-        "bench",
+class Bench(Command):
+    name = "bench"
+    summary = (
         "Benchmarks: the node runtime suite (run: --smoke, --rows, --iterations, --layer, --out, "
         "--warmups), causal settlement (causal: --rounds, --depths, --writers, --operations, "
         "--budget-ms, ...), the package size report (size: --out, --compare, --json, --no-cargo), "
-        "the fold byte model (fold-cost: --full for 100k groups), or the Rust merge smoke (merge).",
-        _run,
+        "the fold byte model (fold-cost: --full for 100k groups), or the Rust merge smoke (merge)."
     )
-    parser.add_argument(
-        "suite", nargs="?", default="run", choices=["run", "causal", "size", "fold-cost", "merge"]
+    # Each suite's flags, by destination, and the environment variable a value flag sets.
+    FLAGS = MappingProxyType(
+        {
+            Suite.RUN: MappingProxyType(
+                {
+                    "smoke": "EMBEDDED_BENCH_SMOKE",
+                    "rows": "EMBEDDED_BENCH_ROWS",
+                    "iterations": "EMBEDDED_BENCH_ITERATIONS",
+                    "layer": "EMBEDDED_BENCH_LAYER",
+                    "out": "EMBEDDED_BENCH_OUT",
+                    "warmups": "EMBEDDED_BENCH_WARMUPS",
+                }
+            ),
+            Suite.CAUSAL: MappingProxyType(
+                {
+                    "depths": "EMBEDDED_CAUSAL_BENCH_DEPTHS",
+                    "budget_ms": "EMBEDDED_CAUSAL_BENCH_BUDGET_MS",
+                    "hard_limit_ms": "EMBEDDED_CAUSAL_BENCH_HARD_LIMIT_MS",
+                    "operations": "EMBEDDED_CAUSAL_BENCH_OPERATIONS",
+                    "out": "EMBEDDED_CAUSAL_BENCH_OUT",
+                    "rounds": "EMBEDDED_CAUSAL_BENCH_ROUNDS",
+                    "seed_batch": "EMBEDDED_CAUSAL_BENCH_SEED_BATCH",
+                    "target_ms": "EMBEDDED_CAUSAL_BENCH_TARGET_MS",
+                    "timeout_ms": "EMBEDDED_CAUSAL_BENCH_TIMEOUT_MS",
+                    "writers": "EMBEDDED_CAUSAL_BENCH_WRITERS",
+                }
+            ),
+            Suite.SIZE: MappingProxyType(dict.fromkeys(("out", "compare", "json", "no_cargo"), "")),
+            Suite.FOLD_COST: MappingProxyType({"full": "EMBEDDED_FOLD_COST_100K"}),
+            Suite.MERGE: MappingProxyType({}),
+        }
     )
-    parser.set_defaults(passthrough=True)
+    VALUES = (
+        ("--rows", "run"),
+        ("--iterations", "run"),
+        ("--layer", "run"),
+        ("--warmups", "run"),
+        ("--out", "run, causal, size: where the report goes"),
+        ("--depths", "causal"),
+        ("--budget-ms", "causal"),
+        ("--hard-limit-ms", "causal"),
+        ("--operations", "causal"),
+        ("--rounds", "causal"),
+        ("--seed-batch", "causal"),
+        ("--target-ms", "causal"),
+        ("--timeout-ms", "causal"),
+        ("--writers", "causal"),
+    )
+    SWITCHES = (
+        ("--smoke", "run: a quick pass"),
+        ("--json", "size: print the report as JSON"),
+        ("--no-cargo", "size: skip the cargo tree evidence"),
+        ("--full", "fold-cost: 100k groups"),
+    )
+    MERGE_SMOKE = (
+        ("merge", "engine", "engine/text_apply_linear/64", "--exact"),
+        ("merge", "engine", "engine/text_apply_concurrent_reverse/1024", "--exact"),
+        ("storage", "merge", "storage/merge/"),
+    )
+    SMOKE_TIMING = (
+        "--sample-size",
+        "10",
+        "--warm-up-time",
+        "0.01",
+        "--measurement-time",
+        "0.05",
+        "--noplot",
+    )
+    NODE_BENCH = (
+        "--config",
+        "tests/config/bench.ts",
+        "--project",
+        "bench",
+        "--disableConsoleIntercept",
+    )
+
+    @classmethod
+    @override
+    def arguments(cls, parser: ArgumentParser) -> None:
+        parser.add_argument("suite", nargs="?", default=Suite.RUN, type=Suite, choices=list(Suite))
+        for flag, applies in cls.VALUES:
+            parser.add_argument(flag, help=applies)
+        parser.add_argument("--compare", type=Path, help="size: a previous JSON report")
+        for flag, applies in cls.SWITCHES:
+            parser.add_argument(flag, action="store_true", help=applies)
+
+    @override
+    def run(self, args: Namespace) -> None:
+        flags = self.FLAGS[args.suite]
+        stray = [
+            name
+            for suite in self.FLAGS.values()
+            for name in suite
+            if name not in flags and getattr(args, name) not in {None, False}
+        ]
+        if stray:
+            listed = ", ".join(f"--{name.replace('_', '-')}" for name in sorted(set(stray)))
+            raise ToolError(f"{listed} does not apply to bench {args.suite}")
+        env = {
+            variable: "1" if value is True else str(value)
+            for name, variable in flags.items()
+            if variable and (value := getattr(args, name)) not in {None, False}
+        }
+        match args.suite:
+            case Suite.RUN:
+                self.runtime(env)
+            case Suite.CAUSAL:
+                self.causal(env)
+            case Suite.SIZE:
+                self.sizes(args)
+            case Suite.FOLD_COST:
+                self.shell.run(
+                    self.workspace.bin("tsx"),
+                    "tests/bench/fold-cost.ts",
+                    cwd=self.workspace.package,
+                    env=env,
+                )
+            case Suite.MERGE:
+                for crate, bench, *filters in self.MERGE_SMOKE:
+                    self.shell.run(
+                        "cargo",
+                        "bench",
+                        "-p",
+                        crate,
+                        "--bench",
+                        bench,
+                        "--",
+                        *filters,
+                        *self.SMOKE_TIMING,
+                    )
+
+    def runtime(self, flags: dict[str, str]) -> None:
+        """Run the node runtime benchmarks, then the cold-start pass; native layers build the addon."""
+        workspace = self.workspace
+        env = {**workspace.environment(), **flags}
+        layers = (env.get("EMBEDDED_BENCH_LAYER") or "all").split(",")
+        if any(layer.strip() != "memory" for layer in layers):
+            Build(workspace, self.shell).native()
+        out = env.get("EMBEDDED_BENCH_OUT")
+        self.shell.run(
+            workspace.vp,
+            "test",
+            "bench",
+            *self.NODE_BENCH,
+            *(["--outputJson", str(workspace.package / out)] if out else []),
+            cwd=workspace.package,
+            env=env,
+        )
+        if out:
+            env["EMBEDDED_BENCH_OUT"] = re.sub(r"(\.json)?$", ".cold.json", out, count=1)
+        self.shell.run(
+            workspace.vp,
+            "test",
+            "run",
+            *self.NODE_BENCH,
+            "tests/bench/runtime.ts",
+            cwd=workspace.package,
+            env=env,
+        )
+
+    def causal(self, flags: dict[str, str]) -> None:
+        env = {**self.workspace.environment(), "EMBEDDED_BENCH_CAUSAL": "1", **flags}
+        self.shell.run(
+            self.workspace.vp,
+            "test",
+            "run",
+            "--config",
+            "tests/vite.config.ts",
+            "--project",
+            "causal",
+            "--disableConsoleIntercept",
+            "tests/bench/causal.ts",
+            cwd=self.workspace.package,
+            env=env,
+        )
+
+    def sizes(self, args: Namespace) -> None:
+        value = Sizes(self.workspace, self.shell).read(cargo=not args.no_cargo)
+        if args.out:
+            Path(args.out).write_text(json.dumps(value, indent=2) + "\n")
+        if args.json:
+            print(json.dumps(value, indent=2))
+            return
+        previous = json.loads(args.compare.read_text()) if args.compare else None
+        print(Sizes.render(value, previous, str(args.compare) if args.compare else None))

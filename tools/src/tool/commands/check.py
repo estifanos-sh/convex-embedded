@@ -1,95 +1,116 @@
-import argparse
+from enum import StrEnum
+from typing import TYPE_CHECKING, override
 
-from tool.commands.contract import Contract
+from tool.contract.contract import Contract
 from tool.core.budget import Budget
-from tool.core.command import Commands, command
-from tool.core.shell import Failure, Shell
-from tool.core.workspace import Workspace
+from tool.core.command import Command
 
-DEAD_CODE = (
-    ("--unused-files", "--unused-exports", "--unused-types", "--boundary-violations"),
-    ("--unused-files", "--unused-exports", "--production"),
-    (
-        "--unused-exports",
-        "--include-entry-exports",
-        "--production",
-        "--type-aware",
-        "--file",
-        "demos/app/convex/embedded.generated.ts",
-    ),
-)
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
 
 
-def contract(workspace: Workspace, shell: Shell) -> None:
-    [generated] = Contract.open(workspace, shell)
-    generated.check(workspace)
+class Gate(StrEnum):
+    CONTRACT = "contract"
+    SHAPE = "shape"
+    TS = "ts"
+    PY = "py"
+    DEAD = "dead"
+    RUST = "rust"
 
 
-def dead(workspace: Workspace, shell: Shell) -> None:
-    for flags in DEAD_CODE:
-        shell.run(workspace.vp, "exec", "fallow", "dead-code", *flags, "--fail-on-issues")
+class Check(Command):
+    name = "check"
+    summary = (
+        "Static gates: generated contracts (contract), shape rules (shape: ast-grep), TypeScript "
+        "(ts: vp check), Python (py: ruff, ty, pytest), dead code (dead: fallow), Rust (rust: "
+        "rustfmt, clippy)."
+    )
+    DEAD_CODE = (
+        ("--unused-files", "--unused-exports", "--unused-types", "--boundary-violations"),
+        ("--unused-files", "--unused-exports", "--production"),
+        (
+            "--unused-exports",
+            "--include-entry-exports",
+            "--production",
+            "--type-aware",
+            "--file",
+            "demos/app/convex/embedded.generated.ts",
+        ),
+    )
 
+    @override
+    @classmethod
+    def arguments(cls, parser: ArgumentParser) -> None:
+        parser.add_argument(
+            "only", nargs="*", choices=list(Gate), help=f"run only these gates: {', '.join(Gate)}"
+        )
 
-def clippy(workspace: Workspace, shell: Shell) -> None:
-    with Budget.open(shell.env).jobserver.acquire(shell, "clippy") as built:
-        for features in (("--all-features",), ()):
-            built.run(
-                "cargo",
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                *features,
-                "--locked",
-                "--",
-                "-D",
-                "warnings",
+    @override
+    def run(self, args: Namespace) -> None:
+        for gate in args.only or Gate:
+            self.gate(Gate(gate))
+
+    def gate(self, gate: Gate) -> None:
+        match gate:
+            case Gate.CONTRACT:
+                self.contract()
+            case Gate.SHAPE:
+                self.shape()
+            case Gate.TS:
+                self.ts()
+            case Gate.PY:
+                self.py()
+            case Gate.DEAD:
+                self.dead()
+            case Gate.RUST:
+                self.rust()
+
+    def contract(self) -> None:
+        [generated] = Contract.open(self.workspace, self.shell)
+        generated.check(self.workspace)
+
+    def shape(self) -> None:
+        self.shell.run(self.workspace.vp, "run", "shape")
+
+    def ts(self) -> None:
+        self.vp()
+
+    def vp(self) -> None:
+        self.shell.run(self.workspace.vp, "check")
+
+    def py(self) -> None:
+        self.python()
+
+    def python(self) -> None:
+        self.shell.run("uv", "run", "ruff", "format", "--check", "tools")
+        self.shell.run("uv", "run", "ruff", "check", "tools")
+        self.shell.run("uv", "run", "ty", "check", "tools")
+        self.shell.run("uv", "run", "pytest", "-q", "tools/tests")
+
+    def dead(self) -> None:
+        for flags in self.DEAD_CODE:
+            self.shell.run(
+                self.workspace.vp, "exec", "fallow", "dead-code", *flags, "--fail-on-issues"
             )
 
+    def rust(self) -> None:
+        self.fmt()
+        self.clippy()
 
-def fmt(workspace: Workspace, shell: Shell) -> None:
-    shell.run("cargo", "fmt", "--check")
+    def fmt(self) -> None:
+        self.shell.run("cargo", "fmt", "--check")
 
-
-def vp(workspace: Workspace, shell: Shell) -> None:
-    shell.run(workspace.vp, "check")
-
-
-def shape(workspace: Workspace, shell: Shell) -> None:
-    shell.run(workspace.vp, "run", "shape")
-
-
-def python(workspace: Workspace, shell: Shell) -> None:
-    shell.run("uv", "run", "ruff", "format", "--check", "tools")
-    shell.run("uv", "run", "ruff", "check", "tools")
-    shell.run("uv", "run", "ty", "check", "tools")
-    shell.run("uv", "run", "pytest", "-q", "tools/tests")
-
-
-STEPS = {
-    "contract": contract,
-    "fmt": fmt,
-    "vp": vp,
-    "shape": shape,
-    "python": python,
-    "dead": dead,
-    "clippy": clippy,
-}
-
-
-def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
-    unknown = set(args.only) - STEPS.keys()
-    if unknown:
-        raise Failure(f"unknown gates {sorted(unknown)}; choose from {list(STEPS)}")
-    for name in args.only or STEPS:
-        STEPS[name](workspace, shell)
-
-
-def register(commands: Commands) -> None:
-    parser = command(
-        commands,
-        "check",
-        "Static gates: generated contracts, rustfmt, vp check, shape rules (ast-grep), "
-        "the Python tooling (ruff, ty, pytest), dead code (fallow), clippy.",
-        _run,
-    )
-    parser.add_argument("only", nargs="*", help=f"run only these gates: {', '.join(STEPS)}")
+    def clippy(self) -> None:
+        with Budget.open(self.shell.env).jobserver.acquire(self.shell, "clippy") as built:
+            for features in (("--all-features",), ()):
+                built.run(
+                    "cargo",
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    *features,
+                    "--locked",
+                    "--",
+                    "-D",
+                    "warnings",
+                )

@@ -8,33 +8,33 @@ from functools import cached_property
 from pathlib import Path
 
 
-def env_file(path: Path) -> dict[str, str]:
-    """The assignments of a dotenv file, or none when it is absent."""
-    if not path.exists():
-        return {}
-    values: dict[str, str] = {}
-    for raw in path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        name, _, value = line.removeprefix("export ").partition("=")
-        value = value.strip()
-        if value[:1] in {'"', "'"}:
-            value = shlex.split(value)[0] if value else ""
-        else:
-            value = value.split(" #", 1)[0].strip()
-        values[name.strip()] = value
-    return values
-
-
 @dataclass(frozen=True)
 class Workspace:
     root: Path
 
     @staticmethod
-    def open() -> Workspace:
+    def dotenv(path: Path) -> dict[str, str]:
+        """Return the assignments of a dotenv file, or none when it is absent."""
+        if not path.exists():
+            return {}
+        values: dict[str, str] = {}
+        for raw in path.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, _, value = line.removeprefix("export ").partition("=")
+            value = value.strip()
+            if value[:1] in {'"', "'"}:
+                value = shlex.split(value)[0] if value else ""
+            else:
+                value = value.split(" #", 1)[0].strip()
+            values[name.strip()] = value
+        return values
+
+    @classmethod
+    def open(cls) -> Workspace:
         # tools/src/tool/core/workspace.py: uv installs the project editable, so this is the checkout.
-        return Workspace(Path(__file__).resolve().parents[4])
+        return cls(Path(__file__).resolve().parents[4])
 
     @property
     def package(self) -> Path:
@@ -45,25 +45,28 @@ class Workspace:
         return self.root / ".env.local"
 
     def value(self, name: str, file: Path | None = None) -> str | None:
-        """An environment variable, else its assignment in `file` (the workspace `.env.local`)."""
+        """Return an environment variable, else its assignment in `file` (the workspace `.env.local`)."""
         override = os.environ.get(name, "").strip()
         if override:
             return override
-        return env_file(file or self.env_path).get(name, "").strip() or None
+        return self.dotenv(file or self.env_path).get(name, "").strip() or None
 
     def deployment_url(self) -> str:
         names = ("VITE_CONVEX_URL", "CONVEX_URL")
         for name in names:
             if value := os.environ.get(name, "").strip():
                 return value
-        file = env_file(self.env_path)
+        file = self.dotenv(self.env_path)
         return next((file[name].strip() for name in names if file.get(name, "").strip()), "")
 
     def environment(self) -> dict[str, str]:
-        """What the TypeScript tests read from their environment: the workspace `.env.local`,
-        and the fixture deployment's URL and admin key. A variable already set wins."""
-        values = env_file(self.env_path)
-        fixture = env_file(self.package / "tests/fixture/.env.local")
+        """Return what the TypeScript tests read from their environment.
+
+        That is the workspace `.env.local`, and the fixture deployment's URL and admin key. A
+        variable already set wins.
+        """
+        values = self.dotenv(self.env_path)
+        fixture = self.dotenv(self.package / "tests/fixture/.env.local")
         if url := fixture.get("VITE_CONVEX_URL") or fixture.get("CONVEX_URL"):
             values["CONVEX_EMBEDDED_FIXTURE_URL"] = url
         if key := fixture.get("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY"):
@@ -77,7 +80,7 @@ class Workspace:
         return self.value("CONVEX_EMBEDDED_VP") or str(self.root / "node_modules/.bin/vp")
 
     def bin(self, name: str) -> str:
-        """A package binary from `node_modules/.bin`, the package's before the workspace's."""
+        """Return a package binary from `node_modules/.bin`, the package's before the workspace's."""
         for base in (self.package, self.root):
             candidate = base / "node_modules/.bin" / name
             if candidate.exists():
@@ -95,7 +98,7 @@ class Workspace:
         return Path(tempfile.gettempdir()) / "embedded-target" / key
 
     def contract(self, source: str, name: str) -> str:
-        """A generated contract id, read from the TypeScript module the generator wrote."""
+        """Return a generated contract id, read from the TypeScript module the generator wrote."""
         text = (self.package / source).read_text()
         match = re.search(rf'{name}\s*=\s*"([^"]+)"', text)
         if match is None:

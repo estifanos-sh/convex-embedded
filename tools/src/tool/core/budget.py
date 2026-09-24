@@ -12,13 +12,17 @@ import os
 import sys
 import time
 import tomllib
-from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tool.core.jobserver import Jobserver
 from tool.core.lock import Lock
-from tool.core.shell import Shell
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Mapping
+
+    from tool.core.shell import Shell
 
 # Set in the environment of whatever runs under a slot, child `tool` processes included, so a step
 # nested in a leased one runs inside that lease instead of waiting on the budget it holds.
@@ -27,7 +31,7 @@ COMMAND = "CONVEX_EMBEDDED_BUDGET_COMMAND"
 POLL = 0.25
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Lease:
     """The cores a step's slots grant it."""
 
@@ -39,7 +43,7 @@ class Lease:
         return cls(int(value)) if value.isdigit() and int(value) > 0 else None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Holder:
     slot: int
     pid: int
@@ -59,7 +63,7 @@ class Holder:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Budget:
     directory: Path
     slots: int
@@ -68,7 +72,7 @@ class Budget:
 
     @classmethod
     def open(cls, env: Mapping[str, str]) -> Budget:
-        """The budget `CONVEX_EMBEDDED_BUDGET_{DIR,SLOTS,CORES,TOKENS}` or its `config.toml` sets."""
+        """Open the budget `CONVEX_EMBEDDED_BUDGET_{DIR,SLOTS,CORES,TOKENS}` or its `config.toml` sets."""
         cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         directory = Path(env.get("CONVEX_EMBEDDED_BUDGET_DIR") or cache / "convex-embedded/budget")
         directory.mkdir(parents=True, exist_ok=True)
@@ -97,7 +101,7 @@ class Budget:
         return self.directory / f"slot-{slot}.lock"
 
     def _waiting(self, shell: Shell, what: str) -> Callable[[], None]:
-        """Says, the first time it is called, what `what` is waiting for."""
+        """Return a callback that says, the first time it is called, what `what` waits for."""
         said: list[bool] = []
 
         def wait() -> None:
@@ -112,21 +116,20 @@ class Budget:
         return wait
 
     @contextlib.contextmanager
-    def _gate(self, shared: bool, wait: Callable[[], None]) -> Iterator[None]:
+    def _gate(self, wait: Callable[[], None], *, shared: bool) -> Iterator[None]:
         gate = self.directory / "gate.lock"
-        lock = Lock.open(gate, shared, block=False)
+        lock = Lock.open(gate, shared=shared, block=False)
         if lock is None:
             wait()
-            lock = Lock.open(gate, shared)
+            lock = Lock.open(gate, shared=shared)
         try:
             yield
         finally:
-            if lock is not None:
-                lock.close()
+            lock.close()
 
     def _one(self, wait: Callable[[], None]) -> dict[int, Lock]:
         while True:
-            with self._gate(True, wait):
+            with self._gate(wait, shared=True):
                 for slot in range(self.slots):
                     lock = Lock.open(self._path(slot), block=False)
                     if lock is not None:
@@ -137,14 +140,12 @@ class Budget:
     def _every(self, wait: Callable[[], None]) -> dict[int, Lock]:
         locks: dict[int, Lock] = {}
         try:
-            with self._gate(False, wait):
+            with self._gate(wait, shared=False):
                 for slot in range(self.slots):
                     lock = Lock.open(self._path(slot), block=False)
                     if lock is None:
                         wait()
                         lock = Lock.open(self._path(slot))
-                    if lock is None:
-                        raise AssertionError("a blocking flock returned without the lock")
                     locks[slot] = lock
         except BaseException:
             for lock in locks.values():
@@ -154,9 +155,9 @@ class Budget:
 
     @contextlib.contextmanager
     def acquire(
-        self, shell: Shell, what: str = "this step", whole: bool = False
+        self, shell: Shell, what: str = "this step", *, whole: bool = False
     ) -> Iterator[Shell]:
-        """One slot, or with `whole` every slot; the shell it yields sizes nextest to them."""
+        """Hold one slot, or with `whole` every slot; the shell it yields sizes nextest to them."""
         if Lease.decode(shell.env) is not None:
             yield shell
             return
@@ -180,7 +181,7 @@ class Budget:
                 lock.close()
 
     def holders(self) -> list[Holder]:
-        """The slots held right now, read from the slots whose lock is taken."""
+        """Return the slots held right now, read from the slots whose lock is taken."""
         return [
             Holder.decode(slot, fields)
             for slot in range(self.slots)

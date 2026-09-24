@@ -1,0 +1,37 @@
+id: no-module-function
+language: python
+severity: error
+message: A module-level function stands in for a class.
+note: |
+  Behaviour is a class, one receiver per file, and a command is a class with a `run` method
+  (AGENTS.md, Shape). `cli.py`'s `main` is the one entry point, the target of `[project.scripts]`.
+files:
+  - tools/src/tool/**/*.py
+ignores:
+  - tools/src/tool/cli.py
+rule:
+  any:
+    - kind: function_definition
+      inside:
+        kind: module
+    - kind: decorated_definition
+      inside:
+        kind: module
+      has:
+        field: definition
+        kind: function_definition
+---
+id: no-module-function-cli
+language: python
+severity: error
+message: A module-level function stands in for a class; `main` is the only one `cli.py` keeps.
+files:
+  - tools/src/tool/cli.py
+rule:
+  kind: function_definition
+  inside:
+    kind: module
+  not:
+    has:
+      field: name
+      regex: ^main$

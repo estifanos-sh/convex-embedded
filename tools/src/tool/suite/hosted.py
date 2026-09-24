@@ -1,0 +1,70 @@
+import json
+from http.client import HTTPSConnection
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
+
+from tool.core.error import ToolError
+
+if TYPE_CHECKING:
+    from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
+
+
+class Hosted:
+    """The deployment the hosted browser tests run against, and whether it is on this contract."""
+
+    TIMEOUT = 30
+
+    def __init__(self, workspace: Workspace, shell: Shell) -> None:
+        self.workspace = workspace
+        self.shell = shell
+
+    @property
+    def contract(self) -> str:
+        return self.workspace.contract("src/contract/generated.ts", "CURRENT_WIRE_CONTRACT_ID")
+
+    def unhosted(self) -> str | None:
+        """Return why the hosted tests cannot run against the configured deployment, or `None`."""
+        remote = self.workspace.deployment_url()
+        if not remote:
+            return "VITE_CONVEX_URL names no deployment."
+        url = urlparse(remote)
+        if url.scheme != "https":
+            return f"hosted browser tests need an HTTPS Convex URL, received {remote}."
+        deployment = self.workspace.value("CONVEX_DEPLOYMENT")
+        if deployment:
+            name = deployment.split(":", 1)[-1]
+            if not (url.hostname or "").startswith(f"{name}."):
+                raise ToolError(
+                    f"CONVEX_DEPLOYMENT {deployment} does not match VITE_CONVEX_URL {remote}"
+                )
+        contract = self.contract
+        origin = f"{url.scheme}://{url.netloc}"
+        found = self.identity(url.netloc, origin, contract)
+        if found != contract:
+            return f"the deployment at {origin} is at contract {found or 'missing'}, this revision at {contract}."
+        self.shell.say(f"Verified Embedded deployment {origin} at contract {contract}.")
+        return None
+
+    def identity(self, host: str, origin: str, contract: str) -> str | None:
+        """Return the contract the deployment at `host` answers an identity pull with."""
+        answer = self.query(
+            host, "embedded:pull", {"request": {"kind": "identity", "contractIds": [contract]}}
+        )
+        if answer.get("status") == "success":
+            return (answer.get("value") or {}).get("contractId")
+        data = answer.get("errorData")
+        if not isinstance(data, dict) or data.get("code") != "EMBEDDED_PROTOCOL_MISMATCH":
+            raise ToolError(f"identity query to {origin} failed: {answer.get('errorMessage')}")
+        expected = data.get("expected") or ["unknown"]
+        return expected[0] if isinstance(expected[0], str) else "unknown"
+
+    def query(self, host: str, path: str, args: dict[str, Any]) -> dict[str, Any]:
+        body = json.dumps({"path": path, "args": args, "format": "json"})
+        connection = HTTPSConnection(host, timeout=self.TIMEOUT)
+        try:
+            connection.request("POST", "/api/query", body, {"Content-Type": "application/json"})
+            # An error status still carries the JSON answer that names the failure.
+            return json.load(connection.getresponse())
+        finally:
+            connection.close()

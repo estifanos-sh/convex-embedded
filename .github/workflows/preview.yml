@@ -147,9 +147,8 @@ jobs:
       - name: Check
         run: |
           vp check
-          uv run tool check dead
-          uv run tool check clippy
-          uv run tool rust
+          uv run tool check dead rust
+          uv run tool test rust
 
       - name: Build the node native addon
         # The storage lane's protocol equivalence harness drives the testkit ingest hooks.

@@ -45,7 +45,7 @@ export default defineConfig({
       // The Shape rules `vp check` cannot express: `sgconfig.yml` lists them.
       shape: {
         command: "ast-grep scan",
-        input: ["sgconfig.yml", ".ast-grep/**", "packages/*/src/**/*.ts"],
+        input: ["sgconfig.yml", ".ast-grep/**", "packages/*/src/**/*.ts", "tools/src/**/*.py"],
       },
     },
   },

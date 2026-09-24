@@ -4,8 +4,8 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -13,7 +13,16 @@ from tool.core.budget import Budget, Lease
 from tool.core.lock import Lock
 from tool.core.shell import Shell
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 HOLDER = Path(__file__).with_name("holder.py")
+SLOTS = 2
+CORES = 3
+TOKENS = 2
+# A freed slot or token is taken well inside this; a wait on a held one takes at least `HELD`.
+PROMPT = 5.0
+HELD = 0.5
 
 
 @pytest.fixture
@@ -21,9 +30,9 @@ def env(tmp_path: Path) -> Iterator[dict[str, str]]:
     values = {
         **os.environ,
         "CONVEX_EMBEDDED_BUDGET_DIR": str(tmp_path / "budget"),
-        "CONVEX_EMBEDDED_BUDGET_SLOTS": "2",
-        "CONVEX_EMBEDDED_BUDGET_CORES": "3",
-        "CONVEX_EMBEDDED_BUDGET_TOKENS": "2",
+        "CONVEX_EMBEDDED_BUDGET_SLOTS": str(SLOTS),
+        "CONVEX_EMBEDDED_BUDGET_CORES": str(CORES),
+        "CONVEX_EMBEDDED_BUDGET_TOKENS": str(TOKENS),
     }
     for name in ("CONVEX_EMBEDDED_BUDGET_LEASE", "MAKEFLAGS"):
         values.pop(name, None)
@@ -87,11 +96,11 @@ def test_contending_processes_never_exceed_the_slots(env: dict[str, str], tmp_pa
     processes = [_holder(env, "slot", 0.3, record) for _ in range(6)]
     for process in processes:
         assert process.wait(timeout=30) == 0, process.stderr and process.stderr.read()
-    assert _overlap(record) == 2
+    assert _overlap(record) == SLOTS
     for line in record.read_text().splitlines():
         leased = json.loads(line)["env"]
-        assert leased["CONVEX_EMBEDDED_BUDGET_LEASE"] == "3"
-        assert leased["NEXTEST_TEST_THREADS"] == "3"
+        assert leased["CONVEX_EMBEDDED_BUDGET_LEASE"] == str(CORES)
+        assert leased["NEXTEST_TEST_THREADS"] == str(CORES)
 
 
 def test_a_killed_holder_frees_its_slot(env: dict[str, str], tmp_path: Path) -> None:
@@ -104,8 +113,8 @@ def test_a_killed_holder_frees_its_slot(env: dict[str, str], tmp_path: Path) -> 
     holders[0].wait()
     started = time.monotonic()
     with budget.acquire(Shell(tmp_path, env)) as leased:
-        assert Lease.decode(leased.env) == Lease(3)
-        assert time.monotonic() - started < 5
+        assert Lease.decode(leased.env) == Lease(CORES)
+        assert time.monotonic() - started < PROMPT
         assert {h.pid for h in budget.holders()} == {os.getpid(), holders[1].pid}
     holders[1].kill()
     holders[1].wait()
@@ -120,12 +129,12 @@ def test_whole_waits_for_every_slot_and_says_so_once(env: dict[str, str], tmp_pa
     started = time.monotonic()
     with Budget.open(env).acquire(Shell(tmp_path, env, log), "validate", whole=True) as leased:
         waited = time.monotonic() - started
-        assert Lease.decode(leased.env) == Lease(6)
-        assert len(Budget.open(env).holders()) == 2
+        assert Lease.decode(leased.env) == Lease(CORES * SLOTS)
+        assert len(Budget.open(env).holders()) == SLOTS
         with Budget.open(env).acquire(leased) as nested:
             assert nested is leased
     holder.wait(timeout=10)
-    assert waited > 0.5
+    assert waited > HELD
     said = log.read_text().splitlines()
     assert len(said) == 1
     assert said[0].startswith("budget: validate waits for slot")
@@ -137,7 +146,7 @@ def test_builds_draw_from_one_jobserver(env: dict[str, str], tmp_path: Path) -> 
     processes = [_holder(env, "compile", 0.3, record) for _ in range(6)]
     for process in processes:
         assert process.wait(timeout=30) == 0, process.stderr and process.stderr.read()
-    assert _overlap(record) == 2
+    assert _overlap(record) == TOKENS
     fifo = Budget.open(env).jobserver.fifo
     for line in record.read_text().splitlines():
         built = json.loads(line)["env"]
@@ -156,7 +165,7 @@ def test_a_killed_build_token_is_refilled(env: dict[str, str], tmp_path: Path) -
     killed.wait()
     started = time.monotonic()
     with budget.jobserver.acquire(Shell(tmp_path, env)):
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < PROMPT
 
 
 def test_a_child_inherits_the_build_lock(env: dict[str, str], tmp_path: Path) -> None:

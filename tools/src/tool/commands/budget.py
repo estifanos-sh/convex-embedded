@@ -1,27 +1,29 @@
-import argparse
 import time
+from typing import TYPE_CHECKING, override
 
 from tool.core.budget import Budget
-from tool.core.command import Commands, command
-from tool.core.shell import Shell
-from tool.core.workspace import Workspace
+from tool.core.command import Command
+
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
 
 
-class Status:
+class Status(Command):
     """`tool budget`: the jobserver builds draw from and the slots held right now."""
 
-    @classmethod
-    def register(cls, commands: Commands) -> None:
-        command(
-            commands,
-            "budget",
-            "The machine budget every `tool` process shares: the jobserver builds draw from, and "
-            "the slots held for test runs (by lane, command and pid).",
-            cls().run,
-        )
+    name = "budget"
+    summary = (
+        "The machine budget every `tool` process shares: the jobserver builds draw from, and "
+        "the slots held for test runs (by lane, command and pid)."
+    )
 
-    def run(self, args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
-        budget = Budget.open(shell.env)
+    @override
+    @classmethod
+    def arguments(cls, parser: ArgumentParser) -> None: ...
+
+    @override
+    def run(self, args: Namespace) -> None:
+        budget = Budget.open(self.shell.env)
         jobserver = budget.jobserver
         owner = jobserver.owner
         print(f"budget {budget.directory}")

@@ -1,191 +1,186 @@
-import argparse
 import json
-import sys
 import tempfile
 import time
-from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING, override
 
-from tool.commands import bindings, build, check, mutants, rust, test
+from tool.commands.build import Build
+from tool.commands.check import Check
+from tool.commands.generate import Generate
+from tool.commands.mutants import Mutants
+from tool.commands.test import Test
 from tool.core.budget import Budget
-from tool.core.command import Commands, command
-from tool.core.report import Outcome, Report, Tally
-from tool.core.shell import Failure, Shell
-from tool.core.workspace import Workspace
+from tool.core.command import Command
+from tool.core.error import ToolError
+from tool.core.outcome import Outcome
+from tool.core.report import Report
+from tool.core.tally import Tally
+from tool.suite.rust import Rust
 
-type Body = Callable[[Workspace, Shell], Outcome | None]
+if TYPE_CHECKING:
+    from argparse import ArgumentParser, Namespace
 
-LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit")
+    from tool.core.report import Body
 
 
-def _deploy(workspace: Workspace, shell: Shell) -> None:
-    shell.run(workspace.vp, "exec", "convex", "dev", "--once")
-    shell.run(
-        workspace.vp, "exec", "convex", "dev", "--once", cwd=workspace.package / "tests/fixture"
+class Validate(Command):
+    name = "validate"
+    LANES = ("unit", "storage", "server", "surface", "runtime", "remote", "demo-unit")
+    STEPS = (
+        "install",
+        "generate",
+        "contract",
+        "fmt",
+        "check",
+        "dead",
+        "clippy",
+        "native",
+        "wasm",
+        "deploy",
+        "rust",
+        *LANES,
+        "browser",
+        "smoke",
     )
-
-
-def _native(workspace: Workspace, shell: Shell) -> None:
-    build.native(
-        workspace, shell.with_env({"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"}), "testkit"
-    )
-
-
-def _rust(workspace: Workspace, shell: Shell, *selection: str) -> Outcome:
-    with (
-        Budget.open(shell.env).acquire(shell, "nextest") as leased,
-        Budget.open(leased.env).jobserver.acquire(leased) as built,
-    ):
-        return _nextest(workspace, built, *selection)
-
-
-def _nextest(workspace: Workspace, shell: Shell, *selection: str) -> Outcome:
-    metadata = json.loads(shell.read("cargo", "metadata", "--format-version", "1", "--no-deps"))
-    junit = Path(metadata["target_directory"]) / "nextest/ci/junit.xml"
-    junit.unlink(missing_ok=True)
-    code = shell.run(
-        "cargo",
-        "nextest",
-        "run",
-        "--workspace",
-        "--all-features",
-        "--locked",
-        "--profile",
-        "ci",
-        "--no-fail-fast",
-        *selection,
-        check=False,
-    )
-    tally = Tally.junit(junit)
-    if tally is None:
-        return Outcome(problems=(f"nextest exited {code} and wrote no JUnit report at {junit}",))
-    return Outcome(tally, () if code == 0 else (f"nextest exited {code}",))
-
-
-def _install(workspace: Workspace, shell: Shell) -> None:
-    shell.run("pnpm", "install")
-
-
-def _wasm(workspace: Workspace, shell: Shell) -> None:
-    build.wasm(workspace, shell)
-
-
-def _affected(workspace: Workspace, shell: Shell) -> Outcome | None:
-    selected = rust.affected(workspace, shell)
-    if selected is None:
-        shell.say("No Rust crate changed in the working-copy change.")
-        return None
-    return _rust(workspace, shell, "-E", selected)
-
-
-def _lane(name: str) -> Body:
-    return lambda workspace, shell: test.lane(workspace, shell, name)
-
-
-STEPS: dict[str, Body] = {
-    "install": _install,
-    "bindings": bindings.bindings,
-    "contract": check.contract,
-    "fmt": check.fmt,
-    "check": check.vp,
-    "dead": check.dead,
-    "clippy": check.clippy,
-    "native": _native,
-    "wasm": _wasm,
-    "deploy": _deploy,
-    "rust": _rust,
-    **{lane: _lane(lane) for lane in LANES},
-    "browser": test.browser,
-    "smoke": test.smoke,
-}
-
-
-# The definition of done for a lane: what its change touches, judged by the same gates CI runs.
-VERIFY: dict[str, Body] = {
-    "contract": check.contract,
-    "check": check.vp,
-    "affected": _affected,
-    "mutants": mutants.diff,
-}
-
-
-def validate(
-    workspace: Workspace,
-    shell: Shell,
-    name: str,
-    directory: Path,
-    *,
-    steps: list[str],
-    bodies: dict[str, Body],
-) -> Report:
-    directory.mkdir(parents=True, exist_ok=True)
-    report = Report(name, directory)
-    for step in steps:
-        body = bodies[step]
-        print(f"== {step} {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
-        done = report.step(step, lambda log, body=body: body(workspace, shell.logged(log)))
-        print(done.line(), file=sys.stderr, flush=True)
-    return report
-
-
-def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcome:
-    unknown = {*args.skip, *args.only} - STEPS.keys()
-    if unknown:
-        raise Failure(f"unknown steps {sorted(unknown)}; the steps are {', '.join(STEPS)}")
-    skipped = {*args.skip, *(["deploy"] if args.no_deploy else [])}
-    steps = [step for step in (args.only or STEPS) if step not in skipped]
-    name = args.name or time.strftime("%Y%m%d-%H%M%S")
-    directory = args.out or Path(tempfile.gettempdir()) / "convex-embedded-validate" / name
-    with Budget.open(shell.env).acquire(shell, "validate", whole=True) as leased:
-        report = validate(
-            workspace, leased, f"validate {name}", directory, steps=steps, bodies=STEPS
-        )
-    print(report.summary(), end="")
-    print(f"report: {directory / 'report.json'}")
-    return Outcome(
-        problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",)
-    )
-
-
-def _verify(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcome:
-    name = args.name or time.strftime("%Y%m%d-%H%M%S")
-    directory = args.out or Path(tempfile.gettempdir()) / "convex-embedded-verify" / name
-    report = validate(
-        workspace, shell, f"verify {name}", directory, steps=list(VERIFY), bodies=VERIFY
-    )
-    print(report.summary(), end="")
-    print(f"report: {directory / 'report.json'}")
-    return Outcome(
-        problems=() if report.ok else (f"verification failed; see {directory / 'summary.txt'}",)
-    )
-
-
-def register(commands: Commands) -> None:
-    parser = command(
-        commands,
-        "verify",
-        "A lane's definition of done: the contract check, vp check, the Rust tests the change "
-        "affects, and cargo-mutants over the change, as one report like validate's.",
-        _verify,
-    )
-    parser.add_argument("name", nargs="?", help="the report's name (default: a timestamp)")
-    parser.add_argument(
-        "--out", type=Path, help="report directory (default: $TMPDIR/convex-embedded-verify/<name>)"
-    )
-    parser = command(
-        commands,
-        "validate",
+    # The definition of done for a lane: what its change touches, judged by the same gates CI runs.
+    CHANGED = ("contract", "check", "affected", "mutants")
+    summary = (
         "The full suite in this checkout, step by step, with each step's output in its own log "
         "and one report (report.json, summary.txt) that reads nextest JUnit and vitest JSON. "
-        f"Steps: {', '.join(STEPS)}. The deploy step pushes the root and fixture deployments.",
-        _run,
+        f"Steps: {', '.join(STEPS)}. The deploy step pushes the root and fixture deployments. "
+        "With --changed, a lane's definition of done instead: the contract check, vp check, the "
+        "Rust tests the change affects, and cargo-mutants over the change."
     )
-    parser.add_argument("name", nargs="?", help="the report's name (default: a timestamp)")
-    parser.add_argument(
-        "--out",
-        type=Path,
-        help="report directory (default: $TMPDIR/convex-embedded-validate/<name>)",
-    )
-    parser.add_argument("--no-deploy", action="store_true", help="skip the deploy step")
-    parser.add_argument("--skip", nargs="+", default=[], metavar="STEP")
-    parser.add_argument("--only", nargs="+", default=[], metavar="STEP")
+
+    @classmethod
+    @override
+    def arguments(cls, parser: ArgumentParser) -> None:
+        parser.add_argument("name", nargs="?", help="the report's name (default: a timestamp)")
+        parser.add_argument(
+            "--out",
+            type=Path,
+            help="report directory (default: $TMPDIR/convex-embedded-validate/<name>)",
+        )
+        parser.add_argument(
+            "--changed", action="store_true", help="only what the working-copy change touches"
+        )
+        parser.add_argument("--no-deploy", action="store_true", help="skip the deploy step")
+        parser.add_argument("--skip", nargs="+", default=[], metavar="STEP")
+        parser.add_argument("--only", nargs="+", default=[], metavar="STEP")
+
+    @override
+    def run(self, args: Namespace) -> Outcome:
+        bodies = self.changed() if args.changed else self.full()
+        unknown = {*args.skip, *args.only} - bodies.keys()
+        if unknown:
+            raise ToolError(f"unknown steps {sorted(unknown)}; the steps are {', '.join(bodies)}")
+        skipped = {*args.skip, *(["deploy"] if args.no_deploy else [])}
+        chosen = {step: bodies[step] for step in args.only or bodies if step not in skipped}
+        name = args.name or time.strftime("%Y%m%d-%H%M%S")
+        scope = "validate --changed" if args.changed else "validate"
+        directory = args.out or Path(tempfile.gettempdir()) / "convex-embedded-validate" / name
+        report = Report.open(f"{scope} {name}", directory)
+        if args.changed:
+            report.run(chosen, self.shell)
+        else:
+            with Budget.open(self.shell.env).acquire(self.shell, "validate", whole=True) as leased:
+                report.run(chosen, leased)
+        print(report.summary(), end="")
+        print(f"report: {directory / 'report.json'}")
+        return Outcome(
+            problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",)
+        )
+
+    def full(self) -> dict[str, Body]:
+        workspace = self.workspace
+        bodies: dict[str, Body] = {
+            "install": lambda shell: Validate(workspace, shell).install(),
+            "generate": lambda shell: Generate(workspace, shell).write(),
+            "contract": lambda shell: Check(workspace, shell).contract(),
+            "fmt": lambda shell: Check(workspace, shell).fmt(),
+            "check": lambda shell: Check(workspace, shell).vp(),
+            "dead": lambda shell: Check(workspace, shell).dead(),
+            "clippy": lambda shell: Check(workspace, shell).clippy(),
+            "native": lambda shell: Validate(workspace, shell).native(),
+            "wasm": lambda shell: Validate(workspace, shell).wasm(),
+            "deploy": lambda shell: Validate(workspace, shell).deploy(),
+            "rust": lambda shell: Validate(workspace, shell).nextest(),
+            **{lane: self.lane(lane) for lane in self.LANES},
+            "browser": lambda shell: Test(workspace, shell).browser(),
+            "smoke": lambda shell: Test(workspace, shell).smoke(),
+        }
+        return {step: bodies[step] for step in self.STEPS}
+
+    def changed(self) -> dict[str, Body]:
+        workspace = self.workspace
+        return {
+            "contract": lambda shell: Check(workspace, shell).contract(),
+            "check": lambda shell: Check(workspace, shell).vp(),
+            "affected": lambda shell: Validate(workspace, shell).affected(),
+            "mutants": lambda shell: Mutants(workspace, shell).diff(),
+        }
+
+    def lane(self, name: str) -> Body:
+        return lambda shell: Test(self.workspace, shell).lane(name)
+
+    def install(self) -> None:
+        self.shell.run("pnpm", "install")
+
+    def wasm(self) -> None:
+        Build(self.workspace, self.shell).wasm()
+
+    def deploy(self) -> None:
+        self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once")
+        self.shell.run(
+            self.workspace.vp,
+            "exec",
+            "convex",
+            "dev",
+            "--once",
+            cwd=self.workspace.package / "tests/fixture",
+        )
+
+    def native(self) -> None:
+        shell = self.shell.with_env({"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"})
+        Build(self.workspace, shell).native("testkit")
+
+    def affected(self) -> Outcome | None:
+        selected = Rust(self.workspace, self.shell).affected()
+        if selected is None:
+            self.shell.say("No Rust crate changed in the working-copy change.")
+            return None
+        return self.nextest("-E", selected)
+
+    def nextest(self, *selection: str) -> Outcome:
+        with (
+            Budget.open(self.shell.env).acquire(self.shell, "nextest") as leased,
+            Budget.open(leased.env).jobserver.acquire(leased) as built,
+        ):
+            return Validate(self.workspace, built).junit(*selection)
+
+    def junit(self, *selection: str) -> Outcome:
+        """Run nextest's `ci` profile and read its JUnit report."""
+        metadata = json.loads(
+            self.shell.read("cargo", "metadata", "--format-version", "1", "--no-deps")
+        )
+        junit = Path(metadata["target_directory"]) / "nextest/ci/junit.xml"
+        junit.unlink(missing_ok=True)
+        code = self.shell.run(
+            "cargo",
+            "nextest",
+            "run",
+            "--workspace",
+            "--all-features",
+            "--locked",
+            "--profile",
+            "ci",
+            "--no-fail-fast",
+            *selection,
+            check=False,
+        )
+        tally = Tally.open(junit)
+        if tally is None:
+            return Outcome(
+                problems=(f"nextest exited {code} and wrote no JUnit report at {junit}",)
+            )
+        return Outcome(tally, () if code == 0 else (f"nextest exited {code}",))

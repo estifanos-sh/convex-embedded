@@ -40,7 +40,7 @@ export function fixtureRemoteUrl(): string {
   const url = environmentValue("CONVEX_EMBEDDED_FIXTURE_URL");
   if (!url) {
     throw new Error(
-      "The remote lane needs its own fixture deployment. Run `uv run tool bindings`, deploy packages/embedded/tests/fixture, then re-run; or set CONVEX_EMBEDDED_FIXTURE_URL for a fixture hosted elsewhere.",
+      "The remote lane needs its own fixture deployment. Run `uv run tool generate`, deploy packages/embedded/tests/fixture, then re-run; or set CONVEX_EMBEDDED_FIXTURE_URL for a fixture hosted elsewhere.",
     );
   }
   return url;

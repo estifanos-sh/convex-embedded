@@ -1,71 +1,59 @@
-import argparse
 import sys
 
-from tool.commands import (
-    bench,
-    bindings,
-    build,
-    check,
-    contract,
-    demo,
-    fuzz,
-    integrate,
-    lane,
-    mutants,
-    parity,
-    release,
-    rust,
-    setup,
-    test,
-    validate,
-)
+from tool.commands.bench import Bench
 from tool.commands.budget import Status
+from tool.commands.build import Build
+from tool.commands.check import Check
+from tool.commands.contract import Contracts
+from tool.commands.demo import Demo
+from tool.commands.fuzz import Fuzz
+from tool.commands.generate import Generate
+from tool.commands.lane import Lane
+from tool.commands.laws import Laws
+from tool.commands.mutants import Mutants
+from tool.commands.release import Release
+from tool.commands.setup import Setup
+from tool.commands.stack import Stack
+from tool.commands.test import Test
+from tool.commands.validate import Validate
 from tool.core.budget import COMMAND
-from tool.core.shell import Failure, Shell
+from tool.core.commands import Commands
+from tool.core.error import ToolError
+from tool.core.shell import Shell
 from tool.core.workspace import Workspace
-
-COMMANDS = (
-    setup,
-    Status,
-    contract.Command,
-    bindings,
-    build,
-    check,
-    test,
-    rust,
-    parity,
-    fuzz,
-    mutants,
-    bench,
-    demo,
-    validate,
-    integrate,
-    lane,
-    release.Command,
-)
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(
-        prog="tool", description="Builds, tests, validates and integrates convex-embedded."
+    commands = Commands(
+        "Builds, tests, validates and integrates convex-embedded.",
+        Setup,
+        Status,
+        Contracts,
+        Generate,
+        Build,
+        Check,
+        Test,
+        Laws,
+        Fuzz,
+        Mutants,
+        Bench,
+        Demo,
+        Validate,
+        Stack,
+        Lane,
+        Release,
     )
-    commands = parser.add_subparsers(dest="command", required=True, metavar="<command>")
-    for command in COMMANDS:
-        command.register(commands)
-    # Commands that set `passthrough` hand every argument they do not know to the tool they wrap.
-    args, extra = parser.parse_known_args(argv)
-    if extra and not getattr(args, "passthrough", False):
-        parser.error(f"unrecognized arguments: {' '.join(extra)}")
-    args.args = extra
+    argv = sys.argv[1:] if argv is None else argv
+    args = commands.parse(argv)
     workspace = Workspace.open()
     try:
-        label = " ".join(["tool", *(sys.argv[1:] if argv is None else argv)])
+        label = " ".join(["tool", *argv])
         shell = Shell(workspace.root).with_env({COMMAND: label})
-        outcome = args.run(args, workspace, shell)
+        outcome = args.command(workspace, shell).run(args)
         if outcome is not None:
             outcome.raise_problems()
-    except Failure as failure:
-        print(f"tool {args.command}: {failure}", file=sys.stderr)
+    except ToolError as error:
+        print(f"tool {args.command.name}: {error}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

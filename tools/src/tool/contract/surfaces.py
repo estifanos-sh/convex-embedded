@@ -1,0 +1,182 @@
+import hashlib
+import json
+import re
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, ClassVar, Self
+
+from tool.contract.rustdoc import Rustdoc
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
+
+type Crate = tuple[str, bool, frozenset[str] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class Surfaces:
+    """The compilers' view of every boundary.
+
+    That is rustdoc JSON for its crates, the declarations tsc emits, comments removed, for each
+    TypeScript side's import closure, and the bytes the Rust encoder writes for the fixed drawn set.
+    A byte-format change made alike in both engines passes every round trip and still breaks
+    older deployed peers, so the encoder's output is digested into the wire identity.
+    """
+
+    # The merge crate's wire and frame vocabulary: what a device encodes and a deployment decodes.
+    MERGE_WIRE: ClassVar[frozenset[str]] = frozenset(
+        {
+            "protocol",
+            "bytes",
+            "token",
+            "checkpoint",
+            "encode_group",
+            "AuthoredOperation",
+            "Boundary",
+            "EncodeError",
+            "GroupHeader",
+            "Holds",
+            "Prelude",
+            "Selector",
+            "MAX_RANGE_MEMBERS",
+            "Update",
+            "decode_group",
+            "decode_group_id",
+            "decode_requirements",
+            "Requirement",
+            "Slot",
+            "WireError",
+            "Refusal",
+            "ContainerId",
+            "ElementId",
+            "GroupId",
+            "NodeId",
+            "OperationId",
+            "PositionId",
+            "ScalarId",
+        }
+    )
+    # The crates whose API is each boundary; whether private items count (the mobile crate is the
+    # bridge itself, so its private model types and handlers cross it); and, for a crate only part
+    # of whose API crosses, the root items that do.
+    CRATES: ClassVar[Mapping[str, tuple[Crate, ...]]] = MappingProxyType(
+        {
+            "wire": (("merge", False, MERGE_WIRE),),
+            "storage": (("node", False, None), ("storage", False, None)),
+            "mobile": (("mobile", True, None),),
+            "browser": (),
+        }
+    )
+    DECLARATIONS: ClassVar[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+        {
+            "wire": ("src/merge/frame.ts", "src/merge/wire.ts"),
+            "storage": (
+                "src/storage/native.ts",
+                "src/browser/store.ts",
+                "src/storage/artifact.ts",
+            ),
+            "mobile": ("src/expo/codec.ts", "src/expo/runtime.ts", "src/expo/store.ts"),
+            "browser": (
+                "src/browser/coordinator/protocol.ts",
+                "src/browser/protocol.ts",
+                "src/browser/identity.ts",
+            ),
+        }
+    )
+    # This command's own outputs; a surface that read them would derive an identity from itself.
+    GENERATED: ClassVar[re.Pattern[str]] = re.compile(
+        r"(^|/)(_generated/|contract/generated\.d\.ts$|contract\.d\.ts$)"
+    )
+    # The fixed drawn set of histories, generated at run time and never stored.
+    DRAWN = ("run", "-q", "--locked", "-p", "merge", "--features", "testkit", "--example", "drawn")
+    RUSTDOC = ("-Z", "unstable-options", "--output-format", "json", "--cap-lints", "allow")
+    TSC = (
+        "--ignoreConfig",
+        "--declaration",
+        "--emitDeclarationOnly",
+        "--removeComments",
+        "--noCheck",
+        "--skipLibCheck",
+        "--target",
+        "esnext",
+        "--module",
+        "preserve",
+        "--moduleResolution",
+        "bundler",
+        "--allowImportingTsExtensions",
+        "--resolveJsonModule",
+        "--types",
+        "node",
+        "--lib",
+        "es2024,esnext.disposable",
+    )
+
+    rust: dict[str, object]
+    typescript: dict[str, dict[str, str]]
+    frames: str
+
+    @classmethod
+    def open(cls, workspace: Workspace, shell: Shell) -> Self:
+        frames = hashlib.sha256(shell.read("cargo", *cls.DRAWN).encode()).hexdigest()
+        return cls(cls.crates(shell), cls.declarations(workspace, shell), frames)
+
+    @classmethod
+    def crates(cls, shell: Shell) -> dict[str, object]:
+        """Return each boundary crate's rustdoc projection."""
+        metadata = json.loads(shell.read("cargo", "metadata", "--format-version", "1", "--no-deps"))
+        doc = Path(metadata["target_directory"]) / "doc"
+        libraries = {
+            package["name"]: target["name"].replace("-", "_")
+            for package in metadata["packages"]
+            for target in package["targets"]
+            if {"lib", "rlib", "cdylib"} & set(target["kind"])
+        }
+        rust: dict[str, object] = {}
+        for crate, private, select in sorted(
+            {entry for crates in cls.CRATES.values() for entry in crates},
+            key=lambda entry: entry[0],
+        ):
+            flags = ("--document-private-items",) if private else ()
+            shell.run(
+                "cargo",
+                "rustdoc",
+                "-p",
+                crate,
+                "--lib",
+                "--locked",
+                "--quiet",
+                "--",
+                *cls.RUSTDOC,
+                *flags,
+            )
+            document = json.loads((doc / f"{libraries[crate]}.json").read_text())
+            rust[crate] = Rustdoc(document, private=private).read(select)
+        return rust
+
+    @classmethod
+    def declarations(cls, workspace: Workspace, shell: Shell) -> dict[str, dict[str, str]]:
+        """Return the declarations tsc emits for each TypeScript side, by relative path."""
+        typescript: dict[str, dict[str, str]] = {}
+        for name, roots in cls.DECLARATIONS.items():
+            with tempfile.TemporaryDirectory(prefix="embedded-contract-") as out:
+                shell.run(
+                    workspace.bin("tsc"),
+                    *cls.TSC,
+                    "--rootDir",
+                    ".",
+                    "--outDir",
+                    out,
+                    *roots,
+                    cwd=workspace.package,
+                )
+                typescript[name] = {
+                    path.relative_to(out).as_posix(): path.read_text()
+                    for path in sorted(Path(out).rglob("*.d.ts"))
+                    if not cls.GENERATED.search(path.relative_to(out).as_posix())
+                }
+        return typescript

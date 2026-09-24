@@ -1,0 +1,299 @@
+import json
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, ClassVar
+
+from tool.core.error import ToolError
+from tool.mobile.apple import AppleSlice
+from tool.mobile.deployment import Deployment
+from tool.mobile.sdk import Sdk
+
+if TYPE_CHECKING:
+    from tool.core.shell import Shell
+    from tool.core.workspace import Workspace
+
+
+class Artifacts:
+    """Builds and verifies the mobile libraries under `packages/embedded/native`."""
+
+    LIBRARY: ClassVar[str] = "libconvex_embedded_mobile"
+    ANDROID_API: ClassVar[str] = "24"
+    ANDROID_MACHINES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
+        {
+            "arm64-v8a": "AArch64",
+            "armeabi-v7a": "ARM",
+            "x86": "Intel 80386",
+            "x86_64": "Advanced Micro Devices X86-64",
+        }
+    )
+    # Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
+    PAGE_ALIGNMENT: ClassVar[int] = 0x4000
+    # `otool -l` takes the objects in batches, so a large archive never overruns ARG_MAX.
+    OTOOL_BATCH: ClassVar[int] = 64
+    C_SYMBOLS: ClassVar[tuple[str, ...]] = (
+        "cem_bridge_contract_id",
+        "cem_storage_binding_contract_id",
+        "cem_wire_contract_id",
+        "cem_open_path",
+        "cem_request",
+        "cem_clock_read_value",
+        "cem_close",
+        "cem_buffer_free",
+    )
+    JNI_SYMBOLS: ClassVar[tuple[str, ...]] = tuple(
+        f"Java_dev_convex_embedded_mobile_Native_{name}"
+        for name in (
+            "bridgeContractId",
+            "storageBindingContractId",
+            "wireContractId",
+            "open",
+            "call",
+            "clockRead",
+            "close",
+        )
+    )
+    CONTRACTS: ClassVar[tuple[tuple[str, str, str], ...]] = (
+        ("mobile bridge", "src/expo/contract.ts", "CURRENT_MOBILE_BRIDGE_CONTRACT_ID"),
+        ("storage binding", "src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID"),
+        ("wire", "src/expo/contract.ts", "CURRENT_WIRE_CONTRACT_ID"),
+    )
+
+    def __init__(self, workspace: Workspace, shell: Shell) -> None:
+        self.workspace = workspace
+        self.sdk = Sdk(workspace)
+        self.target_dir = workspace.target_dir
+        self.shell = shell.with_env({"CARGO_TARGET_DIR": str(self.target_dir)})
+        self.native = workspace.package / "native"
+        self.header = workspace.root / "crates/mobile/include/convex_embedded_mobile.h"
+
+    def run(self, action: str) -> None:
+        match action:
+            case "ios":
+                self.ios()
+            case "android":
+                self.android()
+            case "verify":
+                self.verify()
+            case "verify:ios":
+                self.verify_apple()
+            case "verify:android":
+                self.verify_android()
+
+    def apple_slices(self) -> list[AppleSlice]:
+        return [AppleSlice(triple) for triple in self.sdk.slices(Sdk.IOS_TRIPLES)]
+
+    def ios(self) -> None:
+        if sys.platform != "darwin":
+            raise ToolError("iOS XCFrameworks require Xcode on macOS")
+        chosen = self.apple_slices()
+        for entry in chosen:
+            self.shell.run(
+                "cargo",
+                "build",
+                "--package",
+                "mobile",
+                "--release",
+                "--locked",
+                "--target",
+                entry.triple,
+                env={"IPHONEOS_DEPLOYMENT_TARGET": Sdk.IOS_DEPLOYMENT_TARGET},
+            )
+        work = self.target_dir / "mobile-xcframework"
+        headers = work / "headers"
+        destination = self.native / "apple/ConvexEmbedded.xcframework"
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(destination, ignore_errors=True)
+        headers.mkdir(parents=True)
+        shutil.copyfile(self.header, headers / "convex_embedded_mobile.h")
+        (headers / "module.modulemap").write_text(
+            'module ConvexEmbeddedMobile { header "convex_embedded_mobile.h" export * }\n'
+        )
+        libraries: list[str] = []
+        for entry in chosen:
+            library = self.target_dir / entry.triple / "release" / f"{self.LIBRARY}.a"
+            self.require(library)
+            libraries += ["-library", str(library), "-headers", str(headers)]
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self.shell.run("xcodebuild", "-create-xcframework", *libraries, "-output", destination)
+        self.verify_apple()
+
+    def android(self) -> None:
+        ndk = self.sdk.android_ndk()
+        self.sdk.verify_cargo_ndk(self.shell)
+        self.sdk.verify_ndk(ndk)
+        abis = self.sdk.slices(Sdk.ANDROID_ABIS)
+        output = self.target_dir / "mobile-android"
+        shutil.rmtree(output, ignore_errors=True)
+        self.shell.run(
+            "cargo",
+            "ndk",
+            "--platform",
+            self.ANDROID_API,
+            *[arg for abi in abis for arg in ("--target", abi)],
+            "--output-dir",
+            output,
+            "build",
+            "--package",
+            "mobile",
+            "--release",
+            "--locked",
+            env={"ANDROID_NDK_HOME": str(ndk), "ANDROID_NDK_ROOT": str(ndk)},
+        )
+        for abi in abis:
+            source = output / abi / f"{self.LIBRARY}.so"
+            self.require(source)
+            destination = self.native / "android" / abi / f"{self.LIBRARY}.so"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.replace(destination)
+        self.verify_android()
+
+    def verify(self) -> None:
+        self.verify_apple()
+        self.verify_android()
+
+    def verify_header(self) -> None:
+        text = self.header.read_text()
+        for symbol in self.C_SYMBOLS:
+            if symbol not in text:
+                raise ToolError(f"mobile C header is missing {symbol}")
+
+    def verify_apple(self) -> None:
+        self.verify_header()
+        framework = self.native / "apple/ConvexEmbedded.xcframework"
+        if not framework.exists():
+            raise ToolError(f"missing mobile Apple artifact: {framework}")
+        info = framework / "Info.plist"
+        self.require(info)
+        expected = self.apple_slices()
+        if sys.platform != "darwin":
+            plist_text = info.read_text()
+            for entry in expected:
+                if entry.identifier not in plist_text:
+                    raise ToolError(f"Apple XCFramework is missing {entry.identifier}")
+                self.apple_files(framework, entry.identifier, f"{self.LIBRARY}.a", "Headers")
+            return
+        plist = json.loads(self.shell.read("plutil", "-convert", "json", "-o", "-", info))
+        libraries = plist.get("AvailableLibraries") or []
+        if len(libraries) != len(expected):
+            names = ", ".join(entry.identifier for entry in expected)
+            raise ToolError(f"Apple XCFramework must declare exactly these slices: {names}")
+        for wanted in expected:
+            entry = next(
+                (item for item in libraries if item.get("LibraryIdentifier") == wanted.identifier),
+                None,
+            )
+            if (
+                entry is None
+                or entry.get("SupportedPlatform") != "ios"
+                or entry.get("SupportedPlatformVariant") != wanted.variant
+                or ",".join(entry.get("SupportedArchitectures", [])) != "arm64"
+                or entry.get("BinaryPath") != f"{self.LIBRARY}.a"
+            ):
+                raise ToolError(f"Apple XCFramework has an invalid {wanted.identifier} declaration")
+            library = self.apple_files(
+                framework, wanted.identifier, entry["LibraryPath"], entry["HeadersPath"]
+            )
+            self.apple_symbols(library)
+
+    def apple_files(
+        self, root: Path, identifier: str, library_path: str, headers_path: str
+    ) -> Path:
+        library = root / identifier / library_path
+        headers = root / identifier / headers_path
+        self.require(library)
+        self.contract_ids(library, identifier)
+        header = headers / "convex_embedded_mobile.h"
+        module_map = headers / "module.modulemap"
+        self.require(header)
+        self.require(module_map)
+        if 'header "convex_embedded_mobile.h"' not in module_map.read_text():
+            raise ToolError(f"{identifier} has an invalid module map")
+        text = header.read_text()
+        for symbol in self.C_SYMBOLS:
+            if symbol not in text:
+                raise ToolError(f"{identifier} packaged header is missing {symbol}")
+        return library
+
+    def apple_symbols(self, library: Path) -> None:
+        architecture = self.shell.read("xcrun", "lipo", "-archs", library).strip()
+        if architecture != "arm64":
+            raise ToolError(f"{library} has unexpected architectures: {architecture}")
+        with tempfile.TemporaryDirectory(prefix="convex-embedded-mobile-") as scratch:
+            work = Path(scratch)
+            members = [
+                member
+                for member in self.shell.read("xcrun", "ar", "-t", library).splitlines()
+                if member.startswith("convex_embedded_mobile") and member.endswith(".o")
+            ]
+            if not members:
+                raise ToolError(f"{library} has no {architecture} object files")
+            symbols = ""
+            for member in members:
+                self.shell.read("xcrun", "ar", "-x", library, member, cwd=work)
+                symbols += self.shell.read("xcrun", "nm", "-gUj", work / member, cwd=work)
+            self.require_symbols(symbols, self.C_SYMBOLS, f"{library} ({architecture})")
+        deployment = Deployment(Sdk.IOS_DEPLOYMENT_TARGET)
+        with tempfile.TemporaryDirectory(prefix="convex-embedded-deployment-") as scratch:
+            work = Path(scratch)
+            self.shell.read("xcrun", "ar", "-x", library, cwd=work)
+            objects = sorted(work.glob("*.o"))
+            if not objects:
+                raise ToolError(f"{library} has no object files")
+            for start in range(0, len(objects), self.OTOOL_BATCH):
+                batch = objects[start : start + self.OTOOL_BATCH]
+                deployment.check(self.shell.read("xcrun", "otool", "-l", *batch))
+
+    def verify_android(self) -> None:
+        self.verify_header()
+        readelf, nm = self.android_tool("llvm-readelf"), self.android_tool("llvm-nm")
+        for abi in self.sdk.slices(Sdk.ANDROID_ABIS):
+            library = self.native / "android" / abi / f"{self.LIBRARY}.so"
+            self.require(library)
+            self.contract_ids(library, abi)
+            if self.ANDROID_MACHINES[abi] not in self.shell.read(readelf, "-hW", library):
+                raise ToolError(f"Android artifact has the wrong ABI: {abi}")
+            alignments = [
+                int(line.split()[-1], 16)
+                for line in self.shell.read(readelf, "-lW", library).splitlines()
+                if re.match(r"^\s*LOAD\s", line)
+            ]
+            if not alignments or any(alignment < self.PAGE_ALIGNMENT for alignment in alignments):
+                raise ToolError(f"Android artifact is not 16 KiB page aligned: {abi}")
+            symbols = self.shell.read(nm, "-D", "--defined-only", "--just-symbol-name", library)
+            self.require_symbols(symbols, self.JNI_SYMBOLS, abi)
+
+    def android_tool(self, name: str) -> str:
+        try:
+            ndk = self.sdk.android_ndk()
+        except ToolError:
+            return "readelf" if name == "llvm-readelf" else "nm"
+        prebuilt = ndk / "toolchains/llvm/prebuilt"
+        hosts = [entry for entry in prebuilt.iterdir() if not entry.name.startswith(".")]
+        if len(hosts) != 1:
+            raise ToolError(f"could not resolve {name} from the Android NDK")
+        tool = hosts[0] / "bin" / name
+        self.require(tool)
+        return str(tool)
+
+    def contract_ids(self, path: Path, name: str) -> None:
+        data = path.read_bytes()
+        for label, source, constant in self.CONTRACTS:
+            value = self.workspace.contract(source, constant)
+            if value.encode() not in data:
+                raise ToolError(f"{name} does not embed the current {label} contract ID: {value}")
+
+    @staticmethod
+    def require(path: Path) -> None:
+        if not path.exists() or path.stat().st_size == 0:
+            raise ToolError(f"missing or empty mobile artifact: {path}")
+
+    @staticmethod
+    def require_symbols(output: str, symbols: tuple[str, ...], name: str) -> None:
+        exported = {line.strip().removeprefix("_") for line in output.splitlines() if line.strip()}
+        for symbol in symbols:
+            if symbol not in exported:
+                raise ToolError(f"{name} is missing native symbol {symbol}")
