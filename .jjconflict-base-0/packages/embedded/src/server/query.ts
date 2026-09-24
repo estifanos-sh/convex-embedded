@@ -1,0 +1,545 @@
+import { record } from "../lib/record";
+import type { ComponentApi } from "../component/_generated/component";
+import type {
+  FunctionReference,
+  FunctionVisibility,
+  GenericDataModel,
+  GenericMutationCtx,
+  GenericQueryCtx,
+  QueryBuilder,
+  RegisteredQuery,
+} from "convex/server";
+import { getFunctionName, makeFunctionReference } from "convex/server";
+import {
+  asObjectValidator,
+  v,
+  type GenericValidator,
+  type Infer,
+  type PropertyValidators,
+} from "convex/values";
+
+import { changeValidator, pullMergeValidator } from "../component/model";
+import { canonicalJson, hashDocument } from "../lib/hash";
+import { currentRuntime } from "../contract/wire";
+import { replayRuntimeValidator } from "./replay";
+import { pointerPart } from "../schema/id";
+import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
+import { capability } from "../schema/document";
+import { Capture, memberKey } from "./capture";
+import { componentPath, referencePath } from "./hosted";
+import type { Embedded } from "./define";
+import { checkedDisclosure, type DisclosureMap } from "../schema/disclosure";
+
+const TRANSPORT_FIELD = "embeddedTransport";
+const MAX_CAPTURED_ROWS = 1_024;
+const NESTED_TRANSACTION_LIMITS = {
+  bytesRead: 8 * 1_024 * 1_024,
+  databaseQueries: 2_048,
+  documentsRead: 2_048,
+};
+
+type EmbeddedComponent = ComponentApi<string | undefined>;
+export type FunctionManifest = Record<
+  string,
+  Record<
+    string,
+    {
+      kind: "query" | "mutation" | "action";
+      placement: "replicated" | "remote";
+      visibility: "public" | "internal";
+      merge?: QueryMergeDisclosure;
+    }
+  >
+>;
+type QueryTransport = Infer<typeof transportValidator>;
+
+type QueryTransportResult = Infer<typeof transportResultValidator>;
+export type QueryRow = Infer<typeof trackedRowValidator>;
+
+export type QueryMergeDisclosure = DisclosureMap;
+
+/**
+ * A replicated query as its builder's implementation receives it: the typed overload has already
+ * checked the handler against the definition's validators, so only its presence matters here.
+ */
+export type QueryDefinition<Ctx> = {
+  args?: PropertyValidators | GenericValidator | void;
+  returns?: PropertyValidators | GenericValidator | void;
+  merge?: QueryMergeDisclosure;
+  handler: (ctx: Ctx, ...args: never) => unknown;
+};
+
+type QueryHandler = (
+  ctx: GenericQueryCtx<GenericDataModel>,
+  args: Record<string, unknown>,
+) => unknown;
+
+const transportValidator = v.union(
+  v.object({
+    kind: v.literal("capture"),
+    installation: v.string(),
+    stack: v.array(v.string()),
+    topLevel: v.boolean(),
+  }),
+  v.object({
+    kind: v.literal("live"),
+    component: v.string(),
+    runtime: replayRuntimeValidator,
+    stack: v.array(v.string()),
+    topLevel: v.boolean(),
+  }),
+);
+
+const trackedRowValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.any(),
+  mergeFields: v.array(v.string()),
+  /**
+   * The merge fields the query disclosed, when narrower than `mergeFields`. A field outside it is
+   * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
+   * not, so a keystroke in it never re-executes this query.
+   */
+  disclosedFields: v.optional(v.array(v.string())),
+  /**
+   * The merge fields the query handed out as capabilities. A device that holds one is about to
+   * open it, so the pull carries the field's whole tail since its checkpoint rather than the
+   * short window a listed field gets.
+   */
+  openedFields: v.optional(v.array(v.string())),
+});
+
+const transportResultValidator = v.union(
+  v.object({
+    embeddedResult: v.literal("eligible"),
+    installation: v.string(),
+    result: v.any(),
+    rows: v.array(trackedRowValidator),
+  }),
+  v.object({
+    embeddedResult: v.literal("ineligible"),
+    reason: v.union(v.literal("foreign"), v.literal("cycle")),
+  }),
+);
+
+export const liveResultValidator = v.object({
+  members: v.array(v.object({ table: v.string(), rowId: v.string() })),
+  changes: v.array(changeValidator),
+  merge: v.array(pullMergeValidator),
+  result: v.any(),
+  resultRows: v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
+});
+
+/** Registers one replicated query: the hosted function that also captures what it read. */
+export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
+  base: QueryBuilder<GenericDataModel, Visibility>,
+  installation: Embedded,
+  definition: QueryDefinition<Ctx>,
+): RegisteredQuery<Visibility, never, unknown> {
+  const { component, mergeFields } = installation;
+  // The overload typed the handler's context by the application's data model; the projected
+  // context built here is dynamic, so the handler takes it as the generic one.
+  const handler = definition.handler as QueryHandler;
+  {
+    const disclosure = checkedDisclosure(definition.merge, mergeFields);
+    const args = asObjectValidator(definition.args ?? {});
+    if (args.kind !== "object") {
+      throw new Error("Embedded query arguments must be an object validator.");
+    }
+    if (Object.hasOwn(args.fields, TRANSPORT_FIELD)) {
+      throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
+    }
+    const registered = base({
+      args: args.extend({ [TRANSPORT_FIELD]: v.optional(transportValidator) }),
+      ...(definition.returns === undefined
+        ? {}
+        : {
+            returns: v.union(
+              asObjectValidator(definition.returns),
+              transportResultValidator,
+              liveResultValidator,
+            ),
+          }),
+      handler: async (
+        ctx: GenericQueryCtx<GenericDataModel>,
+        {
+          [TRANSPORT_FIELD]: transport,
+          ...authoredArgs
+        }: Record<string, unknown> & { [TRANSPORT_FIELD]?: QueryTransport },
+      ) => {
+        // A call without a transport is the application's own: it reads through the same
+        // projection and returns its handler's bare result, as does any query it runs.
+        let stack: string[] = [];
+        if (transport !== undefined) {
+          const metadata = await ctx.meta.getFunctionMetadata();
+          if (transport.stack.includes(metadata.name)) return ineligible("cycle");
+          stack = [...transport.stack, metadata.name];
+        }
+        const componentId = transport === undefined ? "" : componentIdentity(component);
+        if (transport?.kind === "capture") {
+          if (componentId !== transport.installation) return ineligible("foreign");
+        } else if (
+          transport?.kind === "live" &&
+          !transport.topLevel &&
+          componentId !== transport.component
+        ) {
+          return ineligible("foreign");
+        }
+        const provenance = transport?.kind === "capture" ? transport.installation : componentId;
+        const capture = new Capture(ctx, installation, disclosure);
+        const appCtx: GenericQueryCtx<GenericDataModel> = {
+          ...ctx,
+          db: capture,
+          runQuery: replicatedRunQuery(
+            installation,
+            (reference, args) => runQuery(ctx, reference, args),
+            transport === undefined
+              ? undefined
+              : async (reference, args) => {
+                  const nested = transportResult(
+                    await runQuery(
+                      ctx,
+                      reference,
+                      withTransport(args, { ...transport, stack, topLevel: false }),
+                    ),
+                  );
+                  if (nested === undefined || nested.embeddedResult === "ineligible") {
+                    throw new Error(
+                      "EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.",
+                    );
+                  }
+                  if (nested.installation !== provenance) {
+                    throw new Error(
+                      "EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.",
+                    );
+                  }
+                  capture.add(nested.rows);
+                  return nested.result;
+                },
+          ),
+        };
+        const result = await handler(appCtx, authoredArgs);
+        if (transport === undefined) return result;
+        const rows = discloseCapabilities(capture.read(), result);
+        if (transport.kind === "live" && transport.topLevel) {
+          return await completeQueryRows(ctx, component, transport.runtime, rows, result);
+        }
+        return { embeddedResult: "eligible" as const, installation: provenance, result, rows };
+      },
+    });
+    return Object.assign(registered, {
+      __embeddedHandler: definition.handler,
+      __embeddedPlacement: "replicated" as const,
+      __embeddedMergeDisclosure: disclosure,
+    });
+  }
+}
+
+type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
+
+/**
+ * A `runQuery`/`runMutation` replacement routes on the reference's path and projects the result
+ * at runtime, which cannot satisfy Convex's per-reference generic signature; the dynamic call
+ * takes that signature here and nowhere else.
+ */
+export function queryCall<DataModel extends GenericDataModel>(
+  call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
+): GenericQueryCtx<DataModel>["runQuery"] {
+  return call as GenericQueryCtx<DataModel>["runQuery"];
+}
+
+export function mutationCall<DataModel extends GenericDataModel>(
+  call: (reference: Reference<"mutation">, args: Record<string, unknown>) => Promise<unknown>,
+): GenericMutationCtx<DataModel>["runMutation"] {
+  return call as GenericMutationCtx<DataModel>["runMutation"];
+}
+
+export async function invokeQueryCapture(
+  ctx: GenericQueryCtx<GenericDataModel>,
+  component: EmbeddedComponent,
+  functionName: string,
+  args: unknown,
+): Promise<{ result: unknown; rows: QueryRow[] }> {
+  const installation = componentIdentity(component);
+  const result = transportResult(
+    await runQuery(
+      ctx,
+      makeFunctionReference<"query">(functionName),
+      withTransport(args, { kind: "capture", installation, stack: [], topLevel: true }),
+    ),
+  );
+  if (result === undefined) {
+    throw new Error("EMBEDDED_QUERY_INELIGIBLE: target is not an Embedded query.");
+  }
+  if (result.embeddedResult === "ineligible") {
+    throw new Error(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
+  }
+  if (result.installation !== installation) {
+    throw new Error("EMBEDDED_QUERY_INELIGIBLE: target belongs to another installation.");
+  }
+  return { result: result.result, rows: result.rows };
+}
+
+function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) {
+    throw new Error("Embedded query arguments must be an object.");
+  }
+  if (Object.hasOwn(args, TRANSPORT_FIELD)) {
+    throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
+  }
+  return { ...args, [TRANSPORT_FIELD]: transport };
+}
+
+function componentIdentity(component: EmbeddedComponent): string {
+  const path = referencePath(component.protocol.pull);
+  if (path === undefined) {
+    throw new Error("Embedded component pull reference has no component path.");
+  }
+  return path;
+}
+
+async function runQuery(
+  ctx: GenericQueryCtx<GenericDataModel>,
+  reference: FunctionReference<"query", "public" | "internal">,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  return await ctx.runQuery(reference, args, { transactionLimits: NESTED_TRANSACTION_LIMITS });
+}
+
+function ineligible(
+  reason: Extract<QueryTransportResult, { embeddedResult: "ineligible" }>["reason"],
+): QueryTransportResult {
+  return { embeddedResult: "ineligible", reason };
+}
+
+/** A nested query's result when it came back through the Embedded transport, else `undefined`. */
+function transportResult(value: unknown): QueryTransportResult | undefined {
+  if (typeof value !== "object" || value === null || !("embeddedResult" in value)) return undefined;
+  return value.embeddedResult === "eligible" || value.embeddedResult === "ineligible"
+    ? (value as QueryTransportResult)
+    : undefined;
+}
+
+/**
+ * Refuses a call from a replicated function to an app function the manifest does not place as a
+ * replicated one of `kind`. A name the manifest omits is refused when it arrived as a reference
+ * from a handler, and allowed when it is the wire's own target, which the deployment resolves.
+ */
+export function assertReplicated(
+  manifest: FunctionManifest | undefined,
+  target: FunctionReference<"query" | "mutation", "public" | "internal"> | string,
+  kind: "query" | "mutation",
+): void {
+  const name = typeof target === "string" ? target : getFunctionName(target);
+  const separator = name.indexOf(":");
+  const moduleId = separator < 0 ? name : name.slice(0, separator);
+  const exportName = separator < 0 ? "default" : name.slice(separator + 1);
+  const declared = manifest?.[moduleId]?.[exportName];
+  if (declared === undefined) {
+    if (typeof target === "string") return;
+    throw new Error(
+      `Embedded replicated functions cannot call app function ${name} without trusted placement metadata.`,
+    );
+  }
+  if (declared.kind !== kind || declared.placement !== "replicated") {
+    throw new Error(
+      typeof target === "string"
+        ? `Embedded ${kind} replication cannot invoke ${declared.placement} ${declared.kind} ${name}.`
+        : `Embedded replicated functions cannot call ${declared.placement} ${declared.kind} ${name}.`,
+    );
+  }
+}
+
+/**
+ * A replicated function's `runQuery`: a component read projected to the replicated shape, or an
+ * app query the manifest places as replicated, run through `call`.
+ */
+export function replicatedRunQuery<DataModel extends GenericDataModel>(
+  { placements, tableNames, manifest }: Embedded,
+  call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
+  nested: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown> = call,
+): GenericQueryCtx<DataModel>["runQuery"] {
+  return queryCall(async (reference, args) => {
+    const component = componentPath(reference);
+    if (component !== undefined) {
+      return projectComponentQueryResult(
+        placements,
+        tableNames,
+        component,
+        await call(reference, args),
+      );
+    }
+    assertReplicated(manifest, reference, "query");
+    return await nested(reference, args);
+  });
+}
+
+export function projectComponentQueryResult(
+  placements: EmbeddedSchemaPlacements,
+  tableNames: string[],
+  path: string,
+  result: unknown,
+): unknown {
+  if (path.endsWith("/rev/get")) return projectRevision(placements, tableNames, result);
+  if (path.endsWith("/rev/list")) {
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      !("page" in result) ||
+      !Array.isArray(result.page)
+    ) {
+      throw new Error("Embedded revision list returned a malformed result.");
+    }
+    return {
+      ...result,
+      page: result.page.map((revision) => projectRevision(placements, tableNames, revision)),
+    };
+  }
+  return result;
+}
+
+export function projectRevision(
+  placements: EmbeddedSchemaPlacements,
+  tableNames: string[],
+  revision: unknown,
+): unknown {
+  if (revision === null) return null;
+  const fields = record(revision);
+  if (fields === undefined) {
+    throw new Error("Embedded revision returned a malformed result.");
+  }
+  const table = String(fields.table);
+  if (!tableNames.includes(table)) {
+    throw new Error(
+      `Replicated functions cannot access revisions for non-replicated table ${table}.`,
+    );
+  }
+  const value = fields.deleted === true ? undefined : record(fields.value);
+  return value === undefined
+    ? fields
+    : { ...fields, value: projectWireDoc(placements, table, value) };
+}
+
+/**
+ * A query that returns a capability for a field is the subscription that replicates it: the
+ * field it hands out is disclosed on its row even when the handler did not materialize it, so an
+ * open handle receives the field's history without reading it on every execution.
+ */
+function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
+  const granted = new Map<string, Set<string>>();
+  const visit = (value: unknown, depth: number) => {
+    if (depth > MAX_CAPABILITY_DEPTH || typeof value !== "object" || value === null) return;
+    if (value instanceof ArrayBuffer) return;
+    const handed = capability(value);
+    if (handed !== undefined) {
+      const key = memberKey(handed.table, handed.rowId);
+      granted.set(key, (granted.get(key) ?? new Set()).add(handed.field));
+      return;
+    }
+    for (const child of Array.isArray(value) ? value : Object.values(value)) {
+      visit(child, depth + 1);
+    }
+  };
+  visit(result, 0);
+  if (granted.size === 0) return rows;
+  return rows.map((row) => {
+    const fields = granted.get(memberKey(row.table, row.rowId));
+    if (fields === undefined) return row;
+    const opened = { openedFields: row.mergeFields.filter((field) => fields.has(field)) };
+    const { disclosedFields } = row;
+    if (disclosedFields === undefined) return { ...row, ...opened };
+    const disclosed = [
+      ...disclosedFields,
+      ...row.mergeFields.filter((field) => fields.has(field) && !disclosedFields.includes(field)),
+    ];
+    if (disclosed.length === row.mergeFields.length) {
+      const { disclosedFields: _all, ...whole } = row;
+      return { ...whole, ...opened };
+    }
+    return { ...row, disclosedFields: disclosed, ...opened };
+  });
+}
+
+const MAX_CAPABILITY_DEPTH = 16;
+
+export async function completeQueryRows(
+  ctx: GenericQueryCtx<GenericDataModel>,
+  component: EmbeddedComponent,
+  runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
+  rows: QueryRow[],
+  authored: unknown,
+) {
+  const current = currentRuntime(runtime);
+  const skeleton = matchResult(authored, rows);
+  const base = rows.every((row) => row.mergeFields.length === 0)
+    ? await plainLiveResult(rows)
+    : await ctx.runQuery(component.protocol.pull, { runtime: current, rows });
+  return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
+}
+
+type ResultRow = { path: string; table: string; rowId: string };
+
+function matchResult(
+  authored: unknown,
+  rows: QueryRow[],
+): { result: unknown; resultRows: ResultRow[] } {
+  const byId = new Map<string, { table: string; canonical: string }>();
+  for (const row of rows) {
+    if (!byId.has(row.rowId)) {
+      byId.set(row.rowId, { table: row.table, canonical: canonicalJson(row.fields) });
+    }
+  }
+  const resultRows: ResultRow[] = [];
+  const encode = (value: unknown, path: string): unknown => {
+    if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
+    const fields = record(value);
+    if (fields === undefined || value instanceof ArrayBuffer) return value;
+    if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
+      const candidate = byId.get(fields._id);
+      if (candidate !== undefined && canonicalJson(fields) === candidate.canonical) {
+        resultRows.push({ path, table: candidate.table, rowId: fields._id });
+        if (resultRows.length > MAX_CAPTURED_ROWS) {
+          throw new Error(`Embedded query returned more than ${MAX_CAPTURED_ROWS} documents.`);
+        }
+        return null;
+      }
+    }
+    return Object.fromEntries(
+      Object.entries(fields).map(([key, child]) => [
+        key,
+        encode(child, `${path}/${pointerPart(key)}`),
+      ]),
+    );
+  };
+  return { result: encode(authored, ""), resultRows };
+}
+
+async function plainLiveResult(rows: QueryRow[]) {
+  const members = rows
+    .map(({ table, rowId }) => ({ table, rowId }))
+    .sort((left, right) =>
+      memberKey(left.table, left.rowId).localeCompare(memberKey(right.table, right.rowId)),
+    );
+  return {
+    members,
+    changes: await Promise.all(
+      rows.map(async (row) => ({
+        op: "put" as const,
+        table: row.table,
+        rowId: row.rowId,
+        fields: row.fields,
+        plainHash: await hashDocument(row.fields, row.mergeFields),
+      })),
+    ),
+    merge: [],
+  };
+}
+
+/** The captured row whose replicated field set covers this causal or checkpoint read. */
+export function replicatedMergeRow(
+  rows: QueryRow[],
+  args: { table: string; rowId: string; field: string },
+): QueryRow | undefined {
+  const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
+  return row?.mergeFields.includes(args.field) ? row : undefined;
+}

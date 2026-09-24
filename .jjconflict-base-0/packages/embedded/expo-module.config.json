@@ -1,0 +1,10 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["ConvexEmbeddedNativeModule"],
+    "podspecPath": "ConvexEmbeddedNative.podspec"
+  },
+  "android": {
+    "modules": ["expo.modules.convexembedded.ConvexEmbeddedNativeModule"]
+  }
+}

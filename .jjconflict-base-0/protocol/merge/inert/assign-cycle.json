@@ -1,0 +1,75 @@
+{
+  "name": "an assignment that republishes its own map renders the cycle as null",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "doc",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:1:0",
+          "kind": "map",
+          "owner": {
+            "operationId": "alice:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:1:1",
+          "containerId": "doc",
+          "key": "m",
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "alice:2:0",
+          "containerId": "alice:1:0",
+          "key": "self",
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "map"
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [["alice:1", "alice:2"]],
+  "expected": {
+    "projection": {
+      "m": {
+        "self": null
+      }
+    },
+    "inert": [
+      {
+        "containerId": "alice:1:0",
+        "reason": "ownershipCycle"
+      }
+    ]
+  }
+}

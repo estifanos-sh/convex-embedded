@@ -1,0 +1,59 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+.pnpm-store
+.vite-hooks
+.vitest-attachments
+**/__screenshots__
+dist
+dist-ssr
+*.local
+
+# Rust
+/target
+# Vendored crates build in place when driven directly, so the root anchor misses them.
+**/target/
+**/*.rs.bk
+*.node
+/packages/embedded/native/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+:memory:
+:memory:-wal
+
+# build/crash artifacts
+rustc-ice-*.txt
+.*.bun-build
+**/.out/
+*.db
+*.db-wal
+*.db-shm
+crates/storage/tests/fixtures/**/store.sqlite3-wal
+crates/storage/tests/fixtures/**/store.sqlite3-shm
+crates/storage/tests/fixtures/**/store.sqlite3.owner
+
+# Agent worktrees: linked clones of this repo, multi-GB, never part of a commit.
+.claude/worktrees/
+
+# Coverage instrumentation output (`-C instrument-coverage`).
+*.profraw
+.convex-embedded/
+
+# insta pending snapshots; review with `cargo insta review`
+*.snap.new

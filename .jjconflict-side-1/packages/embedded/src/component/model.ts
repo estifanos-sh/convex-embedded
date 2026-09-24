@@ -1,0 +1,233 @@
+import { v, type PropertyValidators } from "convex/values";
+
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { ADMISSION_CODES } from "../merge/refusal";
+
+const [firstAdmissionCode, ...otherAdmissionCodes] = ADMISSION_CODES;
+const admissionCodeValidator = v.union(
+  v.literal(firstAdmissionCode),
+  ...otherAdmissionCodes.map((code) => v.literal(code)),
+);
+
+export const mergeKindValidator = v.union(
+  v.literal("text"),
+  v.literal("count"),
+  v.literal("doc"),
+  v.literal("set"),
+);
+
+/** One authoritative row as a pull, a commit, and a settlement all carry it. */
+export const changeValidator = v.union(
+  v.object({
+    op: v.literal("put"),
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.any(),
+    plainHash: v.string(),
+  }),
+  v.object({ op: v.literal("del"), table: v.string(), rowId: v.string(), plainHash: v.string() }),
+);
+
+export const rowInputValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  fields: v.any(),
+  mergeFields: v.array(v.string()),
+  disclosedFields: v.optional(v.array(v.string())),
+  openedFields: v.optional(v.array(v.string())),
+});
+
+export const snapshotValidator = v.object({
+  field: v.string(),
+  kind: mergeKindValidator,
+  bytes: v.bytes(),
+  hash: v.string(),
+});
+
+export const effectWireValidator = v.object({
+  effectId: v.string(),
+  cursor: v.string(),
+  bytes: v.bytes(),
+  hash: v.string(),
+});
+
+export const mergeCheckpointManifestValidator = v.object({
+  id: v.string(),
+  epoch: v.number(),
+  bytes: v.number(),
+  hash: v.string(),
+  throughCursor: v.optional(v.string()),
+});
+
+/**
+ * A field's manifest as a pull carries it. A `lazy` entry is a field the query did not disclose:
+ * epoch and kind alone, so a replica can hold the field. `recent` is the newest applied effects,
+ * so a replica only that far behind needs no history round trip; `after` is the cursor it follows.
+ */
+export const pullMergeValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: mergeKindValidator,
+  epoch: v.number(),
+  lazy: v.optional(v.literal(true)),
+  checkpoint: v.optional(mergeCheckpointManifestValidator),
+  latestCursor: v.optional(v.string()),
+  recent: v.optional(
+    v.object({ after: v.union(v.string(), v.null()), effects: v.array(effectWireValidator) }),
+  ),
+});
+
+export const mergeEffectValidator = v.object({
+  effectId: v.string(),
+  actorId: v.string(),
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: mergeKindValidator,
+  payload: v.bytes(),
+  hash: v.string(),
+  intent: v.union(
+    v.object({
+      op: v.literal("splice"),
+      index: v.number(),
+      delete: v.number(),
+      insert: v.string(),
+      seed: v.optional(v.string()),
+    }),
+    v.object({ op: v.literal("add"), delta: v.number(), seed: v.optional(v.string()) }),
+    v.object({
+      op: v.union(v.literal("add"), v.literal("delete")),
+      value: v.any(),
+      seed: v.optional(v.string()),
+    }),
+    v.object({ op: v.literal("merge"), updateHash: v.string() }),
+    v.object({ op: v.literal("initialize"), value: v.any() }),
+  ),
+});
+
+export const runtimeValidator = v.object({
+  schemaHash: v.string(),
+  moduleGraphHash: v.string(),
+  contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+});
+
+/** The four ways a mutation settles, each over the same fields; a rebase never reaches the ledger. */
+function settlement<Fields extends PropertyValidators>(fields: Fields) {
+  return v.union(
+    v.object({ ...fields, outcome: v.literal("applied"), result: v.any() }),
+    v.object({
+      ...fields,
+      outcome: v.literal("conflict"),
+      error: v.object({ code: v.literal("EMBEDDED_CONFLICT"), reason: v.optional(v.string()) }),
+    }),
+    v.object({
+      ...fields,
+      outcome: v.literal("rejected"),
+      error: v.union(
+        v.object({
+          code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
+          /** Bounded diagnostic text; the durable disposition is the code alone. */
+          reason: v.optional(v.string()),
+        }),
+        v.object({
+          code: v.literal("EMBEDDED_INADMISSIBLE"),
+          /** Why the append was refused: the whole durable disposition. */
+          refusal: admissionCodeValidator,
+        }),
+      ),
+    }),
+    v.object({
+      ...fields,
+      outcome: v.literal("rebase"),
+      error: v.object({ code: v.literal("EMBEDDED_REBASE") }),
+    }),
+  );
+}
+
+const settlementInputFields = {
+  mutationId: v.string(),
+  inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
+  schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
+  uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
+  revisions: v.array(v.object({ table: v.string(), rowId: v.string(), revId: v.string() })),
+};
+
+const [appliedSettlementInputValidator, ...failureSettlementInputMembers] =
+  settlement(settlementInputFields).members;
+export const failureSettlementInputValidator = v.union(...failureSettlementInputMembers);
+
+export const settlementValidator = settlement({
+  ...settlementInputFields,
+  merge: v.array(
+    v.object({
+      effectId: v.string(),
+      table: v.string(),
+      rowId: v.string(),
+      field: v.string(),
+      kind: mergeKindValidator,
+      hash: v.string(),
+    }),
+  ),
+  authoritative: v.array(changeValidator),
+});
+
+const commitFields = {
+  replicaId: v.string(),
+  commitSeq: v.int64(),
+  consumedSeq: v.int64(),
+  replayId: v.string(),
+  fingerprint: v.string(),
+  logicalFingerprint: v.string(),
+  runtime: runtimeValidator,
+  identity: v.optional(v.string()),
+  /** The request this push arrived on; a later push on the same request must carry the same mutation. */
+  tokenHash: v.string(),
+  changes: v.array(changeValidator),
+};
+
+export const commitRequestValidator = v.union(
+  v.object({
+    ...commitFields,
+    kind: v.literal("apply"),
+    verification: v.union(
+      v.object({
+        kind: v.literal("ready"),
+        witnesses: v.array(
+          v.object({
+            table: v.string(),
+            rowId: v.string(),
+            field: v.string(),
+            epoch: v.number(),
+            cursor: v.optional(v.string()),
+            genesis: v.boolean(),
+          }),
+        ),
+      }),
+      v.object({
+        kind: v.literal("conflict"),
+        targets: v.array(v.object({ table: v.string(), rowId: v.string() })),
+        reason: v.optional(v.string()),
+      }),
+      v.object({ kind: v.literal("unsupported") }),
+    ),
+    settlement: appliedSettlementInputValidator,
+    merge: v.array(mergeEffectValidator),
+  }),
+  v.object({
+    ...commitFields,
+    kind: v.literal("failure"),
+    settlement: failureSettlementInputValidator,
+    revisions: v.array(
+      v.union(
+        v.object({
+          content: v.literal("value"),
+          table: v.string(),
+          rowId: v.string(),
+          value: v.any(),
+        }),
+        v.object({ content: v.literal("deleted"), table: v.string(), rowId: v.string() }),
+      ),
+    ),
+  }),
+);

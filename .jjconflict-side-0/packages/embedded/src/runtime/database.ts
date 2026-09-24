@@ -1,0 +1,918 @@
+import type {
+  DocumentByName as Doc,
+  GenericDatabaseReader,
+  GenericDatabaseWriter,
+  GenericDataModel,
+  SystemDataModel,
+  TableNamesInDataModel,
+  WithoutSystemFields,
+} from "convex/server";
+import type { GenericId as Id, ValidatorJSON } from "convex/values";
+import type {
+  ColEntries,
+  MergeOp,
+  FileSurface,
+  RuntimeStorage,
+  RuntimeStorageReader,
+  StoreSchema,
+  StoredDoc,
+  TableDef,
+} from "../storage/types";
+import { hashDocument } from "../lib/hash";
+import { fileMetadata } from "../storage/file";
+import { record } from "../lib/record";
+import { disclosedFields, type DisclosureMap } from "../schema/disclosure";
+import {
+  type MergeIntentWriter,
+  assertIntentField,
+  assertTextBase,
+  emptyMergeValue,
+  fieldValue,
+  hasUnpairedSurrogate,
+  textSpliceIntent,
+  validateCountAdd,
+  validateSetField,
+  validateTextSplice,
+} from "../schema/field";
+import { Query, type QueryOverlay, type ReadTracker, shown, typed } from "./query";
+import { validateJson } from "./validate";
+import {
+  assertNoSystemFieldConflict,
+  data,
+  extractColEntries,
+  type Ids,
+  known,
+  materialize,
+  hosted,
+  owner,
+} from "./doc";
+import { Staged } from "./transaction";
+import { commitTsPlaceholder, Value } from "./value";
+
+export type Schema = Map<string, TableDef>;
+
+export function tables(schema: StoreSchema): Schema {
+  return new Map(schema.tables.map((t) => [t.name, t]));
+}
+
+type StoreView = "replicated" | "device";
+type ReaderStore = RuntimeStorageReader & Partial<{ file: FileSurface }>;
+type WriterStore = ReaderStore & Pick<RuntimeStorage, "clock">;
+type MergeKind = "count" | "doc" | "set" | "text";
+type Intent = MergeOp extends infer Op
+  ? Op extends MergeOp
+    ? Omit<Op, "table" | "id" | "field" | "seed">
+    : never
+  : never;
+type Patch<D> = { [P in keyof D]?: undefined extends D[P] ? D[P] | undefined : D[P] };
+
+function tableDef(schema: Schema, table: string, view: StoreView): TableDef {
+  const def = schema.get(table);
+  if (!def) throw new Error(`unknown table: ${table}`);
+  if (view === "replicated" && def.placement !== "replicated") {
+    throw new Error(`Replicated functions cannot access device table ${def.name}.`);
+  }
+  return def;
+}
+
+function mergeFields(def: TableDef): string[] {
+  return (def.mergeFields ?? []).map(({ field }) => field);
+}
+
+/** The top-level field a dotted path starts at. */
+function root(path: string): string {
+  const [top = path] = path.split(".");
+  return top;
+}
+
+function assertNoExplicitMergeWrite(
+  def: TableDef,
+  operation: "patch" | "replace",
+  value: Record<string, unknown>,
+): void {
+  const fields = def.mergeFields ?? [];
+  if (!fields.length) return;
+  if (operation === "replace") {
+    throw new Error(
+      `replace cannot write embedded merge fields on ${def.name}; use ctx.db.count/set/text intent APIs`,
+    );
+  }
+  const patched = new Set(Object.keys(value));
+  const blocked = fields.find((field) => patched.has(root(field.field)));
+  if (blocked) {
+    throw new Error(
+      `patch cannot write embedded ${blocked.kind} field ${def.name}.${blocked.field}; use ctx.db.${blocked.kind} intent APIs`,
+    );
+  }
+}
+
+interface MergeReadWitness {
+  field: string;
+  epoch: number;
+  cursor?: string;
+}
+
+/**
+ * What one read commits the mutation to on the document's merge fields.
+ *
+ * A witness is the hosted replay's proof that the mutation's outcome was computed against the
+ * same field state, so a read records one exactly when the outcome depends on it: the handler's
+ * own view records whatever it touches, an index-based intent records the field it is derived
+ * against, and an already-authored update records nothing because it merges wherever the field
+ * has moved.
+ */
+type MergeWitnessing = "observed" | "none" | { readonly field: string };
+
+function observeMergeReads(
+  document: StoredDoc,
+  available: MergeReadWitness[],
+  observed: MergeReadWitness[],
+): StoredDoc {
+  const observedFields = new Set(observed.map(({ field }) => field));
+  const mark = (property: PropertyKey): void => {
+    if (typeof property !== "string") return;
+    for (const witness of available) {
+      if (root(witness.field) !== property || observedFields.has(witness.field)) continue;
+      observedFields.add(witness.field);
+      observed.push(witness);
+    }
+  };
+  return new Proxy(document, {
+    get(target, property, receiver) {
+      if (property === Value.view) return true;
+      mark(property);
+      return Reflect.get(target, property, receiver);
+    },
+    getOwnPropertyDescriptor(target, property) {
+      mark(property);
+      return Reflect.getOwnPropertyDescriptor(target, property);
+    },
+    has(target, property) {
+      mark(property);
+      return Reflect.has(target, property);
+    },
+  });
+}
+
+const SEP = "\u0000";
+
+/** `ctx.db` for a query: reads through the store, recording each read with the tracker. */
+export class Reader<DM extends GenericDataModel> implements GenericDatabaseReader<DM> {
+  private readonly bases = new Map<
+    string,
+    Promise<{ contentHash: string; stored: StoredDoc | undefined; version: number }>
+  >();
+
+  constructor(
+    protected readonly store: ReaderStore,
+    protected readonly schema: Schema,
+    protected readonly tracker?: ReadTracker,
+    protected readonly view: StoreView = "replicated",
+    protected readonly disclosure?: DisclosureMap,
+  ) {}
+
+  /** Only `_storage` is answered, from the store's file metadata. */
+  get system(): Reader<SystemDataModel> {
+    return new Reader<SystemDataModel>(
+      this.store,
+      this.schema,
+      this.tracker,
+      this.view,
+      this.disclosure,
+    );
+  }
+
+  async get<T extends TableNamesInDataModel<DM>>(
+    tableOrId: T | Id<T>,
+    maybeId?: Id<T>,
+  ): Promise<Doc<DM, T> | null> {
+    const { table, id } = getArgs(tableOrId, maybeId);
+    if (table === "_storage") return this.metadata(id);
+    const doc = await this.read(table, id);
+    return doc === null ? null : typed<DM, T>(doc);
+  }
+
+  normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
+    return known(table, id);
+  }
+
+  query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
+    const def = tableDef(this.schema, table, this.view);
+    return new Query<DM, T>(
+      this.store,
+      def,
+      () => this.overlay(def),
+      this.tracker,
+      this.view,
+      this.disclosure,
+    );
+  }
+
+  /** The rows a writer has staged over the store; a reader has none. */
+  protected overlay(_def: TableDef): QueryOverlay | undefined {
+    return undefined;
+  }
+
+  /** A staged row (`null` once deleted), or `undefined` when the store's row stands. */
+  protected staged(_table: string, _id: string): StoredDoc | null | undefined {
+    return undefined;
+  }
+
+  // `disclosed` is the handler's view: the writer's own patch, replace, and merge paths read the
+  // row with every staged value, only `db.get` hides what the function did not disclose.
+  protected async read(
+    table: string,
+    id: string,
+    witness: MergeWitnessing = "observed",
+    disclosed = true,
+  ): Promise<StoredDoc | null> {
+    const { store, tracker, view } = this;
+    const minted = owner(id);
+    // A string this store never minted may still be a hosted id, resolvable only through a
+    // mapping or a later disclosure; anything else is no id at all.
+    if (minted === undefined && (store.remote === undefined || hosted(id) === undefined)) {
+      throw invalidId(id);
+    }
+    if (table === "" && minted === undefined) {
+      tracker?.authority?.readPoint(false);
+      return null;
+    }
+    const def = tableDef(this.schema, table, view);
+    const staged = this.staged(def.name, id);
+    if (staged === null) return null;
+    if (staged !== undefined && (tracker === undefined || typeof witness !== "object")) {
+      return staged;
+    }
+    let localId = id;
+    if (minted === undefined) {
+      const found = store.remote === undefined ? undefined : await mapped(store, def.name, id);
+      if (found === undefined) {
+        // An unmapped hosted id can only be resolved by a later disclosure of the table.
+        tracker?.table(def.name);
+        tracker?.authority?.readPoint(false);
+        return null;
+      }
+      localId = found;
+    } else if (minted !== table) {
+      throw new Error(`get: id does not belong to table ${table}`);
+    }
+    tracker?.doc?.(def.name, localId);
+    const base = await this.base(
+      def,
+      localId,
+      typeof witness === "object" ? witness.field : undefined,
+    );
+    tracker?.authority?.readPoint(base.stored !== undefined, localId);
+    const available =
+      witness === "none"
+        ? []
+        : await this.witnesses(
+            def,
+            base.stored,
+            typeof witness === "object" ? [witness.field] : undefined,
+          );
+    const observed = typeof witness === "object" ? available : [];
+    tracker?.point?.({
+      table: def.name,
+      id: localId,
+      version: base.version,
+      contentHash: base.contentHash,
+      merge: observed,
+    });
+    if (staged !== undefined) return staged;
+    if (!base.stored) return null;
+    const fields =
+      view === "device" && def.placement === "replicated"
+        ? await store.local?.fields.read(def.name, localId)
+        : undefined;
+    const document = disclosed
+      ? shown(def, base.stored, fields, this.disclosure)
+      : { ...base.stored, ...fields };
+    return tracker === undefined || witness !== "observed" || available.length === 0
+      ? document
+      : observeMergeReads(document, available, observed);
+  }
+
+  /**
+   * The stored row with the merge fields the function disclosed, plus `field` when a merge intent
+   * reads it. An undisclosed merge field is never materialized: its value can be the size of the
+   * field's whole history, and nothing the function can observe depends on it.
+   */
+  private base(def: TableDef, id: string, field?: string) {
+    const key = `${def.name}${SEP}${id}${field === undefined ? "" : `${SEP}${field}`}`;
+    let pending = this.bases.get(key);
+    if (pending) return pending;
+    const { store } = this;
+    const all = mergeFields(def);
+    const selected =
+      this.disclosure === undefined ? undefined : disclosedFields(this.disclosure, def.name, all);
+    if (field !== undefined && selected !== undefined && !selected.includes(field))
+      selected.push(field);
+    pending = (async () => {
+      const stored = await store.doc.read(def.name, id, selected);
+      return {
+        stored,
+        version: stored ? ((await store.doc.version.read(def.name, id)) ?? 0) : 0,
+        // Causality metadata for the push envelope: witnesses cover every declared field
+        // regardless of disclosure, or a push for an undisclosed field has no base to rebase on.
+        contentHash: await hashDocument(stored ?? null, all),
+      };
+    })();
+    this.bases.set(key, pending);
+    return pending;
+  }
+
+  private async witnesses(
+    def: TableDef,
+    document: StoredDoc | undefined,
+    fields?: readonly string[],
+  ): Promise<MergeReadWitness[]> {
+    if (document === undefined) return [];
+    return await Promise.all(
+      mergeFields(def)
+        .filter((field) => fields === undefined || fields.includes(field))
+        .map(async (field) => {
+          const manifest = await this.store.merge.manifest.read({
+            table: def.name,
+            rowId: document._id,
+            field,
+          });
+          return {
+            field,
+            epoch: manifest?.epoch ?? 0,
+            ...(manifest?.acceptedCursor === undefined ? {} : { cursor: manifest.acceptedCursor }),
+          };
+        }),
+    );
+  }
+
+  private async metadata<T extends TableNamesInDataModel<DM>>(
+    id: string,
+  ): Promise<Doc<DM, T> | null> {
+    if (!this.store.file) {
+      throw new Error("Convex embedded runtime storage backend does not support file metadata.");
+    }
+    const metadata = await this.store.file.read(id);
+    if (!metadata) return null;
+    const { storageId: _id, ...file } = fileMetadata(metadata);
+    return typed<DM, T>({ _id, _creationTime: metadata.createdTime, ...file });
+  }
+}
+
+/**
+ * `ctx.db` inside a mutation: Convex's writer with the merge intents the hosted side accepts. Every
+ * write lands in the staged set the transaction turns into the batch the store commits.
+ */
+export class Writer<DM extends GenericDataModel>
+  extends Reader<DM>
+  implements GenericDatabaseWriter<DM>, MergeIntentWriter
+{
+  declare protected readonly store: WriterStore;
+  readonly vars = { commitTs: commitTsPlaceholder };
+  readonly count = {
+    add: (table: string, id: string, field: string, delta: number) =>
+      this.countAdd(table, id, field, delta),
+  };
+  readonly field = {
+    merge: (table: string, id: string, field: string, change: { update: ArrayBuffer }) =>
+      this.fieldMerge(table, id, field, change),
+  };
+  readonly set = {
+    add: (table: string, id: string, field: string, value: unknown) =>
+      this.updateSet("set.add", table, id, field, value),
+    delete: (table: string, id: string, field: string, value: unknown) =>
+      this.updateSet("set.delete", table, id, field, value),
+  };
+  readonly text = {
+    splice: (
+      table: string,
+      id: string,
+      field: string,
+      change: { delete: number; index: number; insert: string; base?: string },
+    ) => this.textSplice(table, id, field, change),
+  };
+
+  constructor(
+    store: WriterStore,
+    schema: Schema,
+    private readonly ids: Ids,
+    private readonly writes: Staged = new Staged(),
+    tracker?: ReadTracker,
+    view: StoreView = "replicated",
+    disclosure?: DisclosureMap,
+  ) {
+    super(store, schema, tracker, view, disclosure);
+  }
+
+  protected override staged(table: string, id: string): StoredDoc | null | undefined {
+    const { writes } = this;
+    if (writes.deletes.get(table)?.has(id)) return null;
+    const deviceView = writes.deviceViews.get(table)?.get(id);
+    if (deviceView) return Value.clone(deviceView);
+    const write = writes.docWrites.get(table)?.get(id);
+    return write && Value.clone(materialize(write.input));
+  }
+
+  protected override overlay(def: TableDef): QueryOverlay {
+    const { writes } = this;
+    const table = def.name;
+    return {
+      staged: [
+        ...[...(writes.docWrites.get(table)?.values() ?? [])].map((e) =>
+          Value.clone(materialize(e.input)),
+        ),
+        ...[...(writes.deviceViews.get(table)?.values() ?? [])].map((doc) => Value.clone(doc)),
+      ],
+      deleted: writes.deletes.get(table) ?? EMPTY_DELETES,
+    };
+  }
+
+  insert<T extends TableNamesInDataModel<DM>>(
+    table: T,
+    value: WithoutSystemFields<Doc<DM, T>>,
+  ): Promise<Id<T>> {
+    const { view, writes } = this;
+    const id = this.ids.fresh(table);
+    const fields = record(value) ?? {};
+    assertNoSystemFieldConflict("insert", fields);
+    const def = tableDef(this.schema, table, view);
+    if (view === "device" && def.placement !== "device") {
+      throw new Error(`Local functions cannot insert replicated table ${String(table)}.`);
+    }
+    assertMergeInitialValues(def, fields);
+    const creationTime = this.store.clock.read();
+    if (view === "replicated") {
+      writes.freshIds.push({ table: def.name, id });
+      writes.idMappings.push({
+        table: def.name,
+        localId: id,
+        mapping: "local",
+        createdTime: Math.trunc(creationTime),
+        updatedTime: Math.trunc(creationTime),
+      });
+    }
+    this.stage(def, id, data(fields), creationTime);
+    return Promise.resolve(id);
+  }
+
+  async patch<T extends TableNamesInDataModel<DM>>(
+    tableOrId: T | Id<T>,
+    idOrPartial: Id<T> | Patch<Doc<DM, T>>,
+    maybePartial?: Patch<Doc<DM, T>>,
+  ): Promise<void> {
+    const { table, id, value: partial } = writeArgs(tableOrId, idOrPartial, maybePartial);
+    if (owner(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
+    const current = await this.read(table, id, "observed", false);
+    if (!current) throw new Error(`Update on nonexistent document ID ${id}`);
+    assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
+    const def = tableDef(this.schema, table, this.view);
+    if (this.view === "device" && def.placement === "replicated") {
+      return this.patchLocalFields(def, current, partial);
+    }
+    assertNoExplicitMergeWrite(def, "patch", partial);
+    const mergedData = data({ ...current, ...partial });
+    const patched = new Set(Object.keys(partial));
+    if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
+      const previous = this.writes.docWrites.get(def.name)?.get(id);
+      const fresh = this.writes.freshIds.some((row) => row.table === def.name && row.id === id);
+      const previousCols =
+        previous && !previous.dataOnly && Array.isArray(previous.input.cols)
+          ? previous.input.cols
+          : undefined;
+      this.stage(def, id, mergedData, current._creationTime, {
+        cols: previousCols,
+        dataOnly: !fresh && !previousCols,
+      });
+      return;
+    }
+    const mergedCols = extractColEntries(def, mergedData);
+    const currentCols = extractColEntries(def, current);
+    this.stage(def, id, mergedData, current._creationTime, {
+      cols: mergedCols,
+      dataOnly:
+        currentCols.length === mergedCols.length &&
+        currentCols.every(([name, value], index) => {
+          const other = mergedCols[index];
+          return other !== undefined && other[0] === name && Value.equal(other[1], value);
+        }),
+    });
+  }
+
+  async replace<T extends TableNamesInDataModel<DM>>(
+    tableOrId: T | Id<T>,
+    idOrValue: Id<T> | WithoutSystemFields<Doc<DM, T>>,
+    maybeValue?: WithoutSystemFields<Doc<DM, T>>,
+  ): Promise<void> {
+    const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
+    if (owner(id) !== table) throw new Error(`replace: id does not belong to table ${table}`);
+    const current = await this.read(table, id, "observed", false);
+    if (!current) throw new Error(`Replace on nonexistent document ID ${id}`);
+    assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
+    const def = tableDef(this.schema, table, this.view);
+    if (this.view === "device" && def.placement === "replicated") {
+      throw new Error(`Local functions cannot replace replicated table ${table}.`);
+    }
+    const restore = this.writes.revisionRestores.get(id);
+    const allowedRestore =
+      restore !== undefined && !restore.deleted && Value.equal(data(value), restore.value ?? {});
+    if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
+    this.stage(def, id, data(value), current._creationTime);
+    if (allowedRestore) this.writes.revisionRestores.delete(id);
+  }
+
+  async delete(
+    tableOrId: TableNamesInDataModel<DM> | Id<TableNamesInDataModel<DM>>,
+    maybeId?: Id<TableNamesInDataModel<DM>>,
+  ): Promise<void> {
+    const { table, id } = getArgs(tableOrId, maybeId);
+    const { view, writes } = this;
+    const def = tableDef(this.schema, table, view);
+    if (view === "device" && def.placement === "replicated") {
+      throw new Error(`Local functions cannot delete replicated table ${table}.`);
+    }
+    if (owner(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
+    const current = await this.read(table, id, "observed", false);
+    if (!current) throw new Error(`Delete on nonexistent document ID ${id}`);
+    const existingMapping =
+      view === "replicated" ? await this.store.id.read(def.name, id) : undefined;
+    const convexId =
+      existingMapping?.mapping === "mapped" || existingMapping?.mapping === "deleted"
+        ? existingMapping.convexId
+        : undefined;
+    const deletedWrite = writes.docWrites.get(def.name)?.get(id);
+    if (deletedWrite?.input.pendingCommitTs === true) writes.pendingCommitTsCount -= 1;
+    writes.docWrites.get(def.name)?.delete(id);
+    let deletes = writes.deletes.get(def.name);
+    if (!deletes) writes.deletes.set(def.name, (deletes = new Set()));
+    deletes.add(id);
+    writes.mergeOps = writes.mergeOps.filter((op) => op.table !== def.name || op.id !== id);
+    if (view === "replicated") {
+      writes.idMappings.push({
+        table: def.name,
+        localId: id,
+        ...(convexId === undefined ? {} : { convexId }),
+        mapping: "deleted",
+        createdTime: existingMapping?.createdTime ?? Math.trunc(current._creationTime),
+        updatedTime: Math.trunc(this.store.clock.read()),
+      });
+    }
+    if (writes.revisionRestores.get(id)?.deleted) writes.revisionRestores.delete(id);
+  }
+
+  private stage(
+    def: TableDef,
+    id: string,
+    data: Record<string, unknown>,
+    creationTime: number,
+    options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
+  ): void {
+    if (def.placement === "replicated") {
+      const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(data, field));
+      if (forbidden !== undefined) {
+        throw new Error(
+          `Replicated document write contains device-only field ${def.name}.${forbidden.field}.`,
+        );
+      }
+    }
+    if (def.document)
+      validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
+    const { writes } = this;
+    writes.deletes.get(def.name)?.delete(id);
+    let docWrites = writes.docWrites.get(def.name);
+    if (!docWrites) writes.docWrites.set(def.name, (docWrites = new Map()));
+    const previous = docWrites.get(id);
+    const pendingCommitTs = Value.pending(data);
+    if (previous?.input.pendingCommitTs === true) writes.pendingCommitTsCount -= 1;
+    if (pendingCommitTs) writes.pendingCommitTsCount += 1;
+    docWrites.set(id, {
+      mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
+      dataOnly: options.dataOnly === true,
+      input: {
+        table: def.name,
+        id,
+        data,
+        cols: options.cols ?? (options.dataOnly === true ? [] : extractColEntries(def, data)),
+        creationTime,
+        ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
+      },
+    });
+  }
+
+  /** The table a merge intent targets, once the row and the field's declared kind admit it. */
+  private mergeTarget(
+    operation: string,
+    table: string,
+    id: string,
+    field: string,
+    kind?: MergeKind,
+  ): TableDef {
+    if (this.view === "device") {
+      throw new Error("Local functions cannot write replicated merge fields.");
+    }
+    if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
+    const def = tableDef(this.schema, table, this.view);
+    if (kind !== undefined) assertIntentField(table, field, kind, mergeKind(def, field));
+    return def;
+  }
+
+  /** Stages the field's next projection and records the intent that produced it. */
+  private contribute(
+    def: TableDef,
+    current: StoredDoc,
+    field: string,
+    next: unknown,
+    intent: Intent,
+    seed: unknown,
+  ): MergeOp {
+    const op: MergeOp = { table: def.name, id: current._id, field, seed, ...intent };
+    this.stage(
+      def,
+      current._id,
+      data(withValueAtPath(current, field, next)),
+      current._creationTime,
+      { mergeOnly: true },
+    );
+    this.writes.mergeOps.push(op);
+    return op;
+  }
+
+  private async fieldMerge(
+    table: string,
+    id: string,
+    field: string,
+    change: { update: ArrayBuffer },
+  ): Promise<void> {
+    const def = this.mergeTarget("field.merge", table, id, field);
+    const kind = mergeKind(def, field);
+    if (kind === undefined) throw new Error(`${table}.${field} is not an embedded merge field`);
+    // The update is already-authored causal history: it merges wherever the field has moved, so
+    // nothing about this mutation's outcome depends on the base the field is read at here.
+    const current = await this.read(table, id, "none", false);
+    if (!current) throw new Error(`field.merge: document not found: ${id}`);
+    const bytes = new Uint8Array(change.update);
+    if (bytes.byteLength === 0) throw new Error(`field.merge: update must not be empty`);
+    const update = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    // An undisclosed field with a manifest never renders here: its seed is ignored once the field
+    // holds history, and nothing this function can read shows its value, so staging the whole
+    // projection would cost the size of the field on every group.
+    if (
+      !disclosedFields(this.disclosure, def.name, mergeFields(def)).includes(field) &&
+      (await this.store.merge.manifest.read({ table: def.name, rowId: id, field })) !== undefined
+    ) {
+      this.stage(def, current._id, data(current), current._creationTime, { mergeOnly: true });
+      this.writes.mergeOps.push({
+        table: def.name,
+        id,
+        field,
+        seed: emptyMergeValue(kind),
+        kind: "field.merge",
+        update,
+      });
+      return;
+    }
+    const seeded = await this.read(table, id, { field }, false);
+    if (!seeded) throw new Error(`field.merge: document not found: ${id}`);
+    const op: MergeOp = {
+      table: def.name,
+      id,
+      field,
+      seed: mergeSeed(seeded, field, kind),
+      kind: "field.merge",
+      update,
+    };
+    const projection = await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
+      ...this.writes.mergeOps,
+      op,
+    ]);
+    this.contribute(def, seeded, field, projection, op, op.seed);
+  }
+
+  private async countAdd(table: string, id: string, field: string, delta: number): Promise<void> {
+    const def = this.mergeTarget("count.add", table, id, field, "count");
+    const current = await this.read(table, id, { field }, false);
+    const decision = validateCountAdd(table, id, field, current, delta);
+    if (!decision.consume || !current) return;
+    this.contribute(
+      def,
+      current,
+      field,
+      decision.next,
+      { kind: "count.add", delta },
+      mergeSeed(current, field, "count"),
+    );
+  }
+
+  private async updateSet(
+    kind: "set.add" | "set.delete",
+    table: string,
+    id: string,
+    field: string,
+    value: unknown,
+  ): Promise<void> {
+    const def = this.mergeTarget(kind, table, id, field, "set");
+    Value.settled(value, "merge set values");
+    const current = await this.read(table, id, { field }, false);
+    const members = validateSetField(kind, table, id, field, current);
+    if (!current) return;
+    const next =
+      kind === "set.delete"
+        ? members.filter((member) => !Value.equal(member, value))
+        : members.some((member) => Value.equal(member, value))
+          ? members
+          : [...members, Value.clone(value)];
+    this.contribute(
+      def,
+      current,
+      field,
+      next,
+      { kind, value: Value.clone(value) },
+      mergeSeed(current, field, "set"),
+    );
+  }
+
+  private async textSplice(
+    table: string,
+    id: string,
+    field: string,
+    change: { delete: number; index: number; insert: string; base?: string },
+  ): Promise<void> {
+    const def = this.mergeTarget("text.splice", table, id, field, "text");
+    const current = await this.read(table, id, { field }, false);
+    const source = validateTextSplice(table, id, field, current, change);
+    if (!current) return;
+    await assertTextBase(table, field, source, change.base);
+    const end = change.index + change.delete;
+    const next = source.slice(0, change.index) + change.insert + source.slice(end);
+    this.contribute(
+      def,
+      current,
+      field,
+      next,
+      { kind: "text.splice", ...textSpliceIntent(source, change) },
+      source,
+    );
+  }
+
+  /** A device function's patch of a replicated row reaches only its device-only fields. */
+  private patchLocalFields(
+    def: TableDef,
+    current: StoredDoc,
+    partial: Record<string, unknown>,
+  ): void {
+    const { writes } = this;
+    const table = def.name;
+    const id = current._id;
+    const local = new Map((def.localFields ?? []).map((field) => [field.field, field]));
+    const next = { ...current };
+    for (const [field, value] of Object.entries(partial)) {
+      const declared = local.get(field);
+      if (declared === undefined) {
+        throw new Error(`Local functions cannot write replicated field ${def.name}.${field}.`);
+      }
+      // Absent only for a field the target dropped; a throw here fails a store that must open.
+      if (value !== undefined && declared.validator !== undefined) {
+        validateJson(value, declared.validator, `${def.name}.${field}`);
+      }
+      const key = `${table}${SEP}${id}${SEP}${field}`;
+      if (writes.localFieldWrites.get(key)?.pendingCommitTs === true) {
+        writes.pendingCommitTsCount -= 1;
+      }
+      writes.localFieldWrites.delete(key);
+      if (value === undefined) {
+        writes.localFieldDeletes.set(key, { table, id, field });
+        delete next[field];
+        continue;
+      }
+      writes.localFieldDeletes.delete(key);
+      const pendingCommitTs = Value.pending(value);
+      if (pendingCommitTs) writes.pendingCommitTsCount += 1;
+      writes.localFieldWrites.set(key, {
+        table,
+        id,
+        field,
+        value: Value.clone(value),
+        ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
+      });
+      next[field] = value;
+    }
+    let views = writes.deviceViews.get(table);
+    if (!views) writes.deviceViews.set(table, (views = new Map()));
+    views.set(id, next);
+  }
+}
+
+function mergeKind(def: TableDef, field: string): MergeKind | undefined {
+  return def.mergeFields?.find((candidate) => candidate.field === field)?.kind;
+}
+
+function mergeSeed(document: Record<string, unknown>, field: string, kind: MergeKind): unknown {
+  const value = fieldValue(document, field);
+  return Value.clone(value === undefined ? emptyMergeValue(kind) : value);
+}
+
+const EMPTY_DELETES: ReadonlySet<string> = new Set();
+
+function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>): void {
+  for (const meta of def.mergeFields ?? []) {
+    const initial = fieldValue(value, meta.field);
+    if (initial === undefined) continue;
+    if (meta.kind === "count" && (typeof initial !== "number" || !Number.isFinite(initial))) {
+      throw new Error(`insert: ${def.name}.${meta.field} initial count must be a finite number`);
+    }
+    if (meta.kind === "text" && typeof initial === "string" && hasUnpairedSurrogate(initial)) {
+      throw new Error(
+        `insert: ${def.name}.${meta.field} initial text is not valid Unicode (contains an unpaired surrogate)`,
+      );
+    }
+    if (
+      meta.kind === "doc" &&
+      (typeof initial !== "object" ||
+        initial === null ||
+        Array.isArray(initial) ||
+        Object.keys(initial).length !== 0)
+    ) {
+      throw new Error(
+        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.field.merge`,
+      );
+    }
+  }
+}
+
+/**
+ * The row validator a staged write answers to: a merge field's value lives in its own causal log
+ * and a writer stages it only when the function disclosed it, so its absence is not a violation.
+ */
+function ordinaryDocument(document: ValidatorJSON, fields: readonly string[]): ValidatorJSON {
+  let out = document;
+  for (const field of fields) out = optionalAtPath(out, field.split("."));
+  return out;
+}
+
+function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): ValidatorJSON {
+  if (validator.type !== "object" || head === undefined) return validator;
+  const entry = validator.value[head];
+  if (entry === undefined) return validator;
+  return {
+    ...validator,
+    value: {
+      ...validator.value,
+      [head]:
+        tail.length === 0
+          ? { ...entry, optional: true }
+          : { ...entry, fieldType: optionalAtPath(entry.fieldType, tail) },
+    },
+  };
+}
+
+function withValueAtPath(
+  value: Record<string, unknown>,
+  field: string,
+  next: unknown,
+): Record<string, unknown> {
+  const segments = field.split(".");
+  const last = segments.pop() ?? field;
+  const root = Value.clone(value);
+  let cursor = root;
+  for (const segment of segments) {
+    const child = Value.clone(Value.plain(cursor[segment]) ?? {});
+    cursor[segment] = child;
+    cursor = child;
+  }
+  cursor[last] = Value.clone(next);
+  return root;
+}
+
+function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {
+  if (maybeId !== undefined) return { table: tableOrId, id: maybeId };
+  return { table: owner(tableOrId) ?? "", id: tableOrId };
+}
+
+function writeArgs<V extends Record<string, unknown>>(
+  tableOrId: string,
+  idOrValue: string | V,
+  maybeValue: V | undefined,
+): { table: string; id: string; value: V } {
+  if (typeof idOrValue === "string") {
+    if (maybeValue === undefined) throw new Error("A table write needs the document value.");
+    return { table: tableOrId, id: idOrValue, value: maybeValue };
+  }
+  return { table: owner(tableOrId) ?? "", id: tableOrId, value: idOrValue };
+}
+
+/** The local id a hosted id is mapped to, or `undefined` when no mapping knows it. */
+export async function mapped(
+  store: RuntimeStorageReader,
+  table: string,
+  hostedId: string,
+): Promise<string | undefined> {
+  for (const mapping of await store.id.page.read(table)) {
+    const convexId =
+      mapping.mapping === "mapped" || mapping.mapping === "deleted" ? mapping.convexId : undefined;
+    if (convexId === hostedId) return mapping.localId;
+  }
+  return undefined;
+}
+
+function invalidId(id: string): Error {
+  return new Error(`Invalid argument \`id\` for \`db.get\`: ${id} is not a valid Convex ID`);
+}

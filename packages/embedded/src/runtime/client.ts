@@ -33,7 +33,7 @@ import {
   Local,
   validateLocalSetup,
 } from "../local/internal";
-import { remoteCommitIndeterminate, remoteDeploymentMismatch } from "../lib/error";
+import { storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import type { DocFieldCapability } from "../schema/document";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
@@ -960,10 +960,9 @@ export class EmbeddedClient {
           },
           (frame) => this.apply(frame),
           {
-            terminal: (error) =>
-              remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error),
+            terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),
             ended: (error) => {
-              if (remoteCommitIndeterminate(error)) this.reopen();
+              if (storeReopen(error)) this.reopen();
             },
           },
         );

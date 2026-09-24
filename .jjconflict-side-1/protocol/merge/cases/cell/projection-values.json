@@ -1,0 +1,114 @@
+{
+  "law": "cell.canonical-domain",
+  "name": "application projection preserves object keys and exceptional floats",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "value",
+      "kind": "cell"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "cellAssign",
+          "id": "alice:1:0",
+          "containerId": "value",
+          "value": {
+            "type": "object",
+            "entries": [
+              {
+                "key": "__proto__",
+                "value": {
+                  "type": "string",
+                  "value": "data"
+                }
+              },
+              {
+                "key": "nan",
+                "value": {
+                  "type": "float",
+                  "bits": "7ff8000000000000"
+                }
+              },
+              {
+                "key": "negativeInfinity",
+                "value": {
+                  "type": "float",
+                  "bits": "fff0000000000000"
+                }
+              },
+              {
+                "key": "negativeZero",
+                "value": {
+                  "type": "float",
+                  "bits": "8000000000000000"
+                }
+              },
+              {
+                "key": "positiveInfinity",
+                "value": {
+                  "type": "float",
+                  "bits": "7ff0000000000000"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [["alice:1"]],
+  "expected": {
+    "value": {
+      "kind": "cell",
+      "assigned": true,
+      "value": {
+        "type": "object",
+        "entries": [
+          {
+            "key": "__proto__",
+            "value": {
+              "type": "string",
+              "value": "data"
+            }
+          },
+          {
+            "key": "nan",
+            "value": {
+              "type": "float",
+              "bits": "7ff8000000000000"
+            }
+          },
+          {
+            "key": "negativeInfinity",
+            "value": {
+              "type": "float",
+              "bits": "fff0000000000000"
+            }
+          },
+          {
+            "key": "negativeZero",
+            "value": {
+              "type": "float",
+              "bits": "8000000000000000"
+            }
+          },
+          {
+            "key": "positiveInfinity",
+            "value": {
+              "type": "float",
+              "bits": "7ff0000000000000"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,1141 @@
+//! Durable remote subscription membership and atomic snapshot reconciliation.
+
+mod support;
+use storage::FieldAt;
+use storage::*;
+use support::*;
+
+const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+fn projection(server_id: &str, title: &str, clock: f64, received_time: i64) -> AuthoritativeRow {
+    AuthoritativeRow {
+        table: "issues".into(),
+        local_document_id: None,
+        server_document_id: server_id.into(),
+        plain_hash: format!("plain:{server_id}:{clock}"),
+        projection_hash: format!("projection:{server_id}:{clock}"),
+        current_root_id: None,
+        current_node_id: None,
+        row: Some(format!(
+            r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"{title}"}}"#
+        )),
+        logical_clock: Some(clock),
+        received_time,
+    }
+}
+
+fn snapshot(
+    subscription: &str,
+    members: Vec<RemoteMember>,
+    projections: Vec<AuthoritativeRow>,
+    cursor: &str,
+    received_time: i64,
+) -> RemotePageWrite {
+    RemotePageWrite {
+        subscription: subscription.into(),
+        members,
+        projections,
+        merge: Vec::new(),
+        blobs: Vec::new(),
+        cursor: Some(cursor.into()),
+        received_time,
+        result: None,
+    }
+}
+
+fn member(server_id: &str) -> RemoteMember {
+    RemoteMember {
+        table: "issues".into(),
+        server_document_id: server_id.into(),
+    }
+}
+
+fn rows(store: &EmbeddedStore) -> Vec<serde_json::Value> {
+    parse_docs(
+        &store
+            .doc()
+            .page()
+            .read(&ReadSpec {
+                table: "issues".into(),
+                ..ReadSpec::default()
+            })
+            .unwrap(),
+    )
+}
+
+#[test]
+fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
+    let path = tmp_path("remote-page-attempt-baseline.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let first = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let first_id = "a".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &first_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(
+            &first,
+            &RemotePageReceipt {
+                page_id: first_id.clone(),
+            },
+        )
+        .unwrap();
+
+    let second_id = "b".repeat(64);
+    let attempt = store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &second_id)
+        .unwrap();
+    assert_eq!(attempt.previous_page_id.as_deref(), Some(first_id.as_str()));
+    assert_eq!(
+        store.remote().page().attempt().unresolved().read().unwrap(),
+        Some(attempt.clone())
+    );
+    let invalid = snapshot("issues:list", vec![member("other")], vec![], "same", 2);
+    assert!(store
+        .remote()
+        .page()
+        .receipt()
+        .write(
+            &invalid,
+            &RemotePageReceipt {
+                page_id: second_id.clone()
+            }
+        )
+        .is_err());
+    assert!(store
+        .remote()
+        .page()
+        .attempt()
+        .resolve("issues:list")
+        .is_err());
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .read("issues:list")
+            .unwrap(),
+        Some(attempt)
+    );
+    assert!(reopened
+        .remote()
+        .page()
+        .attempt()
+        .unresolved()
+        .read()
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        Some(RemotePageReceipt {
+            page_id: first_id.clone()
+        })
+    );
+    assert_eq!(
+        reopened
+            .remote()
+            .cursor()
+            .read("issues:list")
+            .unwrap()
+            .as_deref(),
+        Some("same")
+    );
+    assert_eq!(rows(&reopened)[0]["title"], "first");
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
+    assert!(reopened
+        .remote()
+        .page()
+        .receipt()
+        .write(
+            &first,
+            &RemotePageReceipt {
+                page_id: second_id.clone(),
+            }
+        )
+        .is_err());
+    assert!(reopened
+        .remote()
+        .page()
+        .attempt()
+        .resolve("issues:list")
+        .is_err());
+    let replacement = reopened
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &"c".repeat(64))
+        .unwrap();
+    assert_eq!(
+        replacement.previous_page_id.as_deref(),
+        Some(first_id.as_str())
+    );
+    drop(reopened);
+    let reopened_again = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened_again.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened_again
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
+    let recovered = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "recovered", 3.0, 3)],
+        "same",
+        3,
+    );
+    let recovered_receipt = RemotePageReceipt {
+        page_id: "d".repeat(64),
+    };
+    reopened_again
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &recovered_receipt.page_id)
+        .unwrap();
+    reopened_again
+        .remote()
+        .page()
+        .receipt()
+        .write(&recovered, &recovered_receipt)
+        .unwrap();
+    drop(reopened_again);
+    let completed = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    completed.setup(&schema()).unwrap();
+    assert_eq!(
+        completed
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::Applied)
+    );
+    assert_eq!(rows(&completed)[0]["title"], "recovered");
+}
+
+#[test]
+fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
+    let path = tmp_path("remote-page-receipt.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let mut page = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let first = RemotePageReceipt {
+        page_id: "1".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &first.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &first)
+        .unwrap();
+    assert_eq!(
+        store.remote().page().attempt().unresolved().read().unwrap(),
+        None
+    );
+    page.projections = vec![projection(SERVER_ID, "second", 2.0, 2)];
+    page.received_time = 2;
+    let second = RemotePageReceipt {
+        page_id: "2".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &second.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &second)
+        .unwrap();
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        Some(second.clone())
+    );
+    assert_eq!(rows(&reopened)[0]["title"], "second");
+    let attempt = reopened
+        .remote()
+        .page()
+        .attempt()
+        .read("issues:list")
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.subscription, "issues:list");
+    assert_eq!(attempt.page_id, second.page_id);
+    assert_eq!(attempt.previous_page_id, Some(first.page_id));
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .unresolved()
+            .read()
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::Applied)
+    );
+}
+
+#[test]
+fn page_receipt_is_absent_when_page_effects_roll_back() {
+    let path = tmp_path("remote-page-receipt-rollback.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let page = snapshot("issues:list", vec![member(SERVER_ID)], vec![], "same", 1);
+    let receipt = RemotePageReceipt {
+        page_id: "3".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &receipt.page_id)
+        .unwrap();
+    assert!(store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .is_err());
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        None
+    );
+    let attempt = reopened
+        .remote()
+        .page()
+        .attempt()
+        .unresolved()
+        .read()
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.subscription, "issues:list");
+    assert_eq!(attempt.page_id, receipt.page_id);
+    assert_eq!(attempt.previous_page_id, None);
+    assert!(rows(&reopened).is_empty());
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
+}
+
+#[test]
+fn page_receipt_and_projection_survive_reopen_together() {
+    let path = tmp_path("remote-page-receipt-reopen.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let page = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "committed", 1.0, 1)],
+        "same",
+        1,
+    );
+    let receipt = RemotePageReceipt {
+        page_id: "4".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &receipt.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .unwrap();
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(rows(&reopened)[0]["title"], "committed");
+}
+
+#[test]
+fn an_untracked_page_clears_the_previous_receipt() {
+    let path = tmp_path("remote-page-receipt-untracked.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let page = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let receipt = RemotePageReceipt {
+        page_id: "5".repeat(64),
+    };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &receipt.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .unwrap();
+    store.remote().page().write(&page).unwrap();
+    assert_eq!(
+        store.remote().page().receipt().read("issues:list").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.remote().page().attempt().read("issues:list").unwrap(),
+        None
+    );
+}
+
+fn merge_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "status".into(),
+                field: None,
+            }],
+            merge_fields: vec![MergeFieldDef {
+                field: "body".into(),
+                kind: MergeFieldKind::Text,
+                optional: false,
+                projection: None,
+                member: None,
+            }],
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_status".into(),
+                fields: vec!["status".into()],
+                columns: None,
+            }],
+        }],
+    }
+}
+
+fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
+    let source = EmbeddedStore::open(
+        tmp_path("membership_merge_source.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    source.setup(&merge_schema()).unwrap();
+    source
+        .doc()
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".into(),
+                    id: "source".into(),
+                    data: r#"{"title":"source"}"#.into(),
+                    cols: vec![("status".into(), ColValue::Text("open".into()))],
+                    creation_time: source.clock().read().unwrap(),
+                }],
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "issues".into(),
+                        document_id: "source".into(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: MergeOperation::TextSplice {
+                        index: 0,
+                        delete: 0,
+                        insert: text.into(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+    // A checkpoint is the whole field, not one effect: the store's own materialization is what a
+    // server would have folded, and it is the only thing `admit_checkpoint` reads.
+    let materialized = source
+        .merge()
+        .materialization()
+        .read("issues", "source", &[])
+        .unwrap()
+        .into_iter()
+        .find(|value| value.field == "body")
+        .expect("the source row holds the body field");
+    RemoteMergeCheckpoint {
+        bytes: materialized.bytes,
+        hash: materialized.hash,
+        through_cursor: None,
+    }
+}
+
+fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -> RemotePageWrite {
+    RemotePageWrite {
+        subscription: "issues:merge:{}".into(),
+        members: vec![member(server_id)],
+        projections: vec![AuthoritativeRow {
+            table: "issues".into(),
+            local_document_id: None,
+            server_document_id: server_id.into(),
+            plain_hash: format!("plain:{server_id}"),
+            projection_hash: format!("projection:{server_id}"),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(format!(
+                r#"{{"_id":"{server_id}","_creationTime":1,"status":"open","title":"remote","body":""}}"#
+            )),
+            logical_clock: Some(clock),
+            received_time: 10,
+        }],
+        merge: vec![RemoteMergeChange {
+            table: "issues".into(),
+            document_id: server_id.into(),
+            field: "body".into(),
+            kind: MergeFieldKind::Text,
+            epoch: 1,
+            checkpoint: Some(checkpoint.clone()),
+            effects: Vec::new(),
+            accepted_cursor: None,
+            lazy: false,
+        }],
+        blobs: Vec::new(),
+        cursor: Some("cursor:merge".into()),
+        received_time: 10,
+        result: None,
+    }
+}
+
+fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
+    let source = EmbeddedStore::open(
+        tmp_path("membership_merge_increment_source.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    source.setup(&merge_schema()).unwrap();
+    source
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
+        .unwrap();
+    let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
+    let committed = source
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "issues".into(),
+                        document_id: source_id.clone(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: MergeOperation::TextSplice {
+                        index: 6,
+                        delete: 0,
+                        insert: "A".into(),
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+    let effect = &committed.merge_ops[0];
+    RemoteMergeEffect {
+        effect_id: effect.effect_id.clone(),
+        cursor: "cursor:incremental".to_owned(),
+        payload: effect.payload.clone(),
+        hash: effect.hash.clone(),
+    }
+}
+
+fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect; 2] {
+    let source = EmbeddedStore::open(
+        tmp_path("membership_merge_increment_pair_source.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "increment-pair",
+    )
+    .unwrap();
+    source.setup(&merge_schema()).unwrap();
+    source
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, checkpoint, 1.0))
+        .unwrap();
+    let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
+    let commit = |index, insert| {
+        source
+            .doc()
+            .commit(
+                WriteBatch {
+                    merge_ops: vec![MergeOp {
+                        row: RowKey {
+                            table: "issues".into(),
+                            document_id: source_id.clone(),
+                        },
+                        field: "body".into(),
+                        seed: None,
+                        operation: MergeOperation::TextSplice {
+                            index,
+                            delete: 0,
+                            insert,
+                        },
+                    }],
+                    ..WriteBatch::default()
+                },
+                &CommitOptions::default(),
+            )
+            .unwrap()
+            .merge_ops
+            .into_iter()
+            .next()
+            .unwrap()
+    };
+    let effects = [commit(6, "A".into()), commit(0, "B".into())];
+    effects.map(|effect| RemoteMergeEffect {
+        effect_id: effect.effect_id,
+        cursor: String::new(),
+        payload: effect.payload,
+        hash: effect.hash,
+    })
+}
+
+#[test]
+fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_import_versions.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+
+    let [mut first, mut second] = text_increment_pair(&checkpoint);
+    assert_ne!(first.effect_id, second.effect_id);
+    first.cursor = "cursor:incremental:1".to_owned();
+    second.cursor = "cursor:incremental:2".to_owned();
+    let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    page.cursor = Some("cursor:incremental".to_owned());
+    page.merge[0].checkpoint = None;
+    page.merge[0].effects = vec![first, second];
+    page.merge[0].accepted_cursor = Some("cursor:incremental:2".to_owned());
+    store.remote().page().write(&page).unwrap();
+
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.version, 3);
+}
+
+/// The effects one hosted commit applied to a field share its commit timestamp as their cursor
+/// and travel together; a page carrying that run is ordered, not a protocol violation.
+#[test]
+fn effects_one_commit_applied_share_a_cursor_and_hydrate_in_page_order() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_shared_cursor.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+
+    let [mut first, mut second] = text_increment_pair(&checkpoint);
+    first.cursor = "cursor:commit".to_owned();
+    second.cursor = "cursor:commit".to_owned();
+    let mut page = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    page.cursor = Some("cursor:incremental".to_owned());
+    page.merge[0].checkpoint = None;
+    page.merge[0].effects = vec![first, second];
+    page.merge[0].accepted_cursor = Some("cursor:commit".to_owned());
+    store.remote().page().write(&page).unwrap();
+
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:commit"));
+    assert_eq!(rows(&store)[0]["body"], "BremoteA");
+}
+
+/// The release that stopped declaring `issues.body` as a collaborative field.
+fn dropped_merge_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "1".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "status".into(),
+                field: None,
+            }],
+            merge_fields: vec![],
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_status".into(),
+                fields: vec!["status".into()],
+                columns: None,
+            }],
+        }],
+    }
+}
+
+/// The deployment computes a page's merge disclosure from its own schema, and nothing between the
+/// wire and here narrows it to the fields this device declares, so a device whose bundle dropped a
+/// field — or has not yet added one the deployment gained — receives it on every page for that
+/// table. Refusing the page would take every other row's projection, membership, and cursor with
+/// it, and `record_pull_failure` would then hold the subscription until the manifest moved.
+#[test]
+fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_page_standing() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_dropped_field.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&dropped_merge_schema()).unwrap();
+
+    store
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+
+    let rows = rows(&store);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["title"], "remote");
+    let local_id = rows[0]["_id"].as_str().unwrap();
+    assert!(store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", local_id, "body"))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_pending_delete.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+        .unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                deletes: vec![DeleteIn {
+                    table: "issues".into(),
+                    id: local_id.clone(),
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+    assert!(rows(&store).is_empty());
+    assert_eq!(
+        store.id().local().read("issues", SERVER_ID).unwrap(),
+        Some(local_id.clone()),
+        "the optimistic delete keeps its remote id mapping until settlement",
+    );
+
+    let mut repeated = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    repeated.cursor = Some("cursor:while-delete-pending".into());
+    store.remote().page().write(&repeated).unwrap();
+
+    assert!(
+        rows(&store).is_empty(),
+        "the repeated authoritative projection must not resurrect the optimistic delete",
+    );
+    assert_eq!(
+        store
+            .remote()
+            .cursor()
+            .read("issues:merge:{}")
+            .unwrap()
+            .as_deref(),
+        Some("cursor:while-delete-pending"),
+        "the merge pull completes instead of wedging later membership exits",
+    );
+    assert!(store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap()
+        .is_some());
+}
+
+/// A list subscription that does not disclose a field lands its manifest alone; the subscription
+/// that discloses it then brings the field's effects into that held, empty field.
+#[test]
+fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
+    let checkpoint = text_checkpoint("remote");
+    let update = text_increment(&checkpoint);
+
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_lazy.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let mut lazy = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    lazy.subscription = "issues:list:{}".into();
+    lazy.merge = vec![RemoteMergeChange {
+        table: "issues".into(),
+        document_id: SERVER_ID.into(),
+        field: "body".into(),
+        kind: MergeFieldKind::Text,
+        epoch: 1,
+        checkpoint: None,
+        effects: Vec::new(),
+        accepted_cursor: None,
+        lazy: true,
+    }];
+    store.remote().page().write(&lazy).unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap()
+        .expect("the lazy manifest is held");
+    assert_eq!(manifest.epoch, 1);
+    assert!(manifest.accepted_cursor.is_none() && manifest.checkpoint.is_none());
+    assert!(
+        !manifest.held,
+        "a lazy manifest holds none of the field's history"
+    );
+    let Err(refused) = store.merge().author().execute(
+        MergeFieldAuthorRequest {
+            table: "issues".to_owned(),
+            row_id: local_id.clone(),
+            field: "body".to_owned(),
+            kind: MergeFieldKind::Text,
+        },
+        MergeAuthorPlan::from_json(
+            &serde_json::json!({"commands": [{"type": "textInsert", "slot": 0,
+                    "target": {"type": "root"}, "anchor": {"type": "end"}, "text": "x"}],
+                    "result": {"type": "null"}})
+            .to_string(),
+        )
+        .expect("plan"),
+    ) else {
+        panic!("a field whose history is not held cannot be authored into");
+    };
+    assert!(refused.to_string().contains("not held"), "{refused}");
+
+    let mut disclosed = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    disclosed.cursor = Some("cursor:disclosed".into());
+    disclosed.received_time = 20;
+    disclosed.merge = vec![RemoteMergeChange {
+        table: "issues".into(),
+        document_id: SERVER_ID.into(),
+        field: "body".into(),
+        kind: MergeFieldKind::Text,
+        epoch: 1,
+        checkpoint: Some(checkpoint.clone()),
+        effects: vec![update],
+        accepted_cursor: Some("cursor:incremental".to_owned()),
+        lazy: false,
+    }];
+    store.remote().page().write(&disclosed).unwrap();
+    assert_eq!(rows(&store)[0]["body"], "remoteA");
+    assert!(
+        store
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", &local_id, "body"))
+            .unwrap()
+            .expect("the disclosed manifest")
+            .held,
+        "the disclosing page hands the field's history to this replica"
+    );
+
+    let mut again = lazy.clone();
+    again.cursor = Some("cursor:lazy-again".into());
+    again.received_time = 30;
+    store.remote().page().write(&again).unwrap();
+    assert_eq!(rows(&store)[0]["body"], "remoteA");
+}
+
+#[test]
+fn first_remote_merge_cursor_is_written_with_its_manifest() {
+    let checkpoint = text_checkpoint("remote");
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_initial_cursor.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let mut pull = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    pull.merge[0].checkpoint = None;
+    pull.merge[0].accepted_cursor = Some("cursor:accepted".into());
+    store.remote().page().write(&pull).unwrap();
+
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(manifest.version, 1);
+    assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:accepted"));
+}
+
+#[test]
+fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
+    let checkpoint = text_checkpoint("remote");
+    let path = tmp_path("remote-page-attempt-merge-frontier.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let first = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    let first_id = "a".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&first.subscription, &first_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&first, &RemotePageReceipt { page_id: first_id })
+        .unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let before = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap();
+    let cursor_before = store.remote().cursor().read(&first.subscription).unwrap();
+
+    let second_id = "b".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&first.subscription, &second_id)
+        .unwrap();
+    let mut invalid = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    invalid.members = vec![member("other")];
+    invalid.projections.clear();
+    invalid.merge.clear();
+    assert!(store
+        .remote()
+        .page()
+        .receipt()
+        .write(&invalid, &RemotePageReceipt { page_id: second_id })
+        .is_err());
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&merge_schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .cursor()
+            .read(&first.subscription)
+            .unwrap(),
+        cursor_before
+    );
+    assert_eq!(
+        reopened
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", &local_id, "body"))
+            .unwrap(),
+        before
+    );
+}
+
+#[test]
+fn clear_removes_durable_subscription_memberships() {
+    let store =
+        EmbeddedStore::open(tmp_path("membership_clear.db").to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+
+    store
+        .remote()
+        .page()
+        .write(&snapshot(
+            "issues:list:{}",
+            vec![member(SERVER_ID)],
+            vec![projection(SERVER_ID, "kept", 1.0, 1)],
+            "list:1",
+            1,
+        ))
+        .unwrap();
+    assert_eq!(
+        store
+            .remote()
+            .member()
+            .list("issues:list:{}")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(rows(&store).len(), 1);
+
+    store.identity().clear().unwrap();
+
+    assert!(rows(&store).is_empty(), "clear removed the document rows");
+    assert!(
+        store
+            .remote()
+            .member()
+            .list("issues:list:{}")
+            .unwrap()
+            .is_empty(),
+        "clear left durable membership edges behind"
+    );
+    assert!(
+        store.remote().subscription().list().unwrap().is_empty(),
+        "clear left the subscription reachable through its surviving memberships"
+    );
+}

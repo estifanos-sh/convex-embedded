@@ -1,0 +1,40 @@
+import {
+  BrowserCoordinationContractId,
+  type BroadcastChannelLike,
+  type Frame,
+  type Message,
+} from "./protocol";
+
+/**
+ * One named channel to the other workers of the scope. A peer listens only when it is given a
+ * listener: a worker reads its own channel and the control channel, and writes to the rest.
+ */
+export class Peer {
+  private closed = false;
+  private readonly listener: ((event: { data: Frame }) => void) | undefined;
+
+  constructor(
+    private readonly channel: BroadcastChannelLike,
+    listen?: { message(message: Message): void; foreign(): void },
+  ) {
+    if (listen === undefined) return;
+    this.listener = ({ data }) => {
+      if (this.closed) return;
+      if (data.coordinationId === BrowserCoordinationContractId) listen.message(data);
+      else listen.foreign();
+    };
+    channel.addEventListener("message", this.listener);
+  }
+
+  send(message: Message): void {
+    if (!this.closed)
+      this.channel.postMessage({ ...message, coordinationId: BrowserCoordinationContractId });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.listener) this.channel.removeEventListener("message", this.listener);
+    this.channel.close();
+  }
+}

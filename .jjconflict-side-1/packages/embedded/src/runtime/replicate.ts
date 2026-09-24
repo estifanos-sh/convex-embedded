@@ -1,0 +1,335 @@
+import { errorMessage } from "../lib/error";
+import { getTimerTime } from "../lib/time";
+import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
+import {
+  connectionError,
+  type ConnectionFrame,
+  type EmbeddedReplicationConnectionState,
+} from "./connection";
+import type { Runner } from "./runner";
+import type { Attributes, Live, Trace } from "./trace";
+import type { RemoteSurface, RemoteTick } from "../storage/types";
+
+export const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
+const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
+
+interface ReplicationOptions {
+  paused?: () => boolean;
+  fresh?: () => boolean;
+  terminal?: (error: unknown) => boolean;
+  /** Called once the loop has stopped on a terminal error, after that error was reported. */
+  ended?: (error: unknown) => void;
+  lifecycle?: { active: () => void; settled: () => void };
+}
+
+/**
+ * The pull loop against one remote surface. A local commit or a remote wake schedules a pull; a
+ * pull that fails backs off exponentially until one succeeds, and a refused subscription backs
+ * off only on the tick that reports it.
+ */
+export class Replication {
+  /** `idle` waits for a wake or a timer; `pull` has one in flight; `stopped` is terminal. */
+  state: "idle" | "pull" | "stopped" = "idle";
+  private woken = false;
+  private wakes = 0;
+  private progress = true;
+  private notBefore = 0;
+  private immediate = false;
+  private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
+  private queued = false;
+  private turn: Promise<void> | undefined;
+  private attempt = 0;
+  private errors = 0;
+  private refusal: EmbeddedReplicationConnectionState | undefined;
+  private reported: EmbeddedReplicationConnectionState = { status: "starting" };
+  private readonly scopeWrite: RemoteSurface["scope"]["write"];
+  private readonly hookedWrite: RemoteSurface["scope"]["write"];
+  private readonly stops: Array<(() => void) | undefined>;
+
+  constructor(
+    private readonly remote: RemoteSurface,
+    private readonly runner: Runner,
+    private readonly identity: () => Promise<void>,
+    private readonly connection: (frame: ConnectionFrame, tick?: RemoteTick) => void,
+    private readonly options: ReplicationOptions = {},
+  ) {
+    const scope = remote.scope;
+    this.scopeWrite = scope.write.bind(scope);
+    this.hookedWrite = async (next) => {
+      await this.scopeWrite(next);
+      this.wake();
+    };
+    scope.write = this.hookedWrite;
+    this.stops = [
+      runner.changes.subscribe((commit) => {
+        if (commit.source === "local") this.wake(false, true);
+      }),
+      runner.remote?.wake?.subscribe(() => this.wake()),
+    ];
+    this.frame({ status: "starting" });
+    queueMicrotask(() => this.run());
+  }
+
+  wake(immediate = false, progress = false): void {
+    if (immediate) {
+      this.notBefore = 0;
+      this.errors = 0;
+      this.immediate = true;
+    }
+    this.wakes++;
+    if (progress) this.progress = true;
+    if (this.state === "stopped" || this.paused()) return;
+    if (this.state === "pull") {
+      this.woken = true;
+      return;
+    }
+    this.schedule(Math.max(0, this.notBefore - getTimerTime()));
+  }
+
+  /** Consumes a tick the remote surface delivered outside the pull loop. */
+  tick(tick: RemoteTick): void {
+    if (this.state === "stopped") return;
+    describe(this.runner.trace, tick, () => this.settle(tick));
+  }
+
+  /** Stops the loop; resolves once the turn in flight, if any, has settled. */
+  stop(): Promise<void> {
+    this.state = "stopped";
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    if (this.remote.scope.write === this.hookedWrite) this.remote.scope.write = this.scopeWrite;
+    for (const stop of this.stops) stop?.();
+    this.frame({ status: "closed" });
+    return this.turn ?? Promise.resolve();
+  }
+
+  private readonly paused = () => this.options.paused?.() === true;
+  private readonly stale = () => this.options.fresh?.() === false;
+
+  private frame(next: EmbeddedReplicationConnectionState, tick?: RemoteTick): void {
+    this.reported = next;
+    this.connection({ replication: next }, tick);
+  }
+
+  private online(tick: RemoteTick): EmbeddedReplicationConnectionState {
+    if (remotePendingIsEmpty(tick.pending)) return { status: "online", sync: "idle" };
+    if (tick.pending !== undefined) return { status: "online", sync: "queued" };
+    return this.reported.status === "online" ? this.reported : { status: "online", sync: "queued" };
+  }
+
+  private failed(error: unknown): EmbeddedReplicationConnectionState {
+    return errorMessage(error).includes("remote command channel closed") && this.refusal
+      ? this.refusal
+      : { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
+  }
+
+  // The pull error sticks while any subscription stays refused; every tick in between reports it.
+  private settle(tick: RemoteTick): void {
+    if (tick.pullDiagnostics === 0 && tick.pending?.refused === 0) this.refusal = undefined;
+    if (tick.pullDiagnostics > 0) {
+      this.refusal = {
+        status: "error",
+        error: connectionError(
+          tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
+          "EMBEDDED_REPLICATION",
+        ),
+      };
+    }
+    consumeRemoteTick(tick, this.runner);
+    if (this.refusal) this.frame(this.refusal, tick);
+    else if (tick.connected === false) this.frame({ status: "offline" }, tick);
+    else if (
+      tick.connected === true ||
+      remotePendingIsEmpty(tick.pending) ||
+      this.reported.status !== "offline"
+    ) {
+      this.frame(this.online(tick), tick);
+    } else {
+      this.connection({}, tick);
+    }
+  }
+
+  private schedule(delay: number): void {
+    if (this.state === "stopped" || this.paused()) return;
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    if (delay <= 0) {
+      if (this.queued) return;
+      this.queued = true;
+      queueMicrotask(() => {
+        this.queued = false;
+        this.run();
+      });
+      return;
+    }
+    this.timer = setTimeout(() => this.run(), delay);
+    this.timer.unref?.();
+  }
+
+  private backoff(): number {
+    return Math.min(
+      REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (this.errors - 1),
+      REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
+    );
+  }
+
+  private run(): void {
+    if (this.state !== "idle" || this.paused()) return;
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    this.state = "pull";
+    this.woken = false;
+    const progress = this.progress;
+    this.progress = false;
+    this.attempt += 1;
+    this.options.lifecycle?.active();
+    let nextDelay: number | undefined;
+    const requestedWakes = this.wakes;
+    this.wakes = 0;
+    const live = this.runner.trace.open("remote.tick", {
+      attempt: this.attempt,
+      wake_count: requestedWakes,
+    });
+    this.turn = this.identity()
+      .then(() => this.remote.pull(progress))
+      .then((tick) => {
+        if (this.stale()) return;
+        this.immediate = false;
+        live.set(tickAttributes(tick));
+        tickEvents(tick, live);
+        if (this.state !== "stopped") this.settle(tick);
+        const delay = this.woken ? 0 : undefined;
+        // A refusal is reported on the tick it happens and then held by the driver, which pulls
+        // everything else as before. Only the reporting tick backs off; a loop that kept backing
+        // off for a held refusal would starve every other subscription of its results.
+        if (tick.pullDiagnostics > 0 && this.refusal) {
+          if (progress) this.progress = true;
+          this.errors += 1;
+          const retryDelay = this.backoff();
+          this.notBefore = getTimerTime() + retryDelay;
+          live.set({ next_run_at: this.notBefore });
+          nextDelay = retryDelay;
+          return;
+        }
+        this.notBefore = 0;
+        this.errors = 0;
+        if (tick.connected === false && progress) this.progress = true;
+        if (tick.connected === undefined && delay !== undefined) {
+          live.set({ next_run_at: getTimerTime() + delay });
+        }
+        nextDelay = delay;
+      })
+      .catch((error: unknown) => {
+        if (this.stale()) return;
+        if (progress) this.progress = true;
+        if (this.options.terminal?.(error) === true) {
+          this.state = "stopped";
+          this.frame(this.failed(error));
+          this.runner.trace.close(live, error);
+          this.options.ended?.(error);
+          return;
+        }
+        if (this.paused()) {
+          this.immediate = false;
+          this.notBefore = 0;
+          this.errors = 0;
+          this.frame({ status: "offline" });
+          this.runner.trace.close(live, error);
+          return;
+        }
+        const retryImmediately = this.immediate;
+        this.immediate = false;
+        this.errors += 1;
+        const delay = retryImmediately ? 0 : this.backoff();
+        this.notBefore = getTimerTime() + delay;
+        live.set({ next_run_at: this.notBefore });
+        this.frame(this.failed(error));
+        this.runner.trace.close(live, error);
+        nextDelay = delay;
+      })
+      .finally(() => {
+        this.runner.trace.close(live);
+        if (this.state === "pull") this.state = "idle";
+        this.options.lifecycle?.settled();
+        if (this.paused()) return;
+        if (this.woken) {
+          this.schedule(Math.max(0, this.notBefore - getTimerTime()));
+        } else if (nextDelay !== undefined) {
+          this.schedule(nextDelay);
+        }
+      });
+  }
+}
+
+/** One closed `remote.tick` span for a tick the surface delivered outside a pull. */
+export function describe(trace: Trace, tick: RemoteTick, run?: (live: Live) => void): void {
+  const live = trace.open("remote.tick", tickAttributes(tick));
+  tickEvents(tick, live);
+  run?.(live);
+  trace.close(live);
+}
+
+/** The pull outcome's own error, kept as an attribute: the span itself completed. */
+function pullError(tick: RemoteTick): string | undefined {
+  return tick.pullDiagnostics > 0 ? (tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR) : undefined;
+}
+
+function tickAttributes(tick: RemoteTick): Attributes {
+  return {
+    error: pullError(tick),
+    "pull.attempted": tick.pullAttempted,
+    "pull.changes": tick.pullChangesApplied,
+    "pull.snapshots": tick.pullSnapshots,
+    "pull.diagnostics": tick.pullDiagnostics,
+    "push.attempted": tick.pushAttempted,
+    "push.accepted": tick.pushAccepted,
+    "push.conflicts": tick.pushConflicts,
+    "push.rebases": tick.pushRebases,
+    "push.failed": tick.pushFailed,
+    "push.error": tick.pushError,
+    rows_applied: tick.rowsApplied,
+    changed_tables: tick.changedTables,
+    received: tick.received,
+    sent: tick.sent,
+    pushed: tick.pushed,
+    retained_revisions: tick.retainedRevisions.length,
+    "store.jobs": tick.storeJobs,
+    "store.wait_ms": tick.storeWaitMs,
+    turn_ms: tick.turnMs,
+    receive_ms: tick.receiveMs,
+    settle_ms: tick.settleMs,
+    dispatch_ms: tick.dispatchMs,
+    plan_ms: tick.planMs,
+    page_write_ms: tick.pageWriteMs,
+    "hosted.wait_ms": tick.hostedWaitMs,
+    "hosted.push_ms_max": tick.pushHostedMsMax,
+    "queued.inflight": tick.pending?.inflight,
+    "queued.mutations": tick.pending?.mutations,
+    "queued.settlements": tick.pending?.settlements,
+    "queued.uploads": tick.pending?.uploads,
+    "queued.scope": tick.pending?.scope,
+    connected: tick.connected,
+    reconnected: tick.reconnected,
+  };
+}
+
+function tickEvents(tick: RemoteTick, live: Live): void {
+  for (const reroot of tick.retainedRevisions) {
+    live.event("conflict", { table: reroot.table, id: reroot.id, rev: reroot.revId });
+  }
+  for (const settlement of tick.settlements) {
+    live.event("settled", {
+      mutation: settlement.mutationId,
+      function: settlement.functionName,
+      outcome: settlement.outcome,
+      hosted_ms: settlement.hostedMs,
+      ...(settlement.outcome === "applied"
+        ? {}
+        : { code: settlement.code, cause: settlement.cause?.message }),
+      ...("refusal" in settlement ? { refusal: settlement.refusal } : {}),
+    });
+  }
+}

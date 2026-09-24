@@ -1,0 +1,62 @@
+{
+  "name": "embedded",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "node scripts/setup.ts",
+    "setup:mobile": "node scripts/setup.ts --mobile",
+    "ready": "node packages/embedded/scripts/contract.ts --check && vp run @estifanos-sh/convex-embedded#build:ts && vp run @estifanos-sh/convex-embedded-demo-expo#test && vp check && vp run style && vp run clippy && vp run rust && vp run rust:release && vp run @estifanos-sh/convex-embedded#wasm && vp run @estifanos-sh/convex-embedded#native && vp run @estifanos-sh/convex-embedded#test:node && vp run @estifanos-sh/convex-embedded#test:bun && vp run @estifanos-sh/convex-embedded#test && vp run @estifanos-sh/convex-embedded#test:remote && vp run @estifanos-sh/convex-embedded#test:browser && vp run build:browser:vite && vp run @estifanos-sh/convex-embedded#test:demo",
+    "test": "vp run @estifanos-sh/convex-embedded#test",
+    "style": "vp run dead",
+    "dead": "vp exec fallow dead-code --unused-files --unused-exports --unused-types --boundary-violations --fail-on-issues && vp exec fallow dead-code --unused-files --unused-exports --production --fail-on-issues && vp exec fallow dead-code --unused-exports --include-entry-exports --production --type-aware --file convex/embedded.generated.ts --fail-on-issues",
+    "clippy": "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "rust": "cargo test --workspace --all-features --locked",
+    "rust:release": "cargo test --release --workspace --all-features --locked --test engine_bench --test merge_author_bench --test remote_page_bench",
+    "rust:nextest": "cargo nextest run --workspace --all-features --locked",
+    "rust:affected": "node scripts/affected.ts",
+    "rust:fuzz": "node scripts/fuzz.ts",
+    "mutants:diff": "node scripts/mutants.ts",
+    "test:unit": "vp run @estifanos-sh/convex-embedded#test:unit",
+    "test:runtime": "vp run @estifanos-sh/convex-embedded#test:runtime",
+    "test:storage": "vp run @estifanos-sh/convex-embedded#test:storage",
+    "test:server": "vp run @estifanos-sh/convex-embedded#test:server",
+    "test:remote": "vp run @estifanos-sh/convex-embedded#test:remote",
+    "test:browser": "vp run @estifanos-sh/convex-embedded#test:browser",
+    "test:demo": "vp run build:browser:vite && vp run @estifanos-sh/convex-embedded#test:demo",
+    "test:surface": "vp run @estifanos-sh/convex-embedded#test:surface",
+    "bench": "vp run @estifanos-sh/convex-embedded#bench",
+    "bench:smoke": "vp run @estifanos-sh/convex-embedded#bench -- --smoke",
+    "bench:merge:smoke": "cargo bench -p merge --bench engine -- engine/text_apply_linear/64 --exact --sample-size 10 --warm-up-time 0.01 --measurement-time 0.05 --noplot && cargo bench -p merge --bench engine -- engine/text_apply_concurrent_reverse/1024 --exact --sample-size 10 --warm-up-time 0.01 --measurement-time 0.05 --noplot && cargo bench -p storage --bench merge -- storage/merge/ --sample-size 10 --warm-up-time 0.01 --measurement-time 0.05 --noplot",
+    "deploy:demo": "vp run @estifanos-sh/convex-embedded#build:ts && vp run @estifanos-sh/convex-embedded#wasm && vp exec convex deploy --cmd 'vp run build:browser:vite' --cmd-url-env-var-name VITE_CONVEX_URL && vp exec static-hosting deploy --skip-build --skip-convex --dist demos/browser/vite/dist",
+    "upload:demo": "vp run upload:browser:vite",
+    "dev:convex": "vp run @estifanos-sh/convex-embedded#build:ts && vp exec convex dev",
+    "dev:expo": "pnpm --filter @estifanos-sh/convex-embedded-demo-expo start",
+    "dev:expo:optimized": "pnpm --filter @estifanos-sh/convex-embedded-demo-expo start:optimized",
+    "ios:expo": "pnpm --filter @estifanos-sh/convex-embedded-demo-expo ios",
+    "android:expo": "pnpm --filter @estifanos-sh/convex-embedded-demo-expo android",
+    "dev:browser:vite": "pnpm --filter @estifanos-sh/convex-embedded-demo-browser-vite dev",
+    "build:browser:vite": "pnpm --filter @estifanos-sh/convex-embedded-demo-browser-vite build",
+    "preview:browser:vite": "pnpm --filter @estifanos-sh/convex-embedded-demo-browser-vite preview",
+    "upload:browser:vite": "vp exec static-hosting upload --dist demos/browser/vite/dist",
+    "prepare": "vp config"
+  },
+  "dependencies": {
+    "@convex-dev/migrations": "catalog:",
+    "@convex-dev/static-hosting": "^0.1.4",
+    "@estifanos-sh/convex-embedded": "workspace:*",
+    "@types/node": "catalog:",
+    "convex": "catalog:"
+  },
+  "devDependencies": {
+    "fallow": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "packageManager": "pnpm@11.5.2"
+}

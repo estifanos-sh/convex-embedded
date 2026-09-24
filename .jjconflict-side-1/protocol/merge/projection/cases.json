@@ -1,0 +1,63 @@
+{
+  "cases": [
+    {
+      "type": "scenario",
+      "name": "sequence preserves materialized order",
+      "scenario": "cases/sequence/concurrent-siblings.json",
+      "containerId": "items",
+      "encoding": "plain",
+      "expected": ["A", "b1", "b2", "a1", "a2"]
+    },
+    {
+      "type": "scenario",
+      "name": "tree preserves identities and resolves nested containers",
+      "scenario": "cases/container/composition.json",
+      "containerId": "outline",
+      "encoding": "plain",
+      "expected": [
+        {
+          "id": "alice:1:1",
+          "value": {
+            "title": "Hello!"
+          },
+          "children": []
+        }
+      ]
+    },
+    {
+      "type": "scenario",
+      "name": "objects retain own prototype-named keys and exceptional floats",
+      "scenario": "cases/cell/projection-values.json",
+      "containerId": "value",
+      "encoding": "convexJson",
+      "ownKeys": ["__proto__"],
+      "expected": {
+        "__proto__": "data",
+        "nan": {
+          "$float": "AAAAAAAA+H8="
+        },
+        "negativeInfinity": {
+          "$float": "AAAAAAAA8P8="
+        },
+        "negativeZero": {
+          "$float": "AAAAAAAAAIA="
+        },
+        "positiveInfinity": {
+          "$float": "AAAAAAAA8H8="
+        }
+      }
+    },
+    {
+      "type": "generatedTree",
+      "name": "a deep tree renders to the field's depth and no deeper",
+      "depth": 2048,
+      "operationsPerGroup": 256,
+      "expected": {
+        "rootId": "generated:1:0",
+        "leafId": "generated:1:6",
+        "leafValue": "6",
+        "renderedDepth": 7
+      }
+    }
+  ]
+}

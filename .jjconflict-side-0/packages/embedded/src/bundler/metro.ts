@@ -1,0 +1,190 @@
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import { record } from "../lib/record";
+import type { EmbeddedSchema } from "../schema/define";
+import { Bundle } from "./bundle";
+import type { Layout } from "./plugin";
+import { Project } from "./project";
+import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
+
+/**
+ * Metro integration settings for an embedded Convex application.
+ *
+ * @remarks
+ * The integration writes generated registry and identity modules under the
+ * project's Metro cache and resolves only sources admitted to that graph.
+ */
+export interface ConvexEmbeddedMetroOptions extends Layout {
+  /** Leaves the Metro resolver unchanged. */
+  disabled?: boolean;
+  /** Application root used for source and cache resolution. */
+  root?: string;
+  /** Placement-aware Convex schema used to generate the device graph. */
+  schema: EmbeddedSchema;
+}
+
+interface MetroResolverContext {
+  originModulePath?: string;
+  resolveRequest(
+    context: MetroResolverContext,
+    moduleName: string,
+    platform: string | null,
+  ): unknown;
+}
+
+type MetroResolveRequest = (
+  context: MetroResolverContext,
+  moduleName: string,
+  platform: string | null,
+) => unknown;
+
+// What this adapter reads from a Metro config. Metro's own types are not a dependency, so the
+// resolver it may already carry is only known to be a function here.
+interface MetroConfigShape {
+  projectRoot?: string;
+  resolver?: { resolveRequest?: unknown; [key: string]: unknown };
+}
+
+/**
+ * Metro's view of one bundle: the generated modules materialized under its cache, and a
+ * resolver that admits only the sources of the bundle's graph ahead of the one it replaces.
+ */
+class Metro {
+  private readonly files: ReadonlySet<string>;
+  private readonly registryPath: string;
+  private readonly identityPath: string;
+
+  constructor(
+    private readonly bundle: Bundle,
+    private readonly cache: string,
+    private readonly previous: MetroResolveRequest | undefined,
+  ) {
+    this.files = new Set([bundle.project.generatedPath, ...bundle.files]);
+    this.registryPath = path.join(cache, "registry.js");
+    this.identityPath = path.join(cache, "identity.js");
+  }
+
+  static async open(
+    bundle: Bundle,
+    cache: string,
+    previous: MetroResolveRequest | undefined,
+  ): Promise<Metro> {
+    const metro = new Metro(bundle, cache, previous);
+    const shims = path.join(cache, "local");
+    await mkdir(shims, { recursive: true });
+    const current = new Set(
+      Object.keys(bundle.localModules).map((moduleId) => metro.shim(moduleId)),
+    );
+    await Promise.all([
+      write(metro.registryPath, bundle.virtual.registry()),
+      write(metro.identityPath, bundle.virtual.identity()),
+      ...Object.entries(bundle.localModules).map(async ([moduleId, module]) => {
+        const facade = bundle.virtual.facade(module.file);
+        if (facade === undefined) throw new Error(`Missing local facade for ${moduleId}.`);
+        await write(metro.shim(moduleId), facade);
+      }),
+      // A facade left behind by a device-only module the project no longer has would still
+      // import a source outside the graph.
+      ...(await readdir(shims)).flatMap((entry) => {
+        const stale = path.join(shims, entry);
+        return current.has(stale) ? [] : [rm(stale, { force: true })];
+      }),
+    ]);
+    return metro;
+  }
+
+  resolve(context: MetroResolverContext, moduleName: string, platform: string | null): unknown {
+    if (moduleName === VIRTUAL_MODULE_ID) return this.forward(context, this.registryPath, platform);
+    if (moduleName === VIRTUAL_IDENTITY_MODULE_ID) {
+      return this.forward(context, this.identityPath, platform);
+    }
+    if (moduleName.startsWith(Virtual.source.prefix)) {
+      const source = Virtual.source.decode(moduleName);
+      if (source === undefined || !this.files.has(source)) {
+        throw new Error(`Rejected an embedded Convex source outside the generated module graph.`);
+      }
+      return this.forward(context, source, platform);
+    }
+    const imported = this.sourceImport(context, moduleName);
+    if (imported !== undefined) return this.forward(context, imported, platform);
+    const resolved = this.forward(context, moduleName, platform);
+    const filePath = record(resolved)?.filePath;
+    const moduleId = typeof filePath === "string" ? this.bundle.local(filePath) : undefined;
+    return moduleId === undefined ? resolved : this.forward(context, this.shim(moduleId), platform);
+  }
+
+  private forward(
+    context: MetroResolverContext,
+    moduleName: string,
+    platform: string | null,
+  ): unknown {
+    return this.previous
+      ? this.previous(context, moduleName, platform)
+      : context.resolveRequest(context, moduleName, platform);
+  }
+
+  /** Where the facade of the device-only module `moduleId` is materialized. */
+  private shim(moduleId: string): string {
+    return path.join(
+      this.cache,
+      "local",
+      `${Buffer.from(moduleId, "utf8").toString("base64url")}.js`,
+    );
+  }
+
+  /** A `.js` relative import spelled for a TypeScript source in the graph. */
+  private sourceImport(context: MetroResolverContext, moduleName: string): string | undefined {
+    if (!moduleName.startsWith(".") || !moduleName.endsWith(".js")) return undefined;
+    if (context.originModulePath === undefined) return undefined;
+    const stem = path.resolve(path.dirname(context.originModulePath), moduleName.slice(0, -3));
+    for (const extension of [".ts", ".tsx", ".mts", ".cts"]) {
+      const candidate = path.normalize(`${stem}${extension}`);
+      if (this.files.has(candidate)) return candidate;
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Adds embedded registry resolution to a Metro configuration.
+ *
+ * @typeParam Config Concrete Metro configuration shape.
+ * @param config Existing Metro configuration.
+ * @param options Embedded schema and source-location settings.
+ * @returns The configuration with its resolver extended for generated embedded modules.
+ * @throws {Error} When a generated local source falls outside the admitted graph.
+ */
+export async function withConvexEmbedded<Config extends MetroConfigShape>(
+  config: Config,
+  options: ConvexEmbeddedMetroOptions,
+): Promise<Config> {
+  if (options.disabled) return config;
+
+  const root = path.resolve(options.root ?? config.projectRoot ?? process.cwd());
+  const bundle = await Bundle.open(
+    new Project({ ...options, analysis: options.schema.analysis, root }),
+  );
+  await bundle.generated.write();
+  for (const warning of bundle.warnings()) console.warn(warning);
+  const metro = await Metro.open(
+    bundle,
+    path.join(root, "node_modules", ".cache", "convex-embedded"),
+    installedResolver(config.resolver?.resolveRequest),
+  );
+  const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>
+    metro.resolve(context, moduleName, platform);
+  return { ...config, resolver: { ...config.resolver, resolveRequest } };
+}
+
+/** A resolver Metro already carries, typed by the contract every Metro resolver honors. */
+function installedResolver(value: unknown): MetroResolveRequest | undefined {
+  return typeof value === "function" ? (value as MetroResolveRequest) : undefined;
+}
+
+async function write(file: string, contents: string): Promise<void> {
+  try {
+    if ((await readFile(file, "utf8")) === contents) return;
+  } catch {}
+  await writeFile(file, contents);
+}

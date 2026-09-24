@@ -1,0 +1,692 @@
+import { ByteReader, u16be, u32be, u64be } from "./bytes.js";
+import { Context, type ContextLeaf } from "./clock.js";
+import { concat, hex, unhex } from "./identity.js";
+import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
+import { Authored, CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
+import { refuse } from "./refusal.js";
+import { REQUIREMENT_TAG, Requirement } from "./requirement.js";
+import type { MergeValue } from "./value.js";
+import { base64 } from "../lib/base64";
+
+/** Identity spellings must match `crates/merge/src/wire.rs` so hosted and device merges agree. */
+
+const ACTOR_BYTES = 16;
+const GROUP_ID_BYTES = 24;
+const OPERATION_ID_BYTES = 25;
+const SCALAR_ID_BYTES = 27;
+/** declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || count 2 */
+export const GROUP_PRELUDE_BYTES = 70;
+const GROUP_ID_AT = 4;
+const EPOCH_AT = GROUP_ID_AT + GROUP_ID_BYTES;
+const ROOT_AT = EPOCH_AT + 8;
+const COUNT_AT = ROOT_AT + 32;
+/** An operation ordinal is a `u8`, so a group carries 1..256 of them. */
+const MAX_OPERATIONS = 256;
+
+/** The address the readable model gives a field's one reserved root container. */
+export const ROOT = "";
+
+/**
+ * The group prelude: the first 70 bytes of an authored group.
+ *
+ * Reading it is how a group is classified before its body is allocated, which is why
+ * `declaredBytes` keeps its whole structural `u32` domain here. The 262,144-byte ceiling is
+ * admission's, not this decoder's — a group declaring more is structurally valid and refused later,
+ * outer-only, before identity publication (the rule).
+ */
+
+export type PreludeRejection =
+  | "truncated"
+  | "declaredLengthMismatch"
+  | "zeroActor"
+  | "emptyGroup"
+  | "limitExceeded";
+
+export type Prelude = {
+  readonly declaredBytes: number;
+  readonly groupIdHex: string;
+  readonly epoch: string;
+  readonly authorContextRootHex: string;
+  readonly operationCount: number;
+};
+
+export type PreludeResult =
+  | ({ readonly status: "valid" } & Prelude)
+  | { readonly status: "rejected"; readonly code: PreludeRejection };
+
+const rejected = (code: PreludeRejection): PreludeResult => ({ status: "rejected", code });
+
+export const Prelude = {
+  /**
+   * The order of the checks is itself the contract, not an implementation detail: the corpus pins
+   * a zero actor ahead of both a truncated epoch and a declared-length mismatch, and that mismatch
+   * ahead of an out-of-range operation count. Reordering them reports a different fault for the
+   * same bytes.
+   *
+   * `enclosingFrameBytes` is what the carrier says this group occupies. It is compared rather than
+   * trusted, so a group cannot declare one length and be framed at another.
+   */
+  decode(bytes: Uint8Array, enclosingFrameBytes: number): PreludeResult {
+    if (bytes.length < EPOCH_AT) return rejected("truncated");
+
+    // The actor is judged as soon as its bytes are complete, ahead of the rest of the prelude: the
+    // corpus puts a zero actor before both a truncated epoch and a declared-length mismatch.
+    const groupId = bytes.subarray(GROUP_ID_AT, EPOCH_AT);
+    if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) return rejected("zeroActor");
+
+    if (bytes.length < GROUP_PRELUDE_BYTES) return rejected("truncated");
+
+    // Length is judged only once the whole prelude is present, so incomplete bytes are reported as
+    // the truncation they are rather than as a length the sender never finished stating.
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const declaredBytes = view.getUint32(0);
+    if (declaredBytes < GROUP_PRELUDE_BYTES || declaredBytes !== enclosingFrameBytes) {
+      return rejected("declaredLengthMismatch");
+    }
+
+    const operationCount = view.getUint16(COUNT_AT);
+    if (operationCount === 0) return rejected("emptyGroup");
+    if (operationCount > MAX_OPERATIONS) return rejected("limitExceeded");
+
+    return {
+      status: "valid",
+      declaredBytes,
+      groupIdHex: hex(groupId),
+      epoch: view.getBigUint64(EPOCH_AT).toString(10),
+      authorContextRootHex: hex(bytes.subarray(ROOT_AT, COUNT_AT)),
+      operationCount,
+    };
+  },
+};
+
+const u64 = (bytes: Uint8Array): bigint => {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return value;
+};
+
+/** `actor:counter` — a group. */
+const groupText = (bytes: Uint8Array): string =>
+  `${hex(bytes.subarray(0, ACTOR_BYTES))}:${u64(bytes.subarray(ACTOR_BYTES, GROUP_ID_BYTES))}`;
+
+/** `actor:counter:ordinal` — an operation, element, node, or position. */
+export const operationText = (bytes: Uint8Array): string =>
+  `${groupText(bytes.subarray(0, GROUP_ID_BYTES))}:${bytes[GROUP_ID_BYTES]}`;
+
+/**
+ * The twenty-seven bytes of one text scalar and its `actor:counter:ordinal/offset` spelling.
+ *
+ * A materialized read reports a scalar by that name, and an author that means "after this scalar"
+ * has to put the identity back on the wire.
+ */
+export const ScalarText = {
+  encode(bytes: Uint8Array): string {
+    const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
+    return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
+  },
+  decode(text: string): Uint8Array | undefined {
+    const slash = text.lastIndexOf("/");
+    if (slash < 0) return undefined;
+    const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
+    if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return undefined;
+    const counter = Number(counterText);
+    const ordinal = Number(ordinalText);
+    const offset = Number(text.slice(slash + 1));
+    if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
+      return undefined;
+    }
+    const out = new Uint8Array(SCALAR_ID_BYTES);
+    out.set(unhex(actor));
+    new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
+    out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
+    out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
+    out[OPERATION_ID_BYTES + 1] = offset & 0xff;
+    return out;
+  },
+};
+
+const address = (container: Uint8Array | null): string =>
+  container === null ? ROOT : operationText(container);
+
+const optionalOperation = (id: Uint8Array | null): string | null =>
+  id === null ? null : operationText(id);
+
+/**
+ * One decoded value as the merge engine's scalar.
+ *
+ * A float keeps its raw bits alongside the number it denotes, because equality in a set is by bytes
+ * and `+0` and `-0` are one number but two values. A container reference carries no kind on the
+ * wire; `withDerivedContainers` resolves it after the complete group has been decoded.
+ */
+export const scalar = (value: MergeValue): MergeScalar => {
+  switch (value.kind) {
+    case "null":
+      return { type: "null" };
+    case "boolean":
+      return { type: "boolean", value: value.value };
+    case "string":
+      return { type: "string", value: value.value };
+    case "bigint":
+      return { type: "integer", value: value.value.toString(10) };
+    case "number":
+      return { type: "float", bits: value.bits.toString(16).padStart(16, "0") };
+    case "bytes":
+      return { type: "bytes", base64: base64(value.value) };
+    case "container":
+      return { type: "container", containerId: operationText(value.operationId), kind: "text" };
+    case "array":
+      return { type: "array", items: value.items.map(scalar) };
+    case "object":
+      return {
+        type: "object",
+        entries: value.entries.map((entry) => ({ key: entry.key, value: scalar(entry.value) })),
+      };
+  }
+};
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+const text = (bytes: Uint8Array): string => utf8.decode(bytes);
+
+const affinity = (bits: number) => ({
+  start: (bits & 0b10) === 0 ? "fixed" : "expand",
+  end: (bits & 0b01) === 0 ? "fixed" : "expand",
+});
+
+/**
+ * Point each `container.create` at the operation that publishes its ref, and at where inside that
+ * operation's value it sits.
+ *
+ * the rule: a create "accepts no owner path: the engine derives the owner operation
+ * and canonical path from exactly one publication of that ref in the same group". The frame carries
+ * only the kind, so the owner has to be recovered here. Left naming itself, a create can never
+ * activate — activation asks whether the owner is a materialized winner among some container's
+ * operations, and a create belongs to no container, so every dynamic container stays inert.
+ *
+ * Zero or several publications leave the create naming itself. The law rejects the whole group for
+ * that; refusing here would reject frames this decoder has always accepted, and the container stays
+ * inactive either way. The mirror of `derive_container_owners` in `crates/merge/src/wire.rs`
+ * — the two decoders have to agree, or a client and the component read one frame differently.
+ */
+const withKind = (value: MergeScalar, creates: ReadonlyMap<string, ContainerKind>): MergeScalar => {
+  if (value.type === "container") {
+    const kind = creates.get(value.containerId);
+    return kind === undefined ? value : { ...value, kind };
+  }
+  if (value.type === "array") {
+    return { ...value, items: value.items.map((item) => withKind(item, creates)) };
+  }
+  if (value.type === "object") {
+    return {
+      ...value,
+      entries: value.entries.map((entry) => ({
+        ...entry,
+        value: withKind(entry.value, creates),
+      })),
+    };
+  }
+  return value;
+};
+
+const withDerivedContainers = (operations: readonly Operation[]): Operation[] => {
+  const creates = new Map<string, ContainerKind>();
+  for (const operation of operations) {
+    if (operation.type === "containerCreate") creates.set(operation.id, operation.kind);
+  }
+  const derived = operations.map((operation) =>
+    "value" in operation ? { ...operation, value: withKind(operation.value, creates) } : operation,
+  );
+  for (const [index, operation] of derived.entries()) {
+    if (operation.type !== "containerCreate") continue;
+    let found: { operationId: string; path: OwnerPath } | undefined;
+    let publications = 0;
+    for (const candidate of derived) {
+      const value = publishedValue(candidate);
+      if (value === undefined) continue;
+      const path: OwnerPath[number][] = [];
+      const occurrences = publicationsIn(value, operation.id, path);
+      if (occurrences === 0) continue;
+      publications += occurrences;
+      found = { operationId: candidate.id, path };
+    }
+    if (publications !== 1 || found === undefined) continue;
+    derived[index] = { ...operation, owner: found };
+  }
+  return derived;
+};
+
+/**
+ * The value an operation publishes, for the operations that may own a container.
+ *
+ * The set `validate.ts` allows as owners, and no wider: a set retraction or a text mark carries a
+ * value but cannot own what it names. `wire.rs` admits exactly these too, or the two decoders can
+ * disagree about which operation owns a container in one frame.
+ */
+const publishedValue = (operation: Operation): MergeScalar | undefined => {
+  switch (operation.type) {
+    case "cellAssign":
+    case "setAdd":
+    case "mapAssign":
+    case "sequenceInsert":
+    case "treeInsert":
+      return operation.value;
+    default:
+      return undefined;
+  }
+};
+
+/**
+ * How many times `value` names `container`, recording the path to the first occurrence.
+ *
+ * Counted rather than short-circuited: two references inside one array would otherwise look like
+ * one publication and take an owner the law refuses.
+ */
+const publicationsIn = (
+  value: MergeScalar,
+  container: string,
+  path: OwnerPath[number][],
+): number => {
+  if (value.type === "container") return value.containerId === container ? 1 : 0;
+  if (value.type === "array") {
+    return value.items.reduce((total, item, index) => {
+      const here: OwnerPath[number][] = [{ index: String(index) }];
+      const found = publicationsIn(item, container, here);
+      if (found > 0 && path.length === 0) path.push(...here);
+      return total + found;
+    }, 0);
+  }
+  if (value.type === "object") {
+    return value.entries.reduce((total, entry) => {
+      const here: OwnerPath[number][] = [{ key: entry.key }];
+      const found = publicationsIn(entry.value, container, here);
+      if (found > 0 && path.length === 0) path.push(...here);
+      return total + found;
+    }, 0);
+  }
+  return 0;
+};
+
+/**
+ * One authored operation as the readable model's operation.
+ *
+ * The identity is assigned from the group and the ordinal rather than read from the payload: an
+ * operation's name is where it sits in the group that carried it, and a payload-chosen one could
+ * claim an ordinal another operation already spent.
+ */
+const readable = (authored: AuthoredOperation, id: string): Operation => {
+  switch (authored.type) {
+    case "containerCreate": {
+      const kind = CONTAINER_KINDS[authored.kind];
+      if (kind === undefined) throw new Error(`unknown container kind ${authored.kind}`);
+      return { type: "containerCreate", id, kind, owner: { operationId: id, path: [] } };
+    }
+    case "groupVisibilityAssign":
+      return {
+        type: "groupVisibilityAssign",
+        id,
+        groupId: groupText(authored.groupId),
+        visible: authored.visible,
+      };
+    case "cellAssign":
+    case "setAdd":
+    case "setRetract":
+      return {
+        type: authored.type,
+        id,
+        containerId: address(authored.address),
+        value: scalar(authored.value),
+      };
+    case "countAdd":
+      return {
+        type: "countAdd",
+        id,
+        containerId: address(authored.address),
+        delta: authored.delta.toString(10),
+      };
+    case "mapAssign":
+      return {
+        type: "mapAssign",
+        id,
+        containerId: address(authored.address),
+        key: text(authored.key),
+        value: scalar(authored.value),
+      };
+    case "mapRetract":
+      return {
+        type: "mapRetract",
+        id,
+        containerId: address(authored.address),
+        key: text(authored.key),
+      };
+    case "sequenceInsert":
+      return {
+        type: "sequenceInsert",
+        id,
+        containerId: address(authored.address),
+        elementId: id,
+        afterPositionId: optionalOperation(authored.after),
+        value: scalar(authored.value),
+      };
+    case "sequenceMove":
+      return {
+        type: "sequenceMove",
+        id,
+        containerId: address(authored.address),
+        elementId: operationText(authored.elementId),
+        afterPositionId: optionalOperation(authored.after),
+      };
+    case "sequenceRetract":
+      return {
+        type: "sequenceRetract",
+        id,
+        containerId: address(authored.address),
+        elementId: operationText(authored.elementId),
+      };
+    case "textInsert":
+      return {
+        type: "textInsert",
+        id,
+        containerId: address(authored.address),
+        afterScalarId: authored.after === null ? null : ScalarText.encode(authored.after),
+        text: text(authored.text),
+      };
+    case "textRetract":
+      return {
+        type: "textRetract",
+        id,
+        containerId: address(authored.address),
+        scalarIds: authored.scalarIds.map(ScalarText.encode),
+      };
+    case "textMarkAssign":
+      return {
+        type: "textMarkAssign",
+        id,
+        containerId: address(authored.address),
+        scalarIds: authored.scalarIds.map(ScalarText.encode),
+        key: text(authored.key),
+        value: scalar(authored.value),
+        affinity: affinity(authored.affinity),
+      };
+    case "textMarkRetract":
+      return {
+        type: "textMarkRetract",
+        id,
+        containerId: address(authored.address),
+        scalarIds: authored.scalarIds.map(ScalarText.encode),
+        key: text(authored.key),
+        affinity: affinity(authored.affinity),
+      };
+    case "treeInsert":
+      return {
+        type: "treeInsert",
+        id,
+        containerId: address(authored.address),
+        nodeId: id,
+        parentNodeId: optionalOperation(authored.parent),
+        afterPositionId: optionalOperation(authored.after),
+        value: scalar(authored.value),
+      };
+    case "treeMove":
+      return {
+        type: "treeMove",
+        id,
+        containerId: address(authored.address),
+        nodeId: operationText(authored.nodeId),
+        parentNodeId: optionalOperation(authored.parent),
+        afterPositionId: optionalOperation(authored.after),
+      };
+    case "treeRetract":
+      return {
+        type: "treeRetract",
+        id,
+        containerId: address(authored.address),
+        nodeId: operationText(authored.nodeId),
+      };
+  }
+};
+
+export type GroupHeader = {
+  readonly groupId: Uint8Array;
+  readonly epoch: bigint;
+  readonly authorContextRoot: Uint8Array;
+  /**
+   * The leaves the root digests, sorted by actor; empty for the empty clock. They follow the
+   * operations on the wire so the 70-byte prelude and every zero-leaf frame keep their spelling.
+   */
+  readonly authorContext?: readonly ContextLeaf[];
+  /** What admission must confirm before the group lands; on the wire they trail the operations. */
+  readonly requirements?: readonly Requirement[];
+};
+
+/**
+ * One complete group frame: its bytes and what they say.
+ *
+ * Authored from a header and operations, the bytes are derived; decoded, the bytes are the source
+ * and the parts are read from them. Either way the frame owns its whole length: the prelude's
+ * declared size is compared against the bytes actually received, which is the one field that
+ * catches a frame reassembled from the wrong pieces. Everything past that point is the decoder's
+ * own canonicality — a minimal varint, one spelling of zero, ordered object keys, ascending scalar
+ * identities — so a frame that decodes at all is the only frame that could have carried these
+ * operations.
+ *
+ * The wire commits to a causal-context root rather than to a dependency array, so a decoded group
+ * carries no dependency labels. Its causal placement travels in `root` instead — the digest of the
+ * clock over what its author had applied — which `Clock` resolves against the groups a field holds.
+ */
+export class Frame {
+  readonly bytes: Uint8Array;
+  readonly groupId: Uint8Array;
+  readonly actor: Uint8Array;
+  readonly counter: bigint;
+  readonly epoch: bigint;
+  /** The context root digest, as the prelude carries it. */
+  readonly root: string;
+  readonly context: Context;
+  readonly operations: readonly AuthoredOperation[];
+  readonly requirements: readonly Requirement[];
+  readonly group: Group;
+
+  /** `bytes`, when given, are the canonical encoding of exactly this header and these operations. */
+  constructor(header: GroupHeader, operations: readonly AuthoredOperation[], bytes?: Uint8Array) {
+    const requirements = header.requirements ?? [];
+    if (operations.length === 0 || operations.length + requirements.length > MAX_OPERATIONS) {
+      refuse("limitExceeded");
+    }
+    const targets = new Set(requirements.map((each) => Requirement.target(each)));
+    if (targets.size !== requirements.length) refuse("nonCanonical");
+    this.context = new Context(header.authorContext ?? []);
+    this.requirements = requirements;
+    this.bytes = bytes ?? Frame.#encode(header, this.context, operations, requirements);
+    this.groupId = header.groupId;
+    this.actor = header.groupId.slice(0, ACTOR_BYTES);
+    this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
+    this.epoch = header.epoch;
+    this.root = hex(header.authorContextRoot);
+    this.operations = operations;
+    const id = groupText(header.groupId);
+    this.group = {
+      id,
+      actorId: hex(this.actor),
+      counter: this.counter.toString(10),
+      epoch: header.epoch.toString(10),
+      dependencyGroupIds: [],
+      operations: withDerivedContainers(
+        operations.map((authored, ordinal) => readable(authored, `${id}:${ordinal}`)),
+      ),
+    };
+  }
+
+  static decode(bytes: Uint8Array): Frame {
+    const prelude = Prelude.decode(bytes, bytes.length);
+    if (prelude.status === "rejected") {
+      refuse(prelude.code);
+    }
+    const body = bytes.subarray(GROUP_PRELUDE_BYTES);
+    if (prelude.operationCount > body.length) refuse("truncated");
+    const reader = new ByteReader(body);
+    const operations: AuthoredOperation[] = [];
+    const requirements: Requirement[] = [];
+    const targets = new Set<string>();
+    for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) {
+      if (reader.rest[0] === REQUIREMENT_TAG) {
+        if (operations.length === 0) refuse("nonCanonical");
+        reader.byte();
+        const requirement = Requirement.decode(reader);
+        const target = Requirement.target(requirement);
+        if (targets.has(target)) refuse("nonCanonical");
+        targets.add(target);
+        requirements.push(requirement);
+      } else if (requirements.length > 0) {
+        refuse("nonCanonical");
+      } else {
+        operations.push(Authored.decode(reader));
+      }
+    }
+    const context = Context.decode(reader.rest);
+    return new Frame(
+      {
+        groupId: bytes.subarray(GROUP_ID_AT, GROUP_ID_AT + GROUP_ID_BYTES),
+        epoch: BigInt(prelude.epoch),
+        authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
+        authorContext: context.leaves,
+        requirements,
+      },
+      operations,
+      bytes,
+    );
+  }
+
+  /** The declared length is derived from finished bytes; the decoder checks it against the frame. */
+  static #encode(
+    header: GroupHeader,
+    context: Context,
+    operations: readonly AuthoredOperation[],
+    requirements: readonly Requirement[],
+  ): Uint8Array {
+    const body = concat(
+      ...operations.map(Authored.encode),
+      ...requirements.map((each) => Requirement.encode(each)),
+    );
+    const leaves = context.encode();
+    const declared = GROUP_PRELUDE_BYTES + body.length + leaves.length;
+    return concat(
+      u32be(declared),
+      header.groupId,
+      u64be(header.epoch),
+      header.authorContextRoot,
+      u16be(operations.length + requirements.length),
+      body,
+      leaves,
+    );
+  }
+
+  /**
+   * The same frame in another epoch; the pair of `crates/merge/src/rekey.rs`.
+   *
+   * A restore starts a new field generation on the history a revision kept. Every identity in that
+   * history is epoch-independent, so the frame travels as it is; only the epoch the prelude names
+   * and the context root digested over that epoch change. The deployment and every replica rewrite
+   * the same bytes the same way, so the restored checkpoint hashes the same everywhere.
+   */
+  rekey(epoch: bigint): Frame {
+    const root = unhex(this.context.root(epoch));
+    const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
+    out.set(this.bytes);
+    new DataView(out.buffer).setBigUint64(EPOCH_AT, epoch, false);
+    out.set(root, ROOT_AT);
+    return new Frame(
+      {
+        groupId: this.groupId,
+        epoch,
+        authorContextRoot: root,
+        authorContext: this.context.leaves,
+        requirements: this.requirements,
+      },
+      this.operations,
+      out,
+    );
+  }
+}
+
+const length = (bytes: Uint8Array, at: number): number =>
+  new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, false);
+
+/**
+ * A checkpoint is exactly the frames it folds, each behind its own `u32` length, rather than a
+ * second encoding that could disagree with them.
+ */
+export class Checkpoint {
+  readonly frames: readonly Frame[];
+
+  constructor(frames: readonly Frame[]) {
+    this.frames = frames;
+  }
+
+  static decode(bytes: Uint8Array): Checkpoint {
+    const frames: Frame[] = [];
+    let at = 0;
+    while (at < bytes.length) {
+      if (at + 4 > bytes.length) refuse("truncated");
+      const size = length(bytes, at);
+      at += 4;
+      if (at + size > bytes.length) refuse("truncated");
+      frames.push(Frame.decode(bytes.subarray(at, at + size)));
+      at += size;
+    }
+    return new Checkpoint(frames);
+  }
+
+  encode(): Uint8Array<ArrayBuffer> {
+    const total = this.frames.reduce((sum, frame) => sum + frame.bytes.length + 4, 0);
+    const out = new Uint8Array(new ArrayBuffer(total));
+    const view = new DataView(out.buffer);
+    let at = 0;
+    for (const { bytes } of this.frames) {
+      view.setUint32(at, bytes.length, false);
+      out.set(bytes, at + 4);
+      at += bytes.length + 4;
+    }
+    return out;
+  }
+
+  /** A checkpoint is one field generation's history; frames of two generations rekey as none. */
+  rekey(epoch: bigint): Checkpoint {
+    if (new Set(this.frames.map((frame) => frame.group.epoch)).size > 1) refuse("foreignEpoch");
+    return new Checkpoint(this.frames.map((frame) => frame.rekey(epoch)));
+  }
+}
+
+/**
+ * One update: a lone group frame, or a checkpoint of them.
+ *
+ * The component feeds both through one door — a push carries one authored group, or, when a
+ * re-offer carries everything durable state is missing, a container of them. Two groups cannot
+ * become one without changing their identities, so the alternative to accepting a container is
+ * losing one of them.
+ */
+export const Update = {
+  /**
+   * A frame's first four bytes are its own length; a checkpoint's are its first frame's, four less
+   * than the whole. That prefix alone picks the grammar, so a malformed frame is refused as a frame.
+   */
+  decode(bytes: Uint8Array): Frame | Checkpoint {
+    return bytes.length >= 4 && length(bytes, 0) === bytes.length
+      ? Frame.decode(bytes)
+      : Checkpoint.decode(bytes);
+  },
+
+  frames(update: Frame | Checkpoint): readonly Frame[] {
+    return update instanceof Frame ? [update] : update.frames;
+  },
+
+  /** The same update in another epoch, framed as it arrived. */
+  rekey(bytes: Uint8Array, epoch: bigint): Uint8Array<ArrayBuffer> {
+    const update = Update.decode(bytes);
+    if (update instanceof Frame) {
+      const out = new Uint8Array(new ArrayBuffer(bytes.length));
+      out.set(update.rekey(epoch).bytes);
+      return out;
+    }
+    return update.rekey(epoch).encode();
+  },
+};

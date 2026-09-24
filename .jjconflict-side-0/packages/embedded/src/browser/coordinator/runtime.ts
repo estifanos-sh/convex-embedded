@@ -1,0 +1,647 @@
+import { REPLAY_SAFE } from "../../runtime/runner";
+import { BundleIdentity, runtimeScope } from "../identity";
+import {
+  serializeError,
+  type InitRequest,
+  type RuntimeIdentity,
+  type WorkerRequest,
+  type WorkerResponse,
+} from "../protocol";
+import type { Worker } from "../runtime";
+import { Leader, type RunnerState } from "./leader";
+import { Peer } from "./peer";
+import {
+  compareFence,
+  controlChannelName,
+  fence as canonicalFence,
+  sameTerm,
+  workerName,
+  type BroadcastChannelLike,
+  type LockManagerLike,
+  type Message,
+  type Term,
+  type Timer,
+} from "./protocol";
+
+const HELLO_INTERVAL_MS = 100;
+const ATTACH_TIMEOUT_MS = 1_000;
+
+export interface WorkerGlobalLike {
+  close?: () => void;
+  onmessage?: ((event: { data: WorkerRequest }) => void) | null;
+  postMessage?: (message: WorkerResponse) => void;
+}
+
+export interface Channels {
+  open(name: string): BroadcastChannelLike;
+}
+
+export type OpenRuntime = (
+  request: InitRequest,
+  post: (response: WorkerResponse) => void,
+) => Promise<Worker>;
+
+type State =
+  | { kind: "seeking" }
+  | { kind: "attaching"; leader: Peer; term: Term; timer: Timer }
+  | { kind: "follower"; leader: Peer; term: Term }
+  | { kind: "promoting" }
+  | { kind: "leader"; leader: Leader }
+  | { kind: "closed" };
+
+interface Inflight {
+  accepted: boolean;
+  request: WorkerRequest;
+  sent: boolean;
+}
+
+type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
+
+declare const self: WorkerGlobalLike | undefined;
+declare const navigator: { locks?: LockManagerLike } | undefined;
+
+/**
+ * One worker's coordination: it seeks the leader of its storage scope, follows it or is promoted
+ * to it, and carries every page request to whichever runtime owns the store. The page's runner
+ * id names the worker across the scope, since one worker serves one runner.
+ */
+export class Coordinator {
+  state: State = { kind: "seeking" };
+  private readonly identity: RuntimeIdentity;
+  private readonly scope: string;
+  private readonly workerId: string;
+  private readonly runner: RunnerState;
+  private readonly inflight = new Map<number, Inflight>();
+  private readonly desired = new Map<number, WatchOpen>();
+  private readonly ready = Promise.withResolvers<void>();
+  private readonly lease = Promise.withResolvers<void>();
+  private highest: Term | undefined;
+  private answered = false;
+  private beacon: Timer | undefined;
+  private control: Peer | undefined;
+  private inbox: Peer | undefined;
+  private promotion: Promise<void> | undefined;
+  private reopening: Promise<void> | undefined;
+  private closing: Promise<void> | undefined;
+  private closeRequestId: number | undefined;
+
+  /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
+  static open(bundle: BundleIdentity): void {
+    const global: WorkerGlobalLike = typeof self === "undefined" ? {} : self;
+    // A shared chunk imports back into the worker entry, so a dev server that serves the entry
+    // under a worker query evaluates it twice; the handler that opened first keeps the realm.
+    if (global.onmessage) return;
+    let runtime: Coordinator | undefined;
+    const answer = (id: number, error: Error) =>
+      global.postMessage?.({ error: serializeError(error), id, op: "result" });
+    global.onmessage = ({ data: request }) => {
+      if (request.op === "init") {
+        if (runtime)
+          return answer(request.id, new Error("Convex embedded worker is already initialized."));
+        try {
+          assertRuntimeCapabilities();
+          runtime = new Coordinator(request, bundle, global, requiredLockManager(), {
+            open: (name) => new BroadcastChannel(name),
+          });
+          void runtime.start();
+        } catch (error) {
+          answer(request.id, error instanceof Error ? error : new Error(String(error)));
+        }
+        return;
+      }
+      if (!runtime) {
+        return answer(
+          request.id,
+          new Error(`Convex embedded worker has not been initialized for ${request.op}.`),
+        );
+      }
+      runtime.handle(request);
+    };
+  }
+
+  constructor(
+    private readonly init: InitRequest,
+    bundle: BundleIdentity,
+    private readonly global: WorkerGlobalLike,
+    private readonly locks: LockManagerLike,
+    private readonly channels: Channels,
+    private readonly runtime: OpenRuntime = openBundledRuntime,
+  ) {
+    if (!init.identity) throw new Error("ConvexEmbeddedClient did not send runtime identity.");
+    bundle.admit(init.identity);
+    this.identity = init.identity;
+    this.scope = runtimeScope(init.identity);
+    this.workerId = init.runnerId;
+    this.runner = {
+      activeMutations: 0,
+      id: this.workerId,
+      observed: false,
+      post: (response) => this.answer(response),
+      remoteConfigured: init.remote !== undefined,
+      watches: new Map(),
+    };
+    this.ready.promise.catch(() => undefined);
+  }
+
+  /** Resolves once the page's init is answered, either way. */
+  async start(): Promise<void> {
+    try {
+      this.control = this.listen(controlChannelName(this.identity.storageId));
+      this.inbox = this.listen(workerName(this.scope, this.workerId));
+      await this.hold(this.workerId, () => this.lease.promise);
+      if (this.init.storageOwner !== false) void this.promote().catch((error) => this.fail(error));
+      this.seek();
+      await this.ready.promise;
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  handle(request: WorkerRequest): void {
+    switch (request.op) {
+      case "close":
+        if (this.closing) return this.post({ id: request.id, op: "result" });
+        this.closeRequestId = request.id;
+        void this.shutdown();
+        return;
+      case "owner":
+        void this.promote().then(
+          () => this.post({ id: request.id, op: "result" }),
+          (error) => {
+            this.post({ error: serializeError(error), id: request.id, op: "result" });
+            this.fail(error);
+          },
+        );
+        return;
+      case "init":
+        return this.refuse(request.id, "Convex embedded worker is already initialized.");
+    }
+    if (this.closing)
+      return this.refuse(request.id, "ConvexEmbeddedClient has already been closed.");
+    if (this.state.kind === "leader") {
+      void this.state.leader.handle(this.runner, request);
+      return;
+    }
+    if (request.op === "watch.open") this.desired.set(request.watchId, request);
+    if (request.op === "watch.close") {
+      this.desired.delete(request.watchId);
+      for (const [id, entry] of this.inflight) {
+        if (entry.request.op !== "watch.open" || entry.request.watchId !== request.watchId)
+          continue;
+        this.inflight.delete(id);
+        this.post({ id, op: "result" });
+      }
+    }
+    this.inflight.set(request.id, { accepted: false, request, sent: false });
+    if (this.state.kind === "follower") this.forward(request);
+  }
+
+  close(): Promise<void> {
+    return this.shutdown();
+  }
+
+  private post(response: WorkerResponse): void {
+    this.global.postMessage?.(response);
+  }
+
+  private refuse(id: number, message: string): void {
+    this.post({ error: serializeError(new Error(message)), id, op: "result" });
+  }
+
+  /** A response for the local runner, from this leader or the followed one. */
+  private answer(response: WorkerResponse): void {
+    if (response.op === "accepted") {
+      const entry = this.inflight.get(response.id);
+      if (entry) entry.accepted = true;
+    }
+    if (response.op === "result") {
+      this.inflight.delete(response.id);
+    }
+    this.post(response);
+  }
+
+  private forward(request: WorkerRequest): void {
+    if (this.state.kind !== "follower") return;
+    const entry = this.inflight.get(request.id);
+    if (entry) entry.sent = true;
+    this.state.leader.send({
+      op: "request",
+      request,
+      term: this.state.term,
+      workerId: this.workerId,
+    });
+  }
+
+  /** What a new leader must see: every wanted watch, and every request whose replay is safe. */
+  private replay(): void {
+    const requests: WorkerRequest[] = [...this.desired.values()];
+    for (const [id, entry] of this.inflight) {
+      const { request } = entry;
+      if (request.op === "watch.open" && this.desired.has(request.watchId)) continue;
+      if (entry.sent && !replaySafe(request)) {
+        this.inflight.delete(id);
+        this.post({ error: serializeError(indeterminate()), id, op: "result" });
+        continue;
+      }
+      requests.push(request);
+    }
+    for (const request of requests) {
+      if (this.state.kind === "leader") void this.state.leader.handle(this.runner, request);
+      else this.forward(request);
+    }
+  }
+
+  private rejectAll(error: unknown): void {
+    for (const [id, entry] of this.inflight) {
+      const mutation = entry.request.op === "call" && entry.request.path === "mutation";
+      const settle = entry.accepted && mutation ? indeterminateMutation() : error;
+      this.post({ error: serializeError(settle), id, op: "result" });
+    }
+    this.inflight.clear();
+    for (const request of this.desired.values()) {
+      this.post({ error: serializeError(error), op: "watch.error", watchId: request.watchId });
+    }
+    this.desired.clear();
+  }
+
+  private readonly message = (message: Message): void => {
+    if (this.closing) return;
+    switch (message.op) {
+      case "seek":
+        if (message.workerId !== this.workerId && this.state.kind === "leader") {
+          this.control?.send({ op: "lead", term: this.state.leader.term });
+        }
+        return;
+      case "lead":
+        return this.lead(message.term);
+      case "attach":
+        return this.attach(message);
+      case "request": {
+        if (message.workerId === this.workerId || !this.accept(message.term)) return;
+        if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+        const { leader } = this.state;
+        const runner = leader.runners.get(message.workerId);
+        if (runner) void leader.handle(runner, message.request);
+        return;
+      }
+      case "attached":
+        if (!this.accept(message.term) || this.state.kind !== "attaching") return;
+        if (!sameTerm(message.term, this.state.term)) return;
+        clearTimeout(this.state.timer);
+        this.state = { kind: "follower", leader: this.state.leader, term: message.term };
+        this.replay();
+        this.started(message.localConfigured);
+        return;
+      case "rejected": {
+        if (!this.accept(message.term) || this.state.kind !== "attaching") return;
+        if (!sameTerm(message.term, this.state.term)) return;
+        const error = new Error(message.error.message);
+        error.name = message.error.name ?? "Error";
+        return this.fail(error);
+      }
+      case "response":
+        if (!this.accept(message.term) || this.state.kind !== "follower") return;
+        if (sameTerm(message.term, this.state.term)) this.answer(message.response);
+        return;
+    }
+  };
+
+  private readonly foreign = (): void => {
+    this.fail(
+      new Error(
+        "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
+      ),
+    );
+  };
+
+  private lead(term: Term): void {
+    if (term.leaderId === this.workerId || this.state.kind === "closed") return;
+    if (!this.accept(term)) return;
+    if (this.state.kind === "leader" || this.state.kind === "promoting") {
+      return this.fail(new Error("A newer browser leader term superseded this runtime."));
+    }
+    if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
+    this.stopSeeking();
+    this.leave();
+    const leader = this.peer(workerName(this.scope, term.leaderId));
+    const timer = setTimeout(() => {
+      if (this.state.kind !== "attaching" || !sameTerm(this.state.term, term)) return;
+      this.leave();
+      this.seek();
+    }, ATTACH_TIMEOUT_MS);
+    this.state = { kind: "attaching", leader, term, timer };
+    this.watch(term.leaderId, () => {
+      if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
+      if (!sameTerm(this.state.term, term)) return;
+      this.leave();
+      this.seek();
+    });
+    leader.send({
+      identity: this.identity,
+      op: "attach",
+      remote: this.init.remote,
+      storagePath: this.init.storagePath,
+      term,
+      workerId: this.workerId,
+    });
+  }
+
+  private attach(message: Extract<Message, { op: "attach" }>): void {
+    if (message.workerId === this.workerId || !this.accept(message.term)) return;
+    if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+    const { leader } = this.state;
+    const peer = this.peer(workerName(this.scope, message.workerId));
+    try {
+      leader.admit(message, peer);
+    } catch (error) {
+      peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
+      peer.close();
+      return;
+    }
+    this.watch(message.workerId, () => {
+      if (this.state.kind !== "leader" || this.state.leader !== leader) return;
+      const runner = leader.runners.get(message.workerId);
+      if (runner?.peer === peer) leader.disconnect(runner);
+    });
+  }
+
+  /** Whether a frame under `term` is current: a stale term is dropped, a conflicting one fails. */
+  private accept(term: Term): boolean {
+    const adopted = this.adopt(term);
+    if (adopted === "conflict") {
+      this.fail(new Error("Conflicting browser leader sessions used the same durable term."));
+      return false;
+    }
+    if (adopted === "higher" && (this.state.kind === "leader" || this.state.kind === "promoting")) {
+      this.fail(new Error("A newer browser leader term superseded this runtime."));
+      return false;
+    }
+    return adopted !== "stale";
+  }
+
+  private adopt(term: Term): "first" | "higher" | "same" | "stale" | "conflict" {
+    const known = this.highest;
+    if (known === undefined) {
+      this.highest = term;
+      return "first";
+    }
+    const comparison = compareFence(term.fence, known.fence);
+    if (comparison < 0) return "stale";
+    if (comparison > 0) {
+      this.highest = term;
+      return "higher";
+    }
+    return known.leaderId === term.leaderId ? "same" : "conflict";
+  }
+
+  private seek(): void {
+    if (this.closing || this.state.kind !== "seeking" || this.beacon !== undefined) return;
+    const send = () => this.control?.send({ op: "seek", workerId: this.workerId });
+    send();
+    this.beacon = setInterval(send, HELLO_INTERVAL_MS);
+  }
+
+  /** Back to seeking from an attach or a followed term. */
+  private leave(): void {
+    if (this.state.kind === "attaching") clearTimeout(this.state.timer);
+    if (this.state.kind === "attaching" || this.state.kind === "follower") {
+      this.state.leader.close();
+      this.state = { kind: "seeking" };
+    }
+  }
+
+  private stopSeeking(): void {
+    if (this.beacon === undefined) return;
+    clearInterval(this.beacon);
+    this.beacon = undefined;
+  }
+
+  private promote(): Promise<void> {
+    if (this.promotion) return this.promotion;
+    if (this.closing) {
+      return Promise.reject(new Error("ConvexEmbeddedClient has already been closed."));
+    }
+    this.promotion = this.becomeLeader();
+    return this.promotion;
+  }
+
+  private async becomeLeader(): Promise<void> {
+    this.stopSeeking();
+    this.leave();
+    this.state = { kind: "promoting" };
+    const runtime = await this.runtime(this.init, (response) => this.post(response));
+    let leader: Leader | undefined;
+    try {
+      const fence = canonicalFence(await runtime.store.leader.fence.write());
+      if (fence === undefined) {
+        throw new Error("Browser storage returned a non-canonical durable leader fence.");
+      }
+      const term: Term = { fence, leaderId: this.workerId };
+      const adopted = this.adopt(term);
+      if (adopted === "stale" || adopted === "conflict") {
+        throw new Error("The browser store allocated a non-monotonic leader fence.");
+      }
+      leader = new Leader(
+        runtime,
+        term,
+        { identity: this.identity, storagePath: this.init.storagePath },
+        (error) => this.dead(error),
+      );
+      if (this.closing) {
+        await leader.close();
+        return;
+      }
+      const current = leader;
+      this.state = { kind: "leader", leader: current };
+      runtime.reopen = () => this.reopen(current);
+      this.control?.send({ op: "lead", term });
+      leader.attach(this.runner);
+      this.started(runtime.runner.local.configured);
+      if (this.init.remote !== undefined) {
+        runtime.remote.ready = runtime.remote.ensure(this.init.remote, (response) =>
+          this.post(response),
+        );
+      }
+      this.replay();
+    } catch (error) {
+      await (leader?.close() ?? runtime.close()).catch(() => undefined);
+      if (
+        this.state.kind === "promoting" ||
+        (this.state.kind === "leader" && this.state.leader === leader)
+      ) {
+        this.state = { kind: "seeking" };
+      }
+      throw error;
+    } finally {
+      if (this.state.kind !== "leader") this.promotion = undefined;
+    }
+  }
+
+  /**
+   * Replaces a leader whose store could not report a page commit's outcome. Closing it fences its
+   * term; the promotion that follows reopens the same storage path under a higher durable fence,
+   * resolves the page against its receipt, and replays the requests and watches the page holds.
+   * A reopen that fails ends the runtime the way an abandoned store does; nothing is deleted.
+   */
+  private reopen(leader: Leader): void {
+    if (this.closing || this.reopening !== undefined) return;
+    if (this.state.kind !== "leader" || this.state.leader !== leader) return;
+    this.reopening = (async () => {
+      this.state = { kind: "promoting" };
+      this.promotion = undefined;
+      await leader.close();
+      await this.promote();
+    })()
+      .catch((error: unknown) =>
+        this.dead(error instanceof Error ? error : new Error(String(error))),
+      )
+      .finally(() => {
+        this.reopening = undefined;
+      });
+  }
+
+  private dead(error: Error): void {
+    this.post({ error: serializeError(error), op: "terminal" });
+    void this.shutdown();
+  }
+
+  private started(localConfigured: boolean): void {
+    if (this.answered) return;
+    this.answered = true;
+    this.ready.resolve();
+    this.post({ id: this.init.id, op: "result", result: localConfigured });
+  }
+
+  private fail(error: unknown): void {
+    if (!this.answered) {
+      this.answered = true;
+      this.post({ error: serializeError(error), id: this.init.id, op: "result" });
+      this.ready.reject(error);
+    }
+    this.rejectAll(error);
+    void this.shutdown();
+  }
+
+  private shutdown(): Promise<void> {
+    this.closing ??= this.teardown();
+    return this.closing;
+  }
+
+  private async teardown(): Promise<void> {
+    this.stopSeeking();
+    this.leave();
+    await this.promotion?.catch(() => undefined);
+    const leader = this.state.kind === "leader" ? this.state.leader : undefined;
+    this.state = { kind: "closed" };
+    // The leader's close fences the store's deferred sync and runs its shutdown checkpoint; its
+    // failure is what the close request answers, after the rest of the worker is torn down.
+    const closed = await leader?.close().then(
+      () => undefined,
+      (error: unknown) => ({ error }),
+    );
+    this.rejectAll(new Error("ConvexEmbeddedClient has been closed."));
+    this.control?.close();
+    this.inbox?.close();
+    this.lease.resolve();
+    if (this.closeRequestId !== undefined) {
+      this.post(
+        closed === undefined
+          ? { id: this.closeRequestId, op: "result" }
+          : { error: serializeError(closed.error), id: this.closeRequestId, op: "result" },
+      );
+    }
+    this.global.close?.();
+  }
+
+  private peer(name: string): Peer {
+    return new Peer(this.channels.open(name));
+  }
+
+  private listen(name: string): Peer {
+    return new Peer(this.channels.open(name), { foreign: this.foreign, message: this.message });
+  }
+
+  /** Runs `held` once the named worker's lock is free: at once for a stranger, at its death for a peer. */
+  private hold(workerId: string, held: () => unknown): Promise<void> {
+    const acquired = Promise.withResolvers<void>();
+    void this.locks
+      .request(workerName(this.scope, workerId), async () => {
+        acquired.resolve();
+        await held();
+      })
+      .catch((error: unknown) => acquired.reject(error));
+    return acquired.promise;
+  }
+
+  /** Watches the named worker's lock, so its death reaches `gone`. */
+  private watch(workerId: string, gone: () => void): void {
+    void this.hold(workerId, gone).catch(() => undefined);
+  }
+}
+
+async function openBundledRuntime(
+  request: InitRequest,
+  post: (response: WorkerResponse) => void,
+): Promise<Worker> {
+  const { Worker } = await import("../runtime");
+  return Worker.init(request, post);
+}
+
+function requiredLockManager(): LockManagerLike {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks || typeof locks.request !== "function") {
+    throw new Error("ConvexEmbeddedClient browser runtime requires Web Locks support.");
+  }
+  return locks;
+}
+
+function assertRuntimeCapabilities(): void {
+  const global = typeof self === "undefined" ? undefined : self;
+  const scope = globalValue("DedicatedWorkerGlobalScope");
+  if (
+    typeof scope !== "function" ||
+    !(global instanceof scope) ||
+    typeof globalValue("Worker") !== "function"
+  ) {
+    throw new Error("ConvexEmbeddedClient browser runtime requires Dedicated Worker support.");
+  }
+  if (typeof globalValue("BroadcastChannel") !== "function") {
+    throw new Error("ConvexEmbeddedClient browser runtime requires BroadcastChannel support.");
+  }
+  if (
+    globalValue("crossOriginIsolated") !== true ||
+    typeof globalValue("SharedArrayBuffer") !== "function"
+  ) {
+    throw new Error(
+      "ConvexEmbeddedClient browser storage requires cross-origin isolation and SharedArrayBuffer support.",
+    );
+  }
+}
+
+function globalValue(name: string): unknown {
+  const value: unknown = Reflect.get(globalThis, name);
+  return value;
+}
+
+function indeterminateMutation(): Error {
+  const error = new Error(
+    "The mutation was accepted but its result was lost during a runtime ownership change.",
+  );
+  error.name = "ConvexEmbeddedMutationIndeterminateError";
+  return error;
+}
+
+function indeterminate(): Error {
+  const error = new Error(
+    "The browser operation may have completed before browser runtime ownership changed; Embedded will not execute it again.",
+  );
+  error.name = "ConvexEmbeddedOperationIndeterminateError";
+  return error;
+}
+
+// `route` only decides where a call runs; a subscription or hint frame is idempotent, while an
+// auth answer belongs to the leader that asked.
+function replaySafe(request: WorkerRequest): boolean {
+  if (request.op !== "call") return request.op !== "auth";
+  return request.path === "route" || REPLAY_SAFE.has(request.path);
+}

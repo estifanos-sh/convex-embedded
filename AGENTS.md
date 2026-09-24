@@ -220,6 +220,13 @@ Diagnostics are spans: named, attributed, timed, and published to `trace.subscri
 and when they close. Connection state is never derived from a span. A listener observes an already
 committed local transition and cannot change it by throwing.
 
+A failed durable sync — a FULL commit's or a WAL fence's — ends the store instance, since the
+pages it covered may already be gone from the OS cache; it is never retried in place. The call
+whose sync failed answers `EMBEDDED_COMMIT_INDETERMINATE`, whose outcome only the reopened store
+decides. Every later call on the ended instance — read, mutation, fence, or checkpoint — answers
+`EMBEDDED_STORE_ENDED` and did nothing. Both codes ask the owner to reopen the same path; nothing
+is deleted, and a retry under the same mutation id lands at most once.
+
 Identity names are not interchangeable. `runnerId` addresses transient local browser or process
 routing. `replicaId` is a durable, internal, nonzero 16-byte delivery identity scoped by the local
 store identity partition. `actorId` is the field-epoch writer identity and owns that actor's group

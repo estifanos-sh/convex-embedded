@@ -1,0 +1,161 @@
+{
+  "law": "container.composition",
+  "name": "a tree node atomically owns and edits a dynamic text container",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "outline",
+      "kind": "tree"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:1:0",
+          "kind": "text",
+          "owner": {
+            "operationId": "alice:1:1",
+            "path": [
+              {
+                "key": "title"
+              }
+            ]
+          }
+        },
+        {
+          "type": "treeInsert",
+          "id": "alice:1:1",
+          "containerId": "outline",
+          "nodeId": "alice:1:1",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": {
+            "type": "object",
+            "entries": [
+              {
+                "key": "title",
+                "value": {
+                  "type": "container",
+                  "containerId": "alice:1:0",
+                  "kind": "text"
+                }
+              }
+            ]
+          }
+        },
+        {
+          "type": "textInsert",
+          "id": "alice:1:2",
+          "containerId": "alice:1:0",
+          "afterScalarId": null,
+          "text": "Hello"
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "bob:1:0",
+          "containerId": "alice:1:0",
+          "afterScalarId": "alice:1:2/4",
+          "text": "!"
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:2:0",
+          "groupId": "alice:1",
+          "visible": false
+        }
+      ]
+    },
+    {
+      "id": "alice:3",
+      "actorId": "alice",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2", "bob:1"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:3:0",
+          "groupId": "alice:1",
+          "visible": true
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:1", "alice:2", "alice:3"],
+    ["alice:3", "alice:2", "bob:1", "alice:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:1", "bob:1", "alice:2"],
+      "expected": {
+        "outline": {
+          "kind": "tree",
+          "roots": []
+        }
+      }
+    }
+  ],
+  "expected": {
+    "outline": {
+      "kind": "tree",
+      "roots": [
+        {
+          "id": "alice:1:1",
+          "value": {
+            "type": "object",
+            "entries": [
+              {
+                "key": "title",
+                "value": {
+                  "type": "container",
+                  "containerId": "alice:1:0",
+                  "kind": "text"
+                }
+              }
+            ]
+          },
+          "children": []
+        }
+      ]
+    },
+    "alice:1:0": {
+      "kind": "text",
+      "text": "Hello!",
+      "scalars": [
+        "alice:1:2/0",
+        "alice:1:2/1",
+        "alice:1:2/2",
+        "alice:1:2/3",
+        "alice:1:2/4",
+        "bob:1:0/0"
+      ],
+      "marks": []
+    }
+  }
+}

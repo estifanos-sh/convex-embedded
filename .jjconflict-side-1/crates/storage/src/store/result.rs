@@ -1,0 +1,194 @@
+use super::{text_value, OriginKind, Txn, Value};
+use crate::sql;
+
+use rustc_hash::FxHashSet;
+
+use crate::error::StorageError;
+use crate::types::{RemoteMember, ResultEntry};
+
+pub(super) fn result_disclosed_rows(
+    result: Option<&ResultEntry>,
+) -> Result<FxHashSet<RemoteMember>, StorageError> {
+    let Some(entry) = result else {
+        return Ok(FxHashSet::default());
+    };
+    result_disclosed_rows_from_paths(&entry.paths)
+}
+
+pub(super) fn result_disclosed_rows_from_paths(
+    paths: &[u8],
+) -> Result<FxHashSet<RemoteMember>, StorageError> {
+    let decoded = result_paths_decode(paths)?;
+    let mut owned = FxHashSet::default();
+    for value in decoded.rows.iter().chain(decoded.members.iter()) {
+        if let (Some(table), Some(server_document_id)) = (
+            value.get("table").and_then(serde_json::Value::as_str),
+            value.get("rowId").and_then(serde_json::Value::as_str),
+        ) {
+            owned.insert(RemoteMember {
+                table: table.to_owned(),
+                server_document_id: server_document_id.to_owned(),
+            });
+        }
+    }
+    Ok(owned)
+}
+
+struct ResultPaths {
+    rows: Vec<serde_json::Value>,
+    members: Vec<serde_json::Value>,
+}
+
+#[derive(serde::Serialize)]
+struct ResultPathsWrite<'a> {
+    rows: &'a [serde_json::Value],
+    members: Vec<ResultPathsMember<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct ResultPathsMember<'a> {
+    table: &'a str,
+    #[serde(rename = "rowId")]
+    server_document_id: &'a str,
+}
+
+fn result_paths_decode(paths: &[u8]) -> Result<ResultPaths, StorageError> {
+    let decode = |got: String| StorageError::Decode {
+        expected: "retained result paths",
+        index: 0,
+        got,
+    };
+    let value = serde_json::from_slice::<serde_json::Value>(paths)
+        .map_err(|error| decode(error.to_string()))?;
+    match value {
+        serde_json::Value::Array(rows) => Ok(ResultPaths {
+            rows,
+            members: Vec::new(),
+        }),
+        serde_json::Value::Object(mut fields) => {
+            let mut array = |name: &str| match fields.remove(name) {
+                Some(serde_json::Value::Array(values)) => Ok(values),
+                None => Ok(Vec::new()),
+                Some(_) => Err(decode(format!("non-array {name}"))),
+            };
+            let rows = array("rows")?;
+            let members = array("members")?;
+            Ok(ResultPaths { rows, members })
+        }
+        _ => Err(decode("non-array".to_owned())),
+    }
+}
+
+pub(super) fn result_paths_encode(
+    paths: &[u8],
+    members: &[RemoteMember],
+) -> Result<Vec<u8>, StorageError> {
+    let rows = result_paths_decode(paths)?.rows;
+    let mut members = members.to_vec();
+    members.sort_by(|left, right| {
+        (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
+    });
+    let members = members
+        .iter()
+        .map(|member| ResultPathsMember {
+            table: &member.table,
+            server_document_id: &member.server_document_id,
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_vec(&ResultPathsWrite {
+        rows: &rows,
+        members,
+    })
+    .map_err(|error| StorageError::Decode {
+        expected: "retained result paths",
+        index: 0,
+        got: error.to_string(),
+    })
+}
+
+impl Txn<'_> {
+    pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
+        self.driver.run_row(
+            sql::projections::READ_RESULT,
+            vec![text_value(key)],
+            |row| {
+                Ok(ResultEntry {
+                    key: key.to_owned(),
+                    function: row.text(0)?,
+                    args: row.text(1)?,
+                    schema_hash: row.text(2)?,
+                    module_hash: row.text(3)?,
+                    skeleton: row.blob(4)?.to_vec(),
+                    paths: row.blob(5)?.to_vec(),
+                    skeleton_hash: row.text(6)?,
+                    clock: row.real(7)?,
+                })
+            },
+        )
+    }
+
+    pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+        let stored = self.driver.run_row(
+            sql::projections::READ_RESULT_WRITE_GATE,
+            vec![text_value(&entry.key)],
+            |row| Ok((row.text(0)?, row.blob(1)?.to_vec())),
+        )?;
+        let stored_gate = stored
+            .as_ref()
+            .map(|(hash, paths)| (hash.as_str(), paths.as_slice()));
+        if stored_gate == Some((entry.skeleton_hash.as_str(), entry.paths.as_slice())) {
+            let stored = self.result_read(&entry.key)?.ok_or_else(|| {
+                StorageError::IncompatibleStore(format!(
+                    "retained result {} vanished during its no-op write",
+                    entry.key
+                ))
+            })?;
+            self.origin_remote_result_write(&stored)?;
+            return Ok(false);
+        }
+        self.driver.execute(
+            sql::projections::WRITE_RESULT,
+            vec![
+                text_value(&entry.key),
+                text_value(&entry.function),
+                text_value(&entry.args),
+                text_value(self.identity_key),
+                text_value(&entry.schema_hash),
+                text_value(&entry.module_hash),
+                Value::Blob(entry.skeleton.clone()),
+                Value::Blob(entry.paths.clone()),
+                text_value(&entry.skeleton_hash),
+                Value::from_f64(entry.clock),
+            ],
+        )?;
+        self.origin_remote_result_write(entry)?;
+        Ok(true)
+    }
+
+    pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
+        self.driver
+            .execute(sql::projections::DELETE_RESULT, vec![text_value(key)])?;
+        self.origin_delete(OriginKind::RemoteResult, key.as_bytes())
+    }
+
+    pub(super) fn result_edges_read(
+        &self,
+        replacing_result_key: Option<&str>,
+    ) -> Result<FxHashSet<RemoteMember>, StorageError> {
+        let mut edges = FxHashSet::default();
+        self.driver.run_rows(
+            sql::projections::READ_RESULT_PATHS,
+            vec![text_value(self.identity_key)],
+            |row| {
+                let key = row.text(0)?;
+                if replacing_result_key == Some(key.as_str()) {
+                    return Ok(());
+                }
+                let paths = row.blob(1)?;
+                edges.extend(result_disclosed_rows_from_paths(paths)?);
+                Ok(())
+            },
+        )?;
+        Ok(edges)
+    }
+}

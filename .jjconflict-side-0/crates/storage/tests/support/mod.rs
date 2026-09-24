@@ -1,0 +1,410 @@
+#![allow(dead_code, clippy::must_use_candidate, clippy::missing_panics_doc)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use storage::{
+    ColValue, ColumnDef, CommitOptions, CommitResult, DocWrite, EmbeddedStore, IndexDef,
+    MigrationCandidate, MutationCall, Page, ReadSpec, StorageError, StoreSchema, TableDef,
+    TablePlacement, WriteBatch,
+};
+
+/// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
+pub(crate) const DOMINATING_CLOCK: f64 = 4.0e15;
+
+/// A unique temp db path, with any stale WAL/SHM sidecar files removed first. The process id plus a
+/// monotonic counter make the name collision-free even when concurrent tests across crates pass the
+/// same `name`.
+pub(crate) fn tmp_path(name: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let unique = format!(
+        "{}-{}-{name}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let p = std::env::temp_dir().join(&unique);
+    for suffix in ["", "-wal", "-shm"] {
+        std::fs::remove_file(p.with_file_name(format!("{unique}{suffix}"))).ok();
+    }
+    p
+}
+
+/// `issues` with a `by_status` index, plus a column-less `t`.
+pub(crate) fn schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![
+            TableDef {
+                name: "issues".into(),
+                placement: TablePlacement::Replicated,
+                local_fields: vec![],
+                columns: vec![ColumnDef {
+                    name: "status".into(),
+                    field: None,
+                }],
+                merge_fields: vec![],
+                document: None,
+                indexes: vec![IndexDef {
+                    name: "by_status".into(),
+                    fields: vec!["status".into()],
+                    columns: None,
+                }],
+            },
+            TableDef {
+                name: "t".into(),
+                placement: TablePlacement::Replicated,
+                local_fields: vec![],
+                columns: vec![],
+                merge_fields: vec![],
+                document: None,
+                indexes: vec![],
+            },
+        ],
+    }
+}
+
+/// A single `flags` table with a boolean `active` column/index.
+pub(crate) fn bool_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "1".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "flags".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "active".into(),
+                field: None,
+            }],
+            merge_fields: vec![],
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_active".into(),
+                fields: vec!["active".into()],
+                columns: None,
+            }],
+        }],
+    }
+}
+
+/// A `users` table whose index columns are aliased to Convex field paths.
+pub(crate) fn alias_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "2".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "users".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "idx_profile_email".into(),
+                field: Some("profile.email".into()),
+            }],
+            merge_fields: vec![],
+            document: None,
+            indexes: vec![
+                IndexDef {
+                    name: "by_email".into(),
+                    fields: vec!["profile.email".into(), "_creationTime".into()],
+                    columns: Some(vec!["idx_profile_email".into(), "creation_time_ms".into()]),
+                },
+                IndexDef {
+                    name: "by_creation_time".into(),
+                    fields: vec!["_creationTime".into()],
+                    columns: Some(vec!["creation_time_ms".into()]),
+                },
+                IndexDef {
+                    name: "by_id".into(),
+                    fields: vec!["_id".into()],
+                    columns: Some(vec!["id".into()]),
+                },
+            ],
+        }],
+    }
+}
+
+/// A two-column `issues` table used by the SQL-shape tests.
+pub(crate) fn sql_table() -> TableDef {
+    TableDef {
+        name: "issues".to_owned(),
+        placement: TablePlacement::Replicated,
+        local_fields: vec![],
+        columns: vec![
+            ColumnDef {
+                field: None,
+                name: "status".to_owned(),
+            },
+            ColumnDef {
+                field: None,
+                name: "rank".to_owned(),
+            },
+        ],
+        merge_fields: vec![],
+        document: None,
+        indexes: vec![IndexDef {
+            columns: None,
+            fields: vec!["status".to_owned(), "rank".to_owned()],
+            name: "by_status_rank".to_owned(),
+        }],
+    }
+}
+
+/// A single `vals` table with one indexed `v` column — for total-order/key tests.
+pub(crate) fn vals_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "3".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "vals".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "v".into(),
+                field: None,
+            }],
+            merge_fields: vec![],
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_v".into(),
+                fields: vec!["v".into()],
+                columns: None,
+            }],
+        }],
+    }
+}
+
+/// Parse a page's JSON text into documents.
+pub(crate) fn parse_docs(page: &Page) -> Vec<serde_json::Value> {
+    serde_json::from_str(&page.text).expect("doc page text is valid JSON")
+}
+
+/// The `_id`s of a page, in page order.
+pub(crate) fn doc_ids(page: &Page) -> Vec<String> {
+    parse_docs(page)
+        .into_iter()
+        .map(|doc| doc["_id"].as_str().expect("doc has _id").to_owned())
+        .collect()
+}
+
+/// Read a single document as JSON.
+pub(crate) fn read_doc(store: &EmbeddedStore, table: &str, id: &str) -> Option<serde_json::Value> {
+    store
+        .doc()
+        .read(table, id)
+        .unwrap()
+        .map(|text| serde_json::from_str(&text).expect("doc text is valid JSON"))
+}
+
+/// Commit a batch with default (local) options.
+pub(crate) fn commit(store: &EmbeddedStore, batch: WriteBatch) -> CommitResult {
+    store
+        .doc()
+        .commit(batch, &CommitOptions::default())
+        .unwrap()
+}
+
+/// A `users` `doc_write` carrying a profile email.
+pub(crate) fn user(store: &EmbeddedStore, id: &str, email: &str) -> DocWrite {
+    DocWrite {
+        table: "users".into(),
+        id: id.into(),
+        data: format!(r#"{{"profile":{{"email":"{email}"}}}}"#),
+        cols: vec![("idx_profile_email".into(), ColValue::Text(email.into()))],
+        creation_time: store.clock().read().unwrap(),
+    }
+}
+
+/// A `users` `doc_write` with no email column.
+pub(crate) fn user_without_email(store: &EmbeddedStore, id: &str) -> DocWrite {
+    DocWrite {
+        table: "users".into(),
+        id: id.into(),
+        data: r#"{"profile":{}}"#.into(),
+        cols: vec![],
+        creation_time: store.clock().read().unwrap(),
+    }
+}
+
+/// An `issues` `doc_write` with a fresh monotonic creation time.
+pub(crate) fn issue(store: &EmbeddedStore, id: &str, title: &str, status: &str) -> DocWrite {
+    DocWrite {
+        table: "issues".into(),
+        id: id.into(),
+        data: format!(r#"{{"title":"{title}"}}"#),
+        cols: vec![("status".into(), ColValue::Text(status.into()))],
+        creation_time: store.clock().read().unwrap(),
+    }
+}
+
+/// A `flags` `doc_write` with the given boolean column value.
+pub(crate) fn flag(store: &EmbeddedStore, id: &str, active: ColValue) -> DocWrite {
+    DocWrite {
+        table: "flags".into(),
+        id: id.into(),
+        data: r#"{"active":true}"#.into(),
+        cols: vec![("active".into(), active)],
+        creation_time: store.clock().read().unwrap(),
+    }
+}
+
+/// A write batch of `doc_writes` only.
+pub(crate) fn doc_writes(rows: Vec<DocWrite>) -> WriteBatch {
+    WriteBatch {
+        doc_writes: rows,
+        local_field_writes: vec![],
+        local_field_deletes: vec![],
+        merge_ops: vec![],
+        merge_restores: vec![],
+        deletes: vec![],
+        fresh_ids: vec![],
+        data_only_ids: vec![],
+        commit_ts_doc_writes: vec![],
+        commit_ts_local_field_writes: vec![],
+        id_mappings: vec![],
+        schedules: vec![],
+    }
+}
+
+/// Walk an entire scan through its cursor chain at the given page size, returning every id in page
+/// order and asserting page-size invariants along the way.
+pub(crate) fn paged_ids(store: &EmbeddedStore, spec: &ReadSpec, page_size: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = store
+            .doc()
+            .page()
+            .read(&ReadSpec {
+                page_size: Some(page_size),
+                cursor: cursor.clone(),
+                ..spec.clone()
+            })
+            .unwrap();
+        let page_ids = doc_ids(&page);
+        assert!(page_ids.len() <= page_size);
+        if page.cursor.is_some() {
+            assert_eq!(page_ids.len(), page_size);
+        }
+        ids.extend(page_ids);
+        match page.cursor {
+            Some(next) => cursor = Some(next),
+            None => return ids,
+        }
+    }
+}
+pub(crate) fn prepare_migration(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+) -> Result<MigrationCandidate, StorageError> {
+    let mut candidate = store.migration().prepare(schema)?;
+    while let Some(generation) = candidate.cleanup_generation {
+        while !store.migration().delete().step(generation)?.done {}
+        candidate = store.migration().prepare(schema)?;
+    }
+    if candidate.required {
+        while !store
+            .migration()
+            .copy()
+            .step(candidate.candidate_generation)?
+            .done
+        {}
+    }
+    Ok(candidate)
+}
+
+pub(crate) fn bind_migration(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+    generation: i64,
+) -> Result<(), StorageError> {
+    store.migration().bind(schema, generation)?;
+    while !store.migration().materialize().step(generation)?.done {}
+    Ok(())
+}
+
+pub(crate) fn cutover_migration(
+    store: &EmbeddedStore,
+    schema: &StoreSchema,
+    generation: i64,
+) -> Result<(), StorageError> {
+    store.migration().finalize(schema, generation)?;
+    store.migration().bind(schema, generation)?;
+    let materialization: Result<(), StorageError> = (|| {
+        while !store.migration().materialize().step(generation)?.done {}
+        Ok(())
+    })();
+    let unbind = store.migration().unbind();
+    materialization?;
+    unbind?;
+    store.migration().cutover(schema, generation)
+}
+
+pub(crate) fn remote_options() -> CommitOptions {
+    CommitOptions::decode(
+        Some("remote"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        false,
+    )
+    .expect("remote commit options decode")
+}
+
+pub(crate) fn existing_options(
+    mutation_id: impl Into<String>,
+    result: Option<String>,
+) -> CommitOptions {
+    CommitOptions::decode(
+        None,
+        Some(mutation_id.into()),
+        None,
+        None,
+        result,
+        None,
+        None,
+        false,
+        false,
+    )
+    .expect("existing commit options decode")
+}
+
+pub(crate) fn terminal_options(
+    call: MutationCall,
+    result: impl Into<String>,
+    fresh: bool,
+    push: Option<(String, i64)>,
+) -> CommitOptions {
+    let (json, now_ms) = push.map_or((None, None), |(json, now_ms)| (Some(json), Some(now_ms)));
+    CommitOptions::decode(
+        None,
+        Some(call.mutation_id),
+        Some(call.name),
+        Some(call.args),
+        Some(result.into()),
+        json,
+        now_ms,
+        fresh,
+        false,
+    )
+    .expect("terminal commit options decode")
+}
+
+pub(crate) fn device_options() -> CommitOptions {
+    CommitOptions::decode(
+        Some("device"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+        true,
+    )
+    .expect("device commit options decode")
+}

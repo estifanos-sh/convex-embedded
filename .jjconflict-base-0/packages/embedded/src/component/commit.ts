@@ -1,0 +1,505 @@
+import { ConvexError, type Infer, type Value } from "convex/values";
+
+import { bytesHash } from "../lib/hash";
+import { internal } from "./_generated/api";
+import { Ledger } from "./ledger";
+import { Effects } from "./merge/effect";
+import { SEED_ACTOR } from "../merge/identity";
+import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
+import { Admission, type Placed } from "./merge/admission";
+import { Rows } from "./merge/rows";
+import { FieldEngine, Update, rootKind } from "./merge/engine";
+import { Frame } from "../merge/frame";
+import { Fields } from "./merge/field";
+import type { commitRequestValidator, mergeEffectValidator, settlementValidator } from "./model";
+import { Revisions } from "./revision";
+import {
+  MAX_MATERIALIZE_FIELDS,
+  MAX_ROWS,
+  MAX_SOURCE_EFFECTS,
+  type Doc,
+  type Id,
+  type MutationCtx,
+} from "./server";
+
+type Field = Doc<"fields">;
+type Request = Infer<typeof commitRequestValidator>;
+type Settlement = Infer<typeof settlementValidator>;
+type MergeEffect = Infer<typeof mergeEffectValidator>;
+type Target = { table: string; rowId: string };
+type Witnesses = Extract<
+  Extract<Request, { kind: "apply" }>["verification"],
+  { kind: "ready" }
+>["witnesses"];
+
+/** Every group placed at a multiple of this height asks the deployment to fold the field. */
+const FOLD_EVERY_HEIGHT = 32n;
+const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
+const MAX_WITNESS_TAIL = 256;
+const MAX_MERGE_WITNESSES = 8192;
+
+/** The groups an effect's payload carries, or none when it does not decode. */
+const groupIds = (payload: ArrayBuffer): readonly string[] => {
+  try {
+    return Update.frames(Update.decode(new Uint8Array(payload))).map((frame) => frame.group.id);
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * One replicated mutation's push: its settlement recorded against the replica's ledger, its
+ * merge effects appended to their fields' logs, and its retained revisions written — or the settlement it already has when the push is a replay.
+ */
+export class Commit {
+  readonly #fields: Fields<MutationCtx>;
+  readonly #effects: Effects<MutationCtx>;
+  readonly #ledger: Ledger<MutationCtx>;
+
+  constructor(private readonly ctx: MutationCtx) {
+    this.#fields = new Fields(ctx);
+    this.#effects = new Effects(ctx);
+    this.#ledger = new Ledger(ctx);
+  }
+
+  async apply(request: Request): Promise<Settlement> {
+    this.#bounds(request);
+    // The fields the effects address are independent of the replay checks, so their rows are
+    // read in the same round as the ledger rather than one round later, effect by effect.
+    const fields = new Map<string, Promise<Field | null>>();
+    if (request.kind === "apply") {
+      for (const effect of request.merge) {
+        const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+        if (!fields.has(key)) fields.set(key, this.#fields.read(effect));
+      }
+    }
+    const [, replayPrior, logicalPrior, token] = await Promise.all([
+      this.#ledger.progress(
+        request.identity,
+        request.replicaId,
+        request.commitSeq,
+        request.consumedSeq,
+      ),
+      this.#ledger.replay(request.identity, request.replayId),
+      // A first attempt carries its mutation id as its replay id, and a retry only ever follows
+      // a settled attempt, so the replay probe already finds any row this mutation has.
+      request.replayId === request.settlement.mutationId
+        ? null
+        : this.#ledger.logical(request.identity, request.settlement.mutationId),
+      this.#ledger.token(request.tokenHash),
+      ...fields.values(),
+    ]);
+    if (token && token.fingerprint !== request.fingerprint) {
+      throw new ConvexError({
+        code: "EMBEDDED_REPLAY_TOKEN_REUSE",
+        message: "Replay token was reused for a different mutation.",
+      });
+    }
+    if (replayPrior) {
+      const outcome = replayPrior.settlement.outcome;
+      const same =
+        replayPrior.logicalFingerprint === request.logicalFingerprint &&
+        (replayPrior.fingerprint === request.fingerprint || outcome === "applied");
+      if (!same) this.#reused(outcome);
+      this.#duplicate(replayPrior.settlement);
+    }
+    if (logicalPrior) {
+      if (logicalPrior.logicalFingerprint !== request.logicalFingerprint)
+        this.#reused(logicalPrior.settlement.outcome);
+      if (logicalPrior.settlement.outcome === "applied") this.#duplicate(logicalPrior.settlement);
+    }
+
+    if (request.kind === "apply") {
+      if (request.verification.kind === "unsupported") {
+        throw new ConvexError({
+          code: "EMBEDDED_UNSUPPORTED_WITNESS",
+          message: "The carried range witness cannot be reproduced by the current server.",
+        });
+      }
+      if (request.verification.kind === "conflict") {
+        throw new ConvexError({
+          code: "EMBEDDED_CONFLICT",
+          message: "An authoritative plain read changed after the local mutation ran.",
+          targets: request.verification.targets,
+          ...(request.verification.reason === undefined
+            ? {}
+            : { reason: request.verification.reason }),
+        });
+      }
+      const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
+      await this.#witness(
+        new Set(request.merge.map((effect) => effect.actorId)),
+        request.verification.witnesses,
+        targets,
+      );
+      await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
+      const folds = new Map<Id<"fields">, { fieldId: Id<"fields">; epoch: number }>();
+      const ordinals = new Map<string, number>();
+      const carried = request.merge.map(({ payload }) => groupIds(payload));
+      for (const [index, effect] of request.merge.entries()) {
+        const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
+        const ordinal = ordinals.get(key) ?? 0;
+        ordinals.set(key, ordinal + 1);
+        const following = new Set(
+          request.merge.flatMap((other, at) =>
+            at > index && JSON.stringify([other.table, other.rowId, other.field]) === key
+              ? (carried[at] ?? [])
+              : [],
+          ),
+        );
+        const written = await this.#write(
+          effect,
+          ordinal,
+          request.settlement,
+          targets,
+          (await fields.get(key)) ?? null,
+          following,
+        );
+        fields.set(key, Promise.resolve(written.field));
+        if (written.fold)
+          folds.set(written.field._id, { fieldId: written.field._id, epoch: written.field.epoch });
+      }
+      for (const fold of folds.values()) {
+        await this.ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
+      }
+    }
+    const revisions =
+      request.kind === "failure"
+        ? await this.#revisions(request.settlement, request.revisions)
+        : [];
+    const settlement: Settlement = {
+      ...request.settlement,
+      revisions: [...request.settlement.revisions, ...revisions],
+      merge:
+        request.kind === "apply"
+          ? request.merge.map(({ effectId, table, rowId, field, kind, hash }) => ({
+              effectId,
+              table,
+              rowId,
+              field,
+              kind,
+              hash,
+            }))
+          : [],
+      authoritative: request.changes,
+    };
+    if (settlement.outcome === "rebase") return settlement;
+    await this.#ledger.write(request, settlement, token);
+    return settlement;
+  }
+
+  #bounds(request: Request): void {
+    if (request.changes.length > MAX_ROWS) {
+      throw new Error(`Embedded commit accepts at most ${MAX_ROWS} row changes.`);
+    }
+    if (request.kind !== "apply") return;
+    if (request.merge.length > MAX_SOURCE_EFFECTS)
+      throw new Error("Embedded commit carries too many merge effects.");
+    const targets = new Set<string>();
+    for (const [ordinal, insert] of request.settlement.inserts.entries()) {
+      if (insert.ordinal !== ordinal) {
+        throw new Error("merge settlement insert ordinals must match their array positions.");
+      }
+      const target = JSON.stringify([insert.table, insert.id]);
+      if (targets.has(target))
+        throw new Error("merge settlement inserts must identify unique rows.");
+      targets.add(target);
+    }
+    let bytes = 0;
+    const ids = new Set<string>();
+    const fields = new Set<string>();
+    const actors = new Set<string>();
+    for (const effect of request.merge) {
+      if (ids.has(effect.effectId))
+        throw new Error("Embedded commit carries a duplicate merge effect ID.");
+      ids.add(effect.effectId);
+      fields.add(JSON.stringify([effect.table, effect.rowId, effect.field]));
+      actors.add(effect.actorId);
+      bytes += effect.payload.byteLength;
+    }
+    if (
+      bytes > MAX_MERGE_PAYLOAD_BYTES ||
+      fields.size > MAX_MATERIALIZE_FIELDS ||
+      actors.size > MAX_MATERIALIZE_FIELDS
+    ) {
+      throw new Error("Embedded commit exceeds its merge payload, field, or actor bounds.");
+    }
+  }
+
+  #reused(priorOutcome: Settlement["outcome"]): never {
+    throw new ConvexError({
+      code: "EMBEDDED_MUTATION_ID_REUSE",
+      message: "Mutation ID was reused for a different logical mutation or replay attempt.",
+      priorOutcome,
+    });
+  }
+
+  /**
+   * A replay of an applied mutation answers with the settlement it already has; the replicated
+   * mutation re-addresses its effects to the rows the replay names.
+   */
+  #duplicate(settlement: Settlement): never {
+    throw new ConvexError({
+      code: "EMBEDDED_DUPLICATE",
+      message: "Mutation was already applied.",
+      settlement,
+    });
+  }
+
+  /**
+   * Refuse a commit whose witnesses no longer hold: a field advanced past what the replica read
+   * by an author other than the commit's own, or changed epoch, or appeared where the replica
+   * saw none.
+   */
+  async #witness(
+    authors: ReadonlySet<string>,
+    witnesses: Witnesses,
+    targets: readonly Target[],
+  ): Promise<void> {
+    if (witnesses.length > MAX_MERGE_WITNESSES) {
+      throw new Error(
+        `Embedded commit accepts at most ${MAX_MERGE_WITNESSES} merge witnesses; this mutation read ${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
+      );
+    }
+    const seen = new Set<string>();
+    let stale = false;
+    for (const witness of witnesses) {
+      const key = JSON.stringify([witness.table, witness.rowId, witness.field]);
+      if (seen.has(key)) throw new Error("Embedded commit carries a duplicate merge witness.");
+      seen.add(key);
+      const current = await this.#fields.read(witness);
+      const active = current && !current.detached ? current : null;
+      const holds = active
+        ? active.epoch === witness.epoch && (await this.#holds(active, witness.cursor, authors))
+        : witness.genesis;
+      stale ||= !holds;
+    }
+    if (stale) {
+      throw new ConvexError({
+        code: "EMBEDDED_REBASE",
+        message: "An authoritative merge dependency advanced after the local mutation ran.",
+        targets: targets.map(({ table, rowId }) => ({ table, rowId })),
+      });
+    }
+  }
+
+  async #holds(
+    field: Field,
+    cursor: string | undefined,
+    authors: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const floor = cursor === undefined ? undefined : Effects.decode(cursor);
+    if (cursor !== undefined && floor === undefined) {
+      throw new Error("merge cursor is not a commit timestamp.");
+    }
+    const actors = await this.#effects.actors(field, floor, MAX_WITNESS_TAIL);
+    if (actors === undefined) return false;
+    return [...actors].every((actor) => actor === SEED_ACTOR || authors.has(actor));
+  }
+
+  async #write(
+    effect: MergeEffect,
+    ordinal: number,
+    settlement: Request["settlement"],
+    targets: readonly Target[],
+    found: Field | null,
+    following: ReadonlySet<string>,
+  ): Promise<{ fold: boolean; field: Field }> {
+    if (
+      effect.effectId.length === 0 ||
+      effect.payload.byteLength === 0 ||
+      effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES
+    ) {
+      throw new Error(`merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`);
+    }
+    if (effect.hash !== (await bytesHash(effect.payload))) {
+      throw new Error("merge effect hash does not match its causal bytes.");
+    }
+    if (
+      !/^[0-9a-f]{32}$/.test(effect.actorId) ||
+      effect.actorId === "00000000000000000000000000000000"
+    ) {
+      throw new Error("merge actor ID must be a nonzero lowercase 32-hex string.");
+    }
+    const { intent } = effect;
+    if (intent.op === "initialize" && effect.actorId !== SEED_ACTOR) {
+      throw new Error("merge initialization must use the reserved seed actor.");
+    }
+    if (found && (found.kind !== effect.kind || found.detached)) {
+      throw new Error("merge field kind or epoch does not match the active field.");
+    }
+    const field =
+      found ??
+      (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0));
+    // The lineage, the prior effect, and the placement are independent reads of one field. A
+    // replayed effect is settled from `prior` alone: its placement against a clock that already
+    // holds it is not consulted, so that outcome is held, not thrown.
+    const [, prior, placement] = await Promise.all([
+      this.#fields.lineage(effect, field.epoch, settlement),
+      this.#effects.read(field, effect.effectId),
+      this.#place(field, effect, targets, following).then(
+        (groups) => ({ groups }),
+        (error: unknown) => ({ error }),
+      ),
+    ]);
+    if (prior) {
+      if (!Effects.same(prior, effect)) {
+        throw new Error("merge effect ID was reused with different causal bytes.");
+      }
+      return { fold: false, field };
+    }
+    if (!("groups" in placement)) throw placement.error;
+    await this.#effects.write(field, effect, ordinal, placement.groups);
+    return {
+      fold: placement.groups.some((group) => group.height % FOLD_EVERY_HEIGHT === 0n),
+      field,
+    };
+  }
+
+  /**
+   * Place an effect's groups on the field's clock. An intent-derived group is re-derived against
+   * the field's folded state. A structural update — one the application authorized by digest — is
+   * judged by the field's admission against the rows it names, and against the folded field only
+   * when a law must render history.
+   */
+  async #place(
+    field: Field,
+    effect: MergeEffect,
+    targets: readonly Target[],
+    following: ReadonlySet<string>,
+  ): Promise<readonly Placed[]> {
+    if (effect.intent.op !== "merge") {
+      const stateless = FieldEngine.stateless(effect.kind, effect.intent);
+      if (stateless !== undefined) {
+        // A count or set intent authors the same operations whatever the field holds, so its bytes
+        // are checked against the derivation and placed like any structural group, by the rows
+        // they name rather than the field's history.
+        if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
+        let frame;
+        try {
+          frame = Frame.decode(new Uint8Array(effect.payload));
+        } catch (error) {
+          const code = ADMISSION_CODES.find(
+            (known) => error instanceof Refusal && known === error.code,
+          );
+          if (code === undefined) throw error;
+          throw this.#inadmissible(code);
+        }
+        if (frame.group.actorId !== effect.actorId) throw this.#inadmissible("actorMismatch");
+        if (stateless === null || !FieldEngine.carries(stateless, frame)) {
+          throw this.#inadmissible("intentMismatch");
+        }
+        return await this.#admit(field, effect.kind, [frame], targets, following);
+      }
+      const initialize = effect.intent.op === "initialize";
+      // A seeded or initializing intent stands only on an empty field, which one row answers.
+      if (
+        (initialize || ("seed" in effect.intent && effect.intent.seed !== undefined)) &&
+        (await this.#fields.occupied(field))
+      ) {
+        throw this.#inadmissible("intentMismatch");
+      }
+      const folded = await this.#fields.fold(field);
+      if (initialize && (folded.checkpoint !== undefined || folded.tail !== 0)) {
+        throw this.#inadmissible("intentMismatch");
+      }
+      const verdict = await folded.engine.verify(
+        { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
+        effect.payload,
+      );
+      if (verdict === "refused") throw this.#inadmissible("intentMismatch");
+      if (verdict === "deferred") throw this.#deferred(targets);
+      const placed = folded.engine.placed();
+      if (placed === undefined) {
+        throw new Error("merge intent-derived group was admitted without a placement.");
+      }
+      return [placed];
+    }
+    if (effect.intent.updateHash !== effect.hash) throw this.#inadmissible("intentMismatch");
+    if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
+    let frames;
+    try {
+      frames = Update.frames(Update.decode(new Uint8Array(effect.payload)));
+    } catch (error) {
+      const code = ADMISSION_CODES.find(
+        (known) => error instanceof Refusal && known === error.code,
+      );
+      if (code === undefined) throw error;
+      throw this.#inadmissible(code);
+    }
+    if (frames.length === 0) throw this.#inadmissible("emptyGroup");
+    if (frames.some((frame) => frame.group.actorId !== effect.actorId)) {
+      throw this.#inadmissible("actorMismatch");
+    }
+    return await this.#admit(field, effect.kind, frames, targets, following);
+  }
+
+  async #admit(
+    field: Field,
+    kind: MergeEffect["kind"],
+    frames: readonly Frame[],
+    targets: readonly Target[],
+    following: ReadonlySet<string>,
+  ): Promise<readonly Placed[]> {
+    // An update without requirements is judged from the rows it names and never reads history;
+    // one with requirements, or naming a group a restore placed, is judged on the folded field.
+    const quick = frames.some((frame) => frame.requirements.length > 0)
+      ? { unknown: true as const }
+      : new Admission(await Rows.open(this.ctx, field, frames), rootKind(kind)).judge(
+          frames,
+          following,
+        );
+    const admitted =
+      "unknown" in quick
+        ? (await this.#fields.fold(field)).engine.admit(kind, frames, following)
+        : quick;
+    if ("deferred" in admitted) throw this.#deferred(targets);
+    if ("refused" in admitted) throw this.#inadmissible(admitted.refused);
+    return admitted.placed;
+  }
+
+  #inadmissible(refusal: AdmissionCode): ConvexError<Value> {
+    return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
+  }
+
+  #deferred(targets: readonly Target[]): ConvexError<Value> {
+    // The group stands on an earlier push of its own author that this deployment has not applied.
+    // That push is retained at the replica's queue front, so this one is retried behind it.
+    return new ConvexError({
+      code: "EMBEDDED_REBASE",
+      message: "A merge group stands on causal history the deployment has not applied yet.",
+      targets: targets.map(({ table, rowId }) => ({ table, rowId })),
+    });
+  }
+
+  /** Retain the rows a failed mutation displaced, one revision group per commit. */
+  async #revisions(
+    settlement: { outcome: Settlement["outcome"] },
+    revisions: readonly (
+      | { content: "value"; table: string; rowId: string; value: unknown }
+      | { content: "deleted"; table: string; rowId: string }
+    )[],
+  ): Promise<Array<{ table: string; rowId: string; revId: string }>> {
+    if (revisions.length === 0) return [];
+    if (settlement.outcome !== "conflict" && settlement.outcome !== "rejected") {
+      throw new Error("Only conflict or rejection settlements may retain revisions.");
+    }
+    const groupId = crypto.randomUUID();
+    const retained: Array<{ table: string; rowId: string; revId: string }> = [];
+    const store = new Revisions(this.ctx);
+    for (const revision of revisions) {
+      const { revId } = await store.create({
+        table: revision.table,
+        rowId: revision.rowId,
+        ...(revision.content === "value" ? { value: revision.value } : {}),
+        deleted: revision.content === "deleted",
+        origin: settlement.outcome,
+        idempotent: true,
+        groupId,
+        snapshots: [],
+      });
+      retained.push({ table: revision.table, rowId: revision.rowId, revId });
+    }
+    return retained;
+  }
+}

@@ -1,0 +1,157 @@
+{
+  "law": "text.marks",
+  "name": "generated text marks 16",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "tx",
+      "kind": "text"
+    }
+  ],
+  "groups": [
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "bob:1:0",
+          "containerId": "tx",
+          "afterScalarId": null,
+          "text": "é"
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["bob:1"],
+      "operations": [
+        {
+          "type": "textRetract",
+          "id": "alice:1:0",
+          "containerId": "tx",
+          "scalarIds": ["bob:1:0/0"]
+        }
+      ]
+    },
+    {
+      "id": "carol:1",
+      "actorId": "carol",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["bob:1"],
+      "operations": [
+        {
+          "type": "textMarkRetract",
+          "id": "carol:1:0",
+          "containerId": "tx",
+          "scalarIds": ["bob:1:0/0"],
+          "key": "one",
+          "affinity": {
+            "start": "fixed",
+            "end": "fixed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "alice:2:0",
+          "containerId": "tx",
+          "afterScalarId": null,
+          "text": "a"
+        }
+      ]
+    },
+    {
+      "id": "carol:2",
+      "actorId": "carol",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2"],
+      "operations": [
+        {
+          "type": "textMarkAssign",
+          "id": "carol:2:0",
+          "containerId": "tx",
+          "scalarIds": ["alice:2:0/0"],
+          "key": "two",
+          "value": {
+            "type": "null"
+          },
+          "affinity": {
+            "start": "fixed",
+            "end": "fixed"
+          }
+        },
+        {
+          "type": "textMarkAssign",
+          "id": "carol:2:1",
+          "containerId": "tx",
+          "scalarIds": ["alice:2:0/0"],
+          "key": "two",
+          "value": {
+            "type": "boolean",
+            "value": false
+          },
+          "affinity": {
+            "start": "expand",
+            "end": "fixed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bob:2",
+      "actorId": "bob",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["carol:2"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "bob:2:0",
+          "containerId": "tx",
+          "afterScalarId": "alice:2:0/0",
+          "text": "b"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:2", "carol:1", "alice:2", "carol:2", "bob:1"],
+    ["bob:2", "alice:1", "carol:2", "carol:1", "bob:1", "alice:2"],
+    ["alice:1", "bob:1", "alice:2", "carol:2", "carol:1", "bob:2"]
+  ],
+  "prefixes": [],
+  "expected": {
+    "tx": {
+      "kind": "text",
+      "marks": [
+        {
+          "item": "alice:2:0/0",
+          "key": "two",
+          "value": {
+            "type": "boolean",
+            "value": false
+          }
+        }
+      ],
+      "scalars": ["alice:2:0/0", "bob:2:0/0"],
+      "text": "ab"
+    }
+  }
+}

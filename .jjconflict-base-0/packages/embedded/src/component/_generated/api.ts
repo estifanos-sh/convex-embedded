@@ -1,0 +1,90 @@
+/* eslint-disable */
+/**
+ * Generated `api` utility.
+ *
+ * THIS CODE IS AUTOMATICALLY GENERATED.
+ *
+ * To regenerate, run `npx convex dev`.
+ * @module
+ */
+
+import type * as blob from "../blob.js";
+import type * as commit from "../commit.js";
+import type * as crons from "../crons.js";
+import type * as ledger from "../ledger.js";
+import type * as local from "../local.js";
+import type * as materialize from "../materialize.js";
+import type * as merge_admission from "../merge/admission.js";
+import type * as merge_depth from "../merge/depth.js";
+import type * as merge_effect from "../merge/effect.js";
+import type * as merge_engine from "../merge/engine.js";
+import type * as merge_field from "../merge/field.js";
+import type * as merge_history from "../merge/history.js";
+import type * as merge_pending from "../merge/pending.js";
+import type * as merge_rows from "../merge/rows.js";
+import type * as model from "../model.js";
+import type * as protocol from "../protocol.js";
+import type * as pull from "../pull.js";
+import type * as rev from "../rev.js";
+import type * as revision from "../revision.js";
+import type * as server from "../server.js";
+import type * as time from "../time.js";
+
+import type {
+  ApiFromModules,
+  FilterApi,
+  FunctionReference,
+} from "convex/server";
+import { anyApi, componentsGeneric } from "convex/server";
+
+const fullApi: ApiFromModules<{
+  blob: typeof blob;
+  commit: typeof commit;
+  crons: typeof crons;
+  ledger: typeof ledger;
+  local: typeof local;
+  materialize: typeof materialize;
+  "merge/admission": typeof merge_admission;
+  "merge/depth": typeof merge_depth;
+  "merge/effect": typeof merge_effect;
+  "merge/engine": typeof merge_engine;
+  "merge/field": typeof merge_field;
+  "merge/history": typeof merge_history;
+  "merge/pending": typeof merge_pending;
+  "merge/rows": typeof merge_rows;
+  model: typeof model;
+  protocol: typeof protocol;
+  pull: typeof pull;
+  rev: typeof rev;
+  revision: typeof revision;
+  server: typeof server;
+  time: typeof time;
+}> = anyApi as any;
+
+/**
+ * A utility for referencing Convex functions in your app's public API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = api.myModule.myFunction;
+ * ```
+ */
+export const api: FilterApi<
+  typeof fullApi,
+  FunctionReference<any, "public">
+> = anyApi as any;
+
+/**
+ * A utility for referencing Convex functions in your app's internal API.
+ *
+ * Usage:
+ * ```js
+ * const myFunctionReference = internal.myModule.myFunction;
+ * ```
+ */
+export const internal: FilterApi<
+  typeof fullApi,
+  FunctionReference<any, "internal">
+> = anyApi as any;
+
+export const components = componentsGeneric() as unknown as {};

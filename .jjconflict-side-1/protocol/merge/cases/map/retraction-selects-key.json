@@ -1,0 +1,75 @@
+{
+  "law": "map.observed-retraction",
+  "name": "map retraction consumes only the key it names while a sibling key in the same container survives",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "properties",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "alice:1:0",
+          "containerId": "properties",
+          "key": "color",
+          "value": {
+            "type": "string",
+            "value": "red"
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:1:1",
+          "containerId": "properties",
+          "key": "title",
+          "value": {
+            "type": "string",
+            "value": "draft"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "mapRetract",
+          "id": "alice:2:0",
+          "containerId": "properties",
+          "key": "color"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2"],
+    ["alice:2", "alice:1"]
+  ],
+  "expected": {
+    "properties": {
+      "kind": "map",
+      "entries": [
+        {
+          "key": "title",
+          "value": {
+            "type": "string",
+            "value": "draft"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,173 @@
+import { v } from "convex/values";
+
+import { internal } from "./_generated/api";
+import { Blobs } from "./blob";
+import { Commit } from "./commit";
+import { Ledger } from "./ledger";
+import { Materialize } from "./materialize";
+import { Fields } from "./merge/field";
+import {
+  changeValidator,
+  commitRequestValidator,
+  effectWireValidator,
+  mergeCheckpointManifestValidator,
+  pullMergeValidator,
+  rowInputValidator,
+  runtimeValidator,
+  settlementValidator,
+} from "./model";
+import { Pull } from "./pull";
+import {
+  MAX_ROWS,
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+} from "./server";
+
+const fieldRequest = {
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  epoch: v.number(),
+  cursor: v.union(v.string(), v.null()),
+};
+const effectPage = {
+  effects: v.array(effectWireValidator),
+  continueCursor: v.union(v.string(), v.null()),
+  isDone: v.boolean(),
+};
+const foldArgs = { fieldId: v.id("fields"), epoch: v.number() };
+
+export const commit = mutation({
+  args: { request: commitRequestValidator },
+  returns: settlementValidator,
+  handler: (ctx, args) => new Commit(ctx).apply(args.request),
+});
+
+export const pull = query({
+  args: { runtime: runtimeValidator, rows: v.array(rowInputValidator) },
+  returns: v.object({
+    members: v.array(v.object({ table: v.string(), rowId: v.string() })),
+    changes: v.array(changeValidator),
+    merge: v.array(pullMergeValidator),
+  }),
+  handler: (ctx, args) => new Pull(ctx).read(args.runtime, args.rows),
+});
+
+export const causalRead = query({
+  args: fieldRequest,
+  returns: v.union(v.object({ kind: v.literal("stale") }), v.object(effectPage)),
+  handler: (ctx, args) => new Pull(ctx).causal(args),
+});
+
+export const checkpointRead = query({
+  args: { ...fieldRequest, checkpointId: v.id("checkpoints") },
+  returns: v.union(
+    v.object({ kind: v.literal("stale") }),
+    v.object({
+      checkpoint: mergeCheckpointManifestValidator,
+      chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
+      ...effectPage,
+    }),
+  ),
+  handler: (ctx, args) => new Pull(ctx).checkpoint(args),
+});
+
+export const materialize = query({
+  args: {
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+  },
+  returns: v.array(v.object({ table: v.string(), rowId: v.string(), values: v.any() })),
+  handler: (ctx, args) => new Materialize(ctx).read(args.rows),
+});
+
+export const progress = mutation({
+  args: { replicaId: v.string(), consumedSeq: v.int64(), identity: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Ledger(ctx).progress(args.identity, args.replicaId, undefined, args.consumedSeq);
+    return null;
+  },
+});
+
+/**
+ * Detach the fields of rows a hosted mutation deleted outside a replay: it has no commit to
+ * detach through, so the app wrapper reports its deletions here.
+ */
+export const detach = mutation({
+  args: { rows: v.array(v.object({ table: v.string(), rowId: v.string() })) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    if (args.rows.length > MAX_ROWS) {
+      throw new Error(`Embedded detach accepts at most ${MAX_ROWS} rows.`);
+    }
+    await new Fields(ctx).detach(args.rows);
+    return null;
+  },
+});
+
+export const fold = internalAction({
+  args: foldArgs,
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const folded = await ctx.runQuery(internal.protocol.foldRead, args);
+    if (folded === null) return null;
+    await ctx.runMutation(internal.protocol.foldWrite, {
+      ...args,
+      throughCursor: folded.through,
+      supersedes: folded.supersedes,
+      from: folded.base?.from ?? 0,
+      ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
+      clock: folded.clock,
+    });
+    return null;
+  },
+});
+
+export const foldRead = internalQuery({
+  args: foldArgs,
+  returns: v.union(
+    v.null(),
+    v.object({
+      base: v.union(
+        v.null(),
+        v.object({ blobId: v.id("blobs"), from: v.number(), state: v.bytes() }),
+      ),
+      rest: v.bytes(),
+      clock: v.bytes(),
+      through: v.int64(),
+      supersedes: v.union(v.id("checkpoints"), v.null()),
+    }),
+  ),
+  handler: (ctx, args) => new Fields(ctx).foldRead(args.fieldId, args.epoch),
+});
+
+export const foldWrite = internalMutation({
+  args: {
+    ...foldArgs,
+    throughCursor: v.int64(),
+    supersedes: v.union(v.id("checkpoints"), v.null()),
+    from: v.number(),
+    chunks: v.array(v.object({ bytes: v.bytes(), hash: v.string() })),
+    hash: v.string(),
+    state: v.bytes(),
+    clock: v.bytes(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Fields(ctx).foldWrite(args);
+    return null;
+  },
+});
+
+/** Retire expired replay envelopes off the push path, where a sweep would conflict with every push. */
+export const replaySweep = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    await new Ledger(ctx).sweep();
+    return null;
+  },
+});

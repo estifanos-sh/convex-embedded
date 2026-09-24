@@ -1,0 +1,108 @@
+{
+  "name": "a mark over a scalar its author retracted spans the gap its visible neighbours bound",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "body",
+      "kind": "text"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "alice:1:0",
+          "containerId": "body",
+          "afterScalarId": null,
+          "text": "ABC"
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textRetract",
+          "id": "bob:1:0",
+          "containerId": "body",
+          "scalarIds": ["alice:1:0/1"]
+        }
+      ]
+    },
+    {
+      "id": "bob:2",
+      "actorId": "bob",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["bob:1"],
+      "operations": [
+        {
+          "type": "textMarkAssign",
+          "id": "bob:2:0",
+          "containerId": "body",
+          "scalarIds": ["alice:1:0/1"],
+          "key": "bold",
+          "value": {
+            "type": "boolean",
+            "value": true
+          },
+          "affinity": {
+            "start": "expand",
+            "end": "expand"
+          }
+        }
+      ]
+    },
+    {
+      "id": "carol:1",
+      "actorId": "carol",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "carol:1:0",
+          "containerId": "body",
+          "afterScalarId": "alice:1:0/0",
+          "text": "x"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "bob:1", "bob:2", "carol:1"],
+    ["alice:1", "carol:1", "bob:1", "bob:2"]
+  ],
+  "expected": {
+    "projection": "AxC",
+    "inert": [],
+    "table": {
+      "body": {
+        "kind": "text",
+        "text": "AxC",
+        "scalars": ["alice:1:0/0", "carol:1:0/0", "alice:1:0/2"],
+        "marks": [
+          {
+            "item": "carol:1:0/0",
+            "key": "bold",
+            "value": {
+              "type": "boolean",
+              "value": true
+            }
+          }
+        ]
+      }
+    }
+  }
+}

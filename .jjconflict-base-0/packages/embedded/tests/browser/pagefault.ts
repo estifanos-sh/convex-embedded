@@ -1,0 +1,401 @@
+/**
+ * Dedicated worker for the remote page commit fault. A scripted loopback transport stands in for
+ * the deployment's socket, speaking only the sync frames the driver needs: a `Transition` that
+ * answers each added query with an empty pull page, and a `MutationResponse` plus covering
+ * `Transition` that applies each push. The fault arms on the `Transition` carrying the pull's
+ * `QueryUpdated`; the second vectored WAL write after it is the page commit (the first is the
+ * page attempt), and it is either cut short (before COMMIT) or reported longer than the bytes
+ * that all landed (after COMMIT). Every settlement is the protocol fixture's applied
+ * `MutationResponse`, filled with what the request it answers declares.
+ */
+import { makeFunctionReference } from "convex/server";
+
+import corpus from "../../../../protocol/remote/envelopes.json";
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
+import { Worker } from "../../src/browser/runtime";
+import type { RemoteTransportHost } from "../../src/storage/types";
+import { getTimerTime } from "../../src/lib/time";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+
+const createDocument = makeFunctionReference<
+  "mutation",
+  { slug: string; title: string; updatedAt: number },
+  { _id: string }
+>("documents:write");
+
+const listDocuments = makeFunctionReference<"query", { limit: number }, unknown[]>(
+  "documents:read",
+);
+
+export interface PageFaultRequest {
+  fault: "short" | "overreported";
+  phase: "fault" | "recover" | "malformed";
+  storageId: string;
+  /** Local writes queued before the faulting session, and before the recovering one. */
+  writes: { before: number; after: number };
+}
+
+export interface FaultResult {
+  /** Documents the store held before the fault, by slug. */
+  before: string[];
+  /** Pushes this session sent, by mutation id, in wire order. */
+  pushes: string[];
+  /** How the store's pull ended once its page commit faulted. */
+  pullError: { name: string; message: string } | undefined;
+  /** The faulted page commit's WAL write: bytes asked for, stored, and reported. */
+  write: { requested: number; stored: number; reported: number } | undefined;
+}
+
+export interface PageRecoverResult {
+  /** Documents the reopened store holds once replication drained, by slug. */
+  after: string[];
+  /** Pushes this session sent, by mutation id, in wire order. */
+  pushes: string[];
+  /** Wire events of this session, in order. */
+  wire: string[];
+}
+
+/** How a session whose settlement names the wrong mutation ended, on each surface. */
+export interface MalformedResult {
+  pullError: string | undefined;
+  runError: string | undefined;
+}
+
+const SCOPE = {
+  subscriptions: [{ args: { limit: 64 }, fn: "documents:read", resultCacheKey: "" }],
+};
+
+self.onmessage = (event: MessageEvent<PageFaultRequest>) => {
+  const { phase } = event.data;
+  replyToWorkerRequest(
+    phase === "fault"
+      ? fault(event.data)
+      : phase === "recover"
+        ? recover(event.data)
+        : malformed(event.data),
+  );
+};
+
+function storagePath(storageId: string): string {
+  return `convex-embedded-${storageId}.db`;
+}
+
+/** Faults the page commit and returns without closing: the caller terminates this worker. */
+async function fault(request: PageFaultRequest): Promise<FaultResult> {
+  const path = storagePath(request.storageId);
+  const state = await Worker.open({
+    ...(await loadWorkerFixture()),
+    remote: true,
+    storagePath: path,
+  });
+  for (let index = 0; index < request.writes.before; index += 1)
+    await write(state, `before-${index}`);
+  await state.store.wal.write();
+  const before = await slugs(state);
+  const loop = new Loopback(state);
+  await start(state, loop);
+  await drain(state, loop);
+  const wal = state.opfs.file(`${path}-wal`);
+  if (wal === undefined) throw new Error("fault target has no WAL handle");
+  const written = wal.write.bind(wal);
+  let faulted: FaultResult["write"];
+  let vectored = 0;
+  wal.write = (buffer, options) => {
+    if (!loop.armed || options.at < 32 || buffer.length <= 32) return written(buffer, options);
+    vectored += 1;
+    if (vectored !== 2) return written(buffer, options);
+    const stored = written(
+      request.fault === "short" ? buffer.subarray(0, Math.floor(buffer.length / 2)) : buffer,
+      options,
+    );
+    const reported = request.fault === "short" ? stored : buffer.length + 1;
+    faulted = { requested: buffer.length, stored, reported };
+    return reported;
+  };
+  await state.store.remote?.scope.write(SCOPE);
+  let pullError: FaultResult["pullError"];
+  const deadline = getTimerTime() + 8_000;
+  let after = 0;
+  while (pullError === undefined && after < 2 && getTimerTime() < deadline) {
+    try {
+      await state.store.remote?.pull(true);
+    } catch (error) {
+      pullError =
+        error instanceof Error
+          ? { name: error.name, message: error.message }
+          : { name: "unknown", message: String(error) };
+    }
+    if (faulted !== undefined) after += 1;
+  }
+  loop.close();
+  return { before, pushes: loop.pushes, pullError, write: faulted };
+}
+
+async function recover(request: PageFaultRequest): Promise<PageRecoverResult> {
+  const state = await Worker.open({
+    ...(await loadWorkerFixture()),
+    remote: true,
+    storagePath: storagePath(request.storageId),
+  });
+  try {
+    for (let index = 0; index < request.writes.after; index += 1)
+      await write(state, `after-${index}`);
+    const loop = new Loopback(state);
+    await start(state, loop);
+    await state.store.remote?.scope.write(SCOPE);
+    await drain(state, loop);
+    return { after: await slugs(state), pushes: loop.pushes, wire: loop.wire };
+  } finally {
+    await state.store.remote?.close().catch(() => undefined);
+    await state.store.close().catch(() => undefined);
+    state.opfs.close();
+  }
+}
+
+async function write(state: Worker, slug: string): Promise<void> {
+  await state.runner.mutation(
+    createDocument,
+    { slug, title: slug, updatedAt: 1 },
+    {
+      mutationId: `${slug}-${crypto.randomUUID()}`,
+      mutationIsFresh: true,
+      pushCall: { fn: "documents:write", rngSeed: crypto.randomUUID() },
+    },
+  );
+}
+
+async function slugs(state: Worker): Promise<string[]> {
+  const documents = await state.runner.query(listDocuments, { limit: 64 });
+  if (!Array.isArray(documents)) throw new Error("document query did not return an array");
+  return documents
+    .map((document) => (document as { slug?: unknown }).slug)
+    .filter((slug): slug is string => typeof slug === "string")
+    .sort();
+}
+
+async function start(state: Worker, loop: Loopback): Promise<void> {
+  const remote = state.store.remote;
+  if (!remote) throw new Error("worker runtime has no remote support");
+  await remote.start({
+    operationTimeoutMs: 5_000,
+    receiveTimeoutMs: 50,
+    moduleGraphHash: "browser-pagefault",
+    contractId: CURRENT_WIRE_CONTRACT_ID,
+    schemaHash: "browser-pagefault",
+    transport: loop.transport,
+    url: "https://loopback.invalid",
+  });
+  loop.run = state.store.binding.remoteRun?.().then(
+    () => undefined,
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+}
+
+/** A settlement naming another mutation must end the actor with its typed error, not a hang. */
+async function malformed(request: PageFaultRequest): Promise<MalformedResult> {
+  const state = await Worker.open({
+    ...(await loadWorkerFixture()),
+    remote: true,
+    storagePath: storagePath(request.storageId),
+  });
+  try {
+    await write(state, "malformed-0");
+    const loop = new Loopback(state, "someone-else");
+    await start(state, loop);
+    let pullError: string | undefined;
+    const deadline = getTimerTime() + 8_000;
+    while (pullError === undefined && getTimerTime() < deadline) {
+      await state.store.remote?.pull(true).catch((error: unknown) => {
+        pullError = error instanceof Error ? error.message : String(error);
+      });
+    }
+    return { pullError, runError: await loop.run };
+  } finally {
+    await state.store.remote?.close().catch(() => undefined);
+    await state.store.close().catch(() => undefined);
+    state.opfs.close();
+  }
+}
+
+/** Pulls until a turn sends and receives nothing more, bounded by a deadline. */
+async function drain(state: Worker, loop: Loopback): Promise<void> {
+  const deadline = getTimerTime() + 8_000;
+  let quiet = 0;
+  while (quiet < 3 && getTimerTime() < deadline) {
+    const sent = loop.sent;
+    await state.store.remote?.pull(true);
+    quiet = loop.sent === sent ? quiet + 1 : 0;
+  }
+}
+
+/** The deployment's side of one socket session, scripted to the frames the driver sends. */
+class Loopback {
+  armed = false;
+  sent = 0;
+  /** How the actor's run promise settled: `undefined` when it resolved, its error otherwise. */
+  run: Promise<string | undefined> | undefined;
+  readonly pushes: string[] = [];
+  readonly wire: string[] = [];
+  private version = 0;
+  private querySet = 0;
+  private open = true;
+  readonly transport: RemoteTransportHost;
+
+  /** `settles`, when given, is the mutation every settlement names instead of its own. */
+  constructor(state: Worker, settles?: string) {
+    const ingress = state.store.binding.remoteIngress;
+    if (!ingress) throw new Error("worker runtime has no remote transport ingress");
+    const deliver = (message: unknown) => {
+      setTimeout(() => {
+        if (this.open && !ingress.frame(JSON.stringify(message))) {
+          throw new Error("loopback ingress refused a frame");
+        }
+      }, 0);
+    };
+    this.transport = {
+      armWake: ({ delayMs }) => {
+        setTimeout(() => ingress.wake(), delayMs);
+      },
+      close: async () => {
+        ingress.closed("loopback closed");
+      },
+      connect: async () => undefined,
+      monotonicMs: () => performance.now(),
+      nowMs: getTimerTime,
+      runStoreJob: () => undefined,
+      send: async ({ message }) => {
+        this.sent += 1;
+        const parsed = JSON.parse(message) as {
+          args?: Array<{ embeddedReplay?: ReplayRequest; request?: ReplayRequest }>;
+          modifications?: Array<{ queryId?: number; type?: string }>;
+          newVersion?: number;
+          requestId?: number;
+          type: string;
+        };
+        if (parsed.type === "Mutation") {
+          const replay = parsed.args?.[0]?.embeddedReplay ?? parsed.args?.[0]?.request;
+          const mutationId = replay?.mutationId;
+          if (mutationId !== undefined) {
+            this.pushes.push(mutationId);
+            this.wire.push(`push:${mutationId}`);
+          } else {
+            this.wire.push("progress");
+          }
+          const end = this.advance();
+          deliver({
+            ...APPLIED,
+            requestId: parsed.requestId ?? 0,
+            result:
+              replay === undefined || mutationId === undefined
+                ? null
+                : {
+                    ...APPLIED.result,
+                    inserts: (replay.inserts ?? []).map(({ ordinal, table }) => ({
+                      ...APPLIED.result.inserts[0],
+                      id: `${table}:${mutationId}:${ordinal}`,
+                      ordinal,
+                      table,
+                    })),
+                    merge: (replay.merge ?? []).map(
+                      ({ effectId, field, hash, kind, rowId, table }) => ({
+                        effectId,
+                        field,
+                        hash,
+                        kind,
+                        rowId,
+                        table,
+                      }),
+                    ),
+                    mutationId: settles ?? mutationId,
+                  },
+            ts: encodeTs(end),
+          });
+          deliver(transition(this.querySet, this.querySet, end - 1, end, []));
+        }
+        if (parsed.type === "ModifyQuerySet") {
+          const base = this.querySet;
+          this.querySet = parsed.newVersion ?? base;
+          let answered = false;
+          for (const modification of parsed.modifications ?? []) {
+            if (modification.type !== "Add" || modification.queryId === undefined) continue;
+            const end = this.advance();
+            this.wire.push("page");
+            this.armed = true;
+            answered = true;
+            deliver(
+              transition(base, this.querySet, end - 1, end, [
+                {
+                  journal: null,
+                  logLines: [],
+                  queryId: modification.queryId,
+                  type: "QueryUpdated",
+                  value: { changes: [], members: [], merge: [], result: null, resultRows: [] },
+                },
+              ]),
+            );
+          }
+          if (!answered) {
+            const end = this.advance();
+            deliver(transition(base, this.querySet, end - 1, end, []));
+          }
+        }
+      },
+      sleep: ({ timeoutMs }) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, timeoutMs);
+        }),
+      upload: async () => {
+        throw new Error("the page fault loopback serves no uploads");
+      },
+    };
+  }
+
+  close(): void {
+    this.open = false;
+  }
+
+  private advance(): number {
+    this.version += 1;
+    return this.version;
+  }
+}
+
+interface ReplayRequest {
+  inserts?: Array<{ ordinal: number; table: string }>;
+  merge?: Array<{
+    effectId: string;
+    field: string;
+    hash: string;
+    kind: string;
+    rowId: string;
+    table: string;
+  }>;
+  mutationId?: string;
+}
+
+const APPLIED = corpus.frames.mutationResponse.applied;
+
+function transition(
+  baseQuerySet: number,
+  querySet: number,
+  start: number,
+  end: number,
+  modifications: unknown[],
+) {
+  return {
+    clientClockSkew: null,
+    endVersion: { identity: 0, querySet, ts: encodeTs(end) },
+    modifications,
+    serverTs: null,
+    startVersion: { identity: 0, querySet: baseQuerySet, ts: encodeTs(start) },
+    type: "Transition",
+  };
+}
+
+function encodeTs(value: number): string {
+  const bytes = new Uint8Array(8);
+  new DataView(bytes.buffer).setBigUint64(0, BigInt(value), true);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}

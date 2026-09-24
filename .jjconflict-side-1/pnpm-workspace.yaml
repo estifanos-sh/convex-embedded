@@ -1,0 +1,77 @@
+packages:
+  - apps/*
+  - packages/*
+  - tools/*
+  - demos/expo
+  - demos/browser/*
+
+catalogMode: prefer
+
+catalog:
+  "@types/node": ^25.9.1
+  typescript: ~7.0.2
+  vite: npm:@voidzero-dev/vite-plus-core@0.3.0
+  vitest: 4.1.11
+  vite-plus: 0.3.0
+  # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the browser
+  # lane fails at config load without it.
+  "@vitest/browser-playwright": 4.1.11
+  playwright: ^1.56.0
+  ws: ^8.21.0
+  "@types/ws": ^8.18.1
+  convex: ^1.45.0
+  unplugin: ^2.3.10
+  # Held to the 3.7 line: 3.8 requires an explicit .d.cts --dts path for WASI builds in module
+  # packages and otherwise refuses to emit, which breaks the wasm artifact.
+  "@napi-rs/cli": ~3.7.0
+  # Required by @napi-rs/cli for the wasm32-wasip1-threads build; they arrived transitively before
+  # and vanished on a lockfile regeneration, taking the wasm artifact with them. Both packages
+  # must be the exact same version or napi refuses the build.
+  "@emnapi/core": 1.11.3
+  "@emnapi/runtime": 1.11.3
+  "@napi-rs/wasm-runtime": ^1.1.4
+  binaryen: ^130.0.0
+  expo: ~54.0.34
+  expo-crypto: ^15.0.7
+  react-native: 0.81.5
+  tailwindcss: ^4.3.0
+  "@tailwindcss/vite": ^4.3.0
+  "@fontsource-variable/inter": ^5.2.8
+  "@tailwindcss/forms": ^0.5.11
+  "@tanstack/devtools": ^0.12.2
+  codemirror: ^6.0.2
+  "@codemirror/lang-json": ^6.0.2
+  "@codemirror/lint": ^6.9.7
+  solid-js: ^1.9.13
+  fast-check: ^4.8.0
+  convex-helpers: ^0.1.120
+  convex-test: ^0.0.59
+  "@convex-dev/migrations": ^0.3.5
+  react-test-renderer: 19.1.0
+  "@types/react-test-renderer": 19.1.0
+  fallow: 3.14.0
+  prosemirror-model: 1.25.9
+  prosemirror-state: ^1.4.4
+  oxc-parser: 0.146.0
+overrides:
+  prosemirror-model: 1.25.9
+  vite: "catalog:"
+  vitest: "catalog:"
+  # The core/test skew that forced a 0.1.24 pin is gone: vite-plus 0.3.0 dropped
+  # @voidzero-dev/vite-plus-test for upstream vitest, which it pins to 4.1.11, so there is no
+  # second package left to fall out of step. Overriding core here again would re-pin the whole
+  # toolchain behind the catalog and reintroduce exactly that skew.
+peerDependencyRules:
+  allowAny:
+    - vite
+    - vitest
+  allowedVersions:
+    vite: "*"
+    vitest: "*"
+allowBuilds:
+  "@convex-dev/static-hosting": true
+  # esbuild is a transitive dep of `convex` (its CLI bundler); we build with tsdown and never run
+  # esbuild, so don't build its native binary.
+  esbuild: false
+minimumReleaseAgeExclude:
+  - convex@1.45.0

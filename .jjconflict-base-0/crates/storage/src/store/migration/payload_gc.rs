@@ -1,0 +1,316 @@
+#![allow(clippy::wildcard_imports)]
+
+use crate::store::*;
+
+struct OriginPayloadReference {
+    row_id: i64,
+    kind: i64,
+    flags: i64,
+    payload: Vec<u8>,
+}
+
+struct OriginPayloadMarkPage {
+    hashes: Vec<Vec<u8>>,
+    cursor: (i64, usize),
+    touched: usize,
+}
+
+impl Txn<'_> {
+    fn origin_payload_mark_page_collect(
+        records: Vec<OriginPayloadReference>,
+        cursor: (i64, usize),
+    ) -> Result<OriginPayloadMarkPage, StorageError> {
+        let mut hashes = Vec::with_capacity(512);
+        let mut next = cursor;
+        let mut touched = 0;
+        for record in records {
+            let references = origin_payload_references(record.kind, record.flags, &record.payload)?;
+            let start = if record.row_id == cursor.0 {
+                cursor.1
+            } else {
+                0
+            };
+            if start > references.len() {
+                return Err(StorageError::IncompatibleStore(
+                    "payload cleanup reference offset exceeds its origin record".to_owned(),
+                ));
+            }
+            let take = (512 - hashes.len()).min(references.len() - start);
+            hashes.extend_from_slice(&references[start..start + take]);
+            touched += 1;
+            next = if start + take == references.len() {
+                (record.row_id, 0)
+            } else {
+                (record.row_id, start + take)
+            };
+            if hashes.len() == 512 || next.1 != 0 {
+                break;
+            }
+        }
+        Ok(OriginPayloadMarkPage {
+            hashes,
+            cursor: next,
+            touched,
+        })
+    }
+
+    pub(in crate::store) fn origin_payload_orphan_delete(&self) -> Result<(), StorageError> {
+        self.driver
+            .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+        let mut cursor = (0_i64, 0_usize);
+        loop {
+            let records = self.origin_payload_reference_page_read(cursor)?;
+            if records.is_empty() {
+                break;
+            }
+            let page = Self::origin_payload_mark_page_collect(records, cursor)?;
+            for hash in page.hashes {
+                self.driver.execute(
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE,
+                    vec![Value::Blob(hash)],
+                )?;
+            }
+            cursor = page.cursor;
+        }
+        loop {
+            self.driver.execute(
+                sql::bootstrap::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE,
+                Vec::new(),
+            )?;
+            if self.driver.changes() == 0 {
+                break;
+            }
+        }
+        self.driver
+            .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
+    }
+
+    pub(crate) fn origin_payload_cleanup_step(
+        &self,
+        generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let Some(state) = self.origin_payload_cleanup_state_prepare(generation)? else {
+            return Ok(MigrationStep {
+                done: false,
+                records: 0,
+            });
+        };
+        match state.as_slice() {
+            b"complete" => Ok(MigrationStep {
+                done: true,
+                records: 0,
+            }),
+            b"mark" => self.origin_payload_cleanup_mark_step(),
+            b"delete" => self.origin_payload_cleanup_delete_step(),
+            _ => Err(StorageError::IncompatibleStore(
+                "payload cleanup state is invalid".to_owned(),
+            )),
+        }
+    }
+
+    fn origin_payload_cleanup_state_prepare(
+        &self,
+        generation: i64,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        self.driver
+            .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+        let cleanup_generation =
+            self.bootstrap_i64_read(sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY)?;
+        if let Some(active) = cleanup_generation {
+            if active != generation {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "payload cleanup for generation {active} must finish before generation {generation}"
+                )));
+            }
+        }
+        let state = self.bootstrap_read(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY)?;
+        let has_sentinel = self
+            .driver
+            .run_row(
+                sql::bootstrap::HAS_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
+                Vec::new(),
+                |_| Ok(()),
+            )?
+            .is_some();
+        if cleanup_generation.is_none() {
+            self.atomic(|| {
+                self.driver
+                    .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+                self.driver.execute(
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
+                    Vec::new(),
+                )?;
+                self.write_bootstrap(
+                    sql::bootstrap::PAYLOAD_CLEANUP_GENERATION_KEY,
+                    generation.to_string().as_bytes(),
+                )?;
+                self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
+                self.write_bootstrap(
+                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
+                    br#"{"rowId":0,"offset":0}"#,
+                )
+            })?;
+            return Ok(None);
+        }
+
+        let state = state.ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "payload cleanup generation has no state; the store was preserved".to_owned(),
+            )
+        })?;
+        if state.as_slice() == b"complete" {
+            return Ok(Some(state));
+        }
+        if !has_sentinel {
+            self.atomic(|| {
+                self.driver
+                    .execute(sql::bootstrap::CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+                self.driver.execute(
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE_SENTINEL,
+                    Vec::new(),
+                )?;
+                self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"mark")?;
+                self.write_bootstrap(
+                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY,
+                    br#"{"rowId":0,"offset":0}"#,
+                )
+            })?;
+            return Ok(None);
+        }
+        Ok(Some(state))
+    }
+
+    fn origin_payload_cleanup_mark_step(&self) -> Result<MigrationStep, StorageError> {
+        let cursor = self.origin_payload_cleanup_cursor_read()?;
+        let records = self.origin_payload_reference_page_read(cursor)?;
+        if records.is_empty() {
+            self.atomic(|| {
+                self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"delete")?;
+                self.driver.execute(
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(
+                        sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
+                    )],
+                )
+            })?;
+            return Ok(MigrationStep {
+                done: false,
+                records: 0,
+            });
+        }
+        let OriginPayloadMarkPage {
+            hashes,
+            cursor: (row_id, offset),
+            touched,
+        } = Self::origin_payload_mark_page_collect(records, cursor)?;
+        let encoded = serde_json::to_vec(&serde_json::json!({
+            "rowId": row_id,
+            "offset": offset,
+        }))
+        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        self.atomic(|| {
+            for hash in hashes {
+                self.driver.execute(
+                    sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE,
+                    vec![Value::Blob(hash)],
+                )?;
+            }
+            self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY, &encoded)
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records: touched,
+        })
+    }
+
+    fn origin_payload_cleanup_cursor_read(&self) -> Result<(i64, usize), StorageError> {
+        Ok(self
+            .bootstrap_read(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY)?
+            .map(|bytes| {
+                let value: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|error| json_decode(&error.to_string()))?;
+                let row_id = json_i64(&value, "rowId")?;
+                let offset = value
+                    .get("offset")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    .ok_or_else(|| json_decode("offset"))?;
+                Ok::<_, StorageError>((row_id, offset))
+            })
+            .transpose()?
+            .unwrap_or((0, 0)))
+    }
+
+    fn origin_payload_reference_page_read(
+        &self,
+        cursor: (i64, usize),
+    ) -> Result<Vec<OriginPayloadReference>, StorageError> {
+        let mut records = Vec::with_capacity(if cursor.1 == 0 { 512 } else { 1 });
+        if cursor.1 == 0 {
+            self.driver.run_rows(
+                sql::bootstrap::READ_ORIGIN_PAYLOAD_REFERENCE_PAGE,
+                vec![Value::from_i64(cursor.0)],
+                |row| {
+                    records.push(OriginPayloadReference {
+                        row_id: row.int(0)?,
+                        kind: row.int(1)?,
+                        flags: row.int(2)?,
+                        payload: row.blob(3)?.to_vec(),
+                    });
+                    Ok(())
+                },
+            )?;
+        } else if let Some(record) = self.driver.run_row(
+            sql::bootstrap::READ_ORIGIN_PAYLOAD_REFERENCE_ONE_AT,
+            vec![Value::from_i64(cursor.0)],
+            |row| {
+                Ok(OriginPayloadReference {
+                    row_id: row.int(0)?,
+                    kind: row.int(1)?,
+                    flags: row.int(2)?,
+                    payload: row.blob(3)?.to_vec(),
+                })
+            },
+        )? {
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    fn origin_payload_cleanup_delete_step(&self) -> Result<MigrationStep, StorageError> {
+        let has_unreachable = self
+            .driver
+            .run_row(
+                sql::bootstrap::HAS_UNREACHABLE_ORIGIN_PAYLOAD,
+                Vec::new(),
+                |_| Ok(()),
+            )?
+            .is_some();
+        if has_unreachable {
+            let deleted = self.atomic(|| {
+                self.driver.execute(
+                    sql::bootstrap::DELETE_UNREACHABLE_ORIGIN_PAYLOAD_PAGE,
+                    Vec::new(),
+                )?;
+                Ok(self.driver.changes())
+            })?;
+            return Ok(MigrationStep {
+                done: false,
+                records: usize::try_from(deleted).unwrap_or(usize::MAX),
+            });
+        }
+        self.atomic(|| {
+            self.write_bootstrap(sql::bootstrap::PAYLOAD_CLEANUP_STATE_KEY, b"complete")?;
+            self.driver.execute(
+                sql::bootstrap::DELETE_BOOTSTRAP,
+                vec![text_value(
+                    sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY.to_owned(),
+                )],
+            )
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records: 0,
+        })
+    }
+}

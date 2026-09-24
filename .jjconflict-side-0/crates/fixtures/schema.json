@@ -1,0 +1,537 @@
+{
+  "cases": [
+    {
+      "name": "a replicated table with one extracted column and an unbacked index",
+      "schema": {
+        "hash": "schema-hash",
+        "setupHash": "setup-hash",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [
+              {
+                "name": "by_slug_slug",
+                "field": "slug"
+              }
+            ],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": [
+              {
+                "name": "by_slug",
+                "fields": ["slug"],
+                "columns": null
+              }
+            ]
+          }
+        ]
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"schema-hash\", setup_hash: \"setup-hash\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [ColumnDef { name: \"by_slug_slug\", field: Some(\"slug\") }], merge_fields: [], local_fields: [], document: None, indexes: [IndexDef { name: \"by_slug\", fields: [\"slug\"], columns: None }] }] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"schema-hash\", setup_hash: \"setup-hash\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [ColumnDef { name: \"by_slug_slug\", field: Some(\"slug\") }], merge_fields: [], local_fields: [], document: None, indexes: [IndexDef { name: \"by_slug\", fields: [\"slug\"], columns: None }] }] }"
+      }
+    },
+    {
+      "name": "a device table carrying every merge kind, a device field, and a backed index",
+      "schema": {
+        "hash": "device-hash",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "drafts",
+            "placement": "device",
+            "columns": [
+              {
+                "name": "c0",
+                "field": null
+              },
+              {
+                "name": "c1",
+                "field": "owner"
+              }
+            ],
+            "mergeFields": [
+              {
+                "field": "title",
+                "kind": "text",
+                "optional": true
+              },
+              {
+                "field": "body",
+                "kind": "doc",
+                "optional": false
+              },
+              {
+                "field": "views",
+                "kind": "count"
+              },
+              {
+                "field": "tags",
+                "kind": "set"
+              }
+            ],
+            "localFields": [
+              {
+                "field": "cursor"
+              }
+            ],
+            "indexes": [
+              {
+                "name": "by_owner",
+                "fields": ["owner"],
+                "columns": ["c1"]
+              }
+            ]
+          }
+        ]
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], merge_fields: [MergeFieldDef { field: \"title\", kind: Text, optional: true, projection: None, member: None }, MergeFieldDef { field: \"body\", kind: Doc, optional: false, projection: None, member: None }, MergeFieldDef { field: \"views\", kind: Count, optional: false, projection: None, member: None }, MergeFieldDef { field: \"tags\", kind: Set, optional: false, projection: None, member: None }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], merge_fields: [MergeFieldDef { field: \"title\", kind: Text, optional: true, projection: None, member: None }, MergeFieldDef { field: \"body\", kind: Doc, optional: false, projection: None, member: None }, MergeFieldDef { field: \"views\", kind: Count, optional: false, projection: None, member: None }, MergeFieldDef { field: \"tags\", kind: Set, optional: false, projection: None, member: None }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
+      }
+    },
+    {
+      "name": "a table declaring a document validator beside a device field validator",
+      "schema": {
+        "hash": "validator-hash",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [
+              {
+                "field": "draft",
+                "validator": {
+                  "type": "string"
+                }
+              }
+            ],
+            "document": {
+              "type": "object",
+              "value": {
+                "title": {
+                  "fieldType": {
+                    "type": "string"
+                  },
+                  "optional": false
+                },
+                "draft": {
+                  "fieldType": {
+                    "type": "string"
+                  },
+                  "optional": true
+                }
+              }
+            },
+            "indexes": []
+          },
+          {
+            "name": "settings",
+            "placement": "device",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "document": null,
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"validator-hash\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [LocalFieldDef { field: \"draft\", validator: Some(Object {\"type\": String(\"string\")}) }], document: Some(Object {\"type\": String(\"object\"), \"value\": Object {\"title\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(false)}, \"draft\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(true)}}}), indexes: [] }, TableDef { name: \"settings\", placement: Device, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"validator-hash\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [LocalFieldDef { field: \"draft\", validator: Some(Object {\"type\": String(\"string\")}) }], document: Some(Object {\"type\": String(\"object\"), \"value\": Object {\"title\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(false)}, \"draft\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(true)}}}), indexes: [] }, TableDef { name: \"settings\", placement: Device, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
+      }
+    },
+    {
+      "name": "a schema declaring no tables",
+      "schema": {
+        "hash": "empty-hash",
+        "setupHash": "",
+        "tables": []
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"empty-hash\", setup_hash: \"\", tables: [] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"empty-hash\", setup_hash: \"\", tables: [] }"
+      }
+    },
+    {
+      "name": "a table omitting setupHash, mergeFields, and localFields entirely",
+      "schema": {
+        "hash": "sparse-hash",
+        "tables": [
+          {
+            "name": "notes",
+            "placement": "replicated",
+            "columns": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"sparse-hash\", setup_hash: \"\", tables: [TableDef { name: \"notes\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"sparse-hash\", setup_hash: \"\", tables: [TableDef { name: \"notes\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
+      }
+    },
+    {
+      "name": "two tables where the second declares the merge field",
+      "schema": {
+        "hash": "pair-hash",
+        "setupHash": "pair-setup",
+        "tables": [
+          {
+            "name": "first",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": []
+          },
+          {
+            "name": "second",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [
+              {
+                "field": "body",
+                "kind": "text",
+                "optional": false
+              }
+            ],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"pair-hash\", setup_hash: \"pair-setup\", tables: [TableDef { name: \"first\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }, TableDef { name: \"second\", placement: Replicated, columns: [], merge_fields: [MergeFieldDef { field: \"body\", kind: Text, optional: false, projection: None, member: None }], local_fields: [], document: None, indexes: [] }] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"pair-hash\", setup_hash: \"pair-setup\", tables: [TableDef { name: \"first\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }, TableDef { name: \"second\", placement: Replicated, columns: [], merge_fields: [MergeFieldDef { field: \"body\", kind: Text, optional: false, projection: None, member: None }], local_fields: [], document: None, indexes: [] }] }"
+      }
+    },
+    {
+      "name": "an unknown table placement",
+      "schema": {
+        "hash": "bad-placement",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "shared",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "unknown variant `shared`, expected `replicated` or `device`"
+      },
+      "node": {
+        "error": "unknown embedded table placement shared"
+      }
+    },
+    {
+      "name": "an unknown merge field kind",
+      "schema": {
+        "hash": "bad-kind",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [
+              {
+                "field": "body",
+                "kind": "rope",
+                "optional": false
+              }
+            ],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "unknown variant `rope`, expected one of `count`, `set`, `doc`, `text`"
+      },
+      "node": {
+        "error": "unknown merge field kind"
+      }
+    },
+    {
+      "name": "a merge field kind spelled as the Rust variant rather than the wire token",
+      "schema": {
+        "hash": "variant-kind",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [
+              {
+                "field": "body",
+                "kind": "Text",
+                "optional": false
+              }
+            ],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "unknown variant `Text`, expected one of `count`, `set`, `doc`, `text`"
+      },
+      "node": {
+        "error": "unknown merge field kind"
+      }
+    },
+    {
+      "name": "an index declaring fewer storage columns than fields",
+      "schema": {
+        "hash": "short-index",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [
+              {
+                "name": "c0",
+                "field": "owner"
+              }
+            ],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": [
+              {
+                "name": "by_owner_slug",
+                "fields": ["owner", "slug"],
+                "columns": ["c0"]
+              }
+            ]
+          }
+        ]
+      },
+      "mobile": {
+        "error": "index by_owner_slug field and storage column counts differ"
+      },
+      "node": {
+        "error": "index by_owner_slug has 2 fields but 1 storage columns"
+      }
+    },
+    {
+      "name": "an index declaring more storage columns than fields",
+      "schema": {
+        "hash": "long-index",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": [
+              {
+                "name": "by_owner",
+                "fields": ["owner"],
+                "columns": ["c0", "c1"]
+              }
+            ]
+          }
+        ]
+      },
+      "mobile": {
+        "error": "index by_owner field and storage column counts differ"
+      },
+      "node": {
+        "error": "index by_owner has 1 fields but 2 storage columns"
+      }
+    },
+    {
+      "name": "an index declaring an empty storage column list beside one field",
+      "schema": {
+        "hash": "empty-index",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": [
+              {
+                "name": "by_owner",
+                "fields": ["owner"],
+                "columns": []
+              }
+            ]
+          }
+        ]
+      },
+      "mobile": {
+        "error": "index by_owner field and storage column counts differ"
+      },
+      "node": {
+        "error": "index by_owner has 1 fields but 0 storage columns"
+      }
+    },
+    {
+      "name": "a table that is both misplaced and declares an unknown merge field kind",
+      "schema": {
+        "hash": "both-bad",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "shared",
+            "columns": [],
+            "mergeFields": [
+              {
+                "field": "body",
+                "kind": "rope",
+                "optional": false
+              }
+            ],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "unknown variant `shared`, expected `replicated` or `device`"
+      },
+      "node": {
+        "error": "unknown embedded table placement shared"
+      }
+    },
+    {
+      "name": "a valid first table followed by one with an unknown placement",
+      "schema": {
+        "hash": "second-bad",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "first",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": []
+          },
+          {
+            "name": "second",
+            "placement": "shared",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "unknown variant `shared`, expected `replicated` or `device`"
+      },
+      "node": {
+        "error": "unknown embedded table placement shared"
+      }
+    },
+    {
+      "name": "a table placement spelled as the Rust variant rather than the wire token",
+      "schema": {
+        "hash": "variant-placement",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "Replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "unknown variant `Replicated`, expected `replicated` or `device`"
+      },
+      "node": {
+        "error": "unknown embedded table placement Replicated"
+      }
+    },
+    {
+      "name": "a table naming its merge and device fields in snake_case",
+      "schema": {
+        "hash": "snake-fields",
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "indexes": [],
+            "merge_fields": [
+              {
+                "field": "body",
+                "kind": "text",
+                "optional": false
+              }
+            ],
+            "local_fields": [
+              {
+                "field": "cursor"
+              }
+            ]
+          }
+        ]
+      },
+      "mobile": {
+        "value": "StoreSchema { hash: \"snake-fields\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
+      },
+      "node": {
+        "value": "StoreSchema { hash: \"snake-fields\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
+      }
+    },
+    {
+      "name": "a schema omitting the application schema hash",
+      "schema": {
+        "setupHash": "",
+        "tables": [
+          {
+            "name": "documents",
+            "placement": "replicated",
+            "columns": [],
+            "mergeFields": [],
+            "localFields": [],
+            "indexes": []
+          }
+        ]
+      },
+      "mobile": {
+        "error": "missing field `hash`"
+      },
+      "node": {
+        "error": "Missing field `hash`"
+      }
+    }
+  ]
+}

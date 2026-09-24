@@ -1,0 +1,474 @@
+name: CI
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main]
+    tags-ignore: ["**"]
+  pull_request:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  # Every Rust entrypoint routes through config/build.ts, which defaults the target directory to
+  # the OS temp dir. Pin it inside the workspace so Swatinem/rust-cache actually caches the
+  # compiled artifacts instead of an empty directory.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_TERM_COLOR: always
+
+jobs:
+  changes:
+    name: Changes
+    if: github.event_name == 'pull_request'
+    # This path filter does no compilation; keep paid native capacity for the build jobs below.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    outputs:
+      mobile: ${{ steps.filter.outputs.mobile }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # This identifies source changes that can affect the native artifacts. Workflow-only edits
+      # deliberately do not select the costly mobile smoke jobs: add the `native` PR label when
+      # a workflow change itself needs pre-merge mobile qualification. Pushes to main and manual
+      # runs build the mobile smoke slices regardless.
+      - name: Filter native paths
+        id: filter
+        uses: dorny/paths-filter@7b450fff21473bca461d4b92ce414b9d0420d706 # v4.0.2
+        with:
+          filters: |
+            mobile:
+              - '.cargo/**'
+              - 'Cargo.lock'
+              - 'Cargo.toml'
+              - 'config/**'
+              - 'crates/**'
+              - 'demos/expo/app.json'
+              - 'demos/expo/eas.json'
+              - 'demos/expo/scripts/native.ts'
+              - 'packages/embedded/ConvexEmbeddedNative.podspec'
+              - 'packages/embedded/android/**'
+              - 'packages/embedded/expo-module.config.json'
+              - 'packages/embedded/ios/**'
+              - 'packages/embedded/native/**'
+              - 'packages/embedded/package.json'
+              - 'packages/embedded/scripts/mobile.ts'
+              - 'packages/embedded/tests/commands/mobile.ts'
+              - 'packages/embedded/scripts/native.ts'
+              - 'rust-toolchain.toml'
+              - 'vendor/**'
+
+  verify:
+    name: Verify
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: host
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 24.18.0
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+
+      - name: Verify generated contracts
+        run: node packages/embedded/scripts/contract.ts --check
+
+      - name: Build embedded TypeScript
+        run: vp run @estifanos-sh/convex-embedded#build:ts
+
+      - name: Build the WASM runtime
+        run: vp run @estifanos-sh/convex-embedded#wasm
+
+      # The preview job packs this exact tree instead of rebuilding it, so upload before the
+      # native addon step writes the host-only dist/native artifact into the same directory.
+      - name: Upload the TypeScript bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: embedded-dist
+          path: packages/embedded/dist
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Typecheck Expo demo
+        run: vp run @estifanos-sh/convex-embedded-demo-expo#typecheck
+
+      - name: Test Expo editor helpers
+        run: vp run @estifanos-sh/convex-embedded-demo-expo#test
+
+      # Bundling the demo validates the @estifanos-sh/convex-embedded metro and expo entrypoints.
+      # The demo's metro config wires its own client-safe deployment URL into the bundle;
+      # a build-only value satisfies it since an export never connects to a backend.
+      - name: Export Expo bundles
+        env:
+          VITE_CONVEX_URL: https://embedded-ci.convex.cloud
+        run: |
+          vp run @estifanos-sh/convex-embedded-demo-expo#export:ios
+          vp run @estifanos-sh/convex-embedded-demo-expo#export:android
+
+      - name: Check
+        run: |
+          vp check
+          vp run style
+          vp run clippy
+          vp run rust
+
+      - name: Build the node native addon
+        run: vp run @estifanos-sh/convex-embedded#native
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Test embedded
+        run: |
+          vp run @estifanos-sh/convex-embedded#test:node
+          vp run @estifanos-sh/convex-embedded#test:bun
+          vp run @estifanos-sh/convex-embedded#test:unit
+          vp run @estifanos-sh/convex-embedded#test:storage
+          vp run @estifanos-sh/convex-embedded#test:server
+          vp run @estifanos-sh/convex-embedded#test:surface
+          vp run @estifanos-sh/convex-embedded#test:runtime
+
+  # The durability lane drives the built demo in a real browser against a real deployment. It is
+  # deliberately not gated on the secret being present: a lane that skips itself when its
+  # deployment URL is missing reports green for a suite that never ran, which is the exact failure
+  # mode this lane exists to remove.
+  demo:
+    name: Demo durability
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: demo
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 24.18.0
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+
+      - name: Require a demo deployment
+        env:
+          DEMO_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          if [[ -z "$DEMO_URL" ]]; then
+            echo "The CONVEX_DEMO_URL secret is unset, so the demo durability lane cannot run." >&2
+            exit 1
+          fi
+
+      - name: Build the runtime and the demo
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          vp run '@estifanos-sh/convex-embedded#build:ts'
+          vp run '@estifanos-sh/convex-embedded#wasm'
+          vp run build:browser:vite
+
+      - name: Install Chromium
+        run: vp exec playwright install --with-deps chromium
+
+      - name: Run the demo durability lane
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: vp run '@estifanos-sh/convex-embedded#test:demo'
+
+      # One round at the smallest shape: the instrument that bounds end-to-end settlement runs on
+      # every change, against the same deployment, inside a few minutes. The full sweep stays a
+      # manual `vp run bench:causal`.
+      - name: Bound end-to-end settlement latency
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: >-
+          vp run '@estifanos-sh/convex-embedded#bench:causal' --
+          --rounds 1 --depths 0 --writers 2 --operations 10 --budget-ms 300000
+
+      - name: Upload the durability witness
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: demo-witness
+          path: packages/embedded/tests/browser/.out/demo.jsonl
+          if-no-files-found: warn
+          retention-days: 7
+
+  browser:
+    name: Browser lanes
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: browser
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 24.18.0
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+
+      - name: Require a deployment
+        env:
+          DEMO_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          if [[ -z "$DEMO_URL" ]]; then
+            echo "The CONVEX_DEMO_URL secret is unset, so the browser gate lanes cannot run." >&2
+            exit 1
+          fi
+
+      - name: Build the runtime
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: |
+          vp run '@estifanos-sh/convex-embedded#build:ts'
+          vp run '@estifanos-sh/convex-embedded#wasm'
+
+      - name: Install Chromium and WebKit
+        run: vp exec playwright install --with-deps chromium webkit
+
+      - name: Run the browser and WebKit lanes
+        env:
+          VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
+        run: vp run '@estifanos-sh/convex-embedded#test:browser'
+
+  wasm:
+    name: WASM
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 24.18.0
+          cache: true
+          run-install: |
+            args: ['--frozen-lockfile']
+
+      - name: Build the WASM runtime
+        run: vp run @estifanos-sh/convex-embedded#wasm
+
+      - name: Upload the WASM runtime
+        uses: actions/upload-artifact@v7
+        with:
+          name: embedded-wasm
+          path: packages/embedded/dist/wasm
+          if-no-files-found: error
+          retention-days: 1
+
+  # Per-push this job is a compile smoke, not a release build: it produces the single Apple slice
+  # the smoke app below links against. Release Native builds the full triple set.
+  mobile-apple:
+    name: iOS
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 45
+    needs: changes
+    if: >-
+      !cancelled()
+      && (needs.changes.outputs.mobile == 'true'
+      || contains(github.event.pull_request.labels.*.name, 'native')
+      || github.event_name != 'pull_request')
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: apple
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Enable pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.5.2 --activate
+
+      - name: Node setup
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # The smoke app compiles with `-sdk iphoneos`, so the device triple is the only slice it
+      # consumes. Dropping the simulator triple halves this job's Rust builds.
+      - name: Prepare Rust and build the device XCFramework slice through the Expo hook
+        env:
+          CONVEX_EMBEDDED_MOBILE_SLICES: aarch64-apple-ios
+          EAS_BUILD_PLATFORM: ios
+        run: node demos/expo/scripts/native.ts eas
+
+      - name: Compile Expo Apple autolinking smoke app
+        run: node packages/embedded/tests/commands/mobile.ts ios
+
+      - name: Upload the device XCFramework slice
+        uses: actions/upload-artifact@v7
+        with:
+          name: embedded-mobile-apple-smoke
+          path: packages/embedded/native/apple
+          if-no-files-found: error
+          retention-days: 7
+
+  # Per-push this job is a compile smoke, not a release build: it produces the single ABI the
+  # smoke app below packages. Release Native builds the full ABI set.
+  mobile-android:
+    name: Android
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 45
+    needs: changes
+    if: >-
+      !cancelled()
+      && (needs.changes.outputs.mobile == 'true'
+      || contains(github.event.pull_request.labels.*.name, 'native')
+      || github.event_name != 'pull_request')
+
+    # `assembleDebug` packages whatever ABI directories exist and never runs the result, so the
+    # shipping ABI alone proves the JNI surface links. Four ABIs would be four Rust builds. Both
+    # the Rust build and the smoke app's Gradle invocation read this, so React Native's own
+    # libraries and the Convex library are packaged for the same ABI by construction.
+    env:
+      CONVEX_EMBEDDED_MOBILE_SLICES: arm64-v8a
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: ./.github/actions/rust
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+          key: ${{ hashFiles('rust-toolchain.toml') }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Expo 54 and AGP require JDK 17.
+      - name: Java setup
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Gradle setup
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+
+      # The smoke app is generated into a fresh temp directory on every run, so task output reuse
+      # has to come from the build cache in the shared Gradle user home that setup-gradle caches.
+      - name: Enable the Gradle build cache
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "org.gradle.caching=true" >> "$HOME/.gradle/gradle.properties"
+
+      - name: Enable pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.5.2 --activate
+
+      - name: Node setup
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Prepare Rust and build the arm64-v8a library through the Expo hook
+        env:
+          EAS_BUILD_PLATFORM: android
+        run: node demos/expo/scripts/native.ts eas
+
+      - name: Compile Expo Android autolinking smoke app
+        run: node packages/embedded/tests/commands/mobile.ts android
+
+      - name: Upload the arm64-v8a library
+        uses: actions/upload-artifact@v7
+        with:
+          name: embedded-mobile-android-smoke
+          path: packages/embedded/native/android
+          if-no-files-found: error
+          retention-days: 7

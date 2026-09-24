@@ -1,0 +1,281 @@
+import { ConvexError, v, type Infer } from "convex/values";
+import type { GenericDataModel, GenericQueryCtx } from "convex/server";
+
+import {
+  failureSettlementInputValidator,
+  mergeEffectValidator,
+  settlementValidator,
+  snapshotValidator,
+} from "../component/model";
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
+import { canonicalJson, hashValue } from "../lib/hash";
+import { record } from "../lib/record";
+import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
+import { readWitnessValidator } from "./witness";
+
+/** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
+export const REPLAY_FIELD = "embeddedReplay";
+const REJECTION_REASON_MAX = 512;
+const REPLAY_FAILURE_CODES = [
+  "EMBEDDED_CONFLICT",
+  "EMBEDDED_REBASE",
+  "EMBEDDED_DIVERGENCE",
+  "EMBEDDED_REJECTED",
+  "EMBEDDED_INADMISSIBLE",
+] as const;
+const REPLAY_FAILURE_MESSAGES: Record<ReplayFailureCode, string> = {
+  EMBEDDED_CONFLICT: "An authoritative plain read changed after the local mutation ran.",
+  EMBEDDED_REBASE: "An authoritative merge dependency advanced after the local mutation ran.",
+  EMBEDDED_DIVERGENCE: "The authoritative mutation result diverged from the local mutation result.",
+  EMBEDDED_REJECTED: "The authoritative mutation rejected the optimistic local write.",
+  EMBEDDED_INADMISSIBLE:
+    "The authoritative field refused a merge group the local mutation authored.",
+};
+
+export type ReplayRequest = Infer<typeof replayRequestValidator>;
+export type Settlement = Infer<typeof settlementValidator>;
+export type FailureSettlementInput = Infer<typeof failureSettlementInputValidator>;
+export type RevisionCandidate = ReplayRequest["afterImages"][number];
+export type ReplayFailureCode = (typeof REPLAY_FAILURE_CODES)[number];
+export type ReplayFailure = {
+  code: ReplayFailureCode;
+  targets: Array<{ table: string; rowId: string }>;
+  reason?: string;
+  /** The admission law an `EMBEDDED_INADMISSIBLE` group broke. */
+  refusal?: AdmissionCode;
+};
+
+export const runtimeRequestValidator = v.object({
+  schemaHash: v.string(),
+  moduleGraphHash: v.string(),
+  contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+});
+
+/** A runtime identity as a replay carries it; `currentRuntime` checks it against this deployment. */
+export const replayRuntimeValidator = v.object({
+  schemaHash: v.string(),
+  moduleGraphHash: v.string(),
+  contractId: v.string(),
+});
+
+const replayValidator = v.object({
+  replicaId: v.string(),
+  commitSeq: v.int64(),
+  consumedSeq: v.int64(),
+  mutationId: v.string(),
+  replayId: v.string(),
+  logicalFingerprint: v.string(),
+  runtime: replayRuntimeValidator,
+  resultHash: v.string(),
+  mutationTime: v.number(),
+  randomSeed: v.string(),
+  inserts: v.array(v.object({ mutationId: v.string(), ordinal: v.number(), table: v.string() })),
+  reads: v.array(readWitnessValidator),
+  schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
+  uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
+  merge: v.array(mergeEffectValidator),
+  revisionCheckpoints: v.array(
+    v.object({
+      ordinal: v.number(),
+      operation: v.union(v.literal("create"), v.literal("retain")),
+      table: v.string(),
+      rowId: v.string(),
+      snapshots: v.array(snapshotValidator),
+    }),
+  ),
+});
+
+const afterImagesValidator = v.array(
+  v.union(
+    v.object({
+      content: v.literal("value"),
+      table: v.string(),
+      rowId: v.string(),
+      value: v.any(),
+    }),
+    v.object({
+      content: v.literal("deleted"),
+      table: v.string(),
+      rowId: v.string(),
+    }),
+  ),
+);
+
+/**
+ * A client's replay of one local mutation, as the replicated mutation receives it under the
+ * reserved argument: everything but the mutation's own name and arguments, which the call
+ * itself carries.
+ */
+export const replayRequestValidator = v.object({
+  ...replayValidator.fields,
+  afterImages: afterImagesValidator,
+});
+
+export function withCarriedEffectRows(
+  carried: Array<{ effectId: string; rowId: string }>,
+  settlement: Settlement,
+): Settlement {
+  if (carried.length === 0 || settlement.merge.length === 0) return settlement;
+  const rows = new Map(carried.map((effect) => [effect.effectId, effect.rowId]));
+  return {
+    ...settlement,
+    merge: settlement.merge.map((effect) => ({
+      ...effect,
+      rowId: rows.get(effect.effectId) ?? effect.rowId,
+    })),
+  };
+}
+
+export function boundedRejectionReason(reason: string | undefined): string | undefined {
+  if (reason === undefined || reason.length === 0) return undefined;
+  return Array.from(reason).slice(0, REJECTION_REASON_MAX).join("");
+}
+
+export function assertWireAfterImages(
+  candidates: RevisionCandidate[],
+  placements: EmbeddedSchemaPlacements,
+): void {
+  const replicated = new Set(placements.replicatedTables);
+  for (const candidate of candidates) {
+    if (!replicated.has(candidate.table)) {
+      throw new ConvexError({
+        code: "EMBEDDED_AFTER_IMAGE",
+        message: `After-image addresses non-replicated table ${candidate.table}.`,
+      });
+    }
+    if (candidate.content !== "value") continue;
+    const value = record(candidate.value);
+    if (value === undefined) {
+      throw new ConvexError({
+        code: "EMBEDDED_AFTER_IMAGE",
+        message: `After-image for ${candidate.table} is not a document.`,
+      });
+    }
+    if (
+      canonicalJson(projectWireDoc(placements, candidate.table, value)) !== canonicalJson(value)
+    ) {
+      throw new ConvexError({
+        code: "EMBEDDED_AFTER_IMAGE",
+        message: `After-image contains non-replicated fields for ${candidate.table}.`,
+      });
+    }
+  }
+}
+
+export function assertExpectedInserts(
+  mutationId: string,
+  expected: ReplayRequest["inserts"],
+  actual: Array<{ ordinal: number; table: string; id: string }>,
+): void {
+  if (
+    expected.length !== actual.length ||
+    expected.some(
+      (insert, index) =>
+        insert.mutationId !== mutationId ||
+        insert.ordinal !== index ||
+        insert.table !== actual[index]?.table,
+    )
+  ) {
+    throw new ConvexError({
+      code: "EMBEDDED_INSERT_REF",
+      message: "Carried insert references do not match authoritative insert order.",
+    });
+  }
+}
+
+export async function identityAttribute(
+  ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth">,
+): Promise<string | null> {
+  const identity = await ctx.auth.getUserIdentity();
+  return identity ? await hashValue(identity.tokenIdentifier) : null;
+}
+
+export function replayFailure(
+  code: ReplayFailureCode,
+  changes: Array<{ table: string; rowId: string }>,
+  reason?: string,
+  refusal?: AdmissionCode,
+): ConvexError<{
+  kind: string;
+  code: string;
+  message: string;
+  targets: Array<{ table: string; rowId: string }>;
+}> {
+  return new ConvexError({
+    kind: "embeddedReplayFailure",
+    code,
+    message: REPLAY_FAILURE_MESSAGES[code],
+    targets: changes.map(({ table, rowId }) => ({ table, rowId })),
+    ...(reason === undefined ? {} : { reason }),
+    ...(refusal === undefined ? {} : { refusal }),
+  });
+}
+
+/**
+ * The replay failure a `ConvexError` carries, or `null`. `framed` accepts only the replicated
+ * mutation's own refusal; an application handler that throws a failure code is a plain rejection.
+ */
+export function replayFailureOf(error: unknown, framed: boolean): ReplayFailure | null {
+  const data = convexErrorData(error);
+  if (data === null || (framed && data.kind !== "embeddedReplayFailure")) return null;
+  const code = REPLAY_FAILURE_CODES.find((known) => known === data.code);
+  if (code === undefined) return null;
+  const targets = Array.isArray(data.targets)
+    ? data.targets.flatMap((target) => {
+        const { table, rowId } = record(target) ?? {};
+        return typeof table === "string" && typeof rowId === "string" ? [{ table, rowId }] : [];
+      })
+    : [];
+  const refusal = ADMISSION_CODES.find((known) => known === data.refusal);
+  return {
+    code,
+    targets,
+    ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
+    ...(refusal === undefined ? {} : { refusal }),
+  };
+}
+
+export function convexErrorData(error: unknown): Record<string, unknown> | null {
+  return error instanceof ConvexError ? (record(error.data) ?? null) : null;
+}
+
+/** A wire settlement, or `undefined` for anything else; both hosted paths return it bare. */
+export function replayedSettlement(value: unknown): Settlement | undefined {
+  const replayed = record(value);
+  return typeof replayed?.mutationId === "string" && typeof replayed.outcome === "string"
+    ? (replayed as Settlement)
+    : undefined;
+}
+
+/**
+ * The identities a replay carries into the component: the request's full fingerprint, its
+ * logical one, and the token that ties it to this hosted request. A replicated mutation and the
+ * push that forwards to it share the request, so both derive the same token.
+ */
+export async function replayHashes(
+  requestId: string,
+  functionName: string,
+  args: Record<string, unknown>,
+  replay: ReplayRequest,
+): Promise<{ fingerprint: string; logicalFingerprint: string; tokenHash: string }> {
+  const [fingerprint, logicalFingerprint, tokenHash] = await Promise.all([
+    hashValue({
+      functionName,
+      args,
+      resultHash: replay.resultHash,
+      inserts: replay.inserts,
+      reads: replay.reads,
+      mutationTime: replay.mutationTime,
+      randomSeed: replay.randomSeed,
+      schedules: replay.schedules,
+      uploads: replay.uploads,
+      merge: replay.merge,
+      revisionCheckpoints: replay.revisionCheckpoints,
+      afterImages: replay.afterImages,
+    }),
+    hashValue({ functionName, args }),
+    hashValue({ requestId, functionName }),
+  ]);
+  return { fingerprint, logicalFingerprint, tokenHash };
+}

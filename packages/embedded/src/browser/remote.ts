@@ -2,7 +2,7 @@ import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
-import { errorMessage, remoteCommitIndeterminate, remoteDeploymentMismatch } from "../lib/error";
+import { errorMessage, storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import { record, text } from "../lib/record";
 import {
   consumeRemoteTick,
@@ -176,7 +176,7 @@ export class WorkerRemote {
         this.disarm();
         if (this.stale(eventGeneration)) return;
         if (ready !== undefined && this.ready === ready) this.ready = undefined;
-        const terminal = remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error);
+        const terminal = remoteDeploymentMismatch(error) || storeReopen(error);
         const nextRunIn = terminal || this.networkOnline === false ? undefined : this.schedule();
         const status = terminal
           ? "error"
@@ -189,7 +189,7 @@ export class WorkerRemote {
           generation: eventGeneration,
           nextRunIn,
         });
-        if (remoteCommitIndeterminate(error)) host.reopen?.(error);
+        if (storeReopen(error)) host.reopen?.(error);
       }
     })();
     ready.catch(() => undefined);
@@ -293,9 +293,9 @@ export class WorkerRemote {
     if (this.host.closed) return;
     if (this.ready) return;
     this.startAttempt = attempt;
-    if (remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error)) {
+    if (remoteDeploymentMismatch(error) || storeReopen(error)) {
       this.emit("error", { error });
-      if (remoteCommitIndeterminate(error)) this.host.reopen?.(error);
+      if (storeReopen(error)) this.host.reopen?.(error);
       return;
     }
     const nextRunIn = this.schedule();
@@ -768,12 +768,12 @@ export class WorkerRemote {
         },
         paused: () => this.control !== control || this.networkOnline === false,
         terminal: (error) => {
-          if (!remoteDeploymentMismatch(error) && !remoteCommitIndeterminate(error)) return false;
+          if (!remoteDeploymentMismatch(error) && !storeReopen(error)) return false;
           this.release();
           return true;
         },
         ended: (error) => {
-          if (remoteCommitIndeterminate(error)) host.reopen?.(error);
+          if (storeReopen(error)) host.reopen?.(error);
         },
       },
     );

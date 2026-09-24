@@ -1,0 +1,233 @@
+{
+  "cases": [
+    {
+      "name": "a text scalar",
+      "scalar": {
+        "text": "alpha"
+      },
+      "mobile": {
+        "value": "Text(\"alpha\")"
+      },
+      "node": {
+        "value": "Text(\"alpha\")"
+      }
+    },
+    {
+      "name": "a finite real",
+      "scalar": {
+        "real": 1.5
+      },
+      "mobile": {
+        "value": "Real(1.5)"
+      },
+      "node": {
+        "value": "Real(1.5)"
+      }
+    },
+    {
+      "name": "a real escaped as negative infinity bits",
+      "scalar": {
+        "real": {
+          "$float": "fff0000000000000"
+        }
+      },
+      "mobile": {
+        "value": "Real(-inf)"
+      },
+      "node": {
+        "value": "Real(-inf)"
+      }
+    },
+    {
+      "name": "a real escaped as NaN bits",
+      "scalar": {
+        "real": {
+          "$float": "7ff8000000000000"
+        }
+      },
+      "mobile": {
+        "value": "Real(NaN)"
+      },
+      "node": {
+        "value": "Real(NaN)"
+      }
+    },
+    {
+      "name": "a real escaped as negative zero bits",
+      "scalar": {
+        "real": {
+          "$float": "8000000000000000"
+        }
+      },
+      "mobile": {
+        "value": "Real(-0.0)"
+      },
+      "node": {
+        "value": "Real(-0.0)"
+      }
+    },
+    {
+      "name": "an integer beyond the JavaScript safe range",
+      "scalar": {
+        "int": "9007199254740993"
+      },
+      "mobile": {
+        "value": "Integer(9007199254740993)"
+      },
+      "node": {
+        "value": "Integer(9007199254740993)"
+      }
+    },
+    {
+      "name": "an integer that is not an i64",
+      "scalar": {
+        "int": "nope"
+      },
+      "mobile": {
+        "error": "invalid i64 value: invalid digit found in string"
+      },
+      "node": {
+        "error": "invalid i64 value: nope"
+      }
+    },
+    {
+      "name": "a boolean",
+      "scalar": {
+        "bool": false
+      },
+      "mobile": {
+        "value": "Bool(false)"
+      },
+      "node": {
+        "value": "Bool(false)"
+      }
+    },
+    {
+      "name": "an undefined marker",
+      "scalar": {
+        "undef": true
+      },
+      "mobile": {
+        "value": "Undefined"
+      },
+      "node": {
+        "value": "Undefined"
+      }
+    },
+    {
+      "name": "a false undefined marker with no other tag",
+      "scalar": {
+        "undef": false
+      },
+      "mobile": {
+        "value": "Null"
+      },
+      "node": {
+        "value": "Null"
+      }
+    },
+    {
+      "name": "no tag at all",
+      "scalar": {},
+      "mobile": {
+        "value": "Null"
+      },
+      "node": {
+        "value": "Null"
+      }
+    },
+    {
+      "name": "every tag explicitly null",
+      "scalar": {
+        "text": null,
+        "real": null,
+        "int": null,
+        "bool": null,
+        "undef": null,
+        "commitTs": null
+      },
+      "mobile": {
+        "value": "Null"
+      },
+      "node": {
+        "value": "Null"
+      }
+    },
+    {
+      "name": "a pending commit timestamp marker",
+      "scalar": {
+        "commitTs": true
+      },
+      "mobile": {
+        "value": "PendingCommitTs"
+      },
+      "node": {
+        "value": "PendingCommitTs"
+      }
+    },
+    {
+      "name": "a false commit timestamp marker",
+      "scalar": {
+        "commitTs": false
+      },
+      "mobile": {
+        "error": "commitTs marker must be true"
+      },
+      "node": {
+        "error": "commitTs marker must be true"
+      }
+    },
+    {
+      "name": "two value tags",
+      "scalar": {
+        "text": "alpha",
+        "int": "1"
+      },
+      "mobile": {
+        "error": "multiple scalar value tags set"
+      },
+      "node": {
+        "error": "multiple value tags set"
+      }
+    },
+    {
+      "name": "an undefined marker beside a value tag",
+      "scalar": {
+        "undef": true,
+        "text": "alpha"
+      },
+      "mobile": {
+        "error": "multiple scalar value tags set"
+      },
+      "node": {
+        "error": "multiple value tags set"
+      }
+    },
+    {
+      "name": "an undefined marker beside a commit timestamp marker",
+      "scalar": {
+        "undef": true,
+        "commitTs": true
+      },
+      "mobile": {
+        "error": "multiple scalar value tags set"
+      },
+      "node": {
+        "error": "multiple value tags set"
+      }
+    },
+    {
+      "name": "a tag neither binding declares",
+      "scalar": {
+        "text": "alpha",
+        "kind": "eq"
+      },
+      "mobile": {
+        "value": "Text(\"alpha\")"
+      },
+      "node": {
+        "value": "Text(\"alpha\")"
+      }
+    }
+  ]
+}

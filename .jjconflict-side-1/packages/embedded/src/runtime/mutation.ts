@@ -1,0 +1,563 @@
+import { Value } from "./value";
+import { Failure } from "./failure";
+import { MutationRejectedError, storageError } from "../lib/error";
+import type { GenericDataModel, UserIdentity } from "convex/server";
+import { convexToJson } from "convex/values";
+import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { record, shaped, text } from "../lib/record";
+import { getTimerTime } from "../lib/time";
+import type {
+  CommitOptions,
+  MergeRevisionSnapshot,
+  ScheduledFunctionKind,
+  ScheduledJob,
+} from "../storage/types";
+import type { Writer } from "./database";
+import type { Core } from "./core";
+import type { Queries } from "./execute";
+import { FileWriter } from "./file";
+import type { FunctionPlacement, FunctionReference } from "./functions";
+import { afterImages, ReadSet, resultHash } from "./push-envelope";
+import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
+import { Scheduler } from "./scheduler";
+import { functionName } from "./service";
+import { Transaction, type RevisionRestore } from "./transaction";
+import type { Live } from "./trace";
+import type { Watch } from "./watch";
+
+interface RevisionReplay {
+  createdAt: number;
+  mutationId: string;
+  nextCheckpointOrdinal: number;
+  nextOrdinal: number;
+  checkpoints: Array<{
+    ordinal: number;
+    operation: "create" | "retain";
+    rowId: string;
+    table: string;
+    snapshots: MergeRevisionSnapshot[];
+  }>;
+}
+
+interface RunMutationPushCall {
+  fn: string;
+  rngSeed: string;
+}
+
+export interface RunMutationOptions {
+  allowInternal?: boolean;
+  auth?: UserIdentity | null;
+  callerPlacement?: FunctionPlacement;
+  mutationIsFresh?: boolean;
+  mutationId?: string;
+  onAccepted?(this: void, mutationId: string): void;
+  /** The client span this mutation runs under, when one is open. */
+  parent?: string;
+  pushCall?: RunMutationPushCall;
+}
+
+interface MutationRun extends RunMutationOptions {
+  scope?: RuntimeScope;
+  tx?: Transaction;
+  argsChecked?: boolean;
+  revisionReplay?: RevisionReplay;
+}
+
+interface MutationDeps {
+  query: Queries;
+  watch: Pick<Watch, "invalidate" | "observed">;
+  kind(this: void, ref: FunctionReference): Promise<ScheduledFunctionKind>;
+  wake: { scheduler(this: void, delayMs: number): void; remote(this: void): void };
+}
+
+/** Runs mutations: each one in its own transaction, nested ones inside the parent's. */
+export class Mutations {
+  constructor(
+    private readonly core: Core,
+    private readonly deps: MutationDeps,
+  ) {}
+
+  run(ref: FunctionReference, args: Record<string, unknown>, options: MutationRun = {}) {
+    return options.tx
+      ? this.execute(ref, args, options)
+      : this.core.trace.span(
+          "runner.mutation",
+          { mutation: functionName(ref) },
+          (live) => this.execute(ref, args, options, live),
+          options.parent,
+        );
+  }
+
+  private async execute(
+    ref: FunctionReference,
+    args: Record<string, unknown>,
+    options: MutationRun,
+    live?: Live,
+  ): Promise<unknown> {
+    const { core, deps } = this;
+    const { store } = core;
+    const { query, watch, wake } = deps;
+    const { scope = core.scope, tx, argsChecked = false } = options;
+    let phaseAt = getTimerTime();
+    const phase = (name: string): void => {
+      if (live === undefined) return;
+      const now = getTimerTime();
+      live.set({ [name]: now - phaseAt });
+      phaseAt = now;
+    };
+    const resolved = core.registry.address(ref, scope);
+    const fn = await core.registry.resolve(resolved.scope, resolved.name);
+    fn.callable(ref, "mutation", options);
+    if (fn.placement === "remote") {
+      throw new Error(
+        `${Registry.describe(ref)} is remote-only and cannot execute in the local runtime.`,
+      );
+    }
+    const reads = !tx && options.pushCall ? new ReadSet() : undefined;
+    const root =
+      tx ??
+      new Transaction(core, {
+        placement: fn.placement === "local" ? "local" : "replicated",
+        tracker: reads,
+        disclosure: fn.mergeDisclosure,
+      });
+    const snapshot = tx?.snapshot();
+    const replay = options.revisionReplay;
+    const replayMark = replay && {
+      checkpointCount: replay.checkpoints.length,
+      nextCheckpointOrdinal: replay.nextCheckpointOrdinal,
+      nextOrdinal: replay.nextOrdinal,
+    };
+    const db = root.writer(resolved.scope);
+    const nested = { ...options, scope: core.scope, tx: root, allowInternal: true };
+    // The component's revision functions run over the local store's native merge state: the
+    // runtime folds the snapshots they retain and applies the ones they restore.
+    const revision =
+      resolved.scope.instancePath === "embedded" && resolved.name.startsWith("rev:")
+        ? resolved.name.slice(4)
+        : undefined;
+    const snapshots = async (row: Record<string, unknown>): Promise<MergeRevisionSnapshot[]> =>
+      await store.merge.materialize.read(
+        String(row.table),
+        String(row.rowId),
+        root.batch().rootBatch.mergeOps ?? [],
+      );
+    let checked = await fn.resolve(store, args, {
+      checked: argsChecked,
+      pending: tx !== undefined,
+    });
+    if (revision === "create" || revision === "retain") {
+      const taken = await snapshots(checked);
+      if (revision === "create") {
+        const current = await revisionCurrent(root.writer(core.scope), checked);
+        const expected = revisionRestore(checked);
+        if (
+          current.deleted !== expected.deleted ||
+          (!expected.deleted && !Value.equal(current.value, expected.value))
+        ) {
+          throw new Error("rev.create must match the document visible in the current transaction.");
+        }
+      }
+      if (replay) {
+        replay.checkpoints.push({
+          ordinal: replay.nextCheckpointOrdinal,
+          operation: revision,
+          rowId: String(checked.rowId),
+          table: String(checked.table),
+          snapshots: taken,
+        });
+        replay.nextCheckpointOrdinal += 1;
+      }
+      checked = {
+        ...checked,
+        snapshots: taken,
+        ...(replay && revision === "create"
+          ? {
+              replay: {
+                createdAt: replay.createdAt,
+                mutationId: replay.mutationId,
+                ordinal: replay.nextOrdinal++,
+              },
+            }
+          : {}),
+      };
+    } else if (revision === "restore") {
+      const displaced = await revisionCurrent(root.writer(core.scope), checked);
+      const target = revisionRestore(
+        record(await query.run(embeddedComponentReference("rev/get"), checked, nested)) ?? {},
+      );
+      if (
+        target.table !== "" &&
+        (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
+      ) {
+        await this.run(
+          embeddedComponentReference("rev/retain"),
+          { ...displaced, origin: "displaced" },
+          { ...nested, argsChecked: false },
+        );
+      }
+    }
+    phase("prepare_ms");
+    // A recorded mutation carries its encoded arguments from here to its terminal commit.
+    const recorded =
+      options.mutationId !== undefined &&
+      !(options.mutationIsFresh && options.pushCall !== undefined)
+        ? { mutationId: options.mutationId, args: Value.encode(checked) }
+        : undefined;
+    phase("args_encode_ms");
+    if (!tx && recorded !== undefined && store.mutation && !options.mutationIsFresh) {
+      const existing = await store.mutation.write({
+        args: recorded.args,
+        mutationId: recorded.mutationId,
+        name: resolved.name,
+      });
+      phase("begin_ms");
+      options.onAccepted?.(recorded.mutationId);
+      if (existing.status === "committed") {
+        return existing.result === undefined ? null : Value.decode(existing.result);
+      }
+      if (existing.status === "failed") {
+        throw Failure.decode(existing.error ?? `mutation failed: ${options.mutationId}`);
+      }
+      if (existing.status === "rejected") {
+        throw new MutationRejectedError(recorded.mutationId, existing.error);
+      }
+    } else if (!tx && options.mutationId !== undefined) {
+      options.onAccepted?.(options.mutationId);
+    }
+    phaseAt = getTimerTime();
+    let validated: unknown;
+    const pendingEffects: Array<() => Promise<void>> = [];
+    const pendingScheduleRows: ScheduledJob[] = [];
+    const scheduledJobs: string[] = [];
+    const generatedUploadUrls: string[] = [];
+    let schedulerService: Scheduler | undefined;
+    let storageService: FileWriter | undefined;
+    const pushEnvelopeTimeHlc = options.pushCall ? store.clock.read() : undefined;
+    const revisionReplay =
+      replay ??
+      (pushEnvelopeTimeHlc !== undefined && options.mutationId
+        ? {
+            createdAt: pushEnvelopeTimeHlc,
+            mutationId: options.mutationId,
+            nextCheckpointOrdinal: 0,
+            nextOrdinal: 0,
+            checkpoints: [],
+          }
+        : undefined);
+    try {
+      const child = {
+        ...options,
+        scope: resolved.scope,
+        allowInternal: true,
+        callerPlacement: fn.placement,
+      };
+      const runQuery = (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+        query.run(childRef, childArgs, { ...child, tx: root });
+      const scheduler = (): Scheduler =>
+        (schedulerService ??= new Scheduler(
+          core,
+          {
+            kind: deps.kind,
+            mutation: (childRef, childArgs = {}) =>
+              core.queue(() =>
+                this.run(childRef, childArgs, { ...child, tx: undefined, argsChecked: false }),
+              ),
+            query: runQuery,
+          },
+          {
+            wake: wake.scheduler,
+            pending: tx ? undefined : pendingEffects,
+            scheduled: scheduledJobs,
+            pendingRows: core.remoteEnabled ? undefined : pendingScheduleRows,
+          },
+        ));
+      const runHandler = () =>
+        fn.handler(
+          {
+            auth: { getUserIdentity: async () => options.auth ?? null },
+            db,
+            meta: {},
+            runQuery,
+            runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+              fn.placement === "replicated" && Registry.path(childRef) === null
+                ? Promise.reject(
+                    new Error(
+                      "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
+                    ),
+                  )
+                : this.run(childRef, childArgs, {
+                    ...child,
+                    tx: root,
+                    argsChecked: false,
+                    revisionReplay,
+                  }),
+            get scheduler(): Scheduler {
+              if (fn.placement === "local") {
+                throw new Error("Local functions cannot schedule functions.");
+              }
+              return scheduler();
+            },
+            get storage(): FileWriter {
+              if (fn.placement === "local") {
+                throw new Error("Local functions cannot access file storage.");
+              }
+              return (storageService ??= new FileWriter(
+                core,
+                generatedUploadUrls,
+                tx ? undefined : pendingEffects,
+              ));
+            },
+          },
+          checked,
+        );
+      const result = await (!tx && options.pushCall && pushEnvelopeTimeHlc !== undefined
+        ? core.entropy(pushEnvelopeTimeHlc, options.pushCall.rngSeed, runHandler)
+        : runHandler());
+      validated = fn.result(result, true);
+      if (revision === "restore") {
+        const restored = revisionRestore(record(validated) ?? {});
+        if (restored.table === "") throw new Error("rev.restore must return the revision.");
+        const taken = revisionSnapshots(
+          await query.run(embeddedComponentReference("rev/restoreRead"), checked, nested),
+        );
+        const staged = root.staged(core.scope);
+        const restoredFields = new Set(taken.map((snapshot) => snapshot.field));
+        for (const snapshot of taken) {
+          staged.mergeRestores.push({ table: restored.table, id: restored.rowId, ...snapshot });
+        }
+        for (const field of core.scope.schema.get(restored.table)?.mergeFields ?? []) {
+          if (restoredFields.has(field.field)) continue;
+          staged.mergeRestores.push({
+            table: restored.table,
+            id: restored.rowId,
+            field: field.field,
+            kind: field.kind,
+            clear: true,
+          });
+        }
+        staged.revisionRestores.set(restored.rowId, restored);
+      }
+      phase("handler_ms");
+    } catch (error) {
+      if (snapshot) root.restore(snapshot);
+      if (!tx && recorded !== undefined && store.mutation) {
+        if (options.mutationIsFresh) {
+          await store.mutation
+            .write(
+              {
+                args: recorded.args,
+                mutationId: recorded.mutationId,
+                name: resolved.name,
+              },
+              { fresh: true },
+            )
+            .catch(() => undefined);
+        }
+        await store.mutation
+          .fail(recorded.mutationId, Failure.encode(error))
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+    if (tx) return validated;
+    try {
+      root.validateRevisionRestores();
+      const watching = watch.observed;
+      const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
+      const canCommitOneDocWrite =
+        !watching &&
+        !core.trace.observed &&
+        !!store.doc.commit &&
+        !options.pushCall &&
+        !localSchedules &&
+        !Value.pending(validated);
+      const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
+      const batchInfo = oneDocWrite ? undefined : root.batch(watching);
+      // Everything a one-document commit skips reads the batch through here, so a path that
+      // reaches the batch on the fast path fails loudly instead of dereferencing nothing.
+      const batched = () => {
+        if (batchInfo === undefined) throw new Error("a one-document commit has no batch");
+        return batchInfo;
+      };
+      const resultHasCommitTs = Value.pending(validated);
+      const batchHasCommitTs = batchInfo?.batch.pendingCommitTs === true;
+      const afterImagesHaveCommitTs =
+        batchHasCommitTs &&
+        batched().rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
+      const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
+      phase("batch_ms");
+      const recordedResult =
+        recorded === undefined ? undefined : { ...recorded, result: Value.encode(validated) };
+      phase("result_encode_ms");
+      let pushEnvelopeJson: string | undefined;
+      let pushEnvelopeNowMs: number | undefined;
+      if (options.pushCall !== undefined && reads !== undefined) {
+        const mutationId = options.mutationId;
+        if (mutationId === undefined) {
+          throw new Error("A remote push requires the local mutation ID.");
+        }
+        // The origin log keys the envelope by whole milliseconds; the clock reads a fractional HLC.
+        pushEnvelopeNowMs = Math.floor(pushEnvelopeTimeHlc ?? store.clock.read());
+        pushEnvelopeJson = JSON.stringify({
+          clientRuntime: {
+            schemaHash: core.schema.hash ?? "local",
+            moduleGraphHash: core.moduleGraphHash,
+            contractId: CURRENT_WIRE_CONTRACT_ID,
+          },
+          mutationId,
+          commitSeq: 0,
+          localInserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh) => fresh.id),
+          localSchedules: scheduledJobs,
+          idPaths: fn.idPaths(checked),
+          functionName: options.pushCall.fn,
+          args: Value.json(checked),
+          resultHash: await resultHash(
+            store,
+            fn,
+            checked,
+            validated ?? null,
+            mutationId,
+            batchInfo?.rootBatch.freshIds ?? [],
+            scheduledJobs,
+            generatedUploadUrls,
+            core.mergeFields,
+          ),
+          inserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
+            mutationId,
+            ordinal,
+            table: fresh.table,
+          })),
+          reads: reads.witnesses(),
+          mutationTime: pushEnvelopeNowMs,
+          randomSeed: options.pushCall.rngSeed,
+          schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
+          uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
+          afterImages: afterImages(batched().rootBatch, core.scope.schema),
+          merge: [],
+          revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
+            ...checkpoint,
+            snapshots: checkpoint.snapshots.map((snapshot) => ({
+              ...snapshot,
+              bytes: convexToJson(snapshot.bytes),
+            })),
+          })),
+        });
+      }
+      const push =
+        pushEnvelopeJson === undefined || pushEnvelopeNowMs === undefined
+          ? undefined
+          : {
+              json: pushEnvelopeJson,
+              nowMs: pushEnvelopeNowMs,
+              ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
+            };
+      const commitTs = requiresCommitTs;
+      const commitOptions: CommitOptions =
+        fn.placement === "local"
+          ? { changes: "omit", source: "device", commitTs }
+          : options.mutationId !== undefined && options.mutationIsFresh && push !== undefined
+            ? {
+                changes: "omit",
+                source: "local",
+                commitTs,
+                mutation: "push",
+                mutationId: options.mutationId,
+                push,
+              }
+            : recordedResult === undefined
+              ? { changes: "omit", source: "local", commitTs, mutation: "none" }
+              : {
+                  changes: "omit",
+                  source: "local",
+                  commitTs,
+                  mutation: "terminal",
+                  mutationArgs: recordedResult.args,
+                  mutationIsFresh: options.mutationIsFresh === true,
+                  mutationId: recordedResult.mutationId,
+                  mutationName: resolved.name,
+                  mutationResult: recordedResult.result,
+                  ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
+                  ...(push === undefined ? {} : { push }),
+                };
+      if (localSchedules) batched().batch.schedules = pendingScheduleRows;
+      const commit =
+        oneDocWrite && store.doc.commit
+          ? await store.doc.commit(oneDocWrite, commitOptions)
+          : await core.trace.commit(
+              {
+                writes:
+                  batched().batch.docWrites.length + (batched().batch.idMappings?.length ?? 0),
+                deletes: batched().batch.deletes.length,
+              },
+              () => store.commit(batched().batch, commitOptions),
+            );
+      if (requiresCommitTs && commit.commitTs === undefined) {
+        throw new Error(
+          "storage committed db.vars.commitTs without returning its allocated timestamp",
+        );
+      }
+      const resolvedResult =
+        commit.commitTs === undefined ? validated : Value.resolve(validated, commit.commitTs);
+      if (commit.commitTs !== undefined && batchInfo !== undefined) {
+        Transaction.resolve(batchInfo.batch, commit.commitTs);
+      }
+      phase("commit_ms");
+      if (pushEnvelopeJson !== undefined) wake.remote();
+      if (batchInfo?.change) watch.invalidate(batchInfo.change);
+      phase("notify_ms");
+      for (const apply of pendingEffects) await apply().catch(() => undefined);
+      return resolvedResult;
+    } catch (error) {
+      if (snapshot) root.restore(snapshot);
+      if (replayMark && replay) {
+        replay.nextCheckpointOrdinal = replayMark.nextCheckpointOrdinal;
+        replay.nextOrdinal = replayMark.nextOrdinal;
+        replay.checkpoints.length = replayMark.checkpointCount;
+      }
+      throw storageError(error);
+    }
+  }
+}
+
+/** The row a revision names as the transaction sees it now: its plain value, or its absence. */
+async function revisionCurrent(
+  db: Writer<GenericDataModel>,
+  args: Record<string, unknown>,
+): Promise<RevisionRestore> {
+  const table = String(args.table);
+  const rowId = String(args.rowId);
+  const current = await db.get(rowId);
+  if (current === null) return { table, rowId, deleted: true };
+  const { _id, _creationTime, ...value } = current;
+  return { table, rowId, deleted: false, value };
+}
+
+// What the component's `rev` functions take and return, as their validators shape it; an empty
+// table names no revision.
+function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
+  const deleted = fields.deleted === true;
+  return {
+    table: text(fields.table) ?? "",
+    rowId: text(fields.rowId) ?? "",
+    deleted,
+    ...(!deleted && { value: Value.plain(fields.value) }),
+  };
+}
+
+function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
+  if (!Array.isArray(value)) throw new Error("rev.restoreRead must return snapshots.");
+  return value.map((entry: unknown) => {
+    const fields = record(entry) ?? {};
+    const snapshot = shaped<MergeRevisionSnapshot>({
+      field: text(fields.field),
+      kind: MERGE_KINDS.find((candidate) => candidate === fields.kind),
+      bytes: fields.bytes instanceof ArrayBuffer ? fields.bytes : undefined,
+      hash: text(fields.hash),
+    });
+    if (snapshot === undefined) throw new Error("rev.restoreRead returned a malformed snapshot.");
+    return snapshot;
+  });
+}
+
+const MERGE_KINDS: readonly MergeRevisionSnapshot["kind"][] = ["text", "count", "doc", "set"];

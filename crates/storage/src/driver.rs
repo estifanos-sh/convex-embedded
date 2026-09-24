@@ -157,21 +157,23 @@ impl Driver {
         })
     }
 
-    /// Refuses every call once a durable sync failed, with the error that asks for a reopen.
+    /// Refuses every call once a durable sync failed. The call whose sync failed answered
+    /// `CommitIndeterminate`; every later one answers `Ended`.
     fn live(&self) -> Result<(), StorageError> {
         if self.ended.load(Ordering::Acquire) {
-            return Err(StorageError::CommitIndeterminate(Box::new(
-                StorageError::Unsatisfiable(
-                    "the store instance ended after a durable sync failed; reopen it".into(),
-                ),
-            )));
+            return Err(StorageError::Ended);
         }
         Ok(())
     }
 
     /// A statement's error, or the instance's end when the engine ended the connection under it.
     fn failed(&self, error: StorageError) -> StorageError {
-        if !self.conn.is_closed() || matches!(error, StorageError::CommitIndeterminate(_)) {
+        if !self.conn.is_closed()
+            || matches!(
+                error,
+                StorageError::CommitIndeterminate(_) | StorageError::Ended
+            )
+        {
             return error;
         }
         self.ended.store(true, Ordering::Release);
@@ -628,7 +630,7 @@ mod tests {
     }
 
     /// A failed durable sync — a FULL commit's or the WAL fence's — ends the driver: the call that
-    /// issued it and every later one answer with the indeterminate-commit code, and a reopen of the
+    /// issued it answers indeterminate, every later one answers ended, and a reopen of the
     /// same storage reads the acknowledged row with the doubtful one whole or absent.
     #[test]
     fn a_failed_durable_sync_ends_the_driver_until_a_reopen() {
@@ -675,7 +677,7 @@ mod tests {
                     driver.checkpoint(Checkpoint::Truncate).unwrap_err(),
                     driver.close(true).unwrap_err(),
                 ] {
-                    assert_eq!(later.code(), "EMBEDDED_COMMIT_INDETERMINATE", "{later}");
+                    assert_eq!(later.code(), "EMBEDDED_STORE_ENDED", "{later}");
                 }
             }
             let reopened = Driver::new(&path, io).expect("reopen");

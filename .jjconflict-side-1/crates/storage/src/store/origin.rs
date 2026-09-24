@@ -1,0 +1,381 @@
+use super::{
+    origin_encode, origin_hash, origin_key, remote_result_content_hash, sql, text_value,
+    CommitOptions, CommitResult, Digest, DocWrite, FileStore, IdMapping, MutationCall,
+    MutationStatus, OriginKind, PendingUpload, RemoteMember, ResultEntry, RowHead, ScheduledJob,
+    Sha256, StorageError, Txn, Value, ORIGIN_FLAGS_NONE,
+};
+
+impl Txn<'_> {
+    pub(super) fn origin_write(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        self.origin_write_for_identity(&self.identity_key.read(), kind, record_key, payload)
+    }
+
+    pub(super) fn origin_write_for_identity(
+        &self,
+        identity_key: &str,
+        kind: OriginKind,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        self.origin_write_for_generation_identity(
+            self.driver.generation(),
+            identity_key,
+            kind,
+            record_key,
+            payload,
+        )
+    }
+
+    pub(super) fn origin_write_for_generation_identity(
+        &self,
+        generation: i64,
+        identity_key: &str,
+        kind: OriginKind,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        let kind = kind as i64;
+        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
+        self.driver.execute(
+            sql::bootstrap::WRITE_ORIGIN,
+            vec![
+                Value::from_i64(generation),
+                text_value(identity_key),
+                Value::from_i64(kind),
+                Value::Blob(record_key.to_vec()),
+                Value::from_i64(ORIGIN_FLAGS_NONE),
+                Value::Blob(payload.to_vec()),
+                Value::Blob(payload_hash),
+            ],
+        )
+    }
+
+    pub(super) fn origin_delete(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+    ) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::bootstrap::DELETE_ORIGIN,
+            vec![
+                Value::from_i64(self.driver.generation()),
+                text_value(self.identity_key),
+                Value::from_i64(kind as i64),
+                Value::Blob(record_key.to_vec()),
+            ],
+        )
+    }
+
+    pub(super) fn origin_json_write(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let payload = origin_encode(value)?;
+        self.origin_write(kind, record_key, &payload)
+    }
+
+    pub(super) fn origin_remote_projection_write(
+        &self,
+        head: &RowHead,
+    ) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::RemoteProjection,
+            &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
+            &serde_json::json!({
+                "table": head.table,
+                "localDocumentId": head.local_document_id,
+                "currentRevId": head.current_rev_id,
+                "serverDocumentId": head.server_document_id,
+                "projectionHash": head.projection_hash,
+                "currentRootId": head.current_root_id,
+                "currentNodeId": head.current_node_id,
+                "serverBase": head.server_base,
+                "serverRow": head.server_row,
+                "logicalClock": head.logical_clock,
+                "updatedTime": head.updated_time,
+            }),
+        )
+    }
+
+    pub(super) fn origin_remote_memberships_write(
+        &self,
+        subscription: &str,
+        members: &[RemoteMember],
+    ) -> Result<(), StorageError> {
+        const CHUNK_SIZE: usize = 256;
+        let generation = self.driver.generation();
+        let identity_key = self.identity_key.read();
+        let kind = OriginKind::RemoteMembership;
+        for chunk in members.chunks(CHUNK_SIZE) {
+            let mut params = Vec::with_capacity(chunk.len() * 7);
+            for member in chunk {
+                let record_key = origin_key(&[
+                    subscription.as_bytes(),
+                    member.table.as_bytes(),
+                    member.server_document_id.as_bytes(),
+                ]);
+                let value = serde_json::json!({
+                    "subscription": subscription,
+                    "table": member.table,
+                    "serverDocumentId": member.server_document_id,
+                    "rangeLower": null,
+                    "rangeUpper": null,
+                    "rangeOrder": null,
+                });
+                let payload = origin_encode(&value)?;
+                let payload_hash = origin_hash(
+                    &identity_key,
+                    kind as i64,
+                    &record_key,
+                    ORIGIN_FLAGS_NONE,
+                    &payload,
+                );
+                params.extend([
+                    Value::from_i64(generation),
+                    text_value(&identity_key),
+                    Value::from_i64(kind as i64),
+                    Value::Blob(record_key),
+                    Value::from_i64(ORIGIN_FLAGS_NONE),
+                    Value::Blob(payload),
+                    Value::Blob(payload_hash),
+                ]);
+            }
+            self.driver
+                .execute(&sql::bootstrap::write_origins(chunk.len()), params)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn origin_remote_result_write(
+        &self,
+        entry: &ResultEntry,
+    ) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::RemoteResult,
+            entry.key.as_bytes(),
+            &serde_json::json!({
+                "key": entry.key,
+                "function": entry.function,
+                "args": entry.args,
+                "schemaHash": entry.schema_hash,
+                "moduleHash": entry.module_hash,
+                "skeleton": base64::encode(&entry.skeleton),
+                "paths": base64::encode(&entry.paths),
+                "skeletonHash": entry.skeleton_hash,
+                "clock": entry.clock,
+            }),
+        )
+    }
+
+    pub(super) fn origin_remote_cursor_write(
+        &self,
+        subscription: &str,
+        cursor: Option<&str>,
+        result_key: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let state_hash = self.remote_subscription_state_hash(subscription)?;
+        let result_key = cursor.and(result_key);
+        let result_hash = result_key
+            .map(|key| {
+                self.result_read(key)?
+                    .as_ref()
+                    .map(remote_result_content_hash)
+                    .ok_or_else(|| {
+                        StorageError::IncompatibleStore(format!(
+                            "retained result {key} is missing; cursor was not written"
+                        ))
+                    })
+            })
+            .transpose()?;
+        let result_projection_hash = result_key
+            .map(|key| {
+                let result = self.result_read(key)?.ok_or_else(|| {
+                    StorageError::IncompatibleStore(format!(
+                        "retained result {key} is missing; cursor was not written"
+                    ))
+                })?;
+                self.remote_result_projection_hash(&result)
+            })
+            .transpose()?;
+        self.origin_json_write(
+            OriginKind::RemoteCursor,
+            subscription.as_bytes(),
+            &serde_json::json!({
+                "subscription": subscription,
+                "cursor": cursor,
+                "resultKey": result_key,
+                "resultHash": result_hash.map(base64::encode),
+                "resultProjectionHash": result_projection_hash.map(base64::encode),
+                "stateHash": base64::encode(state_hash),
+                "updatedTime": now_ms,
+            }),
+        )
+    }
+
+    pub(super) fn origin_device_document_write(
+        &self,
+        write: &DocWrite,
+    ) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::DeviceDocument,
+            &origin_key(&[write.table.as_bytes(), write.id.as_bytes()]),
+            &serde_json::json!({
+                "table": write.table,
+                "id": write.id,
+                "data": write.data,
+                "columns": write.cols.iter().map(|(name, value)| {
+                    serde_json::json!([name, base64::encode(value.encode_key())])
+                }).collect::<Vec<_>>(),
+                "creationTime": write.creation_time,
+            }),
+        )
+    }
+
+    pub(super) fn origin_local_field_write(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::LocalField,
+            &origin_key(&[table.as_bytes(), id.as_bytes(), field.as_bytes()]),
+            &serde_json::json!({
+                "table": table,
+                "id": id,
+                "field": field,
+                "value": value,
+            }),
+        )
+    }
+
+    pub(super) fn origin_id_mapping_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::IdMapping,
+            &origin_key(&[mapping.table.as_bytes(), mapping.local_id.as_bytes()]),
+            &serde_json::json!({
+                "table": mapping.table,
+                "localId": mapping.local_id,
+                "state": mapping.mapping.as_str(),
+                "convexId": mapping.convex_id(),
+                "createdTime": mapping.created_time,
+                "updatedTime": mapping.updated_time,
+            }),
+        )
+    }
+
+    pub(super) fn origin_schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::Schedule,
+            job.job_id.as_bytes(),
+            &serde_json::json!({
+                "jobId": job.job_id,
+                "kind": job.kind.as_str(),
+                "name": job.name,
+                "args": job.args,
+                "dueTime": job.due_time,
+                "state": job.state.as_str(),
+                "leaseUntil": job.state.lease_until(),
+                "createdTime": job.created_time,
+                "updatedTime": job.updated_time,
+            }),
+        )
+    }
+
+    pub(super) fn origin_upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::Upload,
+            upload.local_storage_id.as_bytes(),
+            &serde_json::json!({
+                "localStorageId": upload.local_storage_id,
+                "sha256": upload.sha256,
+                "size": upload.size,
+                "contentType": upload.content_type,
+                "lease": upload.lease.as_str(),
+                "owner": upload.lease.owner(),
+                "leaseUntil": upload.lease.lease_until(),
+                "createdTime": upload.created_time,
+                "updatedTime": upload.updated_time,
+            }),
+        )
+    }
+
+    pub(super) fn origin_blob_write(&self, input: &FileStore) -> Result<(), StorageError> {
+        let bytes_hash = self.origin_payload_write(&input.bytes)?;
+        self.origin_json_write(
+            OriginKind::Blob,
+            input.metadata.storage_id.as_bytes(),
+            &serde_json::json!({
+                "storageId": input.metadata.storage_id,
+                "sha256": input.metadata.sha256,
+                "size": input.metadata.size,
+                "contentType": input.metadata.content_type,
+                "source": input.metadata.source,
+                "createdTime": input.metadata.created_time,
+                "updatedTime": input.metadata.updated_time,
+                "bytesHash": base64::encode(bytes_hash),
+            }),
+        )
+    }
+
+    pub(super) fn origin_mutation_write(
+        &self,
+        call: &MutationCall,
+        status: MutationStatus,
+        result: Option<&str>,
+        error: Option<&str>,
+        commit_seq: Option<i64>,
+    ) -> Result<(), StorageError> {
+        self.origin_json_write(
+            OriginKind::Mutation,
+            call.mutation_id.as_bytes(),
+            &serde_json::json!({
+                "mutationId": call.mutation_id,
+                "name": call.name,
+                "args": call.args,
+                "status": status.as_str(),
+                "result": result,
+                "error": error,
+                "commitSeq": commit_seq,
+            }),
+        )
+    }
+
+    pub(super) fn origin_committed_mutation_write(
+        &self,
+        options: &CommitOptions,
+        result: &CommitResult,
+    ) -> Result<(), StorageError> {
+        let Some(mutation_id) = options.mutation_id() else {
+            return Ok(());
+        };
+        let call = self.mutation_call(mutation_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("committed mutation call missing".to_owned())
+        })?;
+        self.origin_mutation_write(
+            &call,
+            MutationStatus::Committed,
+            options.mutation_result(),
+            None,
+            Some(result.commit_seq),
+        )
+    }
+
+    pub(super) fn origin_payload_write(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
+        let hash = Sha256::digest(bytes).to_vec();
+        self.driver.execute(
+            sql::bootstrap::WRITE_ORIGIN_PAYLOAD,
+            vec![Value::Blob(hash.clone()), Value::Blob(bytes.to_vec())],
+        )?;
+        Ok(hash)
+    }
+}

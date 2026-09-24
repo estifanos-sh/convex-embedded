@@ -1,0 +1,104 @@
+{
+  "law": "delivery.converges",
+  "name": "a group whose dependency has not arrived contributes nothing until it does",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "page",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "alice:1:0",
+          "containerId": "page",
+          "key": "first",
+          "value": {
+            "type": "string",
+            "value": "one"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "alice:2:0",
+          "containerId": "page",
+          "key": "second",
+          "value": {
+            "type": "string",
+            "value": "two"
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2"],
+    ["alice:2", "alice:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:2"],
+      "expected": {
+        "page": {
+          "kind": "map",
+          "entries": []
+        }
+      }
+    },
+    {
+      "delivery": ["alice:1"],
+      "expected": {
+        "page": {
+          "kind": "map",
+          "entries": [
+            {
+              "key": "first",
+              "value": {
+                "type": "string",
+                "value": "one"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "expected": {
+    "page": {
+      "kind": "map",
+      "entries": [
+        {
+          "key": "first",
+          "value": {
+            "type": "string",
+            "value": "one"
+          }
+        },
+        {
+          "key": "second",
+          "value": {
+            "type": "string",
+            "value": "two"
+          }
+        }
+      ]
+    }
+  }
+}

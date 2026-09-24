@@ -1,0 +1,315 @@
+import { record } from "../lib/record";
+import {
+  CommitTsPlaceholder,
+  compareValues,
+  convexToJson,
+  jsonToConvex,
+  type JSONValue,
+  type Value as ConvexValue,
+} from "convex/values";
+import { pendingColumn } from "../storage/types";
+
+// Convex decodes every `$commitTs` to one shared instance; identity comparisons rely on that.
+const placeholder = jsonToConvex({ $commitTs: null });
+if (!(placeholder instanceof CommitTsPlaceholder)) {
+  throw new Error("convex/values did not decode $commitTs to its placeholder");
+}
+export const commitTsPlaceholder: CommitTsPlaceholder = placeholder;
+
+const MAX_FIELD_NAME_LENGTH = 1024;
+const MIN_INT64 = -(1n << 63n);
+const MAX_INT64 = (1n << 63n) - 1n;
+const MAX_ARRAY_LENGTH = 8192;
+const MAX_OBJECT_FIELDS = 1024;
+const MAX_NESTING_DEPTH = 16;
+
+// Hermes has no isWellFormed; a string it cannot check is admitted.
+const HAS_IS_WELL_FORMED = typeof String.prototype.isWellFormed === "function";
+
+interface Frozen {
+  bytes: number;
+  shareable: boolean;
+}
+
+/** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
+export class Value {
+  static readonly view = Symbol("value.view");
+
+  static encode(value: unknown): string {
+    return JSON.stringify(Value.json(value));
+  }
+
+  static decode(text: string): ConvexValue {
+    return jsonToConvex(Value.parse(text));
+  }
+
+  /** Parsed JSON text: without a reviver, `JSON.parse` yields nothing outside `JSONValue`. */
+  static parse(text: string): JSONValue {
+    const parsed: JSONValue = JSON.parse(text);
+    return parsed;
+  }
+
+  /** The value's Convex JSON; the walk that produces it is the check. */
+  static json(value: unknown): JSONValue {
+    if (value === undefined) return null;
+    const walk: Walk = new Walk();
+    walk.verify(value, "value", 0);
+    return convexToJson(value);
+  }
+
+  /** Whether `value` is a Convex value; the first thing that is not one is named in the throw. */
+  static verify(value: unknown, path: string): void {
+    const walk: Walk = new Walk();
+    walk.verify(value, path, 0);
+  }
+
+  /**
+   * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
+   * stay inside the handler, while the returned snapshot must still pass through its read traps.
+   */
+  static check(value: unknown): ConvexValue {
+    if (value === undefined) return null;
+    const walk: Walk = new Walk();
+    walk.verify(value, "value", 0);
+    if (walk.aliasable && !walk.views) return value;
+    const copied = Value.clone(value);
+    if (walk.aliasable) Value.freeze(copied);
+    return copied;
+  }
+
+  static object(value: unknown): Record<string, ConvexValue | undefined> {
+    const checked = Value.check(value);
+    if (
+      typeof checked !== "object" ||
+      checked === null ||
+      checked instanceof CommitTsPlaceholder ||
+      Array.isArray(checked) ||
+      checked instanceof ArrayBuffer
+    ) {
+      throw new Error("expected a Convex object");
+    }
+    return checked;
+  }
+
+  /** A deep copy of a checked tree; a view becomes its own buffer and an absent field is dropped. */
+  static clone<T>(value: T): T;
+  static clone(value: unknown): unknown {
+    if (value === null || typeof value !== "object") return value;
+    if (value === commitTsPlaceholder) return value;
+    if (value instanceof ArrayBuffer) return value.slice(0);
+    if (ArrayBuffer.isView(value)) {
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
+    }
+    if (Array.isArray(value)) return value.map((entry: unknown) => Value.clone(entry));
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) out[key] = Value.clone(entry);
+    }
+    return out;
+  }
+
+  /** Freezes every object in the tree; the estimate is what caching it costs. */
+  static freeze(value: unknown): Frozen {
+    const walk = new Walk();
+    return { bytes: walk.freeze(value), shareable: !walk.binary };
+  }
+
+  /** Whether the tree holds a pending commit timestamp anywhere. */
+  static pending(value: unknown): boolean {
+    if (value === commitTsPlaceholder) return true;
+    if (value === null || typeof value !== "object") return false;
+    if (Array.isArray(value)) return value.some((entry) => Value.pending(entry));
+    return Object.values(value).some((entry) => Value.pending(entry));
+  }
+
+  static settled(value: unknown, surface: string): void {
+    if (Value.pending(value)) {
+      throw new Error(`${surface} cannot contain db.vars.commitTs outside a mutation write.`);
+    }
+  }
+
+  /** The tree with every pending commit timestamp replaced by the one the commit assigned. */
+  static resolve<T extends Record<string, unknown>>(value: T, timestamp: bigint): T;
+  static resolve(value: unknown, timestamp: bigint): unknown;
+  static resolve(value: unknown, timestamp: bigint): unknown {
+    if (value === commitTsPlaceholder) return timestamp;
+    if (Array.isArray(value)) return value.map((entry) => Value.resolve(entry, timestamp));
+    const fields = Value.plain(value);
+    if (fields === undefined) return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(fields)) out[key] = Value.resolve(entry, timestamp);
+    return out;
+  }
+
+  /** Replaces Convex's tagged JSON encodings inside a stored document with their values, in place. */
+  static revive(doc: Record<string, unknown>): void {
+    for (const key of Object.keys(doc)) doc[key] = revived(doc[key]);
+  }
+
+  static equal(a: unknown, b: unknown): boolean {
+    return Value.compare(a, b) === 0;
+  }
+
+  /** Convex's ordering, with a pending commit timestamp placed at the top of the int64 range. */
+  static compare(a: unknown, b: unknown): number {
+    const held = (value: unknown) => value as ConvexValue | undefined;
+    const aPending = a === commitTsPlaceholder || pendingColumn(a) !== undefined;
+    const bPending = b === commitTsPlaceholder || pendingColumn(b) !== undefined;
+    if (aPending) {
+      if (bPending) return 0;
+      if (b === MAX_INT64) return -1;
+      return compareValues(MAX_INT64, held(b));
+    }
+    if (bPending) {
+      if (a === MAX_INT64) return 1;
+      return compareValues(held(a), MAX_INT64);
+    }
+    return compareValues(held(a), held(b));
+  }
+
+  /** The value as a plain object, or `undefined` for anything with another prototype. */
+  static plain(value: unknown): Record<string, unknown> | undefined {
+    const fields = record(value);
+    if (fields === undefined) return undefined;
+    const prototype: { constructor?: { name?: string } } | null = Object.getPrototypeOf(fields);
+    return prototype === null ||
+      prototype === Object.prototype ||
+      prototype.constructor?.name === "Object"
+      ? fields
+      : undefined;
+  }
+}
+
+function revived(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) value[i] = revived(value[i]);
+    return value;
+  }
+  const fields = Value.plain(value);
+  if (fields === undefined) return value;
+  const keys = Object.keys(fields);
+  const [tag = ""] = keys;
+  const tagged = fields[tag];
+  // Convex's tagged encodings carry a string (`$integer`, `$float`, `$bytes`) or `null`.
+  if (keys.length === 1 && tag.startsWith("$") && (typeof tagged === "string" || tagged === null)) {
+    return jsonToConvex({ [tag]: tagged });
+  }
+  for (const key of keys) fields[key] = revived(fields[key]);
+  return fields;
+}
+
+/** One traversal of a tree: what it found decides whether the tree can be shared as it is. */
+class Walk {
+  aliasable = true;
+  binary = false;
+  views = false;
+
+  verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
+    if (value === null || value === commitTsPlaceholder) return;
+    switch (typeof value) {
+      case "string":
+        if (HAS_IS_WELL_FORMED && !value.isWellFormed()) {
+          throw new Error(`${path}: string is not valid Unicode (contains an unpaired surrogate).`);
+        }
+        return;
+      case "boolean":
+      case "number":
+        return;
+      case "bigint":
+        if (value < MIN_INT64 || value > MAX_INT64) {
+          throw new Error(`${path}: BigInt ${value} does not fit into a 64-bit signed integer.`);
+        }
+        return;
+      case "object":
+        break;
+      default:
+        throw new Error(`${path} is not a valid Convex value: unexpected ${typeof value}`);
+    }
+    if (depth > MAX_NESTING_DEPTH) {
+      throw new Error(`${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`);
+    }
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      this.aliasable = false;
+      return;
+    }
+    if (Reflect.get(value, Value.view) === true) this.views = true;
+    if (!Object.isFrozen(value)) this.aliasable = false;
+    if (Array.isArray(value)) {
+      if (value.length > MAX_ARRAY_LENGTH) {
+        throw new Error(
+          `${path}: array has ${value.length} values, exceeding the maximum ${MAX_ARRAY_LENGTH}.`,
+        );
+      }
+      value.forEach((entry, index) => {
+        if (entry === undefined) throw new Error(`undefined array element at ${path}[${index}]`);
+        this.verify(entry, `${path}[${index}]`, depth + 1);
+      });
+      return;
+    }
+    const fields = Value.plain(value);
+    if (!fields) throw new Error(`${path} must be a plain Convex object`);
+    let count = 0;
+    for (const [key, entry] of Object.entries(fields)) {
+      if (entry === undefined) continue;
+      fieldName(key, path);
+      if ((count += 1) > MAX_OBJECT_FIELDS) {
+        throw new Error(`${path}: object has more than the maximum ${MAX_OBJECT_FIELDS} fields.`);
+      }
+      this.verify(entry, `${path}.${key}`, depth + 1);
+    }
+  }
+
+  freeze(value: unknown): number {
+    if (value === undefined || value === null) return 16;
+    switch (typeof value) {
+      case "boolean":
+      case "number":
+        return 8;
+      case "string":
+        return 24 + value.length * 2;
+      case "object":
+        break;
+      default:
+        return 16;
+    }
+    if (value === commitTsPlaceholder) return 16;
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+      this.binary = true;
+      return 24 + value.byteLength;
+    }
+    let bytes: number;
+    if (Array.isArray(value)) {
+      bytes = 32 + value.length * 8;
+      for (const entry of value) bytes += this.freeze(entry);
+    } else {
+      bytes = 48;
+      for (const [key, entry] of Object.entries(value)) {
+        bytes += 24 + key.length * 2 + this.freeze(entry);
+      }
+    }
+    Object.freeze(value);
+    return bytes;
+  }
+}
+
+function fieldName(key: string, path: string): void {
+  if (key.length === 0) {
+    throw new Error(`${path}: field names must be nonempty.`);
+  }
+  if (key.length > MAX_FIELD_NAME_LENGTH) {
+    throw new Error(
+      `${path}: field name ${key} exceeds maximum field name length ${MAX_FIELD_NAME_LENGTH}.`,
+    );
+  }
+  if (key.startsWith("$")) {
+    throw new Error(`${path}: field name ${key} starts with a '$', which is reserved.`);
+  }
+  for (let i = 0; i < key.length; i += 1) {
+    const charCode = key.charCodeAt(i);
+    if (charCode < 32 || charCode >= 127) {
+      throw new Error(
+        `${path}: field name ${key} has invalid character '${key[i]}': field names can only contain non-control ASCII characters`,
+      );
+    }
+  }
+}

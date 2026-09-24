@@ -1,0 +1,102 @@
+{
+  "law": "sequence.stable-placement",
+  "name": "a move does not resurrect a retracted element",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "blocks",
+      "kind": "sequence"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "sequenceInsert",
+          "id": "alice:1:0",
+          "containerId": "blocks",
+          "elementId": "alice:1:0",
+          "afterPositionId": null,
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "sequenceInsert",
+          "id": "alice:2:0",
+          "containerId": "blocks",
+          "elementId": "alice:2:0",
+          "afterPositionId": "alice:1:0",
+          "value": {
+            "type": "string",
+            "value": "B"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:3",
+      "actorId": "alice",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2"],
+      "operations": [
+        {
+          "type": "sequenceMove",
+          "id": "alice:3:0",
+          "containerId": "blocks",
+          "elementId": "alice:1:0",
+          "afterPositionId": "alice:2:0"
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2"],
+      "operations": [
+        {
+          "type": "sequenceRetract",
+          "id": "bob:1:0",
+          "containerId": "blocks",
+          "elementId": "alice:1:0"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2", "alice:3", "bob:1"],
+    ["bob:1", "alice:3", "alice:2", "alice:1"]
+  ],
+  "expected": {
+    "blocks": {
+      "kind": "sequence",
+      "elements": [
+        {
+          "id": "alice:2:0",
+          "value": {
+            "type": "string",
+            "value": "B"
+          }
+        }
+      ]
+    }
+  }
+}

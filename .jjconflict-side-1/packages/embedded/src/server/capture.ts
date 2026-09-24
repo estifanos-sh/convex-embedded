@@ -1,0 +1,487 @@
+import { ConvexError } from "convex/values";
+import type { GenericId } from "convex/values";
+import type {
+  GenericDataModel,
+  GenericDatabaseReader,
+  GenericDatabaseWriter,
+  GenericDocument,
+  GenericQueryCtx,
+} from "convex/server";
+
+import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/server";
+import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
+import { record } from "../lib/record";
+import { assertReplicatedTable, projectWireDoc } from "../schema/define";
+import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/disclosure";
+import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
+import { ProjectedQuery } from "./hosted";
+import type { Embedded } from "./define";
+import type { QueryMergeDisclosure, QueryRow } from "./query";
+import type { RevisionExpectation } from "./revision";
+
+export type HostedReader = GenericDatabaseReader<GenericDataModel>;
+export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
+// Convex does not export its `PatchValue`; this is its definition.
+export type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
+type Address = { table: string; rowId: string };
+
+const MAX_CAPTURED_ROWS = 1_024;
+
+export function memberKey(table: string, rowId: string): string {
+  return `${table}\u0000${rowId}`;
+}
+
+/**
+ * The `ctx.db` a replicated function sees, and the record of what it did through it: every read
+ * projected to the replicated shape with its collaborative fields materialized, the rows a query
+ * read for its subscription, and the rows a mutation wrote for its settlement.
+ */
+export class Capture implements HostedWriter {
+  private readonly real: HostedReader;
+  private readonly tables: readonly string[];
+  private readonly touched = new Map<
+    string,
+    { table: string; id: string; inserted: boolean; before: GenericDocument | null; plain: boolean }
+  >();
+  private readonly insertOrder: Array<{ table: string; id: string }> = [];
+  private readonly initialMerge = new Map<string, Map<string, unknown>>();
+  private readonly overlays = new Map<string, GenericDocument>();
+  private readonly restoreGrants = new Map<string, RevisionExpectation>();
+  private readonly captured = new Map<string, QueryRow>();
+  /**
+   * Rows read in this transaction, by table and id. One replay reads the same row for its
+   * witness, its handler, its merge write, and its change set; each read is a database round
+   * trip, so a row is read once and dropped when this capture writes it.
+   */
+  private readonly rows = new Map<string, GenericDocument | null>();
+  private hostedOnly = false;
+
+  constructor(
+    private readonly ctx: Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">,
+    private readonly installation: Embedded,
+    private readonly disclosure: QueryMergeDisclosure | undefined,
+    private readonly writes?: HostedWriter,
+  ) {
+    this.real = ctx.db;
+    this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
+  }
+
+  get placements(): Embedded["placements"] {
+    return this.installation.placements;
+  }
+
+  get system(): HostedReader["system"] {
+    return this.real.system;
+  }
+
+  get vars(): HostedWriter["vars"] {
+    return this.writer().vars;
+  }
+
+  normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
+    return this.real.normalizeId(table, id);
+  }
+
+  async get(
+    ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
+  ): Promise<GenericDocument | null> {
+    const [table, id] = address.length === 2 ? address : this.address(address[0]);
+    if (table === undefined || id === undefined) return null;
+    assertReplicatedTable(this.installation.tableNames, table);
+    return this.project(table, await this.row(table, id));
+  }
+
+  query(table: string): ProjectedQuery {
+    assertReplicatedTable(this.installation.tableNames, table);
+    return new ProjectedQuery(this, table, this.real.query(table));
+  }
+
+  async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
+    assertReplicatedTable(this.installation.tableNames, table);
+    this.assertReplicatedWrite(table, value);
+    this.assertHostedMergeInsert(table, value);
+    const id = await this.writer().insert(table, this.plainValue(table, value));
+    this.recordInitialMerge(table, id, value);
+    const key = memberKey(table, id);
+    if (!this.touched.has(key)) {
+      this.touched.set(key, { table, id, inserted: true, before: null, plain: true });
+    }
+    this.insertOrder.push({ table, id });
+    return id;
+  }
+
+  async patch(
+    tableOrId: string,
+    idOrValue: GenericId<string> | PatchValue<GenericDocument>,
+    maybeValue?: PatchValue<GenericDocument>,
+  ): Promise<void> {
+    const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
+    this.assertPlain(table, value);
+    this.assertReplicatedWrite(table, value);
+    await this.track(table, id, true);
+    await this.writer().patch(table, id, this.plainValue(table, value));
+    this.rows.delete(memberKey(table, id));
+  }
+
+  async replace(
+    tableOrId: string,
+    idOrValue: GenericId<string> | GenericDocument,
+    maybeValue?: GenericDocument,
+  ): Promise<void> {
+    const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
+    const restore = this.revisionRestores("replace", table, id, value);
+    if (!restore) {
+      this.assertPlain(table, value);
+      this.assertReplicatedWrite(table, value);
+    }
+    await this.track(table, id, true);
+    const replaced = restore
+      ? value
+      : this.withPreservedRemoteMerge(table, value, await this.row(table, id));
+    await this.writer().replace(table, id, this.plainValue(table, replaced));
+    this.rows.delete(memberKey(table, id));
+    if (restore) this.restoreGrants.delete(memberKey(table, id));
+  }
+
+  async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
+    const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
+    const restore = this.revisionRestores("delete", table, id, undefined);
+    await this.track(table, id, true);
+    await this.writer().delete(table, id);
+    this.rows.delete(memberKey(table, id));
+    if (restore) this.restoreGrants.delete(memberKey(table, id));
+  }
+
+  /** A hosted row by its string id, or `null` when the id is not one of the table's. */
+  async known(table: string, id: string): Promise<GenericDocument | null> {
+    const found = this.real.normalizeId(table, id);
+    return found === null ? null : this.row(table, found);
+  }
+
+  /** `known`, projected as the function sees it. */
+  async visible(table: string, id: string): Promise<GenericDocument | null> {
+    return this.project(table, await this.known(table, id));
+  }
+
+  /** The row as the deployment holds it, read once per transaction until this capture writes it. */
+  async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+    const key = memberKey(table, id);
+    const cached = this.rows.get(key);
+    if (cached !== undefined) return cached === null ? null : structuredClone(cached);
+    const current = await this.real.get(table, id);
+    this.rows.set(key, current);
+    return current === null ? null : structuredClone(current);
+  }
+
+  async project(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
+    if (row === null) return null;
+    return (await this.projectRows(table, [row]))[0] ?? null;
+  }
+
+  /**
+   * A batch of hosted rows projected to the replicated shape, their disclosed collaborative
+   * fields materialized in one component read, and each recorded as a row the query read.
+   */
+  async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
+    const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
+    const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
+    const fields = disclosedFields(this.disclosure, table, declared);
+    const required = new Map(
+      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
+        merge.optional !== true && fields.includes(field) ? [[field, merge.kind]] : [],
+      ),
+    );
+    const missing = rows.flatMap((row) =>
+      typeof row._id === "string" && !this.overlays.has(memberKey(table, row._id))
+        ? [{ table, rowId: row._id, fields }]
+        : [],
+    );
+    // The component materializes a bounded number of rows and fields per read; a wider page is
+    // read in as many bounded batches as it takes.
+    const batch = Math.max(
+      1,
+      Math.min(
+        MAX_MATERIALIZE_ROWS,
+        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, fields.length)),
+      ),
+    );
+    for (let start = 0; fields.length > 0 && start < missing.length; start += batch) {
+      const rows = missing.slice(start, start + batch);
+      const hydrated = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
+        rows,
+      });
+      const byId = new Map(hydrated.map((overlay) => [overlay.rowId, overlay.values]));
+      for (const { rowId } of rows) {
+        this.overlays.set(
+          memberKey(table, rowId),
+          fillMergeValues(required, byId.get(rowId) ?? {}),
+        );
+      }
+    }
+    return rows.map((row) => {
+      if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
+      const key = memberKey(table, row._id);
+      const materialized = { ...row, ...this.overlays.get(key) };
+      for (const [field, value] of this.initialMerge.get(key) ?? []) {
+        assignFieldPath(materialized, field, value);
+      }
+      const visible = guardDisclosure(table, materialized, declared, fields);
+      if (this.writes === undefined) {
+        this.captured.set(key, {
+          table,
+          rowId: row._id,
+          fields: visible,
+          // Replication scope: a client that subscribes to this table replicates every declared
+          // merge field, so a second client holds the body manifest without any query asking for
+          // it. The disclosed `fields` above govern what this query returns and materialises, and
+          // which fields' history the pull carries.
+          mergeFields: declared,
+          ...(hidesMergeFields(declared, fields) ? { disclosedFields: fields } : {}),
+        });
+        this.assertBound();
+      }
+      return visible;
+    });
+  }
+
+  /** Rows a nested replicated query read, joined to this capture's. */
+  add(rows: QueryRow[]): void {
+    for (const row of rows) this.captured.set(memberKey(row.table, row.rowId), row);
+    this.assertBound();
+  }
+
+  /** Every row this query read, for the subscription that replicates them. */
+  read(): QueryRow[] {
+    return [...this.captured.values()];
+  }
+
+  inserts(): Array<{ ordinal: number; table: string; id: string }> {
+    return this.insertOrder.map((insert, ordinal) => ({ ordinal, ...insert }));
+  }
+
+  inserted(table: string, id: string): boolean {
+    return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
+  }
+
+  rejectHostedMerge(): void {
+    this.hostedOnly = true;
+  }
+
+  revisionRestore(expectation: RevisionExpectation): void {
+    this.restoreGrants.set(memberKey(expectation.table, expectation.rowId), expectation);
+  }
+
+  /** A nested mutation may have moved a collaborative field; its materialized value is re-read. */
+  clearMaterialized(): void {
+    this.overlays.clear();
+  }
+
+  async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
+    const changes = [];
+    for (const touched of this.touched.values()) {
+      const current = await this.known(touched.table, touched.id);
+      if (current === null && touched.inserted) continue;
+      changes.push(await wireChange(this.installation, touched.table, touched.id, current));
+    }
+    return changes;
+  }
+
+  mergeOnlyRows(): Set<string> {
+    const keys = new Set<string>();
+    for (const touched of this.touched.values()) {
+      if (!touched.plain) keys.add(memberKey(touched.table, touched.id));
+    }
+    return keys;
+  }
+
+  initializers(): Array<Address & { field: string; value: unknown }> {
+    return [...this.initialMerge].flatMap(([key, fields]) => {
+      const [table = "", rowId = ""] = key.split("\u0000");
+      return [...fields].map(([field, value]) => ({ table, rowId, field, value }));
+    });
+  }
+
+  async writeMerge(effect: Address): Promise<void> {
+    await this.track(effect.table, effect.rowId, false);
+  }
+
+  /** Rows of collaborative tables this mutation deleted, whose fields the component still holds. */
+  async deletedMergeRows(): Promise<Address[]> {
+    const rows: Address[] = [];
+    for (const touched of this.touched.values()) {
+      if (touched.inserted || !this.installation.mergeFields.has(touched.table)) continue;
+      if ((await this.known(touched.table, touched.id)) === null) {
+        rows.push({ table: touched.table, rowId: touched.id });
+      }
+    }
+    return rows;
+  }
+
+  private writer(): HostedWriter {
+    if (this.writes === undefined) throw new Error("A replicated query cannot write.");
+    return this.writes;
+  }
+
+  /** The table an unqualified id addresses, or none when no visible table claims it. */
+  private address(id: string): [table?: string, id?: GenericId<string>] {
+    for (const table of this.tables) {
+      const known = this.real.normalizeId(table, id);
+      if (known !== null) return [table, known];
+    }
+    return [];
+  }
+
+  private located(id: string): [table: string, id: GenericId<string>] {
+    const [table, known] = this.address(id);
+    if (table === undefined || known === undefined) {
+      throw new Error("Unable to resolve the table for an unqualified document ID.");
+    }
+    return [table, known];
+  }
+
+  private write<V extends PatchValue<GenericDocument>>(
+    tableOrId: string,
+    idOrValue: GenericId<string> | V,
+    maybeValue: V | undefined,
+  ): [table: string, id: GenericId<string>, value: V] {
+    if (typeof idOrValue === "string") {
+      if (maybeValue === undefined) throw new Error("A table write needs the document value.");
+      return [tableOrId, idOrValue, maybeValue];
+    }
+    return [...this.located(tableOrId), idOrValue];
+  }
+
+  private assertBound(): void {
+    if (this.captured.size > MAX_CAPTURED_ROWS) {
+      throw new Error(`Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`);
+    }
+  }
+
+  private assertHostedMergeInsert(table: string, value: GenericDocument): void {
+    if (!this.hostedOnly) return;
+    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
+      if (fieldValue(value, field) === undefined) continue;
+      throw new ConvexError({
+        code: "EMBEDDED_UNSUPPORTED",
+        message: `A hosted insert cannot create the collaborative field ${table}.${field}: its initial causal state is authored by an Embedded client. Insert this row through a replicated mutation called from an Embedded client.`,
+      });
+    }
+  }
+
+  private revisionRestores(
+    kind: "replace" | "delete",
+    table: string,
+    id: string,
+    value: unknown,
+  ): boolean {
+    const grant = this.restoreGrants.get(memberKey(table, id));
+    if (!grant) return false;
+    if (kind === "delete") return grant.deleted;
+    return !grant.deleted && canonicalJson(value) === canonicalJson(grant.value);
+  }
+
+  private assertPlain(table: string, value: PatchValue<GenericDocument>): void {
+    const declared = this.installation.mergeFields.get(table);
+    if (!declared) return;
+    for (const field of Object.keys(value)) {
+      if (declared.has(field)) {
+        throw new ConvexError({
+          code: "EMBEDDED_MERGE_WRITE",
+          message: `Use ctx.db.${declared.get(field)?.kind} intent methods for ${table}.${field}.`,
+        });
+      }
+    }
+  }
+
+  private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
+    const fields = this.installation.mergeFields.get(table);
+    if (!fields || fields.size === 0) return value;
+    const plain: T = { ...value };
+    for (const field of fields.keys()) assignFieldPath(plain, field, DELETE_FIELD);
+    return plain;
+  }
+
+  private withPreservedRemoteMerge(
+    table: string,
+    value: GenericDocument,
+    current: GenericDocument | null,
+  ): GenericDocument {
+    const preserved = Object.fromEntries(
+      this.installation.placements.fields[table]?.remote.flatMap((field) =>
+        current && Object.hasOwn(current, field) ? [[field, current[field]]] : [],
+      ) ?? [],
+    );
+    return { ...value, ...preserved };
+  }
+
+  private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
+    const declared = this.installation.mergeFields.get(table);
+    if (!declared) return;
+    const initial = new Map<string, unknown>();
+    for (const [field, { kind }] of declared) {
+      const initialValue = fieldValue(value, field);
+      if (
+        initialValue !== undefined &&
+        canonicalJson(initialValue) !== canonicalJson(emptyMergeValue(kind))
+      ) {
+        initial.set(field, initialValue);
+      }
+    }
+    if (initial.size > 0) this.initialMerge.set(memberKey(table, id), initial);
+  }
+
+  private assertReplicatedWrite(table: string, value: PatchValue<GenericDocument>): void {
+    const fields = this.installation.placements.fields[table];
+    const forbidden = new Set([...(fields?.remote ?? []), ...(fields?.local ?? [])]);
+    const field = Object.keys(value).find((name) => forbidden.has(name));
+    if (field !== undefined) {
+      throw new Error(`Replicated functions cannot write non-replicated field ${table}.${field}.`);
+    }
+  }
+
+  private async track(table: string, id: string, plain: boolean): Promise<void> {
+    const key = memberKey(table, id);
+    const existing = this.touched.get(key);
+    if (existing) {
+      if (plain) existing.plain = true;
+      return;
+    }
+    const before = await this.known(table, id);
+    this.touched.set(key, { table, id, inserted: false, before, plain });
+  }
+}
+
+/** One row's replicated state as the wire carries it: its projected fields, or its absence. */
+export async function wireChange(
+  { placements, mergeFields }: Embedded,
+  table: string,
+  rowId: string,
+  row: GenericDocument | null,
+) {
+  if (row === null) return { op: "del" as const, table, rowId, plainHash: await hashValue(null) };
+  const fields = projectWireDoc(placements, table, row);
+  const plainHash = await hashDocument(fields, mergeFields.get(table)?.keys());
+  return { op: "put" as const, table, rowId, fields, plainHash };
+}
+
+const DELETE_FIELD = Symbol("delete field");
+
+function assignFieldPath(value: Record<string, unknown>, path: string, written: unknown): void {
+  const parts = path.split(".");
+  const last = parts.pop();
+  if (!last) return;
+  let current: Record<string, unknown> = value;
+  for (const part of parts) {
+    const child = record(current[part]);
+    if (written === DELETE_FIELD) {
+      if (child === undefined) return;
+      current = child;
+    } else {
+      const next = { ...child };
+      current[part] = next;
+      current = next;
+    }
+  }
+  if (written === DELETE_FIELD) delete current[last];
+  else current[last] = written;
+}

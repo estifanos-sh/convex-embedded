@@ -1,0 +1,119 @@
+use std::collections::HashMap;
+
+use super::MaterializedTreeEntry;
+use crate::token::PositionAffinity;
+
+#[derive(Default)]
+pub struct TreeRead {
+    pub(super) entries: Vec<MaterializedTreeEntry>,
+    nodes: HashMap<crate::NodeId, usize>,
+    roots: Vec<usize>,
+    children: HashMap<String, Vec<usize>>,
+    root_positions: HashMap<String, (usize, bool)>,
+    positions: HashMap<String, HashMap<String, (usize, bool)>>,
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) visits: std::sync::atomic::AtomicUsize,
+}
+
+impl TreeRead {
+    pub(super) fn new(
+        entries: Vec<MaterializedTreeEntry>,
+        order: HashMap<Option<&str>, Vec<(&str, bool)>>,
+    ) -> Self {
+        let mut nodes = HashMap::new();
+        let mut roots = Vec::new();
+        let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if let Some(node) = entry.production_node_id {
+                nodes.insert(node, index);
+            }
+            match entry.parent_node_id.as_deref() {
+                Some(parent) => children.entry(parent.to_owned()).or_default().push(index),
+                None => roots.push(index),
+            }
+        }
+        let mut root_positions = HashMap::new();
+        let mut positions = HashMap::new();
+        for (parent, placements) in order {
+            let mut before = 0;
+            let mut indexed = HashMap::new();
+            for (id, visible) in placements {
+                indexed.entry(id.to_owned()).or_insert((before, visible));
+                before += usize::from(visible);
+            }
+            match parent {
+                Some(parent) => {
+                    positions.insert(parent.to_owned(), indexed);
+                }
+                None => root_positions = indexed,
+            }
+        }
+        Self {
+            entries,
+            nodes,
+            roots,
+            children,
+            root_positions,
+            positions,
+            #[cfg(any(test, feature = "testkit"))]
+            visits: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    #[must_use]
+    pub fn get(&self, node: &crate::NodeId) -> Option<&MaterializedTreeEntry> {
+        #[cfg(any(test, feature = "testkit"))]
+        self.visits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.nodes.get(node).map(|index| &self.entries[*index])
+    }
+
+    pub fn list(
+        &self,
+        parent: Option<&str>,
+        start: usize,
+    ) -> impl ExactSizeIterator<Item = &MaterializedTreeEntry> + DoubleEndedIterator {
+        let children = match parent {
+            Some(parent) => self.children.get(parent).map_or(&[][..], Vec::as_slice),
+            None => self.roots.as_slice(),
+        };
+        children
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .map(|index| {
+                #[cfg(any(test, feature = "testkit"))]
+                self.visits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                &self.entries[*index]
+            })
+    }
+
+    pub(super) fn children(&self, parent: Option<&str>) -> &[usize] {
+        match parent {
+            Some(parent) => self.children.get(parent).map_or(&[][..], Vec::as_slice),
+            None => self.roots.as_slice(),
+        }
+    }
+
+    pub(super) fn entry(&self, index: usize) -> &MaterializedTreeEntry {
+        #[cfg(any(test, feature = "testkit"))]
+        self.visits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &self.entries[index]
+    }
+
+    pub(super) fn position(
+        &self,
+        parent: Option<&str>,
+        anchor: &str,
+        affinity: PositionAffinity,
+    ) -> Option<usize> {
+        let positions = match parent {
+            Some(parent) => self.positions.get(parent)?,
+            None => &self.root_positions,
+        };
+        let (before, visible) = positions.get(anchor)?;
+        Some(before + usize::from(affinity == PositionAffinity::Left && *visible))
+    }
+}

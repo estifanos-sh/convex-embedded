@@ -1,0 +1,377 @@
+use super::{json_decode, json_map_str, text_value, FieldAt, StorageError, Txn, Value, READ_CAP};
+use crate::row::Row;
+use crate::sql;
+
+/// One effect row as `READ_EFFECTS` and `READ_EFFECT_BY_ID` select it.
+fn effect_record(
+    row: Row<'_>,
+    at: &FieldAt<'_>,
+    epoch: i64,
+) -> Result<crate::types::MergeEffectRecord, StorageError> {
+    let effect = crate::types::MergeEffectRecord {
+        effect_id: row.text(0)?,
+        actor_id: row.optional_text(1)?,
+        table: at.table.to_owned(),
+        row_id: at.row_id.to_owned(),
+        field: at.field.to_owned(),
+        kind: crate::types::MergeFieldKind::decode(&row.text(2)?)
+            .ok_or_else(|| json_decode("merge effect kind"))?,
+        epoch,
+        hash: row.text(3)?,
+        intent: row
+            .optional_text(4)?
+            .map(|intent| {
+                serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
+                    expected: "merge effect intent JSON",
+                    index: 4,
+                    got: error.to_string(),
+                })
+            })
+            .transpose()?,
+        status: crate::types::MergeEffectStatus::decode(&row.text(5)?)
+            .ok_or_else(|| json_decode("merge effect status"))?,
+        append_cursor: row.optional_text(6)?,
+        payload: row.blob(7)?.to_vec(),
+        created_time: row.int(8)?,
+    };
+    crate::types::MergeEffectRecord::decode(&effect)?;
+    Ok(effect)
+}
+
+impl Txn<'_> {
+    pub(super) fn merge_effect_payload_read(
+        &self,
+        effect: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Vec<u8>, StorageError> {
+        if effect.contains_key("payload") {
+            return Err(StorageError::Unsatisfiable(
+                "queued push merge effect retained causal bytes".to_owned(),
+            ));
+        }
+        let table = json_map_str(effect, "table", "table")?;
+        let row_id = json_map_str(effect, "rowId", "rowId")?;
+        let field = json_map_str(effect, "field", "field")?;
+        let effect_id = json_map_str(effect, "effectId", "effectId")?;
+        let hash = json_map_str(effect, "hash", "hash")?;
+        let actor_id = json_map_str(effect, "actorId", "actorId")?;
+        let kind = crate::types::MergeFieldKind::decode(json_map_str(effect, "kind", "kind")?)
+            .ok_or_else(|| json_decode("kind"))?;
+        let intent = effect.get("intent").ok_or_else(|| json_decode("intent"))?;
+        let record = self
+            .merge_effect_read(&FieldAt::new(table, row_id, field), effect_id)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(format!(
+                    "queued merge effect id is absent from the effect repository: {table}.{field}:{row_id}"
+                ))
+            })?;
+        if record.table != table
+            || record.row_id != row_id
+            || record.field != field
+            || record.kind != kind
+            || record.hash != hash
+            || record.actor_id.as_deref() != Some(actor_id)
+            || record.intent.as_ref() != Some(intent)
+        {
+            return Err(StorageError::Unsatisfiable(format!(
+                "queued merge effect reference does not match its causal entry: {table}.{field}:{row_id}"
+            )));
+        }
+        Ok(record.payload)
+    }
+
+    pub(super) fn merge_effect_append(
+        &self,
+        effect: &crate::types::MergeEffectRecord,
+    ) -> Result<(), StorageError> {
+        crate::types::MergeEffectRecord::decode(effect)?;
+        let manifest = self.merge_manifest_read(&effect.at())?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge effect has no field manifest".to_owned())
+        })?;
+        if manifest.kind != effect.kind || manifest.epoch != effect.epoch {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect kind or epoch does not match its manifest".to_owned(),
+            ));
+        }
+        if effect.status == crate::types::MergeEffectStatus::Pending {
+            self.merge_writer_state_persist(&effect.at(), effect.epoch, &effect.payload)?;
+        }
+        let intent = effect
+            .intent
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        self.driver.execute(
+            sql::merge_state::WRITE_EFFECT,
+            vec![
+                text_value(self.identity_key),
+                text_value(&effect.table),
+                text_value(&effect.row_id),
+                text_value(&effect.field),
+                Value::from_i64(effect.epoch),
+                text_value(&effect.effect_id),
+                effect.actor_id.as_ref().map_or(Value::Null, text_value),
+                text_value(effect.kind.as_wire()),
+                text_value(&effect.hash),
+                intent.map_or(Value::Null, text_value),
+                text_value(effect.status.as_wire()),
+                effect
+                    .append_cursor
+                    .as_ref()
+                    .map_or(Value::Null, text_value),
+                Value::Blob(effect.payload.clone()),
+                Value::from_i64(effect.created_time),
+            ],
+        )
+    }
+
+    pub(super) fn merge_effect_copy(
+        &self,
+        effect: &crate::types::MergeEffectRecord,
+    ) -> Result<(), StorageError> {
+        if let Some(existing) =
+            self.merge_effect_row_read(&effect.at(), effect.epoch, &effect.effect_id)?
+        {
+            if existing == *effect {
+                return Ok(());
+            }
+            return Err(StorageError::Unsatisfiable(
+                "merge effect id was reused with different causal bytes".to_owned(),
+            ));
+        }
+        self.merge_effect_append(effect)
+    }
+
+    pub(super) fn merge_effect_read(
+        &self,
+        at: &FieldAt<'_>,
+        effect_id: &str,
+    ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
+        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge effect read has no field manifest".to_owned())
+        })?;
+        let effect = self.merge_effect_row_read(at, manifest.epoch, effect_id)?;
+        if effect
+            .as_ref()
+            .is_some_and(|effect| effect.kind != manifest.kind)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect repository kind does not match its manifest".to_owned(),
+            ));
+        }
+        Ok(effect)
+    }
+
+    pub(super) fn merge_effect_row_read(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        effect_id: &str,
+    ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
+        self.driver.run_row(
+            sql::merge_state::READ_EFFECT_BY_ID,
+            vec![
+                text_value(self.identity_key),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
+                Value::from_i64(epoch),
+                text_value(effect_id),
+            ],
+            |row| effect_record(row, at, epoch),
+        )
+    }
+
+    /// The field's effects at `epoch` in append order, `limit` per page after `after`.
+    pub(super) fn merge_effect_page_read(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        after: Option<&crate::types::MergeEffectCursor>,
+        limit: usize,
+    ) -> Result<crate::types::MergeEffectPage, StorageError> {
+        if limit == 0 || limit > READ_CAP {
+            return Err(StorageError::Unsatisfiable(format!(
+                "merge effect page size {limit} outside 1..={READ_CAP}"
+            )));
+        }
+        if epoch < 0 {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect epoch cannot be negative".to_owned(),
+            ));
+        }
+        let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("merge effect page has no manifest".to_owned())
+        })?;
+        if manifest.epoch != epoch {
+            return Err(StorageError::Unsatisfiable(
+                "merge effect page epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let mut entries = Vec::with_capacity(limit.saturating_add(1));
+        self.driver.run_rows(
+            sql::merge_state::READ_EFFECTS,
+            vec![
+                text_value(self.identity_key),
+                text_value(at.table),
+                text_value(at.row_id),
+                text_value(at.field),
+                Value::from_i64(epoch),
+                Value::from_i64(after.map_or(i64::MIN, |cursor| cursor.created_time)),
+                Value::from_i64(after.map_or(i64::MIN, |cursor| cursor.created_time)),
+                text_value(after.map_or_else(String::new, |cursor| cursor.effect_id.clone())),
+                Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
+            ],
+            |row| {
+                let effect = effect_record(row, at, epoch)?;
+                if effect.kind != manifest.kind {
+                    return Err(StorageError::Unsatisfiable(
+                        "merge effect repository kind does not match its manifest".to_owned(),
+                    ));
+                }
+                entries.push(effect);
+                Ok(())
+            },
+        )?;
+        let is_done = entries.len() <= limit;
+        if !is_done {
+            entries.pop();
+        }
+        let cursor = (!is_done).then(|| crate::types::MergeEffectCursor {
+            created_time: entries.last().map_or(0, |effect| effect.created_time),
+            effect_id: entries
+                .last()
+                .map_or_else(String::new, |effect| effect.effect_id.clone()),
+            cursor: entries
+                .last()
+                .and_then(|effect| effect.append_cursor.clone())
+                .unwrap_or_default(),
+        });
+        Ok(crate::types::MergeEffectPage {
+            entries,
+            cursor,
+            is_done,
+        })
+    }
+
+    /// Mark this replica's own pending effect as applied by the deployment. Its cursor arrives
+    /// with the pull that shows it in the field's log, which is when it becomes `applied`.
+    pub(super) fn merge_effect_accept(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        effect_id: &str,
+        hash: &str,
+    ) -> Result<(), StorageError> {
+        let existing = self.merge_effect_read(at, effect_id)?.ok_or_else(|| {
+            StorageError::Unsatisfiable("accepted merge effect is not held locally".to_owned())
+        })?;
+        if existing.epoch != epoch || existing.hash != hash {
+            return Err(StorageError::Unsatisfiable(
+                "accepted merge effect does not match the effect held locally".to_owned(),
+            ));
+        }
+        match existing.status {
+            crate::types::MergeEffectStatus::Pending => self.driver.execute(
+                sql::merge_state::ACCEPT_EFFECT,
+                vec![
+                    text_value(self.identity_key),
+                    text_value(at.table),
+                    text_value(at.row_id),
+                    text_value(at.field),
+                    Value::from_i64(epoch),
+                    text_value(effect_id),
+                ],
+            ),
+            crate::types::MergeEffectStatus::Accepted
+            | crate::types::MergeEffectStatus::Applied => Ok(()),
+            crate::types::MergeEffectStatus::Rejected => Err(StorageError::Unsatisfiable(
+                "accepted merge effect was already rejected locally".to_owned(),
+            )),
+        }
+    }
+
+    /// Record one pulled effect as applied; whether this replica had already applied it.
+    pub(super) fn merge_remote_effect_write(
+        &self,
+        change: &crate::types::RemoteMergeChange,
+        row_id: &str,
+        incoming: &crate::types::RemoteMergeEffect,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        let (table, field, kind, epoch) = (&change.table, &change.field, change.kind, change.epoch);
+        let record = crate::types::MergeEffectRecord {
+            effect_id: incoming.effect_id.clone(),
+            actor_id: None,
+            table: table.to_owned(),
+            row_id: row_id.to_owned(),
+            field: field.to_owned(),
+            kind,
+            epoch,
+            payload: incoming.payload.clone(),
+            hash: incoming.hash.clone(),
+            intent: None,
+            status: crate::types::MergeEffectStatus::Applied,
+            append_cursor: Some(incoming.cursor.clone()),
+            created_time: now_ms,
+        };
+        crate::types::MergeEffectRecord::decode(&record)?;
+        let existing =
+            self.merge_effect_read(&FieldAt::new(table, row_id, field), &incoming.effect_id)?;
+        let applied = existing
+            .as_ref()
+            .is_some_and(|existing| existing.status == crate::types::MergeEffectStatus::Applied);
+        match existing {
+            None => self.merge_effect_append(&record)?,
+            Some(existing)
+                if existing.kind != kind
+                    || existing.epoch != epoch
+                    || existing.hash != incoming.hash
+                    || existing.payload != incoming.payload =>
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "remote merge effect ID was reused with different causal bytes".to_owned(),
+                ));
+            }
+            Some(existing) if existing.status == crate::types::MergeEffectStatus::Applied => {
+                if existing.append_cursor.as_deref() != Some(incoming.cursor.as_str()) {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote merge effect ID was reused with a different append cursor"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Some(existing)
+                if matches!(
+                    existing.status,
+                    crate::types::MergeEffectStatus::Pending
+                        | crate::types::MergeEffectStatus::Accepted
+                ) =>
+            {
+                self.driver.execute(
+                    sql::merge_state::SETTLE_EFFECT,
+                    vec![
+                        text_value(
+                            crate::types::MergeEffectStatus::Applied
+                                .as_wire()
+                                .to_owned(),
+                        ),
+                        text_value(&incoming.cursor),
+                        text_value(self.identity_key),
+                        text_value(table),
+                        text_value(row_id),
+                        text_value(field),
+                        Value::from_i64(epoch),
+                        text_value(existing.effect_id),
+                    ],
+                )?;
+            }
+            Some(_) => {
+                return Err(StorageError::Unsatisfiable(
+                    "remote merge effect was already rejected locally".to_owned(),
+                ));
+            }
+        }
+        Ok(applied)
+    }
+}

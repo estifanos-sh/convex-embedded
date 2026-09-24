@@ -1,0 +1,656 @@
+import { nextUpdate } from "../testkit/runtime";
+import { emptyRemoteTick } from "../testkit/fake/remote";
+import {
+  entry,
+  type Member,
+  member,
+  RetainedResultStore,
+  resultReader as reader,
+  type Row,
+} from "../testkit/result";
+import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+import type { GenericValidator, Value } from "convex/values";
+import { describe, expect, test, vi } from "vitest";
+
+import type { RemoteTick, StoredDoc } from "../../src/storage/types";
+import type { Span } from "../../src/runtime/trace";
+import { Retained } from "../../src/runtime/cache";
+import { defineFunctions } from "../testkit/functions";
+import { consumeRemoteTick } from "../../src/runtime/rev";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
+import { canonicalResult } from "../../src/contract/result";
+import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
+import { validatorJson } from "../../src/schema/meta";
+import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
+import { at, fields, first, text } from "../testkit/value";
+import { embedded } from "../testkit/schema";
+
+const appSchema = defineSchema({
+  messages: defineTable({
+    channel: v.string(),
+    title: v.string(),
+  }).index("by_channel", ["channel"]),
+});
+type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
+const runtimeSchema = embedded(appSchema).runtime;
+const { mutation, query } = defineFunctions<DataModel>().replicated;
+
+const probe: { ids?: unknown; row?: unknown; ran: number } = { ran: 0 };
+
+function resetProbe(): void {
+  probe.ids = undefined;
+  probe.row = undefined;
+  probe.ran = 0;
+}
+
+const functions = {
+  feed: query({
+    args: { channel: v.string() },
+    handler: async (ctx, { channel }) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", channel))
+        .collect();
+      return {
+        rows: rows.map((row) => ({ _id: row._id, title: row.title })),
+        total: await ctx.db.query("messages").count(),
+      };
+    },
+  }),
+  point: query({
+    args: { id: v.id("messages") },
+    handler: async (ctx, { id }) => ctx.db.get("messages", id),
+  }),
+  echo: query({
+    args: { id: v.id("messages") },
+    returns: v.object({ echoed: v.id("messages") }),
+    handler: (_ctx, { id }) => Promise.resolve({ echoed: id }),
+  }),
+  touch: mutation({
+    args: { id: v.id("messages") },
+    handler: (_ctx, { id }) => {
+      probe.ran += 1;
+      probe.ids = [id];
+      return Promise.resolve(id);
+    },
+  }),
+  touchRecord: mutation({
+    args: { ids: v.record(v.string(), v.id("messages")) },
+    handler: (_ctx, { ids }) => {
+      probe.ran += 1;
+      probe.ids = Object.values(ids);
+      return Promise.resolve(null);
+    },
+  }),
+  touchNested: mutation({
+    args: { groups: v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })) },
+    handler: (_ctx, { groups }) => {
+      probe.ran += 1;
+      probe.ids = groups.flatMap((group) => Object.values(group.refs));
+      return Promise.resolve(null);
+    },
+  }),
+  writeBack: mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, { id }) => {
+      probe.ran += 1;
+      probe.row = await ctx.db.get("messages", id);
+      return null;
+    },
+  }),
+};
+
+class SeamStore extends RetainedResultStore {
+  constructor() {
+    super(runtimeSchema);
+  }
+
+  seedDoc(doc: StoredDoc): void {
+    this.docs.set(doc._id, doc);
+  }
+
+  seedMapping(localId: string, convexId: string): void {
+    this.ids.set(`messages\0${localId}`, {
+      table: "messages",
+      localId,
+      mapping: "mapped",
+      convexId,
+      createdTime: 1,
+      updatedTime: 1,
+    });
+  }
+}
+
+const entryOf = (skeleton: Value, rows: Row[] = [], members: Member[] = [], key = "seam") =>
+  entry(key, "seam:test", skeleton, rows, members);
+
+function tick(changedTables: string[], changedResults: string[]): RemoteTick {
+  return {
+    ...emptyRemoteTick(),
+    changedResults,
+    changedTables,
+    pullAttempted: 1,
+    rowsApplied: changedTables.length,
+  };
+}
+
+function runner(store: SeamStore, spans?: Span[]): Runner {
+  const r = new LocalRunner({ seam: functions }, store, runtimeSchema, { remote: true });
+  if (spans) r.trace.subscribe((span) => spans.push(span));
+  return r;
+}
+
+function runnerWithMappedMessage(id: string): { hosted: string; r: Runner } {
+  const store = new SeamStore();
+  const hosted = hostedId();
+  store.seedDoc(message(id, "mapped"));
+  store.seedMapping(id, hosted);
+  return { hosted, r: runner(store) };
+}
+
+async function publishedKey(store: SeamStore): Promise<string> {
+  await vi.waitFor(
+    () => {
+      if (store.scope === undefined) throw new Error("scope not published");
+    },
+    { timeout: 1_000 },
+  );
+  return store.subscription.resultCacheKey;
+}
+
+/** Every string anywhere in `value`, so a published result can be searched for wire currency. */
+function strings(value: unknown, found: string[] = []): string[] {
+  if (typeof value === "string") found.push(value);
+  else if (Array.isArray(value)) for (const item of value) strings(item, found);
+  else if (value !== null && typeof value === "object")
+    for (const item of Object.values(value)) strings(item, found);
+  return found;
+}
+
+const localId = localIdForKey;
+const message = (id: string, title: string): StoredDoc => ({
+  _id: id,
+  _creationTime: 1,
+  channel: "live",
+  title,
+});
+
+/**
+ * One construction per builder `convex/values` publishes, keyed by its own name so `Object.keys(v)`
+ * is what says the set is complete. Both spellings of a kind are read off these: an instance spells
+ * `kind`, its exported JSON spells `type`, and the two disagree on `float64`/`number` and
+ * `int64`/`bigint`.
+ */
+const builders: Record<string, () => GenericValidator> = {
+  any: () => v.any(),
+  array: () => v.array(v.id("messages")),
+  bigint: () => v.bigint(),
+  boolean: () => v.boolean(),
+  bytes: () => v.bytes(),
+  commitTs: () => v.commitTs(),
+  float64: () => v.float64(),
+  id: () => v.id("messages"),
+  int64: () => v.int64(),
+  literal: () => v.literal("literal"),
+  null: () => v.null(),
+  nullable: () => v.nullable(v.id("messages")),
+  number: () => v.number(),
+  object: () => v.object({ ref: v.id("messages") }),
+  optional: () => v.optional(v.id("messages")),
+  record: () => v.record(v.string(), v.id("messages")),
+  string: () => v.string(),
+  union: () => v.union(v.id("messages"), v.null()),
+};
+
+/** One construction per kind the walk classifies as holding no id, keyed by that kind. */
+const terminalBuilders: Record<string, () => GenericValidator> = {
+  any: () => v.any(),
+  bigint: () => v.int64(),
+  boolean: () => v.boolean(),
+  bytes: () => v.bytes(),
+  commitTs: () => v.commitTs(),
+  literal: () => v.literal("literal"),
+  null: () => v.null(),
+  number: () => v.number(),
+  string: () => v.string(),
+};
+
+function exportedKind(validator: GenericValidator): string {
+  return text(at(validator, "json", "type"));
+}
+
+/** Mulberry32: a seeded generator, so a failing case names the seed that reproduces it. */
+function prng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick<T>(random: () => number, items: readonly T[]): T {
+  return first(items.slice(Math.floor(random() * items.length)));
+}
+
+const generatedFields = ["alpha", "beta", "a/b", "a~b"];
+const generatedKeys = ["one", "two", "x/y", "x~y"];
+
+/**
+ * A validator tree drawn from the walk's own closed enumeration, so a kind added there widens this
+ * generator instead of leaving it behind.
+ */
+function generateValidator(random: () => number, depth: number): GenericValidator {
+  const kinds =
+    depth <= 0
+      ? [...validatorIdKinds.terminal, "id"]
+      : [...validatorIdKinds.terminal, ...validatorIdKinds.carriesIds];
+  const kind = pick(random, kinds);
+  const terminal = terminalBuilders[kind];
+  if (terminal !== undefined) return terminal();
+  switch (kind) {
+    case "id":
+      return v.id("messages");
+    case "array":
+      return v.array(generateValidator(random, depth - 1));
+    case "record":
+      return v.record(v.string(), generateValidator(random, depth - 1));
+    case "union":
+      return v.union(generateValidator(random, depth - 1), v.null());
+    default: {
+      const fields = generatedFields.slice(0, 1 + Math.floor(random() * generatedFields.length));
+      return v.object(
+        Object.fromEntries(fields.map((field) => [field, generateValidator(random, depth - 1)])),
+      );
+    }
+  }
+}
+
+/**
+ * A value for `validator`, planting a fresh hosted id at every position the validator declares to
+ * be one and recording where. Every other leaf is a plain string, so the walk reporting a position
+ * the validator did not declare fails as loudly as it missing one.
+ */
+function generateValue(
+  validator: unknown,
+  random: () => number,
+  path: string,
+  planted: Array<{ path: string; table: string; id: string }>,
+): Value {
+  switch (at(validator, "kind")) {
+    case "id": {
+      const id = hostedId();
+      planted.push({ path, table: text(at(validator, "tableName")), id });
+      return id;
+    }
+    case "object":
+      return Object.fromEntries(
+        Object.entries(fields(at(validator, "fields"))).map(([field, child]): [string, Value] => [
+          field,
+          generateValue(child, random, `${path}/${pointerPart(field)}`, planted),
+        ]),
+      );
+    case "array":
+      return Array.from({ length: Math.floor(random() * 3) }, (_unused, index) =>
+        generateValue(at(validator, "element"), random, `${path}/${index}`, planted),
+      );
+    case "record":
+      return Object.fromEntries(
+        generatedKeys
+          .slice(0, Math.floor(random() * 3))
+          .map((key): [string, Value] => [
+            key,
+            generateValue(at(validator, "value"), random, `${path}/${pointerPart(key)}`, planted),
+          ]),
+      );
+    case "union":
+      return generateValue(at(validator, "members", 0), random, path, planted);
+    default:
+      return "leaf";
+  }
+}
+
+const GENERATOR_SEED = 0x5ea3;
+const GENERATED_CASES = 150;
+
+function generated(seed: number): {
+  validator: GenericValidator;
+  value: Value;
+  planted: Array<{ path: string; table: string; id: string }>;
+} {
+  const random = prng(seed);
+  const validator = generateValidator(random, 3);
+  const planted: Array<{ path: string; table: string; id: string }> = [];
+  return { validator, value: generateValue(validator, random, "", planted), planted };
+}
+
+function seeded(seed: number, assert: () => void | Promise<void>): Promise<void> {
+  return Promise.resolve()
+    .then(assert)
+    .catch((error: unknown) => {
+      throw new Error(`generator seed ${seed}: ${String(error)}`, { cause: error });
+    });
+}
+
+describe("id currency across the replication boundary", () => {
+  test("a replicated read publishes no id in the hosted grammar", async () => {
+    const spliced = localId("messages", "cur-spliced");
+    const projected = localId("messages", "cur-projected");
+    const pinned = localId("messages", "cur-pinned");
+    const [hostedSpliced, hostedProjected, hostedPinned] = [hostedId(), hostedId(), hostedId()];
+    const store = reader(new Map([[spliced, message(spliced, "spliced")]]), new Map(), [
+      { localId: spliced, convexId: hostedSpliced },
+      { localId: projected, convexId: hostedProjected },
+      { localId: pinned, convexId: hostedPinned },
+    ]);
+
+    const value = await new Retained(
+      entryOf(
+        {
+          latest: null,
+          rows: [{ _id: hostedProjected, title: "projection" }],
+          pinned: hostedPinned,
+        },
+        [{ path: "/latest", table: "messages", rowId: hostedSpliced }],
+        [member(hostedSpliced), member(hostedProjected), member(hostedPinned)],
+      ),
+      store,
+    ).reconstruct({
+      tables: ["messages"],
+      returns: validatorJson(
+        v.object({
+          latest: v.any(),
+          rows: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+          pinned: v.id("messages"),
+        }),
+      ),
+    });
+
+    expect(strings(value).filter(isHostedIdShape)).toEqual([]);
+  });
+
+  test("a local id resolves at a v.id argument with no id mapping present", async () => {
+    const store = new SeamStore();
+    const id = localId("messages", "cur-resolve");
+    store.seedDoc(message(id, "resolved"));
+    const r = runner(store);
+
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.watch(
+      "seam:point",
+      { id },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    expect(await nextUpdate(updates, 0)).toMatchObject({ _id: id });
+    expect(errors).toEqual([]);
+    off();
+
+    const hostedUpdates: unknown[] = [];
+    const hostedOff = r.watch("seam:point", { id: hostedId() }, (value) =>
+      hostedUpdates.push(value),
+    );
+    expect(await nextUpdate(hostedUpdates, 0)).toBeNull();
+    hostedOff();
+  });
+});
+
+describe("the three translation seams", () => {
+  test("the walk classifies every validator kind convex/values can produce", () => {
+    expect(Object.keys(builders).sort()).toEqual(Object.keys(v).sort());
+    const produced = new Set<string>();
+    for (const build of Object.values(builders)) produced.add(exportedKind(build()));
+    expect([...produced].sort()).toEqual(
+      [...validatorIdKinds.carriesIds, ...validatorIdKinds.terminal].sort(),
+    );
+  });
+
+  test("a kind the walk does not classify is a fault, not an empty result", () => {
+    expect(() => validatorIdReferences({ type: "tuple", value: [] }, ["x"])).toThrow(/id seam/);
+    expect(() => validatorIdReferences({ type: "set", value: {} }, { a: "x" })).toThrow(/id seam/);
+  });
+
+  test("a v.id validator naming no table mints no reference to one", () => {
+    expect(() => validatorIdReferences({ type: "id" }, hostedId())).toThrow(/naming no table/);
+    expect(validatorIdReferences(validatorJson(v.id("messages")), hostedId())).toEqual([
+      { path: "", table: "messages" },
+    ]);
+  });
+
+  test("a v.record whose keys are v.id is refused rather than walked past", () => {
+    const key = hostedId();
+    expect(() =>
+      validatorIdReferences(validatorJson(v.record(v.id("messages"), v.string())), {
+        [key]: "title",
+      }),
+    ).toThrow(/keys are v\.id/);
+  });
+});
+
+describe("the read seam", () => {
+  test("a spliced address publishes the referenced row's local id", async () => {
+    const id = localId("messages", "read-splice");
+    const hosted = hostedId();
+    const store = reader(new Map([[id, message(id, "present")]]), new Map(), [
+      { localId: id, convexId: hosted },
+    ]);
+    const value = await new Retained(
+      entryOf(
+        { latest: null },
+        [{ path: "/latest", table: "messages", rowId: hosted }],
+        [member(hosted)],
+      ),
+      store,
+    ).reconstruct({ tables: ["messages"] });
+    expect(at(value, "latest", "_id")).toBeLocalId("messages");
+    expect(at(value, "latest", "_id")).toBe(id);
+  });
+
+  test("a v.id nested under a v.record is published local", async () => {
+    const id = localIdForKey("messages", "read-nested");
+    const hosted = hostedId();
+    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
+    expect(
+      await new Retained(
+        entryOf([{ refs: { "a/b": hosted } }], [], [member(hosted)]),
+        store,
+      ).reconstruct({
+        tables: ["messages"],
+        returns: validatorJson(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) }))),
+      }),
+    ).toEqual([{ refs: { "a/b": id } }]);
+  });
+
+  test("an address with no local twin leaves the local compute to answer", async () => {
+    const store = new SeamStore();
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.watch(
+      "seam:feed",
+      { channel: "live" },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    expect(await nextUpdate(updates, 0)).toEqual({ rows: [], total: 0 });
+    const key = await publishedKey(store);
+
+    const id = localId("messages", "read-fallback");
+    const gone = hostedId();
+    store.seedDoc(message(id, "local"));
+    await store.result.write(
+      entryOf(
+        { rows: [], total: 9 },
+        [{ path: "", table: "messages", rowId: gone }],
+        [member(gone)],
+        key,
+      ),
+    );
+    consumeRemoteTick(tick(["messages"], [key]), r);
+
+    expect(await nextUpdate(updates, 1)).toEqual({ rows: [{ _id: id, title: "local" }], total: 1 });
+    expect(errors).toEqual([]);
+    off();
+  });
+
+  test("translating a read leaves the retained entry's hosted ids in place", async () => {
+    const id = localId("messages", "read-entry");
+    const hosted = hostedId();
+    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
+    const entry = entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]);
+    await new Retained(entry, store).reconstruct({ tables: ["messages"] });
+    expect(strings(Retained.skeleton(entry.skeleton))).toContain(hosted);
+  });
+
+  test("a query cannot return an undisclosed hosted id through a v.id return validator", async () => {
+    const store = new SeamStore();
+    const r = runner(store);
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.watch(
+      "seam:echo",
+      { id: hostedId() },
+      (value) => updates.push(value),
+      (error) => errors.push(error),
+    );
+    await vi.waitFor(
+      () => {
+        if (updates.length === 0 && errors.length === 0) throw new Error("no first evaluation");
+      },
+      { timeout: 1_000 },
+    );
+    off();
+    expect(updates).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toContain("return value");
+  });
+});
+
+describe("the argument seam", () => {
+  test("a disclosed hosted id nested under a v.record is substituted before a mutation runs", async () => {
+    const id = localIdForKey("messages", "arg-nested");
+    const { hosted, r } = runnerWithMappedMessage(id);
+    resetProbe();
+    await r
+      .mutation("seam:touchNested", { groups: [{ refs: { "a/b": hosted } }] })
+      .catch(() => undefined);
+    expect(probe.ids).toEqual([id]);
+  });
+});
+
+describe("the result seam", () => {
+  test("a result id nested under a v.record is compared as its v.object twin is", () => {
+    const hosted = hostedId();
+    const value = [{ refs: { "a/b": hosted } }];
+    const normalize = (validator: GenericValidator): unknown =>
+      canonicalResult(
+        value,
+        "mutation-1",
+        [],
+        [],
+        [],
+        validatorIdReferences(validatorJson(validator), value),
+        {
+          "/0/refs/a~1b": hosted,
+        },
+      );
+    expect(normalize(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })))).toEqual(
+      normalize(v.array(v.object({ refs: v.object({ "a/b": v.id("messages") }) }))),
+    );
+  });
+});
+
+describe("no widening at the seams", () => {
+  test("an id a replicated read published can be written back at a v.id argument", async () => {
+    const store = new SeamStore();
+    const id = localId("messages", "widen-roundtrip");
+    const hosted = hostedId();
+    store.seedDoc(message(id, "row"));
+    store.seedMapping(id, hosted);
+    const r = runner(store);
+
+    const updates: unknown[] = [];
+    const off = r.watch("seam:feed", { channel: "live" }, (value) => updates.push(value));
+    await nextUpdate(updates, 0);
+    const key = await publishedKey(store);
+    await store.result.write(
+      entryOf({ rows: [{ _id: hosted, title: "server" }], total: 1 }, [], [member(hosted)], key),
+    );
+    consumeRemoteTick(tick([], [key]), r);
+    const served = await nextUpdate(updates, 1);
+    off();
+
+    resetProbe();
+    await r.mutation("seam:writeBack", { id: at(served, "rows", 0, "_id") }).catch(() => undefined);
+    expect(probe.ran).toBe(1);
+    expect(probe.row).toMatchObject({ _id: id, title: "row" });
+  });
+});
+
+describe("the walk over generated validator trees", () => {
+  test("the walk names every id position a generated tree declares and no other", async () => {
+    for (let index = 0; index < GENERATED_CASES; index += 1) {
+      const seed = GENERATOR_SEED + index;
+      await seeded(seed, () => {
+        const { validator, value, planted } = generated(seed);
+        expect(validatorIdReferences(validatorJson(validator), value)).toEqual(
+          planted
+            .map(({ path, table }) => ({ path, table }))
+            .sort((left, right) => left.path.localeCompare(right.path)),
+        );
+      });
+    }
+  });
+
+  test("a generated tree's ids are translated at the read seam or refused, never published hosted", async () => {
+    for (let index = 0; index < GENERATED_CASES; index += 1) {
+      const seed = GENERATOR_SEED + index;
+      await seeded(seed, async () => {
+        const { validator, value, planted } = generated(seed);
+        const twin = (at: number): string => localIdForIndex("messages", at + 1);
+        const mapped = planted.map((position, at) => ({
+          localId: twin(at),
+          convexId: position.id,
+        }));
+        const scope = { tables: ["messages"], returns: validatorJson(validator) };
+
+        const shipped = planted.map((position) => member(position.id));
+        const translated = await new Retained(
+          entryOf(value, [], shipped),
+          reader(new Map(), new Map(), mapped),
+        ).reconstruct(scope);
+        expect(strings(translated).filter(isHostedIdShape)).toEqual([]);
+        for (const [at, position] of planted.entries()) {
+          expect(pointerValue(translated, position.path)).toBe(twin(at));
+        }
+
+        if (planted.length === 0) return;
+        const dropped = Math.floor(prng(seed ^ 0x9e37)() * planted.length);
+        const partial = mapped.filter((_unused, at) => at !== dropped);
+        const answer = await new Retained(
+          entryOf(value, [], shipped),
+          reader(new Map(), new Map(), partial),
+        )
+          .reconstruct(scope)
+          .catch(() => undefined);
+        expect(strings(answer).filter(isHostedIdShape)).toEqual([]);
+        const survivor = first(planted.slice(dropped));
+        expect(answer === undefined || pointerValue(answer, survivor.path) === twin(dropped)).toBe(
+          true,
+        );
+      });
+    }
+  });
+});
+
+function pointerValue(root: unknown, path: string): unknown {
+  if (path === "") return root;
+  let current = root;
+  for (const raw of path.slice(1).split("/")) {
+    current = at(current, raw.replaceAll("~1", "/").replaceAll("~0", "~"));
+  }
+  return current;
+}

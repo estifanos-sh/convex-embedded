@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "std::time::SystemTime::now", reason = "read absolute time through the storage clock (crates/storage/src/clock.rs)" },
+]

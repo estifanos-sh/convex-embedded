@@ -1,0 +1,181 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+use std::{future::Future, pin::Pin};
+
+use convex::Value;
+use serde::{Deserialize, Serialize};
+use storage::PendingUpload;
+
+use crate::{codec, push::RuntimeWireIdentity, ConvexArgs, RemoteError, RemoteResult};
+
+pub type RemoteUploadFuture<'a> =
+    Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReceipt>> + Send + 'a>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteUploadRequest {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    pub local_storage_id: String,
+    pub sha256: String,
+    pub size: i64,
+    pub upload_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteUploadReceipt {
+    pub storage_id: String,
+}
+
+pub trait RemoteUploader {
+    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub struct HttpRemoteUploader {
+    client: Result<reqwest::Client, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl HttpRemoteUploader {
+    /// Build an uploader whose blob POST cannot outlive the upload lease written around it.
+    ///
+    /// `connect_timeout` only fires while no connection exists, so it can never cut a transfer
+    /// short. `read_timeout` resets on every response frame, so a slow-but-progressing receipt
+    /// read survives; before the response arrives reqwest holds it as a fixed deadline covering
+    /// connect, body send and header wait. That deadline is `operation_timeout` rather than a
+    /// separate number because the driver's `upload_lease_write` already expires at that instant,
+    /// after which another claimant may take the same blob.
+    #[must_use]
+    pub fn new(operation_timeout: Duration) -> Self {
+        Self {
+            client: reqwest::Client::builder()
+                .connect_timeout(operation_timeout)
+                .read_timeout(operation_timeout)
+                .build()
+                .map_err(|error| format!("upload client could not be built: {error}")),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RemoteUploader for HttpRemoteUploader {
+    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            let client = client.map_err(RemoteError::InvalidConfig)?;
+            let mut builder = client.post(&request.upload_url).body(request.bytes);
+            if let Some(content_type) = request.content_type {
+                builder = builder.header(reqwest::header::CONTENT_TYPE, content_type);
+            }
+            let response = builder
+                .send()
+                .await
+                .map_err(|error| RemoteError::Transport(format!("upload POST failed: {error}")))?;
+            let status = response.status();
+            let body = response.text().await.map_err(|error| {
+                RemoteError::Transport(format!("upload response failed: {error}"))
+            })?;
+            if !status.is_success() {
+                return Err(RemoteError::Transport(format!(
+                    "upload POST failed with status {status}: {body}"
+                )));
+            }
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
+                RemoteError::Protocol(format!("upload response was not JSON: {error}"))
+            })?;
+            let storage_id = value
+                .as_object()
+                .and_then(|object| object.get("storageId"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    RemoteError::Protocol("upload response missing storageId".to_owned())
+                })?;
+            Ok(RemoteUploadReceipt {
+                storage_id: storage_id.to_owned(),
+            })
+        })
+    }
+}
+
+/// The `embedded:upload` request: the pending blob's identity and size under the current runtime.
+pub(crate) fn args(
+    upload: &PendingUpload,
+    runtime: &RuntimeWireIdentity,
+) -> RemoteResult<ConvexArgs> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Upload<'a> {
+        local_storage_id: &'a str,
+        sha256: &'a str,
+        size: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content_type: Option<&'a str>,
+        runtime: &'a RuntimeWireIdentity,
+    }
+    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+    if !(0..=MAX_SAFE_INTEGER).contains(&upload.size) {
+        return Err(RemoteError::Protocol(
+            "pending upload size must be a nonnegative safe integer".to_owned(),
+        ));
+    }
+    codec::args(&Upload {
+        local_storage_id: &upload.local_storage_id,
+        sha256: &upload.sha256,
+        size: upload.size,
+        content_type: upload.content_type.as_deref(),
+        runtime,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UploadUrl {
+    pub(crate) upload_url: String,
+}
+
+impl UploadUrl {
+    pub(crate) fn decode(value: Value) -> RemoteResult<String> {
+        codec::decode(value).map(|url: Self| url.upload_url)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::Duration;
+
+    use super::{HttpRemoteUploader, RemoteUploadRequest, RemoteUploader};
+    use crate::RemoteError;
+
+    #[tokio::test]
+    async fn a_silent_upload_endpoint_fails_instead_of_holding_the_driver_thread() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let endpoint = tokio::spawn(async move {
+            let accepted = listener.accept().await;
+            // Accepting and then never answering is the stall an unbounded POST waits out forever.
+            std::future::pending::<()>().await;
+            drop(accepted);
+        });
+
+        let mut uploader = HttpRemoteUploader::new(Duration::from_millis(250));
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            uploader.upload(RemoteUploadRequest {
+                bytes: vec![1, 2, 3],
+                content_type: None,
+                local_storage_id: "_storage|local".to_owned(),
+                sha256: "sha256-of-three-bytes".to_owned(),
+                size: 3,
+                upload_url: format!("http://127.0.0.1:{port}/upload"),
+            }),
+        )
+        .await;
+        endpoint.abort();
+
+        assert!(matches!(
+            result.expect("a silent upload endpoint must not hold the driver thread"),
+            Err(RemoteError::Transport(_))
+        ));
+    }
+}

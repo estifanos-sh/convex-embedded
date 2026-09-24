@@ -1,0 +1,3884 @@
+import { Value, commitTsPlaceholder } from "../../src/runtime/value";
+import { Failure } from "../../src/runtime/failure";
+import { nextUpdate, reported, temporaryPath as tmp } from "../testkit/runtime";
+import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
+import { errorMessage } from "../../src/lib/error";
+import { reference } from "../testkit/component";
+import { files, scheduler, system } from "../testkit/context";
+import { branded } from "../testkit/id";
+import { embeddedComponentReference } from "../../src/runtime/registry";
+import {
+  committedBatch,
+  emptyMergeStorage,
+  idStorage,
+  mutationStorage,
+  orderedRows,
+} from "../testkit/storage";
+import { messages as messageFunctions } from "../testkit/messages";
+
+import {
+  makeFunctionReference,
+  mutationGeneric,
+  queryGeneric,
+  type DataModelFromSchemaDefinition,
+  defineSchema,
+  defineTable,
+} from "convex/server";
+import { convexToJson, ConvexError, v } from "convex/values";
+import { describe, expect, test, vi } from "vitest";
+
+import type { Span } from "../../src/runtime/trace";
+import type {
+  CommitOptions,
+  CountSpec,
+  IdMapping,
+  MutationCall,
+  MutationRecord,
+  RemoteScope,
+  RemoteSurface,
+  RuntimeStorage,
+  DocPage,
+  ReadSpec,
+  StoreSchema,
+  StoredDoc,
+  WriteBatch,
+  FieldRef,
+} from "../../src/storage/types";
+import { defineFunctions } from "../testkit/functions";
+import { seedEntropy, withEntropy } from "../../src/lib/entropy";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
+import { afterImages } from "../../src/runtime/push-envelope";
+import { read as readTime } from "../testkit/time";
+import { e } from "../../src/schema/values";
+import { bytesHash, hashValue as textBase } from "../../src/lib/hash";
+import { TextField } from "../../src/text";
+import { nativeModule, openNativeStore } from "../testkit/native";
+import { embedded } from "../testkit/schema";
+
+const appSchema = defineSchema({
+  messages: defineTable({
+    channel: v.string(),
+    body: v.string(),
+    meta: v.optional(v.any()),
+    bytes: v.optional(v.bytes()),
+  }).index("by_channel", ["channel"]),
+  tags: defineTable({
+    category: v.optional(v.union(v.string(), v.null())),
+    name: v.string(),
+  }).index("by_category", ["category"]),
+  stamps: defineTable({
+    label: v.string(),
+    stamp: v.commitTs(),
+  }).index("by_stamp", ["stamp"]),
+});
+type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
+
+const functions = defineFunctions<DataModel>();
+const { query, mutation } = functions.replicated;
+const { action } = functions.remote;
+let flakyFails = false;
+let flakyStarted: (() => void) | undefined;
+let gatedStarted: (() => void) | undefined;
+let gatedRelease: Promise<void> | undefined;
+
+const messages = {
+  stampCommitTs: mutation({
+    args: {},
+    returns: v.commitTs(),
+    handler: async (ctx) => {
+      const stamp = ctx.db.vars.commitTs;
+      await ctx.db.insert("messages", {
+        body: "timestamped",
+        channel: "timestamp",
+        meta: { stamp },
+      });
+      return stamp;
+    },
+  }),
+  stageAndFindCommitTs: mutation({
+    args: { label: v.string() },
+    returns: v.object({ found: v.string(), stamp: v.commitTs() }),
+    handler: async (ctx, args) => {
+      const stamp = ctx.db.vars.commitTs;
+      await ctx.db.insert("stamps", { label: args.label, stamp });
+      const found = await ctx.db
+        .query("stamps")
+        .withIndex("by_stamp", (q) => q.eq("stamp", stamp))
+        .unique();
+      return { found: found?.label ?? "missing", stamp };
+    },
+  }),
+  paginateAcrossPending: mutation({
+    args: {},
+    returns: v.array(v.string()),
+    handler: async (ctx) => {
+      await ctx.db.insert("stamps", { label: "pending-a", stamp: ctx.db.vars.commitTs });
+      await ctx.db.insert("stamps", { label: "pending-b", stamp: ctx.db.vars.commitTs });
+      const labels: string[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 8; page += 1) {
+        const result = await ctx.db
+          .query("stamps")
+          .withIndex("by_stamp")
+          .paginate({ cursor, numItems: 1 });
+        labels.push(...result.page.map((row) => row.label));
+        if (result.isDone) break;
+        cursor = result.continueCursor;
+      }
+      return labels;
+    },
+  }),
+  echo: query({
+    args: { value: v.any() },
+    returns: v.any(),
+    handler: (_ctx, args) => args.value,
+  }),
+  send: messageFunctions.send,
+  migrateChannel: mutation({
+    visibility: "internal",
+    args: { from: v.string(), to: v.string() },
+    handler: async (ctx, args) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.from))
+        .collect();
+      for (const row of rows) await ctx.db.patch(row._id, { channel: args.to });
+      return rows.length;
+    },
+  }),
+  list: messageFunctions.list,
+  listTake: query({
+    args: { channel: v.string(), limit: v.number() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .take(args.limit),
+  }),
+  strictList: query({
+    args: {},
+    returns: v.array(
+      v.object({
+        _creationTime: v.number(),
+        _id: v.id("messages"),
+        body: v.string(),
+        bytes: v.optional(v.bytes()),
+        channel: v.string(),
+        meta: v.optional(v.any()),
+      }),
+    ),
+    handler: (ctx) => ctx.db.query("messages").collect(),
+  }),
+  get: query({
+    args: { id: v.id("messages") },
+    handler: (ctx, args) => ctx.db.get(args.id),
+  }),
+  insertThenPatchBody: mutation({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const id = await ctx.db.insert("messages", { channel: args.channel, body: "before" });
+      await ctx.db.patch(id, { body: "after" });
+      return id;
+    },
+  }),
+  modernDbSurface: mutation({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const id = await ctx.db.insert("messages", { channel: args.channel, body: "old" });
+      const normalized = ctx.db.normalizeId("messages", id);
+      const byTable = await ctx.db.get("messages", id);
+      await ctx.db.patch("messages", id, { body: "patched" });
+      await ctx.db.replace("messages", id, { channel: args.channel, body: "replaced" });
+      const replaced = await ctx.db.get("messages", id);
+      await ctx.db.delete("messages", id);
+      return {
+        byTable: byTable?.body,
+        normalized,
+        removed: (await ctx.db.get("messages", id)) === null,
+        replaced: replaced?.body,
+      };
+    },
+  }),
+  localAuthIdentity: query({
+    args: {},
+    handler: (ctx) => ctx.auth.getUserIdentity(),
+  }),
+  echoAction: action({
+    args: { text: v.string() },
+    handler: async (ctx, args) => ({
+      identity: await ctx.auth.getUserIdentity(),
+      text: args.text,
+    }),
+  }),
+  internalAction: action({
+    args: {},
+    visibility: "internal",
+    handler: () => "secret",
+  }),
+  storageMetadata: query({
+    args: { id: v.string() },
+    handler: (ctx, args) => system(ctx.db).get("_storage", branded("_storage", args.id)),
+  }),
+  storeFile: action({
+    args: { text: v.string() },
+    handler: async (ctx, args) => {
+      const id = await files(ctx).store(new Blob([args.text], { type: "text/plain" }));
+      return { id };
+    },
+  }),
+  storeFileThenFail: action({
+    args: {},
+    handler: async (ctx) => {
+      await files(ctx).store(new Blob(["orphan"]));
+      throw new Error("after file store");
+    },
+  }),
+  storeThenDeleteFile: action({
+    args: {},
+    handler: async (ctx) => {
+      const storage = files(ctx);
+      const id = await storage.store(new Blob(["delete-me"]));
+      await storage.delete(id);
+      return id;
+    },
+  }),
+  scheduleChild: mutation({
+    args: { channel: v.string() },
+    handler: (ctx, args) =>
+      scheduler(ctx).runAfter(10_000, "messages:childInsert", {
+        body: "scheduled",
+        channel: args.channel,
+      }),
+  }),
+  scheduleImmediate: mutation({
+    args: { channel: v.string() },
+    handler: (ctx, args) =>
+      scheduler(ctx).runAfter(0, "messages:childInsert", {
+        body: "scheduled",
+        channel: args.channel,
+      }),
+  }),
+  scheduleAt: mutation({
+    args: { channel: v.string(), atMs: v.number() },
+    handler: (ctx, args) =>
+      scheduler(ctx).runAt(args.atMs, "messages:childInsert", {
+        body: "scheduled",
+        channel: args.channel,
+      }),
+  }),
+  scheduleCommitTs: mutation({
+    args: {},
+    handler: (ctx) =>
+      scheduler(ctx).runAfter(0, "messages:childStamp", { value: ctx.db.vars.commitTs }),
+  }),
+  childStamp: mutation({
+    visibility: "internal",
+    args: { value: v.any() },
+    handler: () => null,
+  }),
+  queryConsumers: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const base = ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel));
+      const count = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .count();
+      const iterated: string[] = [];
+      for await (const message of base.limit(2)) {
+        iterated.push(message.body);
+      }
+      const page = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .paginate({ cursor: null, numItems: 2 });
+      return {
+        count,
+        iterated,
+        page: page.page.map((message) => message.body),
+        isDone: page.isDone,
+      };
+    },
+  }),
+  paginateZero: query({
+    args: { channel: v.string() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .paginate({ cursor: null, numItems: 0 }),
+  }),
+  page: query({
+    args: {
+      channel: v.string(),
+      paginationOpts: v.object({
+        cursor: v.union(v.string(), v.null()),
+        numItems: v.number(),
+      }),
+    },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .paginate(args.paginationOpts),
+  }),
+  invalidTake: query({
+    args: {},
+    handler: (ctx) => ctx.db.query("messages").take(-1),
+  }),
+  withBody: query({
+    args: { body: v.string() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .filter((q) => q.eq(q.field("body"), args.body))
+        .collect(),
+  }),
+  withMeta: query({
+    args: { meta: v.any() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .filter((q) => q.eq(q.field("meta"), args.meta))
+        .collect(),
+  }),
+  withBytes: query({
+    args: { bytes: v.bytes() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .filter((q) => q.eq(q.field("bytes"), args.bytes))
+        .collect(),
+  }),
+  bodyAfterA: query({
+    args: { body: v.string() },
+    handler: (ctx, args) =>
+      ctx.db
+        .query("messages")
+        .filter((q) => q.and(q.eq(q.field("body"), args.body), q.gt(q.field("_creationTime"), 0)))
+        .collect(),
+  }),
+  reusesQueryInitializer: query({
+    args: {},
+    handler: async (ctx) => {
+      const base = ctx.db.query("messages");
+      const first = await base.filter((q) => q.eq(q.field("channel"), "a")).collect();
+      const second = await base.filter((q) => q.eq(q.field("channel"), "b")).collect();
+      return [first.map((m) => m.body), second.map((m) => m.body)];
+    },
+  }),
+  rejectsConsumedQueryReuse: query({
+    args: {},
+    handler: async (ctx) => {
+      const q = ctx.db.query("messages").filter((f) => f.eq(f.field("channel"), "a"));
+      await q.collect();
+      return q.collect();
+    },
+  }),
+  rejectsUnreturnedIndexRangeBuilder: query({
+    args: {},
+    handler: (ctx) =>
+      ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => {
+          q.eq("channel", "a");
+          return forged(q);
+        })
+        .collect(),
+  }),
+  rejectsDuplicateOrder: query({
+    args: {},
+    handler: (ctx) => {
+      const query = ctx.db.query("messages");
+      return forged<typeof query>(query.order("asc")).order("desc").collect();
+    },
+  }),
+  rename: mutation({
+    args: { id: v.id("messages"), body: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.db.patch(args.id, { body: args.body });
+    },
+  }),
+  remove: mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, args) => {
+      await ctx.db.delete(args.id);
+    },
+  }),
+  insertRich: mutation({
+    args: { bytes: v.bytes() },
+    handler: async (ctx, args) => {
+      await ctx.db.insert("messages", {
+        channel: "rich",
+        body: "rich",
+        meta: { nested: ["a", 1, null] },
+        bytes: args.bytes,
+      });
+    },
+  }),
+  countExistingViaRunQuery: mutation({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      return rows(await ctx.runQuery("messages:list", { channel: args.channel })).length;
+    },
+  }),
+  anyEcho: query({
+    args: { payload: v.any() },
+    handler: (_ctx, args) => args.payload,
+  }),
+  mutateArgsThenRunQuery: mutation({
+    args: { payload: v.any() },
+    handler: (ctx, args) => {
+      fields(args.payload).tooBig = 1n << 80n;
+      return ctx.runQuery("messages:anyEcho", args);
+    },
+  }),
+  insertThenRunQuery: mutation({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.db.insert("messages", { channel: args.channel, body: "staged" });
+      return pluck(await ctx.runQuery("messages:list", { channel: args.channel }), "body");
+    },
+  }),
+  childInsert: mutation({
+    args: { channel: v.string(), body: v.string() },
+    handler: (ctx, args) => ctx.db.insert("messages", args),
+  }),
+  parentCallsChildThenFails: mutation({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.runMutation("messages:childInsert", { channel: args.channel, body: "child" });
+      throw new Error("parent failed");
+    },
+  }),
+  parentCallsChildThenReads: mutation({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.runMutation("messages:childInsert", { channel: args.channel, body: "child" });
+      const seen = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .collect();
+      return seen.map((message) => message.body);
+    },
+  }),
+  echoChannelSlow: mutation({
+    args: { channel: v.string() },
+    handler: async (_ctx, args) => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return args.channel;
+    },
+  }),
+  replaceMatchingSystemFields: mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, args) => {
+      const current = await ctx.db.get(args.id);
+      await ctx.db.replace(
+        args.id,
+        forged({
+          _creationTime: current?._creationTime,
+          _id: current?._id,
+          channel: "c",
+          body: "round-tripped",
+        }),
+      );
+      return (await ctx.db.get(args.id))?.body;
+    },
+  }),
+  patchOutThenQuery: mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, args) => {
+      await ctx.db.patch(args.id, { channel: "d" });
+      const stillC = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", "c"))
+        .take(1);
+      return stillC.length;
+    },
+  }),
+  zeroLimitConsumers: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const base = ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel));
+      const taken = await base.take(0);
+      const limited: string[] = [];
+      for await (const message of ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .limit(0)) {
+        limited.push(message.body);
+      }
+      return { limited, taken };
+    },
+  }),
+  incrementSlow: mutation({
+    args: { id: v.id("messages") },
+    handler: async (ctx, args) => {
+      const current = await ctx.db.get(args.id);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await ctx.db.patch(args.id, { body: String(Number(current?.body ?? "0") + 1) });
+    },
+  }),
+  fail: query({
+    args: {},
+    handler: () => {
+      throw new Error("query failed");
+    },
+  }),
+  missingTags: query({
+    args: {},
+    handler: (ctx) =>
+      ctx.db
+        .query("tags")
+        .withIndex("by_category", (q) => q.eq("category", undefined))
+        .collect(),
+  }),
+  badMutationReturn: mutation({
+    args: {},
+    returns: v.string(),
+    handler: async (ctx) => {
+      await ctx.db.insert("tags", { name: "should-not-persist" });
+      return forged(1);
+    },
+  }),
+  tag: mutation({
+    args: { name: v.string() },
+    handler: (ctx, args) => ctx.db.insert("tags", { name: args.name }),
+  }),
+  gatedRows: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .collect();
+      gatedStarted?.();
+      if (gatedRelease) await gatedRelease;
+      return rows.map((row) => row.body);
+    },
+  }),
+  gatedPair: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      const tags = await ctx.db.query("tags").collect();
+      gatedStarted?.();
+      if (gatedRelease) await gatedRelease;
+      const rows = await ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .collect();
+      return { bodies: rows.map((row) => row.body), tags: tags.map((row) => row.name) };
+    },
+  }),
+  flakyList: query({
+    args: { channel: v.string() },
+    handler: async (ctx, args) => {
+      flakyStarted?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (flakyFails) {
+        flakyFails = false;
+        throw new Error("flaky query failed");
+      }
+      return ctx.db
+        .query("messages")
+        .withIndex("by_channel", (q) => q.eq("channel", args.channel))
+        .collect();
+    },
+  }),
+};
+
+const runtimeSchema: StoreSchema = embedded(appSchema).runtime;
+
+async function nativeFixture(
+  name: string,
+  modules: ConstructorParameters<typeof LocalRunner>[0],
+  schema: StoreSchema,
+): Promise<{ store: Awaited<ReturnType<typeof openNativeStore>>; r: LocalRunner }> {
+  const store = await openNativeStore(nativeModule().Store, tmp(name));
+  await store.setup(schema);
+  return { store, r: new LocalRunner(modules, store, schema) };
+}
+
+async function nativeEventFixture(name: string) {
+  const { store, r } = await nativeFixture(name, { messages }, runtimeSchema);
+  const events: Span[] = [];
+  const unsubscribe = r.trace.subscribe((span) => {
+    if (span.end !== undefined) events.push(span);
+  });
+  return { store, r, events, unsubscribe };
+}
+
+async function runner(name: string): Promise<LocalRunner> {
+  return (await nativeFixture(name, { messages }, runtimeSchema)).r;
+}
+
+function subscribeToLiveMessages(r: Runner): {
+  updates: unknown[];
+  off: () => void;
+} {
+  const updates: unknown[] = [];
+  const off = r.watch("messages:list", { channel: "live" }, (value) => {
+    updates.push(value);
+  });
+  return { updates, off };
+}
+
+async function textFieldFixture(name: string): Promise<Runner> {
+  const schema = defineSchema({ docs: defineTable({ body: e.text(), title: v.string() }) });
+  type TextDataModel = DataModelFromSchemaDefinition<typeof schema>;
+  const { mutation, query } = defineFunctions<TextDataModel>().replicated;
+  const docs = {
+    seed: mutation({
+      args: { body: v.string() },
+      handler: (ctx, args) => ctx.db.insert("docs", { body: args.body, title: "t" }),
+    }),
+    write: mutation({
+      args: {
+        id: v.id("docs"),
+        splices: v.array(
+          v.object({
+            base: v.optional(v.string()),
+            delete: v.number(),
+            index: v.number(),
+            insert: v.string(),
+          }),
+        ),
+      },
+      handler: async (ctx, args) => {
+        for (const splice of args.splices)
+          await ctx.db.text.splice("docs", args.id, "body", splice);
+        const doc = await ctx.db.get(args.id);
+        if (!doc) throw new Error("document not found");
+        return doc;
+      },
+    }),
+    get: query({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
+  };
+  return (await nativeFixture(name, { docs }, embedded(schema).store)).r;
+}
+
+async function waitFor(check: () => boolean | Promise<boolean>, message: string): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      if (!(await check())) throw new Error(message);
+    },
+    { timeout: 1_000 },
+  );
+}
+
+/**
+ * Every real `RemoteSurface` is one `StoreAdapter` object literal, so a fake omits no member; the
+ * lanes this one drives never reach past `scope.write` (the rule).
+ */
+function scopeRecordingRemote(scopes: RemoteScope[]): RemoteSurface {
+  return {
+    close: async () => undefined,
+    start: async () => undefined,
+    pull: () => Promise.reject(new Error("scope-recording remote does not pull")),
+    identity: () => Promise.reject(new Error("scope-recording remote has no identity")),
+    scope: {
+      write: async (scope) => {
+        scopes.push(scope);
+      },
+    },
+  };
+}
+
+class FakeStorage implements RuntimeStorage {
+  private now = 1;
+  private seq = 0;
+  private commitTs = 0n;
+  private readonly docs = new Map<string, StoredDoc>();
+  private readonly ids = new Map<string, IdMapping>();
+  private readonly mutations = new Map<string, MutationRecord & { args: string; name: string }>();
+  mutationWriteCalls = 0;
+  readonly pushEnvelopes: Record<string, unknown>[] = [];
+
+  constructor(readonly remote?: RemoteSurface) {}
+
+  /** This backend widens every bound, so no terminal may trust a scope it did not re-check. */
+  readonly capabilities = { hasExactBounds: false };
+
+  /**
+   * A deliberately broad single-page backend: bounds are ignored (the runtime re-checks every
+   * doc) and everything comes back in one page. Rows ARE returned in exact Convex order by the
+   * index fields (then _creationTime, _id), mirroring the real order-key backend.
+   */
+  readonly doc = {
+    read: (_table: string, id: string): Promise<StoredDoc | undefined> =>
+      Promise.resolve(this.docs.get(id)),
+    version: {
+      read: (_table: string, _id: string): Promise<number | undefined> =>
+        Promise.resolve(undefined),
+    },
+    page: {
+      read: (spec: ReadSpec): Promise<DocPage> =>
+        Promise.resolve({ cursor: null, docs: this.rows(spec) }),
+    },
+    count: {
+      read: (spec: CountSpec): Promise<number | null> =>
+        Promise.resolve(this.rows({ ...spec, order: "asc" }).length),
+    },
+  };
+
+  private readonly acceptedMergeCursors = new Map<string, string>();
+  readonly merge = {
+    ...emptyMergeStorage(),
+    manifest: {
+      read: ({ table, rowId, field }: FieldRef) => {
+        const acceptedCursor = this.acceptedMergeCursors.get(`${table}\0${rowId}\0${field}`);
+        return Promise.resolve(
+          acceptedCursor === undefined
+            ? undefined
+            : {
+                table,
+                rowId,
+                field,
+                kind: "text" as const,
+                epoch: 0,
+                version: 1,
+                frontier: new Uint8Array(),
+                acceptedFrontier: new Uint8Array(),
+                acceptedCursor,
+                held: true,
+              },
+        );
+      },
+    },
+  };
+
+  setMergeCursor(table: string, rowId: string, field: string, cursor: string): void {
+    this.acceptedMergeCursors.set(`${table}\0${rowId}\0${field}`, cursor);
+  }
+
+  readonly clock = {
+    read: (): number => this.now++,
+  };
+
+  private readonly mutationRecords = mutationStorage(this.mutations);
+  readonly mutation = {
+    ...this.mutationRecords,
+    write: (call: MutationCall): Promise<MutationRecord> => {
+      this.mutationWriteCalls += 1;
+      return this.mutationRecords.write(call);
+    },
+  };
+
+  readonly id = idStorage(this.ids);
+
+  precommitMutation(
+    call: MutationCall,
+    settled: Pick<MutationRecord, "error" | "status"> = { status: "committed" },
+  ): void {
+    this.mutations.set(call.mutationId, {
+      args: call.args,
+      mutationId: call.mutationId,
+      name: call.name,
+      ...settled,
+    });
+  }
+
+  rebaseCreationTime(id: string, creationTime: number): void {
+    const document = this.docs.get(id);
+    if (!document) throw new Error(`missing test document: ${id}`);
+    this.docs.set(id, { ...document, _creationTime: creationTime });
+  }
+
+  private rows(spec: ReadSpec): StoredDoc[] {
+    return orderedRows(runtimeSchema, this.docs.values(), spec);
+  }
+
+  commit(batch: WriteBatch, options?: CommitOptions) {
+    const commitTs = options?.commitTs === true ? (this.commitTs += 1n) : undefined;
+    if (commitTs !== undefined && options !== undefined) {
+      for (const write of batch.docWrites) {
+        if (write.pendingCommitTs !== true && !Value.pending(write.data)) continue;
+        write.data = Value.resolve(write.data, commitTs);
+        const entries = Array.isArray(write.cols) ? write.cols : Object.entries(write.cols);
+        for (const [name, value] of entries) {
+          if (typeof value !== "object" || value?.kind !== "commitTs") continue;
+          if (Array.isArray(write.cols)) {
+            const entry = write.cols.find(([candidate]) => candidate === name);
+            if (entry) entry[1] = commitTs;
+          } else {
+            write.cols[name] = commitTs;
+          }
+        }
+      }
+      for (const write of batch.localFieldWrites ?? []) {
+        if (write.pendingCommitTs !== true && !Value.pending(write.value)) continue;
+        write.value = Value.resolve(write.value, commitTs);
+      }
+      if (
+        options.source === "local" &&
+        "mutation" in options &&
+        (options.mutation === "existing" || options.mutation === "terminal") &&
+        options.mutationResultCommitTs === true &&
+        options.mutationResult !== undefined
+      ) {
+        options.mutationResult = Value.encode(
+          Value.resolve(Value.decode(options.mutationResult), commitTs),
+        );
+      }
+      if (
+        options.source === "local" &&
+        "push" in options &&
+        options.push?.afterImagesCommitTs === true
+      ) {
+        const envelope = fields(JSON.parse(options.push.json));
+        for (const image of rows(envelope.afterImages).map(fields)) {
+          if (image.content === "value") image.value = resolveJsonCommitTs(image.value, commitTs);
+        }
+        options.push.json = JSON.stringify(envelope);
+      }
+    }
+    if (options?.source === "local" && "push" in options && options.push !== undefined) {
+      // The real store rewrites `merge` with the effects this commit produced; mirror that here.
+      const envelope = fields(JSON.parse(options.push.json));
+      envelope.merge = (batch.mergeOps ?? []).map((op) => ({
+        table: op.table,
+        rowId: op.id,
+        field: op.field,
+        kind: op.kind.split(".")[0],
+      }));
+      this.pushEnvelopes.push(envelope);
+    }
+    if (
+      options?.source === "local" &&
+      (options.mutation === "existing" || options.mutation === "terminal")
+    ) {
+      const record = this.mutations.get(options.mutationId);
+      if (!record) {
+        if (options.mutation !== "terminal") {
+          return Promise.reject(new Error(`mutation is not accepted: ${options.mutationId}`));
+        }
+        this.mutations.set(options.mutationId, {
+          args: options.mutationArgs,
+          mutationId: options.mutationId,
+          name: options.mutationName,
+          status: "accepted",
+        });
+      } else if (record.status !== "accepted") {
+        return Promise.reject(new Error(`mutation is not accepted: ${options.mutationId}`));
+      }
+    }
+    for (const docWrite of batch.docWrites) {
+      this.docs.set(docWrite.id, {
+        ...docWrite.data,
+        _id: docWrite.id,
+        _creationTime: docWrite.creationTime,
+      });
+    }
+    for (const del of batch.deletes) this.docs.delete(del.id);
+    for (const mapping of batch.idMappings ?? []) {
+      this.ids.set(`${mapping.table}\0${mapping.localId}`, { ...mapping });
+    }
+    this.seq += 1;
+    if (options?.source === "local" && options.mutation !== "none") {
+      this.mutationRecords.commit(
+        options.mutationId,
+        this.seq,
+        "mutationResult" in options ? options.mutationResult : undefined,
+      );
+    }
+    return Promise.resolve({
+      ...committedBatch(batch, this.seq),
+      ...(commitTs === undefined ? {} : { commitTs }),
+    });
+  }
+}
+
+function resolveJsonCommitTs(value: unknown, timestamp: bigint): unknown {
+  if (Array.isArray(value)) return value.map((item) => resolveJsonCommitTs(item, timestamp));
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value);
+    if (entries.length === 1 && at(value, "$commitTs") === null) return convexToJson(timestamp);
+    return Object.fromEntries(
+      entries.map(([key, item]) => [key, resolveJsonCommitTs(item, timestamp)]),
+    );
+  }
+  return value;
+}
+
+function textFixture() {
+  const schema = defineSchema({ docs: defineTable({ title: v.string(), body: e.text() }) });
+  const { mutation, query } =
+    defineFunctions<DataModelFromSchemaDefinition<typeof schema>>().replicated;
+  return {
+    schema,
+    mutation,
+    query,
+    docs: {
+      seed: mutation({
+        args: { body: v.string() },
+        handler: (ctx, args) => ctx.db.insert("docs", { title: "first", body: args.body }),
+      }),
+      splice: mutation({
+        args: { id: v.id("docs"), index: v.number(), delete: v.number(), insert: v.string() },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: args.delete,
+            insert: args.insert,
+          }),
+      }),
+      get: query({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    },
+  };
+}
+
+describe("runtime", () => {
+  test("resolves db.vars.commitTs atomically in the returned value and stored document", async () => {
+    const r = await runner("commit-timestamp");
+    const ascending = (a: bigint, b: bigint): number => (a < b ? -1 : a > b ? 1 : 0);
+    const first = big(await r.mutation("messages:stampCommitTs", {}));
+    const second = big(await r.mutation("messages:stampCommitTs", {}));
+
+    expect(typeof first).toBe("bigint");
+    expect(typeof second).toBe("bigint");
+    expect(second).toBeGreaterThan(first);
+    const listed = rows(await r.query("messages:list", { channel: "timestamp" }));
+    expect(listed).toHaveLength(2);
+    expect(listed.map((row) => big(at(row, "meta", "stamp"))).sort(ascending)).toEqual(
+      [first, second].sort(ascending),
+    );
+  });
+
+  test("replicated pushes retain logical result hashing and resolve only durable after-images", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const mutationId = "mutation:commit-timestamp-push";
+    await store.mutation.write({ args: "{}", mutationId, name: "messages:stampCommitTs" });
+
+    const result = await r.mutation(
+      "messages:stampCommitTs",
+      {},
+      {
+        mutationId,
+        mutationIsFresh: true,
+        pushCall: { fn: "messages:stampCommitTs", rngSeed: mutationId },
+      },
+    );
+
+    expect(result).toBe(1n);
+    expect(store.pushEnvelopes).toMatchObject([
+      {
+        afterImages: [
+          {
+            value: { meta: { stamp: convexToJson(1n) } },
+          },
+        ],
+      },
+    ]);
+    expect(store.pushEnvelopes[0]).not.toHaveProperty("argRefs");
+  });
+
+  test("staged index equality keeps the logical marker distinct from literal max int64", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    await r.mutation("messages:send", { body: "seed", channel: "unrelated" });
+    await store.commit(
+      {
+        docWrites: [
+          {
+            table: "stamps",
+            id: "stamps|ffffffffffffffffffffffffffffffff",
+            data: { label: "literal-max", stamp: (1n << 63n) - 1n },
+            cols: [["stamp", (1n << 63n) - 1n]],
+            creationTime: 1,
+          },
+        ],
+        deletes: [],
+      },
+      { changes: "omit", source: "remote" },
+    );
+
+    const result = await r.mutation("messages:stageAndFindCommitTs", { label: "pending" });
+    expect(result).toEqual({ found: "pending", stamp: 1n });
+  });
+
+  test("replicated commit timestamp witnesses exclude the physical MAX_INT64 sentinel row", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const literalMaxId = "stamps|ffffffffffffffffffffffffffffffff";
+    await store.commit(
+      {
+        docWrites: [
+          {
+            table: "stamps",
+            id: literalMaxId,
+            data: { label: "literal-max", stamp: (1n << 63n) - 1n },
+            cols: [["stamp", (1n << 63n) - 1n]],
+            creationTime: 1,
+          },
+        ],
+        deletes: [],
+      },
+      { changes: "omit", source: "remote" },
+    );
+    const mutationId = "mutation:commit-timestamp-witness";
+    await store.mutation.write({ args: "{}", mutationId, name: "messages:stageAndFindCommitTs" });
+
+    await r.mutation(
+      "messages:stageAndFindCommitTs",
+      { label: "pending" },
+      {
+        mutationId,
+        mutationIsFresh: true,
+        pushCall: { fn: "messages:stageAndFindCommitTs", rngSeed: mutationId },
+      },
+    );
+
+    const range = rows(at(store.pushEnvelopes[0], "reads")).find(
+      (read) => at(read, "kind") === "range",
+    );
+    expect(at(range, "equality")).toMatchObject([{ field: "stamp", commitTs: true }]);
+    expect(at(range, "members")).not.toContain(literalMaxId);
+  });
+
+  test("top-level queries and scheduled arguments reject the pending timestamp", async () => {
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
+    await expect(r.query("messages:echo", { value: commitTsPlaceholder })).rejects.toThrow(
+      "db.vars.commitTs",
+    );
+    const nativeStore = await openNativeStore(
+      nativeModule().Store,
+      tmp("rt_commit_timestamp_schedule_reject.db"),
+    );
+    await nativeStore.setup(runtimeSchema);
+    const nativeRunner = new LocalRunner({ messages }, nativeStore, runtimeSchema);
+    await expect(nativeRunner.mutation("messages:scheduleCommitTs", {})).rejects.toThrow(
+      "db.vars.commitTs",
+    );
+    await nativeStore.close();
+  });
+
+  test("separates plain after-images from merge effects", async () => {
+    const mergeSchema = defineSchema({
+      docs: defineTable({
+        body: e.text(),
+        title: v.string(),
+      }),
+    });
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
+    const docs = {
+      seed: mergeMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "seed", title: "first" }),
+      }),
+      body: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 4,
+            insert: " body",
+          }),
+      }),
+      title: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.patch(args.id, { title: "plain" }),
+      }),
+      mixed: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          await ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 9,
+            insert: " mixed",
+          });
+          await ctx.db.patch(args.id, { title: "mixed" });
+        },
+      }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const id = text(await runner.mutation("docs:seed", {}));
+    const push = async (name: "body" | "title" | "mixed", ordinal: number) => {
+      const mutationId = `mutation:merge-contract:${ordinal}`;
+      await store.mutation.write({ args: "test", mutationId, name: `docs:${name}` });
+      await runner.mutation(
+        `docs:${name}`,
+        { id },
+        {
+          mutationIsFresh: true,
+          mutationId,
+          pushCall: { fn: `documents:${name}`, rngSeed: mutationId },
+        },
+      );
+      return store.pushEnvelopes.at(-1);
+    };
+
+    expect(await push("body", 1)).toMatchObject({
+      afterImages: [],
+      merge: [{ field: "body", kind: "text" }],
+    });
+    expect(await push("title", 2)).toMatchObject({
+      afterImages: [{ content: "value", rowId: id, table: "docs" }],
+      merge: [],
+    });
+    expect(await push("mixed", 3)).toMatchObject({
+      afterImages: [{ content: "value", rowId: id, table: "docs" }],
+      merge: [{ field: "body", kind: "text" }],
+    });
+
+    // The hosted replay validates every wire after-image against the row's wire projection, so a
+    // collaborative value riding along with a plain write rejects the whole push.
+    expect(at(await push("title", 4), "afterImages", 0, "value")).toEqual({ title: "plain" });
+    expect(at(await push("mixed", 5), "afterImages", 0, "value")).toEqual({ title: "mixed" });
+  });
+
+  test("merge write witnesses include the fields the mutation reads or authors", async () => {
+    const mergeSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: e.text() }),
+    });
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
+    const docs = {
+      seed: mergeMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title" }),
+      }),
+      body: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 4,
+            insert: "!",
+          }),
+      }),
+      both: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          await ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 5,
+            insert: "?",
+          });
+          await ctx.db.text.splice("docs", args.id, "title", {
+            delete: 0,
+            index: 5,
+            insert: "!",
+          });
+        },
+      }),
+      observed: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document?.title) throw new Error("title is required");
+          await ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 6,
+            insert: ".",
+          });
+        },
+      }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const id = text(await runner.mutation("docs:seed", {}));
+    store.setMergeCursor("docs", id, "body", "body:1");
+    store.setMergeCursor("docs", id, "title", "title:1");
+    const push = async (name: "body" | "both" | "observed", ordinal: number) => {
+      const mutationId = `mutation:merge-witness:${ordinal}`;
+      await store.mutation.write({ args: "test", mutationId, name: `docs:${name}` });
+      await runner.mutation(
+        `docs:${name}`,
+        { id },
+        {
+          mutationIsFresh: true,
+          mutationId,
+          pushCall: { fn: `documents:${name}`, rngSeed: mutationId },
+        },
+      );
+      const point = rows(at(store.pushEnvelopes.at(-1), "reads")).find(
+        (read) => at(read, "kind") === "point",
+      );
+      return at(point, "merge");
+    };
+
+    expect(await push("body", 1)).toEqual([{ field: "body", epoch: 0, cursor: "body:1" }]);
+    expect(await push("both", 2)).toEqual([
+      { field: "body", epoch: 0, cursor: "body:1" },
+      { field: "title", epoch: 0, cursor: "title:1" },
+    ]);
+    expect(await push("observed", 3)).toEqual([
+      { field: "title", epoch: 0, cursor: "title:1" },
+      { field: "body", epoch: 0, cursor: "body:1" },
+    ]);
+  });
+
+  test.each([
+    { mode: "ignore", observed: [] },
+    { mode: "get", observed: ["title"] },
+    { mode: "has", observed: ["title"] },
+    { mode: "descriptor", observed: ["title"] },
+    { mode: "row", observed: ["body", "title"] },
+    { mode: "nested", observed: ["body", "title"] },
+  ] as const)("frozen row snapshots preserve $mode merge reads", async ({ mode, observed }) => {
+    const mergeSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: e.text(), label: v.string() }),
+    });
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
+    const docs = {
+      seed: mergeMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title", label: "plain" }),
+      }),
+      read: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, { id }) => {
+          const document = await ctx.db.get(id);
+          if (document === null) throw new Error("missing document");
+          switch (mode) {
+            case "ignore":
+              return document.label;
+            case "get":
+              return document.title;
+            case "has":
+              return "title" in document;
+            case "descriptor":
+              return Object.getOwnPropertyDescriptor(document, "title") !== undefined;
+            case "row":
+              return document;
+            case "nested":
+              return Object.freeze({ rows: Object.freeze([document]) });
+          }
+        },
+      }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const id = text(await runner.mutation("docs:seed", {}));
+    Value.freeze(await store.doc.read("docs", id));
+    store.setMergeCursor("docs", id, "body", "body:1");
+    store.setMergeCursor("docs", id, "title", "title:1");
+    const mutationId = `mutation:frozen-merge-read:${mode}`;
+    await store.mutation.write({ args: "test", mutationId, name: "docs:read" });
+    const result = await runner.mutation(
+      "docs:read",
+      { id },
+      {
+        mutationIsFresh: true,
+        mutationId,
+        pushCall: { fn: "documents:read", rngSeed: mutationId },
+      },
+    );
+    const point = rows(at(store.pushEnvelopes.at(-1), "reads")).find(
+      (read) => at(read, "kind") === "point",
+    );
+    expect(at(point, "merge")).toEqual(
+      observed.map((field) => ({ field, epoch: 0, cursor: `${field}:1` })),
+    );
+    expect(structuredClone(result)).toEqual(result);
+    const channel = new MessageChannel();
+    const received = new Promise((resolve) => {
+      channel.port2.onmessage = (event) => resolve(event.data);
+    });
+    channel.port1.postMessage(result);
+    expect(await received).toEqual(result);
+    channel.port1.close();
+    channel.port2.close();
+    if (mode === "row") {
+      expect(Object.isFrozen(result)).toBe(true);
+    } else if (mode === "nested") {
+      expect(Object.isFrozen(result)).toBe(true);
+      expect(Object.isFrozen(at(result, "rows"))).toBe(true);
+      expect(Object.isFrozen(at(result, "rows", 0))).toBe(true);
+    }
+  });
+
+  test.each(["row", "nested", "list", "hidden"] as const)(
+    "a watched query's $mode rows survive structured clone and postMessage",
+    async (mode) => {
+      const mergeSchema = defineSchema({
+        docs: defineTable({ body: e.text(), title: e.text(), label: v.string() }),
+      });
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
+      const docs = {
+        seed: mergeMutation({
+          args: {},
+          handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title", label: "plain" }),
+        }),
+        read: mergeQuery({
+          args: {},
+          ...(mode === "hidden" ? { merge: { docs: ["title"] } } : {}),
+          handler: async (ctx) => {
+            const rows = await ctx.db.query("docs").collect();
+            switch (mode) {
+              case "row":
+              case "hidden":
+                return rows[0] ?? null;
+              case "nested":
+                return Object.freeze({ rows: Object.freeze(rows) });
+              case "list":
+                return rows;
+            }
+          },
+        }),
+      };
+      const store = new FakeStorage();
+      const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+      const id = text(await runner.mutation("docs:seed", {}));
+      Value.freeze(await store.doc.read("docs", id));
+      const delivered = new Promise<unknown>((resolve, reject) => {
+        const off = runner.watch(
+          "docs:read",
+          {},
+          (value) => {
+            off();
+            resolve(value);
+          },
+          reject,
+        );
+      });
+      const result = await delivered;
+      expect(result).not.toBeNull();
+      if (mode === "hidden") expect(Object.keys(result ?? {})).not.toContain("body");
+      expect(structuredClone(result)).toEqual(result);
+      const channel = new MessageChannel();
+      const received = new Promise((resolve) => {
+        channel.port2.onmessage = (event) => resolve(event.data);
+      });
+      channel.port1.postMessage(result);
+      expect(await received).toEqual(result);
+      channel.port1.close();
+      channel.port2.close();
+    },
+  );
+
+  test("seeds every entropy source from one stream on the local push path", async () => {
+    const entropySchema = defineSchema({ notes: defineTable({ body: v.string() }) });
+    type EntropyModel = DataModelFromSchemaDefinition<typeof entropySchema>;
+    const { mutation: entropyMutation } = defineFunctions<EntropyModel>().replicated;
+    const draws: unknown[] = [];
+    const notes = {
+      seed: entropyMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("notes", { body: "seed" }),
+      }),
+      mix: entropyMutation({
+        args: { id: v.id("notes") },
+        handler: async (ctx, args) => {
+          draws.push(Math.random());
+          draws.push(crypto.randomUUID());
+          draws.push([...crypto.getRandomValues(new Uint8Array(10))]);
+          draws.push(Math.random());
+          draws.push([...crypto.getRandomValues(new Uint8Array(3))]);
+          draws.push(crypto.randomUUID());
+          await ctx.db.patch(args.id, { body: "next" });
+          return null;
+        },
+      }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ notes }, store, embedded(entropySchema).store);
+    const id = text(await runner.mutation("notes:seed", {}));
+    const seed = "shared-entropy-seed";
+    await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
+    await runner.mutation(
+      "notes:mix",
+      { id },
+      { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
+    );
+
+    const stream = seedEntropy(seed);
+    expect(draws).toEqual([
+      stream.random(),
+      stream.uuid(),
+      [...stream.fill(new Uint8Array(10))],
+      stream.random(),
+      [...stream.fill(new Uint8Array(3))],
+      stream.uuid(),
+    ]);
+    expect(draws[1]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  test("a concurrent query does not observe a replaying mutation's shimmed clock", async () => {
+    const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
+    type Model = DataModelFromSchemaDefinition<typeof schema>;
+    const { mutation, query } = defineFunctions<Model>().replicated;
+    const paused = Promise.withResolvers<void>();
+    const barrier = Promise.withResolvers<void>();
+    const notes = {
+      seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
+      mix: mutation({
+        args: { id: v.id("notes") },
+        handler: async (ctx, args) => {
+          paused.resolve();
+          await barrier.promise;
+          await ctx.db.patch(args.id, { body: "next" });
+          return null;
+        },
+      }),
+      now: query({ args: {}, handler: () => readTime() }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ notes }, store, embedded(schema).store);
+    const id = text(await runner.mutation("notes:seed", {}));
+    const seed = "gate-clock-seed";
+    await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
+    const realBaseline = readTime();
+    const mutationRun = runner.mutation(
+      "notes:mix",
+      { id },
+      { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
+    );
+    await paused.promise;
+    const queryRun = runner.query("notes:now", {});
+    barrier.resolve();
+    await mutationRun;
+    expect((await queryRun) as number).toBeGreaterThanOrEqual(realBaseline);
+  });
+
+  test("a concurrent query cannot advance a replaying mutation's entropy stream", async () => {
+    const runOnce = async (concurrentQuery: boolean): Promise<string[]> => {
+      const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
+      type Model = DataModelFromSchemaDefinition<typeof schema>;
+      const { mutation, query } = defineFunctions<Model>().replicated;
+      const draws: string[] = [];
+      const paused = Promise.withResolvers<void>();
+      const barrier = Promise.withResolvers<void>();
+      const notes = {
+        seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
+        mix: mutation({
+          args: { id: v.id("notes") },
+          handler: async (ctx, args) => {
+            draws.push(crypto.randomUUID());
+            paused.resolve();
+            await barrier.promise;
+            draws.push(crypto.randomUUID());
+            await ctx.db.patch(args.id, { body: "next" });
+            return null;
+          },
+        }),
+        noise: query({ args: {}, handler: () => `${Math.random()}:${crypto.randomUUID()}` }),
+      };
+      const store = new FakeStorage();
+      const runner = new LocalRunner({ notes }, store, embedded(schema).store);
+      const id = text(await runner.mutation("notes:seed", {}));
+      const seed = "gate-stream-seed";
+      await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
+      const mutationRun = runner.mutation(
+        "notes:mix",
+        { id },
+        { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
+      );
+      await paused.promise;
+      const queryRun = concurrentQuery ? runner.query("notes:noise", {}) : undefined;
+      barrier.resolve();
+      await mutationRun;
+      await queryRun;
+      return draws;
+    };
+    const withQuery = await runOnce(true);
+    const withoutQuery = await runOnce(false);
+    expect(withQuery).toEqual(withoutQuery);
+    const reference = seedEntropy("gate-stream-seed");
+    expect(withQuery).toEqual([reference.uuid(), reference.uuid()]);
+  });
+
+  test("a replaying mutation, a concurrent query, and a second mutation all settle", async () => {
+    const schema = defineSchema({ notes: defineTable({ body: v.string() }) });
+    type Model = DataModelFromSchemaDefinition<typeof schema>;
+    const { mutation, query } = defineFunctions<Model>().replicated;
+    const paused = Promise.withResolvers<void>();
+    const barrier = Promise.withResolvers<void>();
+    const notes = {
+      seed: mutation({ args: {}, handler: (ctx) => ctx.db.insert("notes", { body: "seed" }) }),
+      mix: mutation({
+        args: { id: v.id("notes") },
+        handler: async (ctx, args) => {
+          paused.resolve();
+          await barrier.promise;
+          await ctx.db.patch(args.id, { body: "a" });
+          await ctx.db.patch(args.id, { body: "b" });
+          return null;
+        },
+      }),
+      bump: mutation({
+        args: { id: v.id("notes") },
+        handler: (ctx, args) => ctx.db.patch(args.id, { body: "bumped" }),
+      }),
+      count: query({ args: {}, handler: (ctx) => ctx.db.query("notes").collect() }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ notes }, store, embedded(schema).store);
+    const id = text(await runner.mutation("notes:seed", {}));
+    const seed = "gate-liveness-seed";
+    await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
+    const mutationRun = runner.mutation(
+      "notes:mix",
+      { id },
+      { mutationIsFresh: true, mutationId: seed, pushCall: { fn: "notes:mix", rngSeed: seed } },
+    );
+    await paused.promise;
+    const queryRun = runner.query("notes:count", {});
+    const secondRun = runner.mutation("notes:bump", { id });
+    barrier.resolve();
+    await expect(Promise.all([mutationRun, queryRun, secondRun])).resolves.toHaveLength(3);
+  });
+
+  const platformFillError = (view: ArrayBufferView): { name: string; dom: boolean } => {
+    try {
+      crypto.getRandomValues(forged<Uint8Array<ArrayBuffer>>(view));
+    } catch (error) {
+      return { name: text(at(error, "name")), dom: error instanceof DOMException };
+    }
+    return { name: "no throw", dom: false };
+  };
+
+  test("deterministic Date.now stays an integer when the store clock has a fractional tick", async () => {
+    const realNow = Date.now;
+    const now = await withEntropy(1_790_170_756_004.0156, "fractional-clock", () => Date.now());
+    expect(now).toBe(1_790_170_756_004);
+    expect(Date.now).toBe(realNow);
+  });
+
+  test("rejects non-integer getRandomValues views with the platform error", async () => {
+    const platform = platformFillError(new Float64Array(2));
+    expect(platform).toEqual({ name: "TypeMismatchError", dom: true });
+    const shimmed = await withEntropy(1, "guard-seed", () =>
+      platformFillError(new Float64Array(2)),
+    );
+    expect(shimmed).toEqual(platform);
+    expect(
+      await withEntropy(1, "guard-seed", () => platformFillError(new Float32Array(2))),
+    ).toEqual(platform);
+    expect(
+      await withEntropy(1, "guard-seed", () => platformFillError(new DataView(new ArrayBuffer(8)))),
+    ).toEqual(platform);
+  });
+
+  test("rejects getRandomValues views over 65536 bytes with the platform error", async () => {
+    const platform = platformFillError(new Uint8Array(65_537));
+    expect(platform).toEqual({ name: "QuotaExceededError", dom: true });
+    const shimmed = await withEntropy(1, "guard-seed", () =>
+      platformFillError(new Uint8Array(65_537)),
+    );
+    expect(shimmed).toEqual(platform);
+    const drawn = await withEntropy(1, "guard-seed", () => {
+      expect(platformFillError(new Uint8Array(65_536))).toEqual({ name: "no throw", dom: false });
+      return Math.random();
+    });
+    const reference = seedEntropy("guard-seed");
+    reference.fill(new Uint8Array(65_536));
+    expect(drawn).toBe(reference.random());
+  });
+
+  test("embedded merge fields use intent APIs after insert", { timeout: 30_000 }, async () => {
+    const mergeSchema = defineSchema({
+      docs: defineTable({
+        title: v.string(),
+        body: e.text(),
+        votes: e.count(),
+        tags: e.set(v.string()),
+      }),
+    });
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation, query: mergeQuery } =
+      defineFunctions<MergeDataModel>().replicated;
+    const docs = {
+      seed: mergeMutation({
+        args: {},
+        handler: (ctx) =>
+          ctx.db.insert("docs", { body: "", tags: ["draft"], title: "first", votes: 0 }),
+      }),
+      seedUnicode: mergeMutation({
+        args: {},
+        handler: (ctx) =>
+          ctx.db.insert("docs", { body: "a🙂b", tags: [], title: "unicode", votes: 0 }),
+      }),
+      applyIntents: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          await ctx.db.count.add("docs", args.id, "votes", 3);
+          await ctx.db.set.add("docs", args.id, "tags", "urgent");
+          await ctx.db.set.delete("docs", args.id, "tags", "draft");
+          await ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 0,
+            insert: "hello",
+          });
+        },
+      }),
+      patchBody: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.patch(args.id, { body: "direct" }),
+      }),
+      spliceUnicode: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", { delete: 1, index: 3, insert: "c" }),
+      }),
+      replaceDoc: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) =>
+          ctx.db.replace(args.id, { body: "direct", tags: [], title: "replaced", votes: 1 }),
+      }),
+      get: mergeQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const { r } = await nativeFixture("rt_merge_fields.db", { docs }, embedded(mergeSchema).store);
+
+    const id = text(await r.mutation("docs:seed", {}));
+    await r.mutation("docs:applyIntents", { id });
+    expect(await r.query("docs:get", { id })).toMatchObject({
+      body: "hello",
+      tags: ["urgent"],
+      title: "first",
+      votes: 3,
+    });
+    const unicodeId = text(await r.mutation("docs:seedUnicode", {}));
+    await r.mutation("docs:spliceUnicode", { id: unicodeId });
+    expect(await r.query("docs:get", { id: unicodeId })).toMatchObject({ body: "a🙂c" });
+    await expect(r.mutation("docs:patchBody", { id })).rejects.toThrow(
+      "patch cannot write embedded text field docs.body",
+    );
+    await expect(r.mutation("docs:replaceDoc", { id })).rejects.toThrow(
+      "replace cannot write embedded merge fields on docs",
+    );
+  });
+
+  test("text.splice enforces an optional whole-base fingerprint", { timeout: 30_000 }, async () => {
+    const mergeSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: v.string() }),
+    });
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation, query: mergeQuery } =
+      defineFunctions<MergeDataModel>().replicated;
+    const docs = {
+      seed: mergeMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "hello", title: "t" }),
+      }),
+      splice: mergeMutation({
+        args: { id: v.id("docs"), base: v.optional(v.string()) },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            delete: 0,
+            index: 5,
+            insert: " world",
+            base: args.base,
+          }),
+      }),
+      get: mergeQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
+    };
+    const layout = embedded(mergeSchema).store;
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_text_base.db"));
+    await store.setup(layout);
+    const r = new LocalRunner({ docs }, store, layout);
+
+    const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
+    await expect(
+      r.mutation("docs:splice", { id, base: await textBase("goodbye") }),
+    ).rejects.toThrow(/docs\.body changed since this edit was computed/);
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello" });
+
+    await r.mutation("docs:splice", { id, base: await textBase("hello") });
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world" });
+
+    await r.mutation("docs:splice", { id });
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello world world" });
+  });
+
+  test(
+    "TextField's clean write carries the materialized body's base and never false-rejects",
+    { timeout: 30_000 },
+    async () => {
+      const r = await textFieldFixture("rt_text_field_clean.db");
+
+      const seeded = "hello world";
+      const id = text(await r.mutation("docs:seed", { body: seeded }));
+      const readBody = async () => text(at(await r.query("docs:get", { id }), "body"));
+
+      let materialized = await readBody();
+      expect(materialized).toBe(seeded);
+      expect(await textBase(materialized)).toBe(await textBase(seeded));
+
+      let writes = 0;
+      const field = new TextField({
+        read: () => materialized,
+        write: async (splice, base) => {
+          writes += 1;
+          const doc = await r.mutation("docs:write", { id, splices: [{ ...splice, base }] });
+          materialized = await readBody();
+          return doc;
+        },
+        extract: (result) => text(at(result, "body")),
+        delayMs: 1,
+        maxLatencyMs: 4,
+      });
+
+      const desired = "hello brave world";
+      field.queue(desired);
+      field.flush();
+      await field.settle();
+
+      expect(writes).toBe(1);
+      expect(field.draft).toBe(false);
+      expect(await readBody()).toBe(desired);
+      field.close();
+    },
+  );
+
+  test(
+    "TextField rebases once when the store diverges under a pending write",
+    { timeout: 30_000 },
+    async () => {
+      const r = await textFieldFixture("rt_text_field_rebase.db");
+
+      const seeded = "hello world";
+      const id = text(await r.mutation("docs:seed", { body: seeded }));
+      const readBody = async () => text(at(await r.query("docs:get", { id }), "body"));
+
+      let materialized = await readBody();
+      let writes = 0;
+      let injected = false;
+      const field = new TextField({
+        read: () => materialized,
+        write: async (splice, base) => {
+          writes += 1;
+          if (!injected) {
+            injected = true;
+            await r.mutation("docs:write", {
+              id,
+              splices: [{ delete: 0, index: seeded.length, insert: "!" }],
+            });
+            materialized = await readBody();
+          }
+          const doc = await r.mutation("docs:write", { id, splices: [{ ...splice, base }] });
+          materialized = await readBody();
+          return doc;
+        },
+        extract: (result) => text(at(result, "body")),
+        delayMs: 1,
+        maxLatencyMs: 4,
+      });
+
+      const desired = "hello brave world";
+      field.queue(desired);
+      field.flush();
+      await field.settle();
+
+      expect(writes).toBe(2);
+      expect(field.draft).toBe(false);
+      expect(await readBody()).toBe(desired);
+      field.close();
+    },
+  );
+
+  test(
+    "count.add enforces finite deltas, results, and a zero no-op",
+    { timeout: 30_000 },
+    async () => {
+      const mergeSchema = defineSchema({
+        docs: defineTable({ title: v.string(), votes: e.count() }),
+      });
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
+      const docs = {
+        seed: mergeMutation({
+          args: { votes: v.number() },
+          handler: (ctx, args) => ctx.db.insert("docs", { title: "first", votes: args.votes }),
+        }),
+        seedBad: mergeMutation({
+          args: {},
+          handler: (ctx) => ctx.db.insert("docs", { title: "bad", votes: Number.NaN }),
+        }),
+        add: mergeMutation({
+          args: { id: v.id("docs"), delta: v.number() },
+          handler: (ctx, args) => ctx.db.count.add("docs", args.id, "votes", args.delta),
+        }),
+        get: mergeQuery({
+          args: { id: v.id("docs") },
+          handler: (ctx, args) => ctx.db.get(args.id),
+        }),
+      };
+      const { store, r } = await nativeFixture(
+        "rt_merge_count.db",
+        { docs },
+        embedded(mergeSchema).store,
+      );
+
+      const id = text(await r.mutation("docs:seed", { votes: 0 }));
+      await r.mutation("docs:add", { id, delta: 5 });
+      expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
+
+      await expect(r.mutation("docs:add", { id, delta: Number.NaN })).rejects.toThrow(
+        "delta must be a finite number",
+      );
+      await expect(r.mutation("docs:add", { id, delta: Number.POSITIVE_INFINITY })).rejects.toThrow(
+        "delta must be a finite number",
+      );
+      expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
+
+      await r.mutation("docs:add", { id, delta: 0 });
+      expect(await r.query("docs:get", { id })).toMatchObject({ votes: 5 });
+      await r.mutation("docs:add", { id, delta: 2 });
+      expect(await r.query("docs:get", { id })).toMatchObject({ votes: 7 });
+
+      // The count is an exact integer, not a float. That is a convergence requirement rather than
+      // a limitation: f64 addition is not associative, so two replicas applying the same concurrent
+      // adds in different orders would reach different sums. Each delta must land inside the range,
+      // and so must the total they reach together.
+      const ceiling = 9_000_000_000_000_000_000;
+      const big = text(await r.mutation("docs:seed", { votes: ceiling }));
+      await expect(r.mutation("docs:add", { id: big, delta: 2.5 })).rejects.toThrow(
+        "delta must be a whole number",
+      );
+      await expect(r.mutation("docs:add", { id: big, delta: ceiling })).rejects.toThrow(
+        "count result is outside the representable range",
+      );
+      expect(await r.query("docs:get", { id: big })).toMatchObject({ votes: ceiling });
+      await r.mutation("docs:add", { id: big, delta: -1 });
+      expect(await r.query("docs:get", { id: big })).toMatchObject({ votes: ceiling - 1 });
+
+      await expect(r.mutation("docs:seedBad", {})).rejects.toThrow(
+        "initial count must be a finite number",
+      );
+      await store.close();
+    },
+  );
+
+  test(
+    "text.splice uses UTF-16 offsets and guards scalar boundaries",
+    { timeout: 30_000 },
+    async () => {
+      const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
+      const docs = {
+        ...textDocs,
+        seedBad: mergeMutation({
+          args: {},
+          handler: (ctx) => ctx.db.insert("docs", { title: "bad", body: "x\uDC00" }),
+        }),
+        appendAtLength: mergeMutation({
+          args: { id: v.id("docs"), insert: v.string() },
+          handler: async (ctx, args) => {
+            const document = await ctx.db.get(args.id);
+            const body = document?.body ?? "";
+            await ctx.db.text.splice("docs", args.id, "body", {
+              index: body.length,
+              delete: 0,
+              insert: args.insert,
+            });
+          },
+        }),
+      };
+      const { store, r } = await nativeFixture(
+        "rt_merge_splice.db",
+        { docs },
+        embedded(mergeSchema).store,
+      );
+
+      const astral = text(await r.mutation("docs:seed", { body: "a🙂b" }));
+      await r.mutation("docs:appendAtLength", { id: astral, insert: "!" });
+      expect(await r.query("docs:get", { id: astral })).toMatchObject({ body: "a🙂b!" });
+
+      const targeted = text(await r.mutation("docs:seed", { body: "a🙂b" }));
+      await r.mutation("docs:splice", { id: targeted, index: 1, delete: 2, insert: "" });
+      expect(await r.query("docs:get", { id: targeted })).toMatchObject({ body: "ab" });
+
+      const guard = text(await r.mutation("docs:seed", { body: "a🙂b" }));
+      await expect(
+        r.mutation("docs:splice", { id: guard, index: 2, delete: 0, insert: "X" }),
+      ).rejects.toThrow("Unicode scalar boundary");
+      await expect(
+        r.mutation("docs:splice", { id: guard, index: 1, delete: 1, insert: "X" }),
+      ).rejects.toThrow("Unicode scalar boundary");
+      await expect(
+        r.mutation("docs:splice", { id: guard, index: 0, delete: 0, insert: "\uD800" }),
+      ).rejects.toThrow("unpaired surrogate");
+      expect(await r.query("docs:get", { id: guard })).toMatchObject({ body: "a🙂b" });
+      await r.mutation("docs:splice", { id: guard, index: 1, delete: 0, insert: "Z" });
+      expect(await r.query("docs:get", { id: guard })).toMatchObject({ body: "aZ🙂b" });
+
+      const bmp = text(await r.mutation("docs:seed", { body: "hello" }));
+      await r.mutation("docs:splice", { id: bmp, index: 1, delete: 2, insert: "i" });
+      expect(await r.query("docs:get", { id: bmp })).toMatchObject({ body: "hilo" });
+
+      await expect(r.mutation("docs:seedBad", {})).rejects.toThrow(
+        "initial text is not valid Unicode",
+      );
+      await store.close();
+    },
+  );
+
+  test("a mutation that discloses no merge field can still write one and cannot read it", async () => {
+    const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
+    const docs = {
+      ...textDocs,
+      appendBlind: mergeMutation({
+        args: { id: v.id("docs"), insert: v.string() },
+        merge: { docs: [] },
+        handler: async (ctx, args) => {
+          const before = await ctx.db.get(args.id);
+          if (!before) throw new Error("document not found");
+          expect(() => before.body).toThrow(/docs\.body was not disclosed/);
+          await ctx.db.text.splice("docs", args.id, "body", {
+            index: 0,
+            delete: 0,
+            insert: args.insert,
+          });
+          await ctx.db.patch(args.id, { title: `${before.title}!` });
+          const after = await ctx.db.get(args.id);
+          return after?.title;
+        },
+      }),
+    };
+    const { r } = await nativeFixture(
+      "rt_merge_blind_write.db",
+      { docs },
+      embedded(mergeSchema).store,
+    );
+
+    const id = text(await r.mutation("docs:seed", { body: "ab" }));
+    const title = await r.mutation(
+      "docs:appendBlind",
+      { id, insert: "Z" },
+      { mutationIsFresh: true, mutationId: "mutation:blind" },
+    );
+    expect(title).toBe("first!");
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "Zab", title: "first!" });
+  });
+
+  test("a patch or replace by a writer that did not disclose a merge field never changes or drops it", async () => {
+    const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
+    const docs = {
+      ...textDocs,
+      retitle: mergeMutation({
+        args: { id: v.id("docs"), title: v.string() },
+        merge: { docs: [] },
+        handler: (ctx, args) => ctx.db.patch(args.id, { title: args.title }),
+      }),
+      rewrite: mergeMutation({
+        args: { id: v.id("docs"), title: v.string() },
+        merge: { docs: [] },
+        handler: (ctx, args) => ctx.db.replace(args.id, { title: args.title, body: "" }),
+      }),
+    };
+    const path = tmp("rt_merge_undisclosed_patch.db");
+    const store = await openNativeStore(nativeModule().Store, path);
+    const schema = embedded(mergeSchema).store;
+    await store.setup(schema);
+    const r = new LocalRunner({ docs }, store, schema);
+    const id = text(await r.mutation("docs:seed", { body: "history" }));
+    await r.mutation("docs:splice", { id, index: 7, delete: 0, insert: "!" });
+    const at = { table: "docs", rowId: id, field: "body" };
+    const manifest = await store.merge.manifest.read(at);
+    expect(manifest?.held).toBe(true);
+
+    const batches: WriteBatch[] = [];
+    const commit = store.commit.bind(store);
+    store.commit = async (batch, options) => {
+      batches.push(batch);
+      return await commit(batch, options);
+    };
+    const docCommit = store.doc.commit;
+    store.doc.commit = async (one, options) => {
+      batches.push({ docWrites: [one.docWrite], deletes: [] });
+      return await docCommit(one, options);
+    };
+
+    await r.mutation(
+      "docs:retitle",
+      { id, title: "patched" },
+      { mutationIsFresh: true, mutationId: "mutation:retitle" },
+    );
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "history!", title: "patched" });
+    await expect(
+      r.mutation(
+        "docs:rewrite",
+        { id, title: "replaced" },
+        { mutationIsFresh: true, mutationId: "mutation:rewrite" },
+      ),
+    ).rejects.toThrow(/replace cannot write embedded merge fields/);
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "history!", title: "patched" });
+    expect(await store.merge.manifest.read(at)).toEqual(manifest);
+
+    expect(batches).toHaveLength(1);
+    for (const batch of batches) {
+      expect(batch.mergeOps ?? []).toEqual([]);
+      for (const write of batch.docWrites) expect(write.data).not.toHaveProperty("body");
+    }
+    // The push carries these after-images; hosted replay reruns the handler and compares against
+    // them, so a body in either would be a device-rendered value the host could adopt.
+    const tables = new Map(schema.tables.map((table) => [table.name, table]));
+    for (const image of batches.flatMap((batch) => afterImages(batch, tables))) {
+      expect(image.content).toBe("value");
+      if (image.content === "value") expect(image.value).not.toHaveProperty("body");
+    }
+
+    await store.close();
+    const reopened = await openNativeStore(nativeModule().Store, path);
+    try {
+      await reopened.setup(schema);
+      expect(await reopened.merge.manifest.read(at)).toEqual(manifest);
+      const again = new LocalRunner({ docs }, reopened, schema);
+      expect(await again.query("docs:get", { id })).toMatchObject({
+        body: "history!",
+        title: "patched",
+      });
+    } finally {
+      await reopened.close();
+    }
+  });
+
+  test("applies multiple splices in one mutation using progressive indices and replays idempotently", async () => {
+    const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
+    const docs = {
+      ...textDocs,
+      writeSplices: mergeMutation({
+        args: {
+          id: v.id("docs"),
+          splices: v.array(v.object({ index: v.number(), delete: v.number(), insert: v.string() })),
+        },
+        handler: async (ctx, args) => {
+          for (const splice of args.splices) {
+            await ctx.db.text.splice("docs", args.id, "body", splice);
+          }
+        },
+      }),
+    };
+    const { store, r } = await nativeFixture(
+      "rt_merge_multisplice.db",
+      { docs },
+      embedded(mergeSchema).store,
+    );
+
+    const id = text(await r.mutation("docs:seed", { body: "ab" }));
+    await r.mutation(
+      "docs:writeSplices",
+      {
+        id,
+        splices: [
+          { index: 1, delete: 0, insert: "CD" },
+          { index: 4, delete: 0, insert: "E" },
+          { index: 0, delete: 0, insert: "Z" },
+        ],
+      },
+      { mutationIsFresh: true, mutationId: "mutation:multi-splice" },
+    );
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "ZaCDbE" });
+
+    await r.mutation(
+      "docs:writeSplices",
+      {
+        id,
+        splices: [
+          { index: 1, delete: 0, insert: "CD" },
+          { index: 4, delete: 0, insert: "E" },
+          { index: 0, delete: 0, insert: "Z" },
+        ],
+      },
+      { mutationId: "mutation:multi-splice" },
+    );
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "ZaCDbE" });
+
+    await store.close();
+  });
+
+  test("reads a required merge field with no causal state as empty and takes its first edit", async () => {
+    const { schema: mergeSchema, query: mergeQuery, docs: textDocs } = textFixture();
+    const docs = {
+      ...textDocs,
+      list: mergeQuery({
+        args: {},
+        handler: (ctx) => ctx.db.query("docs").collect(),
+      }),
+    };
+    const { store, r } = await nativeFixture(
+      "rt_merge_required.db",
+      { docs },
+      embedded(mergeSchema).store,
+    );
+
+    // A pull page, not an insert: a staged write is validated against the table's own document
+    // validator, so only the remote path can land a row whose required merge field is absent.
+    const id = "docs|0123456789abcdef0123456789abcdef";
+    await store.commit(
+      {
+        docWrites: [{ table: "docs", id, data: { title: "remote" }, cols: [], creationTime: 100 }],
+        deletes: [],
+      },
+      { changes: "include", source: "remote" },
+    );
+
+    expect(await r.query("docs:list", {})).toMatchObject([{ body: "" }]);
+    await r.mutation("docs:splice", { id, index: 0, delete: 0, insert: "first" });
+    expect(await r.query("docs:list", {})).toMatchObject([{ body: "first" }]);
+    await store.close();
+  });
+
+  test("initializes a new optional merge field through an ordinary migration mutation", async () => {
+    const conversionSchema = defineSchema({
+      docs: defineTable({
+        legacyBody: v.string(),
+        body: v.optional(e.text()),
+      }),
+    });
+    type ConversionDataModel = DataModelFromSchemaDefinition<typeof conversionSchema>;
+    const { mutation: conversionMutation, query: conversionQuery } =
+      defineFunctions<ConversionDataModel>().replicated;
+    const docs = {
+      seed: conversionMutation({
+        args: { legacyBody: v.string() },
+        handler: (ctx, args) => ctx.db.insert("docs", { legacyBody: args.legacyBody }),
+      }),
+      convert: conversionMutation({
+        visibility: "internal",
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document || document.body !== undefined) return null;
+          await ctx.db.text.splice("docs", args.id, "body", {
+            index: 0,
+            delete: 0,
+            insert: document.legacyBody,
+          });
+          return null;
+        },
+      }),
+      get: conversionQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const layout = embedded(conversionSchema).store;
+    expect(layout.tables[0]?.mergeFields).toMatchObject([{ field: "body", kind: "text" }]);
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_merge_conversion.db"));
+    await store.setup(layout);
+    const r = new LocalRunner({ docs }, store, layout);
+    const id = text(await r.mutation("docs:seed", { legacyBody: "converted" }));
+    await r.mutation("docs:convert", { id }, { allowInternal: true });
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "converted" });
+    await store.close();
+  });
+
+  test("runs a local-only administrative migration as an ordinary internal mutation", async () => {
+    const r = await runner("rt_local_migration.db");
+    await r.mutation("messages:send", { channel: "old", body: "a" });
+    await r.mutation("messages:send", { channel: "old", body: "b" });
+    expect(
+      await r.mutation(
+        "messages:migrateChannel",
+        { from: "old", to: "new" },
+        { allowInternal: true },
+      ),
+    ).toBe(2);
+    expect(await r.query("messages:list", { channel: "old" })).toEqual([]);
+    expect(await r.query("messages:list", { channel: "new" })).toHaveLength(2);
+  });
+
+  test("native direct one-docWrite path preserves mutation id replay", async () => {
+    const r = await runner("rt_one_doc_write_mutation_id.db");
+    const first = text(
+      await r.mutation(
+        "messages:send",
+        { channel: "direct", body: "hi" },
+        { mutationIsFresh: true, mutationId: "mutation:direct-one-docWrite" },
+      ),
+    );
+    const second = text(
+      await r.mutation(
+        "messages:send",
+        { channel: "direct", body: "hi" },
+        { mutationId: "mutation:direct-one-docWrite" },
+      ),
+    );
+
+    expect(second).toBe(first);
+    const list = await r.query("messages:list", { channel: "direct" });
+    expect(pluck(list, "body")).toEqual(["hi"]);
+  });
+
+  test("insert then data-only patch keeps indexed columns in the same mutation", async () => {
+    const r = await runner("rt_insert_patch_keeps_index.db");
+    const id = text(
+      await r.mutation("messages:insertThenPatchBody", {
+        channel: "same-mutation",
+      }),
+    );
+
+    const list = rows(await r.query("messages:list", { channel: "same-mutation" }));
+    expect(list.map((doc) => [at(doc, "_id"), at(doc, "body")])).toEqual([[id, "after"]]);
+  });
+
+  test("a patch of a row whose optional merge field is absent keeps the field absent", async () => {
+    const optionalSchema = defineSchema({
+      docs: defineTable({ title: v.string(), votes: v.optional(e.count()) }),
+    });
+    type OptionalDataModel = DataModelFromSchemaDefinition<typeof optionalSchema>;
+    const { mutation: optionalMutation, query: optionalQuery } =
+      defineFunctions<OptionalDataModel>().replicated;
+    const docs = {
+      seed: optionalMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { title: "first" }),
+      }),
+      rename: optionalMutation({
+        args: { id: v.id("docs"), title: v.string() },
+        handler: (ctx, args) => ctx.db.patch(args.id, { title: args.title }),
+      }),
+      add: optionalMutation({
+        args: { id: v.id("docs"), delta: v.number() },
+        handler: (ctx, args) => ctx.db.count.add("docs", args.id, "votes", args.delta),
+      }),
+      get: optionalQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const { r } = await nativeFixture(
+      "rt_merge_optional.db",
+      { docs },
+      embedded(optionalSchema).store,
+    );
+    const id = text(await r.mutation("docs:seed", {}));
+    await r.mutation("docs:rename", { id, title: "second" });
+    expect(await r.query("docs:get", { id })).toEqual({
+      _id: id,
+      _creationTime: expect.any(Number),
+      title: "second",
+    });
+    await r.mutation("docs:add", { id, delta: 3 });
+    expect(await r.query("docs:get", { id })).toMatchObject({ title: "second", votes: 3 });
+    await r.mutation("docs:rename", { id, title: "third" });
+    expect(await r.query("docs:get", { id })).toMatchObject({ title: "third", votes: 3 });
+  });
+
+  test("a page cursor continues past staged rows whose index key is the pending commit timestamp", async () => {
+    const r = await runner("rt_paginate_pending.db");
+    await r.mutation("messages:stageAndFindCommitTs", { label: "settled" });
+    await expect(r.mutation("messages:paginateAcrossPending", {})).resolves.toEqual([
+      "settled",
+      "pending-a",
+      "pending-b",
+    ]);
+  });
+
+  test("modern ctx.db overloads and normalizeId match Convex call shape", async () => {
+    const r = await runner("rt_modern_db.db");
+    const result = fields(await r.mutation("messages:modernDbSurface", { channel: "modern" }));
+    expect(result.byTable).toBe("old");
+    expect(result.normalized).toMatch(/^messages\|/);
+    expect(result.replaced).toBe("replaced");
+    expect(result.removed).toBe(true);
+  });
+
+  test("component revs fail clearly in the local runtime", async () => {
+    const bridge = {
+      callComponent: mutation({
+        args: {},
+        handler: async (ctx) => {
+          await ctx.runMutation(reference("_reference/childComponent/child/writer/add"), {
+            body: "component",
+          });
+          return null;
+        },
+      }),
+    };
+    const r = new LocalRunner({ bridge }, new FakeStorage(), runtimeSchema);
+
+    await expect(r.mutation("bridge:callComponent", {})).rejects.toThrow(
+      "Unsupported component function reference",
+    );
+  });
+
+  test("installed revision component calls execute locally and commit atomically", async () => {
+    const bridge = {
+      savepoint: mutation({
+        args: { id: v.id("messages"), fail: v.boolean() },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document) throw new Error("Document not found.");
+          const { _id, _creationTime, ...value } = document;
+          const revision = await ctx.runMutation(embeddedComponentReference("rev/create"), {
+            table: "messages",
+            rowId: args.id,
+            value,
+            deleted: false,
+          });
+          if (args.fail) throw new Error("rollback");
+          return revision;
+        },
+      }),
+      history: query({
+        args: { id: v.id("messages") },
+        handler: (ctx, args) =>
+          ctx.runQuery(embeddedComponentReference("rev/list"), {
+            where: { table: "messages", rowId: args.id },
+            paginationOpts: { cursor: null, numItems: 10 },
+          }),
+      }),
+      edit: mutation({
+        args: { id: v.id("messages"), body: v.string() },
+        handler: (ctx, args) => ctx.db.patch(args.id, { body: args.body }),
+      }),
+      restore: mutation({
+        args: { id: v.id("messages"), revId: v.string(), write: v.boolean() },
+        handler: async (ctx, args) => {
+          const revision = await ctx.runMutation(embeddedComponentReference("rev/restore"), {
+            table: "messages",
+            rowId: args.id,
+            revId: args.revId,
+          });
+          if (args.write) {
+            if (at(revision, "deleted") === true) await ctx.db.delete(args.id);
+            else await ctx.db.replace(args.id, forged(at(revision, "value")));
+          }
+          return null;
+        },
+      }),
+    };
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_rev.db"));
+    await store.setup(runtimeSchema);
+    const r = new LocalRunner({ bridge, messages }, store, runtimeSchema);
+    const id = text(
+      await r.mutation("messages:send", {
+        channel: "local",
+        body: "draft",
+      }),
+    );
+
+    const revision = await r.mutation("bridge:savepoint", { id, fail: false });
+    const revId = text(at(revision, "revId"));
+    expect(revId).toBeTruthy();
+    expect(at(revision, "value", "body")).toBe("draft");
+
+    await expect(r.mutation("bridge:savepoint", { id, fail: true })).rejects.toThrow("rollback");
+    const history = await r.query("bridge:history", { id });
+    expect(at(history, "page")).toHaveLength(1);
+
+    await r.mutation("bridge:edit", { id, body: "changed" });
+    await expect(r.mutation("bridge:restore", { id, revId, write: false })).rejects.toThrow(
+      "matching document replace",
+    );
+    await r.mutation("bridge:restore", { id, revId, write: true });
+    const restored = await r.query("messages:get", { id });
+    expect(at(restored, "body")).toBe("draft");
+    const restoredHistory = await r.query("bridge:history", { id });
+    expect(at(restoredHistory, "page")).toHaveLength(2);
+  });
+
+  test("revision restore replaces the opaque merge head atomically", async () => {
+    const revisionSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: v.string() }),
+    });
+    type RevisionDataModel = DataModelFromSchemaDefinition<typeof revisionSchema>;
+    const { mutation: revisionMutation, query: revisionQuery } =
+      defineFunctions<RevisionDataModel>().replicated;
+    const docs = {
+      seed: revisionMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "", title: "draft" }),
+      }),
+      edit: revisionMutation({
+        args: { id: v.id("docs"), index: v.number(), insert: v.string() },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: 0,
+            insert: args.insert,
+          }),
+      }),
+      savepoint: revisionMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document) throw new Error("Document not found.");
+          return await ctx.runMutation(embeddedComponentReference("rev/create"), {
+            table: "docs",
+            rowId: args.id,
+            value: { body: document.body, title: document.title },
+            deleted: false,
+          });
+        },
+      }),
+      editAndSavepoint: revisionMutation({
+        args: { id: v.id("docs"), index: v.number(), insert: v.string() },
+        handler: async (ctx, args) => {
+          await ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: 0,
+            insert: args.insert,
+          });
+          const document = await ctx.db.get(args.id);
+          if (!document) throw new Error("Document not found.");
+          return await ctx.runMutation(embeddedComponentReference("rev/create"), {
+            table: "docs",
+            rowId: args.id,
+            value: { body: document.body, title: document.title },
+            deleted: false,
+          });
+        },
+      }),
+      restore: revisionMutation({
+        args: { id: v.id("docs"), revId: v.string() },
+        handler: async (ctx, args) => {
+          const revision = await ctx.runMutation(embeddedComponentReference("rev/restore"), {
+            table: "docs",
+            rowId: args.id,
+            revId: args.revId,
+          });
+          if (at(revision, "deleted") === true) throw new Error("Revision is deleted.");
+          await ctx.db.replace(args.id, {
+            body: text(at(revision, "value", "body")),
+            title: text(at(revision, "value", "title")),
+          });
+        },
+      }),
+      get: revisionQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const revisionStoreSchema = embedded(revisionSchema).runtime;
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_merge_rev.db"));
+    await store.setup(revisionStoreSchema);
+    const r = new LocalRunner({ docs }, store, revisionStoreSchema);
+
+    const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
+    const empty = text(at(await r.mutation("docs:savepoint", { id }), "revId"));
+    await r.mutation("docs:edit", { id, index: 0, insert: "hello" });
+    const saved = text(at(await r.mutation("docs:savepoint", { id }), "revId"));
+    await r.mutation("docs:edit", { id, index: 5, insert: " world" });
+    await r.mutation("docs:restore", { id, revId: saved });
+    await r.mutation("docs:edit", { id, index: 5, insert: "!" });
+
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello!" });
+    await r.mutation("docs:restore", { id, revId: empty });
+    await r.mutation("docs:edit", { id, index: 0, insert: "fresh" });
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh" });
+    const sameMutation = await r.mutation("docs:editAndSavepoint", {
+      id,
+      index: 5,
+      insert: " now",
+    });
+    await r.mutation("docs:edit", { id, index: 9, insert: " later" });
+    await r.mutation("docs:restore", { id, revId: text(at(sameMutation, "revId")) });
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh now" });
+    await store.close();
+  });
+
+  test("a replica restores the snapshot its runtime folded, never one a savepoint carries", async () => {
+    const revisionSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: v.string() }),
+    });
+    type RevisionDataModel = DataModelFromSchemaDefinition<typeof revisionSchema>;
+    const { mutation: revisionMutation, query: revisionQuery } =
+      defineFunctions<RevisionDataModel>().replicated;
+    const forgedBytes = new TextEncoder().encode("carried by the caller").buffer;
+    const forgedHash = await bytesHash(forgedBytes);
+    const docs = {
+      seed: revisionMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "", title: "draft" }),
+      }),
+      edit: revisionMutation({
+        args: { id: v.id("docs"), index: v.number(), insert: v.string() },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: 0,
+            insert: args.insert,
+          }),
+      }),
+      carried: revisionMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document) throw new Error("Document not found.");
+          return await ctx.runMutation(embeddedComponentReference("rev/create"), {
+            table: "docs",
+            rowId: args.id,
+            value: { body: document.body, title: document.title },
+            deleted: false,
+            snapshots: [{ field: "body", kind: "text", bytes: forgedBytes, hash: forgedHash }],
+          });
+        },
+      }),
+      restore: revisionMutation({
+        args: { id: v.id("docs"), revId: v.string() },
+        handler: async (ctx, args) => {
+          const revision = await ctx.runMutation(embeddedComponentReference("rev/restore"), {
+            table: "docs",
+            rowId: args.id,
+            revId: args.revId,
+          });
+          await ctx.db.replace(args.id, {
+            body: text(at(revision, "value", "body")),
+            title: text(at(revision, "value", "title")),
+          });
+        },
+      }),
+      get: revisionQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const revisionStoreSchema = embedded(revisionSchema).runtime;
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_rev_carried.db"));
+    await store.setup(revisionStoreSchema);
+    const r = new LocalRunner({ docs }, store, revisionStoreSchema);
+
+    const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:carried:seed" }));
+    await r.mutation("docs:edit", { id, index: 0, insert: "hello" });
+    const saved = await r.mutation("docs:carried", { id });
+    expect(at(saved, "merge", 0, "hash")).not.toBe(forgedHash);
+    await r.mutation("docs:edit", { id, index: 5, insert: " world" });
+    await r.mutation("docs:restore", { id, revId: text(at(saved, "revId")) });
+    await r.mutation("docs:edit", { id, index: 5, insert: "!" });
+
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello!" });
+    await store.close();
+  });
+
+  test("read-only devtools inspection does not wait behind a mutation", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const r = new LocalRunner(
+      {
+        messages: {
+          ...messages,
+          hold: mutation({
+            args: {},
+            handler: async () => {
+              started.resolve();
+              await release.promise;
+            },
+          }),
+        },
+      },
+      new FakeStorage(),
+      runtimeSchema,
+    );
+    const held = r.mutation("messages:hold", {});
+    await started.promise;
+    let page: unknown;
+    const inspected = r.rows.read("messages", null).then((value) => {
+      page = value;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const resolvedBeforeRelease = page !== undefined;
+    release.resolve();
+    await Promise.all([held, inspected]);
+
+    expect(resolvedBeforeRelease).toBe(true);
+    expect(page).toEqual({ cursor: null, rows: [] });
+  });
+
+  test("replace accepts system fields that match the stored document", async () => {
+    const r = await runner("rt_replace_system_field.db");
+    const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
+    expect(await r.mutation("messages:replaceMatchingSystemFields", { id })).toBe("round-tripped");
+  });
+
+  test("delete preserves the hosted id needed by remote replay", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_delete_hosted_id.db"));
+    await store.setup(runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
+    await store.id.write({
+      table: "messages",
+      localId: id,
+      mapping: "mapped",
+      convexId: "hosted-message-id",
+      createdTime: 10,
+      updatedTime: 20,
+    });
+
+    await r.mutation("messages:remove", { id });
+
+    expect(await store.id.read("messages", id)).toMatchObject({
+      localId: id,
+      mapping: "deleted",
+      convexId: "hosted-message-id",
+      createdTime: 10,
+    });
+    await store.close();
+  });
+
+  test("accepts null-prototype objects as plain Convex objects", async () => {
+    const r = await runner("rt_null_proto.db");
+    const payload = Object.assign(Object.create(null), { ok: true });
+    expect(await r.query("messages:anyEcho", { payload })).toEqual({ ok: true });
+  });
+
+  test("Failure.encode/Failure.decode preserves ConvexError data and plain error names", () => {
+    const convexError = Failure.decode(
+      Failure.encode(new ConvexError({ code: 42, reason: "nope" })),
+    );
+    expect(convexError).toBeInstanceOf(ConvexError);
+    expect(at(convexError, "data")).toEqual({ code: 42, reason: "nope" });
+
+    const named = new Error("boom");
+    named.name = "CustomError";
+    const plain = Failure.decode(Failure.encode(named));
+    expect(plain.name).toBe("CustomError");
+    expect(plain.message).toBe("boom");
+
+    expect(Failure.decode("mutation failed: x").message).toBe("mutation failed: x");
+  });
+
+  test("auth snapshots and action execution work locally", async () => {
+    const r = await runner("rt_action_auth.db");
+    const auth = {
+      issuer: "https://issuer.example",
+      subject: "user-1",
+      tokenIdentifier: "issuer|user-1",
+    };
+    expect(await r.query("messages:localAuthIdentity", {}, { auth })).toMatchObject(auth);
+    expect(await r.action("messages:echoAction", { text: "hello" }, { auth })).toMatchObject({
+      identity: auth,
+      text: "hello",
+    });
+    await expect(r.action("messages:internalAction", {})).rejects.toThrow("internal");
+    expect(await r.action("messages:internalAction", {}, { allowInternal: true })).toBe("secret");
+  });
+
+  test("local file storage stores metadata and enqueues a pending upload", async () => {
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_storage_files.db");
+    const fileId = text(at(await r.action("messages:storeFile", { text: "abc" }), "id"));
+    expect(fileId.startsWith("_storage|")).toBe(true);
+    expect(await r.query("messages:storageMetadata", { id: fileId })).toMatchObject({
+      size: 3,
+      contentType: "text/plain",
+    });
+    expect((await store.blob.read(fileId))?.byteLength).toBe(3);
+    expect((await store.file.read(fileId))?.contentType).toBe("text/plain");
+    expect(await store.id.read("_storage", fileId)).toMatchObject({
+      localId: fileId,
+      mapping: "local",
+    });
+    expect(await store.upload.read()).toMatchObject([
+      { state: "pending", localStorageId: fileId, size: 3 },
+    ]);
+
+    await expect(r.action("messages:storeFileThenFail", {})).rejects.toThrow("after file store");
+    expect(await store.upload.read()).toHaveLength(2);
+
+    const deleted = text(await r.action("messages:storeThenDeleteFile", {}));
+    expect(await store.blob.read(deleted)).toBeNull();
+    expect(await store.file.read(deleted)).toBeUndefined();
+    expect(await store.id.read("_storage", deleted)).toMatchObject({
+      localId: deleted,
+      mapping: "deleted",
+    });
+    const commits = events.filter((span) => span.name === "store.commit");
+    expect(commits.at(-1)?.attributes).toMatchObject({
+      deletes: 2,
+      source: "local",
+      tables: ["_storage", "_pending_uploads", "_id_mappings"],
+    });
+    unsubscribe();
+    await store.close();
+  });
+
+  test("scheduler state changes record a commit on the jobs table", async () => {
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_scheduler_events.db");
+
+    await r.mutation("messages:scheduleImmediate", { channel: "sched-events" });
+    const jobCommits = () =>
+      events.filter(
+        (span) =>
+          span.name === "store.commit" && span.attributes.tables?.toString() === "_scheduled_jobs",
+      );
+    await waitFor(() => jobCommits().length >= 3, "timed out waiting for scheduler commits");
+    expect(await r.query("messages:list", { channel: "sched-events" })).toMatchObject([
+      { body: "scheduled" },
+    ]);
+    unsubscribe();
+    await store.close();
+  });
+
+  test("a failing trace listener does not reject or replay a durable mutation", async () => {
+    let calls = 0;
+    const r = new LocalRunner(
+      {
+        messages: {
+          ...messages,
+          observedWrite: mutation({
+            args: { channel: v.string() },
+            handler: async (ctx, args) => {
+              calls += 1;
+              return await ctx.db.insert("messages", { body: "durable", channel: args.channel });
+            },
+          }),
+        },
+      },
+      new FakeStorage(),
+      runtimeSchema,
+    );
+    r.trace.subscribe((span) => {
+      if (span.name === "store.commit") throw new Error("diagnostic callback failed");
+    });
+
+    let id: unknown;
+    const errors = await reported(async () => {
+      id = await r.mutation("messages:observedWrite", { channel: "observer" });
+    });
+
+    expect(id).toMatch(/^messages\|/);
+    expect(errors).toHaveLength(2);
+    expect(calls).toBe(1);
+    expect(await r.query("messages:list", { channel: "observer" })).toMatchObject([
+      { body: "durable" },
+    ]);
+  });
+
+  test("a post-commit scheduler diagnostic failure does not reject its durable schedule", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_observer.db"));
+    await store.setup(runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    r.trace.subscribe((span) => {
+      if (span.attributes.tables?.toString() === "_scheduled_jobs") {
+        throw new Error("scheduler diagnostic failed");
+      }
+    });
+
+    try {
+      let jobId: unknown;
+      await reported(async () => {
+        jobId = await r.mutation("messages:scheduleChild", { channel: "observer" });
+      });
+      expect(jobId).toMatch(/^_scheduled_functions\|/);
+      expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
+    } finally {
+      await store.close();
+    }
+  });
+
+  test("remote-enabled runners persist schedule intent without executing it locally", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_remote_scheduler_intent.db"));
+    await store.setup(runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
+
+    const jobId = text(
+      await r.mutation("messages:scheduleImmediate", {
+        channel: "remote-schedule",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(await r.query("messages:list", { channel: "remote-schedule" })).toEqual([]);
+    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
+    await store.close();
+  });
+
+  test("devtools clear names every emptied table on one commit span", async () => {
+    const { store, r, events, unsubscribe } = await nativeEventFixture("rt_clear_events.db");
+
+    await r.mutation("messages:send", { body: "clear", channel: "clear" });
+    await r.action("messages:storeFile", { text: "abc" });
+    await r.mutation("messages:scheduleChild", { channel: "clear" });
+    await r.rows.clear();
+
+    const clear = events.find((span) => {
+      const tables = String(span.attributes.tables ?? "");
+      return tables.includes("messages") && tables.includes("_scheduled_jobs");
+    });
+    expect(clear?.attributes.tables).toEqual(
+      expect.arrayContaining([
+        "messages",
+        "_storage",
+        "_pending_uploads",
+        "_id_mappings",
+        "_scheduled_jobs",
+      ]),
+    );
+    expect(await store.schedule.read()).toEqual([]);
+    unsubscribe();
+    await store.close();
+  });
+
+  test("scheduler persists local jobs", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler.db"));
+    await store.setup(runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const jobId = text(await r.mutation("messages:scheduleChild", { channel: "sched" }));
+    expect(jobId.startsWith("_scheduled_functions|")).toBe(true);
+    expect(await store.schedule.lease.write(store.clock.read() + 20_000)).toMatchObject({
+      jobId,
+      kind: "mutation",
+      name: "messages:childInsert",
+      state: "running",
+    });
+    await store.close();
+  });
+
+  test("scheduler pumps due jobs when the runner opens", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_resume.db"));
+    await store.setup(runtimeSchema);
+    const now = Math.trunc(store.clock.read());
+    await store.schedule.write({
+      args: Value.encode({ body: "scheduled", channel: "resume" }),
+      createdTime: now - 2,
+      dueTime: now - 1,
+      jobId: "job:resume",
+      kind: "mutation",
+      name: "messages:childInsert",
+      state: "pending",
+      updatedTime: now - 2,
+    });
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
+      { body: "scheduled" },
+    ]);
+    expect(await store.schedule.lease.write(store.clock.read() + 1_000)).toBeUndefined();
+    await store.close();
+  });
+
+  test("scheduler wakes persisted future jobs after the runner opens", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_future_resume.db"));
+    await store.setup(runtimeSchema);
+    const now = Math.trunc(store.clock.read());
+    await store.schedule.write({
+      args: Value.encode({ body: "scheduled", channel: "future-resume" }),
+      createdTime: now,
+      dueTime: now + 30,
+      jobId: "job:future-resume",
+      kind: "mutation",
+      name: "messages:childInsert",
+      state: "pending",
+      updatedTime: now,
+    });
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+
+    await waitFor(
+      async () => rows(await r.query("messages:list", { channel: "future-resume" })).length === 1,
+      "scheduler did not wake a persisted future job",
+    );
+    expect(await store.schedule.read()).toMatchObject([
+      { jobId: "job:future-resume", state: "complete" },
+    ]);
+    await store.close();
+  });
+
+  /**
+   * `runAt` takes epoch milliseconds, which is the only absolute clock an application has. The
+   * durable due time it lands in is leased against a monotonic reading, so this asserts the job
+   * runs rather than asserting what the column holds — either clock may end up owning that column.
+   */
+  test("scheduler runs a runAt job whose time has already passed", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_run_at.db"));
+    await store.setup(runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const jobId = text(
+      await r.mutation("messages:scheduleAt", {
+        atMs: readTime() - 1_000,
+        channel: "run-at",
+      }),
+    );
+
+    await waitFor(
+      async () => rows(await r.query("messages:list", { channel: "run-at" })).length === 1,
+      "scheduler never ran a runAt job whose time had already passed",
+    );
+    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "complete" }]);
+    await store.close();
+  });
+
+  test("scheduler reclaims expired running jobs after restart", async () => {
+    const store = await openNativeStore(
+      nativeModule().Store,
+      tmp("rt_scheduler_running_resume.db"),
+    );
+    await store.setup(runtimeSchema);
+    const now = Math.trunc(store.clock.read());
+    await store.schedule.write({
+      args: Value.encode({ body: "scheduled", channel: "running-resume" }),
+      createdTime: now - 10,
+      dueTime: now - 10,
+      jobId: "job:running-resume",
+      kind: "mutation",
+      leaseUntil: now + 30,
+      name: "messages:childInsert",
+      state: "running",
+      updatedTime: now - 5,
+    });
+    expect(await store.schedule.read()).toMatchObject([
+      { jobId: "job:running-resume", leaseUntil: now + 30, state: "running" },
+    ]);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+
+    await waitFor(
+      async () => rows(await r.query("messages:list", { channel: "running-resume" })).length === 1,
+      "scheduler did not reclaim an expired running job",
+    );
+    expect(await store.schedule.read()).toMatchObject([
+      { jobId: "job:running-resume", state: "complete" },
+    ]);
+    await store.close();
+  });
+
+  test("query count, limit, async iteration, and pagination execute", async () => {
+    const r = await runner("rt_query_consumers.db");
+    await r.mutation("messages:send", { channel: "q", body: "a" });
+    await r.mutation("messages:send", { channel: "q", body: "b" });
+    await r.mutation("messages:send", { channel: "q", body: "c" });
+    expect(await r.query("messages:queryConsumers", { channel: "q" })).toEqual({
+      count: 3,
+      isDone: false,
+      iterated: ["a", "b"],
+      page: ["a", "b"],
+    });
+    await expect(r.query("messages:invalidTake", {})).rejects.toThrow("take");
+  });
+
+  test("indexed take returns a shareable frozen result", async () => {
+    const r = await runner("rt_query_take_shareable.db");
+    await r.mutation("messages:send", { channel: "q", body: "a" });
+    await r.mutation("messages:send", { channel: "q", body: "b" });
+
+    const result = rows(await r.query("messages:listTake", { channel: "q", limit: 2 }));
+
+    expect(pluck(result, "body")).toEqual(["a", "b"]);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result[0])).toBe(true);
+    expect(() => {
+      result.push({ body: "mutated" });
+    }).toThrow(TypeError);
+  });
+
+  test("Convex filter builder composes boolean and comparison expressions", async () => {
+    const r = await runner("rt_filter_composed.db");
+    await r.mutation("messages:send", { channel: "a", body: "keep" });
+    await r.mutation("messages:send", { channel: "a", body: "drop" });
+
+    expect(pluck(await r.query("messages:bodyAfterA", { body: "keep" }), "body")).toEqual(["keep"]);
+  });
+
+  test("Convex filter equality follows Convex values for objects and bytes", async () => {
+    const r = await runner("rt_filter_values.db");
+    const bytes = new Uint8Array([1, 2, 3]).buffer;
+    await r.mutation("messages:insertRich", { bytes });
+
+    const byObject = await r.query("messages:withMeta", {
+      meta: { nested: ["a", 1, null] },
+    });
+    expect(pluck(byObject, "body")).toEqual(["rich"]);
+
+    const byBytes = await r.query("messages:withBytes", { bytes });
+    expect(pluck(byBytes, "body")).toEqual(["rich"]);
+  });
+
+  test("query initializer can be reused but chained queries are single-use", async () => {
+    const r = await runner("rt_query_lifecycle.db");
+    await r.mutation("messages:send", { channel: "a", body: "one" });
+    await r.mutation("messages:send", { channel: "b", body: "two" });
+
+    expect(await r.query("messages:reusesQueryInitializer", {})).toEqual([["one"], ["two"]]);
+    await expect(r.query("messages:rejectsConsumedQueryReuse", {})).rejects.toThrow(
+      "A query can only be chained once",
+    );
+  });
+
+  test("index range callbacks must return the chained builder", async () => {
+    const r = await runner("rt_index_range_lifecycle.db");
+    await expect(r.query("messages:rejectsUnreturnedIndexRangeBuilder", {})).rejects.toThrow(
+      "IndexRangeBuilder has already been used",
+    );
+  });
+
+  test("order can only be specified once", async () => {
+    const r = await runner("rt_duplicate_order.db");
+    await expect(r.query("messages:rejectsDuplicateOrder", {})).rejects.toThrow(
+      "order can only be specified once",
+    );
+  });
+
+  test("ctx.runQuery can execute another local query", async () => {
+    const r = await runner("rt_ctx_run_query.db");
+    await r.mutation("messages:send", { channel: "ctx", body: "x" });
+    expect(await r.mutation("messages:countExistingViaRunQuery", { channel: "ctx" })).toBe(1);
+  });
+
+  test("ctx.runQuery revalidates mutated branded args", async () => {
+    const r = await runner("rt_ctx_run_query_revalidate.db");
+    await expect(r.mutation("messages:mutateArgsThenRunQuery", { payload: {} })).rejects.toThrow(
+      "does not fit into a 64-bit signed integer",
+    );
+  });
+
+  test("ctx.runQuery sees staged writes inside a mutation", async () => {
+    const r = await runner("rt_ctx_run_query_staged.db");
+    expect(await r.mutation("messages:insertThenRunQuery", { channel: "ctx-staged" })).toEqual([
+      "staged",
+    ]);
+  });
+
+  test("replicated nested app mutations fail closed before staging writes", async () => {
+    const r = await runner("rt_nested_mutation.db");
+    await expect(
+      r.mutation("messages:parentCallsChildThenFails", { channel: "nested" }),
+    ).rejects.toThrow("cannot call nested app mutations");
+    expect(await r.query("messages:list", { channel: "nested" })).toEqual([]);
+    await expect(
+      r.mutation("messages:parentCallsChildThenReads", { channel: "nested" }),
+    ).rejects.toThrow("cannot call nested app mutations");
+    expect(await r.query("messages:list", { channel: "nested" })).toEqual([]);
+  });
+
+  test("take(n) stays full when a staged patch moves a row out of bounds", async () => {
+    const r = await runner("rt_patch_out.db");
+    const a = text(await r.mutation("messages:send", { channel: "c", body: "a" }));
+    await r.mutation("messages:send", { channel: "c", body: "b" });
+    expect(await r.mutation("messages:patchOutThenQuery", { id: a })).toBe(1);
+  });
+
+  test("zero take and limit do not emit rows", async () => {
+    const r = await runner("rt_zero_limits.db");
+    await r.mutation("messages:send", { channel: "zero", body: "x" });
+    expect(await r.query("messages:zeroLimitConsumers", { channel: "zero" })).toEqual({
+      limited: [],
+      taken: [],
+    });
+  });
+
+  test("paginate rejects zero items instead of emitting a row", async () => {
+    const r = await runner("rt_zero_paginate.db");
+    await r.mutation("messages:send", { channel: "zero-page", body: "x" });
+    await expect(r.query("messages:paginateZero", { channel: "zero-page" })).rejects.toThrow(
+      "paginate: n must be a positive integer",
+    );
+  });
+
+  test("pagination does not repeat its boundary after authoritative creation time adoption", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const firstId = text(
+      await r.mutation("messages:send", {
+        channel: "cursor-rebase",
+        body: "first",
+      }),
+    );
+    await r.mutation("messages:send", { channel: "cursor-rebase", body: "second" });
+    const first = await r.query("messages:page", {
+      channel: "cursor-rebase",
+      paginationOpts: { cursor: null, numItems: 1 },
+    });
+
+    store.rebaseCreationTime(firstId, 1_000_000);
+    const second = await r.query("messages:page", {
+      channel: "cursor-rebase",
+      paginationOpts: { cursor: text(at(first, "continueCursor")), numItems: 1 },
+    });
+
+    expect(pluck(at(second, "page"), "body")).toEqual(["second"]);
+  });
+
+  test("concurrent mutations run serially", async () => {
+    const r = await runner("rt_serial_mutations.db");
+    const id = text(await r.mutation("messages:send", { channel: "counter", body: "0" }));
+
+    await Promise.all([
+      r.mutation("messages:incrementSlow", { id }),
+      r.mutation("messages:incrementSlow", { id }),
+    ]);
+
+    const got = await r.query("messages:get", { id });
+    expect(at(got, "body")).toBe("2");
+  });
+
+  test("runMutation snapshots args before the queued handler starts", async () => {
+    const r = await runner("rt_mutation_args_snapshot.db");
+    const args = { channel: "snap" };
+    const promise = r.mutation("messages:echoChannelSlow", args);
+    args.channel = "mutated";
+    expect(await promise).toBe("snap");
+  });
+
+  test("fresh mutation id commits terminal row without a pre-handler begin", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const first = text(
+      await r.mutation(
+        "messages:send",
+        { channel: "fresh-dedupe", body: "a" },
+        { mutationIsFresh: true, mutationId: "mutation:fresh-success" },
+      ),
+    );
+
+    expect(store.mutationWriteCalls).toBe(0);
+
+    const second = text(
+      await r.mutation(
+        "messages:send",
+        { channel: "fresh-dedupe", body: "a" },
+        { mutationId: "mutation:fresh-success" },
+      ),
+    );
+
+    expect(second).toBe(first);
+    expect(store.mutationWriteCalls).toBe(1);
+    expect(pluck(await r.query("messages:list", { channel: "fresh-dedupe" }), "body")).toEqual([
+      "a",
+    ]);
+  });
+
+  test("fresh mutation id failures remain terminal and replayable", async () => {
+    let calls = 0;
+    const store = new FakeStorage();
+    const r = new LocalRunner(
+      {
+        messages: {
+          ...messages,
+          failFresh: mutation({
+            args: {},
+            handler: () => {
+              calls += 1;
+              throw new Error("fresh failed");
+            },
+          }),
+        },
+      },
+      store,
+      runtimeSchema,
+    );
+
+    await expect(
+      r.mutation(
+        "messages:failFresh",
+        {},
+        {
+          mutationIsFresh: true,
+          mutationId: "mutation:fresh-failed",
+        },
+      ),
+    ).rejects.toThrow("fresh failed");
+    expect(calls).toBe(1);
+    expect(store.mutationWriteCalls).toBe(1);
+
+    await expect(
+      r.mutation("messages:failFresh", {}, { mutationId: "mutation:fresh-failed" }),
+    ).rejects.toThrow("fresh failed");
+    expect(calls).toBe(1);
+    expect(store.mutationWriteCalls).toBe(2);
+  });
+
+  test("runner replays a committed void mutation with the same normalized result", async () => {
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
+    const id = text(
+      await r.mutation("messages:send", {
+        channel: "void-replay",
+        body: "before",
+      }),
+    );
+
+    const first = await r.mutation(
+      "messages:rename",
+      { id, body: "after" },
+      { mutationId: "mutation:void" },
+    );
+    const second = await r.mutation(
+      "messages:rename",
+      { id, body: "after" },
+      { mutationId: "mutation:void" },
+    );
+
+    expect(first).toBeNull();
+    expect(second).toBe(first);
+    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("after");
+  });
+
+  test("runner treats a committed mutation record without a result as a completed void replay", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const id = text(
+      await r.mutation("messages:send", {
+        channel: "old-void-replay",
+        body: "before",
+      }),
+    );
+    store.precommitMutation({
+      args: Value.encode({ id, body: "after" }),
+      mutationId: "mutation:old-void",
+      name: "messages:rename",
+    });
+
+    expect(
+      await r.mutation(
+        "messages:rename",
+        { id, body: "after" },
+        { mutationId: "mutation:old-void" },
+      ),
+    ).toBeNull();
+    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
+  });
+
+  test.each(["EMBEDDED_REJECTED", "EMBEDDED_REPLAY_RECLAIMED"] as const)(
+    "a same-id retry of a mutation settled %s answers the rejection, never the local result",
+    async (code) => {
+      const store = new FakeStorage();
+      const r = new LocalRunner({ messages }, store, runtimeSchema);
+      const id = text(
+        await r.mutation("messages:send", {
+          channel: "rejected-replay",
+          body: "before",
+        }),
+      );
+      store.precommitMutation(
+        {
+          args: Value.encode({ id, body: "after" }),
+          mutationId: "mutation:rejected",
+          name: "messages:rename",
+        },
+        { error: code, status: "rejected" },
+      );
+
+      await expect(
+        r.mutation("messages:rename", { id, body: "after" }, { mutationId: "mutation:rejected" }),
+      ).rejects.toMatchObject({ code, name: "ConvexEmbeddedMutationRejectedError" });
+      expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
+    },
+  );
+
+  test("runner loads lazy modules on demand and caches successful imports", async () => {
+    let loads = 0;
+    const r = new LocalRunner(
+      {
+        messages: async () => {
+          loads++;
+          return messages;
+        },
+      },
+      new FakeStorage(),
+      runtimeSchema,
+    );
+
+    await r.mutation("messages:send", { channel: "lazy", body: "a" });
+    await r.query("messages:list", { channel: "lazy" });
+
+    expect(loads).toBe(1);
+  });
+
+  test("runner drops failed lazy module imports from the cache", async () => {
+    let loads = 0;
+    const r = new LocalRunner(
+      {
+        messages: async () => {
+          loads++;
+          if (loads === 1) throw new Error("module load failed");
+          return messages;
+        },
+      },
+      new FakeStorage(),
+      runtimeSchema,
+    );
+
+    await expect(r.query("messages:list", { channel: "lazy" })).rejects.toThrow(
+      "module load failed",
+    );
+    await expect(r.query("messages:list", { channel: "lazy" })).resolves.toEqual([]);
+    expect(loads).toBe(2);
+  });
+
+  test("runner accepts generated-style revs with explicit placement metadata", async () => {
+    const r = new LocalRunner(
+      {
+        real: {
+          list: Object.assign(
+            queryGeneric({
+              args: { channel: v.string() },
+              handler: (_ctx, args) => [{ body: args.channel }],
+            }),
+            { __embeddedPlacement: "replicated" as const },
+          ),
+          send: Object.assign(
+            mutationGeneric({
+              args: { channel: v.string() },
+              handler: (_ctx, args) => args.channel,
+            }),
+            { __embeddedPlacement: "replicated" as const },
+          ),
+        },
+      },
+      new FakeStorage(),
+      runtimeSchema,
+    );
+
+    const list = makeFunctionReference<"query", { channel: string }, { body: string }[]>(
+      "real:list",
+    );
+    const send = makeFunctionReference<"mutation", { channel: string }, string>("real:send");
+    expect(await r.query(list, { channel: "generated" })).toEqual([{ body: "generated" }]);
+    expect(await r.mutation(send, { channel: "generated" })).toBe("generated");
+  });
+
+  test("string revs support default exports", async () => {
+    const r = new LocalRunner(
+      { defaults: { default: query({ args: {}, handler: () => "ok" }) } },
+      new FakeStorage(),
+      runtimeSchema,
+    );
+    expect(await r.query("defaults", {})).toBe("ok");
+    expect(await r.query("defaults:default", {})).toBe("ok");
+  });
+
+  test("return validation names stale local ids and the browser storage reset path", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_stale_id.db"));
+    await store.setup(runtimeSchema);
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        {
+          cols: { channel: "general" },
+          creationTime: 1,
+          data: { body: "stale", channel: "general" },
+          id: "tags|badlocalrow000000000000000000",
+          table: "messages",
+        },
+      ],
+    });
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+
+    await expect(r.query("messages:strictList", {})).rejects.toThrow(
+      'return value[0]._id must be an id for table messages; received "tags|badlocalrow000000000000000000"',
+    );
+    await expect(r.query("messages:strictList", {})).rejects.toThrow(
+      "Clearing only localStorage does not reset the embedded database.",
+    );
+    await store.close();
+  });
+
+  test("mutation return validation rejects before committing staged writes", async () => {
+    const r = await runner("rt_bad_mutation_return.db");
+    await expect(r.mutation("messages:badMutationReturn", {})).rejects.toThrow(
+      "return value must be a string",
+    );
+    expect(pluck(await r.query("messages:missingTags", {}), "name")).toEqual([]);
+  });
+
+  test("onUpdate emits the initial query result and reruns after matching writes", async () => {
+    const r = await runner("rt_on_update.db");
+    const { updates, off } = subscribeToLiveMessages(r);
+
+    expect(await nextUpdate(updates, 0)).toEqual([]);
+
+    await r.mutation("messages:send", { channel: "live", body: "a" });
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["a"]);
+
+    await r.mutation("messages:send", { channel: "live", body: "b" });
+    expect(pluck(await nextUpdate(updates, 2), "body")).toEqual(["a", "b"]);
+    off();
+  });
+
+  test("a failed notification deferral falls back without stranding later updates", async () => {
+    let deferrals = 0;
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema, {
+      deferNotify: (run) => {
+        deferrals += 1;
+        if (deferrals === 1) throw new Error("notify deferral failed");
+        run();
+      },
+    });
+    const updates: unknown[] = [];
+    const off = r.watch("messages:list", { channel: "defer" }, (value) => {
+      updates.push(value);
+    });
+
+    try {
+      expect(await nextUpdate(updates, 0)).toEqual([]);
+      await expect(
+        r.mutation("messages:send", { body: "first", channel: "defer" }),
+      ).resolves.toMatch(/^messages\|/);
+      expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["first"]);
+      await r.mutation("messages:send", { body: "second", channel: "defer" });
+      expect(pluck(await nextUpdate(updates, 2), "body")).toEqual(["first", "second"]);
+    } finally {
+      off();
+    }
+  });
+
+  test("onUpdate does not emit when the query result is unchanged", async () => {
+    const r = await runner("rt_on_update_unchanged.db");
+    const { updates, off } = subscribeToLiveMessages(r);
+
+    expect(await nextUpdate(updates, 0)).toEqual([]);
+    await r.mutation("messages:send", { channel: "other", body: "x" });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(updates).toEqual([[]]);
+    off();
+  });
+
+  test("onUpdate skips data-only patches outside scanned rows", async () => {
+    const r = await runner("rt_on_update_data_only_hidden.db");
+    const first = text(
+      await r.mutation("messages:send", {
+        body: "first",
+        channel: "live",
+      }),
+    );
+    const second = text(
+      await r.mutation("messages:send", {
+        body: "second",
+        channel: "live",
+      }),
+    );
+    const updates: unknown[] = [];
+    const off = r.watch("messages:listTake", { channel: "live", limit: 1 }, (value) => {
+      updates.push(value);
+    });
+
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["first"]);
+    await r.mutation("messages:rename", { id: second, body: "second hidden" });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(updates.map((update) => pluck(update, "body"))).toEqual([["first"]]);
+
+    await r.mutation("messages:rename", { id: first, body: "first visible" });
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["first visible"]);
+    off();
+  });
+
+  test("onUpdate reruns an index-bounded query only for rows that can fall inside its bounds", async () => {
+    const { r, events, unsubscribe } = await nativeEventFixture("rt_on_update_bounded.db");
+    const reruns = () => events.filter((span) => span.name === "watch.rerun").length;
+    const bounded: unknown[] = [];
+    const whole: unknown[] = [];
+    const offBounded = r.watch("messages:list", { channel: "live" }, (value) => {
+      bounded.push(value);
+    });
+    const offWhole = r.watch("messages:strictList", {}, (value) => {
+      whole.push(value);
+    });
+    expect(await nextUpdate(bounded, 0)).toEqual([]);
+    expect(await nextUpdate(whole, 0)).toEqual([]);
+    expect(reruns()).toBe(2);
+
+    await r.mutation("messages:send", { channel: "other", body: "elsewhere" });
+    expect(pluck(await nextUpdate(whole, 1), "body")).toEqual(["elsewhere"]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(bounded).toEqual([[]]);
+    expect(reruns()).toBe(3);
+
+    await r.mutation("messages:send", { channel: "live", body: "here" });
+    expect(pluck(await nextUpdate(bounded, 1), "body")).toEqual(["here"]);
+    expect(pluck(await nextUpdate(whole, 2), "body")).toEqual(["elsewhere", "here"]);
+    expect(reruns()).toBe(5);
+    offBounded();
+    offWhole();
+    unsubscribe?.();
+  });
+
+  test("onUpdate reads a table written mid-run after the write, and reruns for one already read", async () => {
+    const r = await runner("rt_on_update_midrun_write.db");
+    const updates: unknown[] = [];
+    const off = r.watch("messages:gatedPair", { channel: "live" }, (value) => {
+      updates.push(value);
+    });
+    expect(await nextUpdate(updates, 0)).toEqual({ bodies: [], tags: [] });
+
+    let release!: () => void;
+    const park = (): Promise<void> => {
+      gatedRelease = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return new Promise<void>((resolve) => {
+        gatedStarted = resolve;
+      });
+    };
+
+    let parked = park();
+    await r.mutation("messages:tag", { name: "t1" });
+    await parked;
+    await r.mutation("messages:send", { body: "a", channel: "live" });
+    release();
+    expect(await nextUpdate(updates, 1)).toEqual({ bodies: ["a"], tags: ["t1"] });
+
+    parked = park();
+    await r.mutation("messages:send", { body: "b", channel: "live" });
+    await parked;
+    await r.mutation("messages:tag", { name: "t2" });
+    release();
+    expect(await nextUpdate(updates, 2)).toEqual({ bodies: ["a", "b"], tags: ["t1"] });
+    expect(await nextUpdate(updates, 3)).toEqual({ bodies: ["a", "b"], tags: ["t1", "t2"] });
+
+    off();
+    gatedRelease = undefined;
+    gatedStarted = undefined;
+  });
+
+  test("onUpdate does not name a superseded commit's rows on a later rerun", async () => {
+    const r = await runner("rt_on_update_midrun_changed_ids.db");
+    const first = text(
+      await r.mutation("messages:send", {
+        body: "a",
+        channel: "live",
+      }),
+    );
+    const second = text(
+      await r.mutation("messages:send", {
+        body: "b",
+        channel: "live",
+      }),
+    );
+    const updates: { bodies: unknown[]; changed: string[] | undefined }[] = [];
+    const off = r.watch("messages:gatedRows", { channel: "live" }, (value, info) => {
+      updates.push({
+        bodies: rows(value),
+        changed: info?.changedDocIds ? [...info.changedDocIds] : undefined,
+      });
+    });
+    expect((await nextUpdate(updates, 0)).bodies).toEqual(["a", "b"]);
+
+    let release!: () => void;
+    const park = (): Promise<void> => {
+      gatedRelease = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return new Promise<void>((resolve) => {
+        gatedStarted = resolve;
+      });
+    };
+
+    const parked = park();
+    await r.mutation("messages:rename", { id: first, body: "a1" });
+    await parked;
+    await r.mutation("messages:rename", { id: second, body: "b1" });
+    release();
+
+    await nextUpdate(updates, 2);
+    expect(updates.slice(1)).toEqual([
+      { bodies: ["a1", "b"], changed: undefined },
+      { bodies: ["a1", "b1"], changed: undefined },
+    ]);
+
+    off();
+    gatedRelease = undefined;
+    gatedStarted = undefined;
+  });
+
+  test("onUpdate cleanup stops later callbacks", async () => {
+    const r = await runner("rt_on_update_cleanup.db");
+    const { updates, off } = subscribeToLiveMessages(r);
+
+    expect(await nextUpdate(updates, 0)).toEqual([]);
+    off();
+    await r.mutation("messages:send", { channel: "live", body: "a" });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(updates).toEqual([[]]);
+  });
+
+  test("onUpdate snapshots args at registration", async () => {
+    const r = await runner("rt_on_update_args_snapshot.db");
+    const args = { channel: "live" };
+    const updates: unknown[] = [];
+    const off = r.watch("messages:list", args, (value) => {
+      updates.push(value);
+    });
+
+    expect(await nextUpdate(updates, 0)).toEqual([]);
+    args.channel = "other";
+    await r.mutation("messages:send", { channel: "live", body: "a" });
+
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["a"]);
+    off();
+  });
+
+  test("onUpdate publishes and revokes one exact hosted query subscription", async () => {
+    const remoteScopes: RemoteScope[] = [];
+    const remote = scopeRecordingRemote(remoteScopes);
+    const store = new FakeStorage(remote);
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
+    await r.mutation("messages:send", {
+      body: "a",
+      channel: "live",
+    });
+    await r.mutation("messages:send", { body: "hidden", channel: "other" });
+    const updates: unknown[] = [];
+
+    const off = r.watch("messages:list", { channel: "live" }, (value) => {
+      updates.push(value);
+    });
+
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["a"]);
+    await waitFor(
+      () => remoteScopes.at(-1)?.subscriptions.length === 1,
+      "watch did not publish its hosted query subscription",
+    );
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      {
+        fn: "messages:list",
+        args: { channel: "live" },
+        resultCacheKey: expect.any(String),
+      },
+    ]);
+
+    r.invalidate(["messages"], "remote");
+    await waitFor(() => updates.length > 0, "watch did not remain active");
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      {
+        fn: "messages:list",
+        args: { channel: "live" },
+        resultCacheKey: expect.any(String),
+      },
+    ]);
+
+    off();
+    await waitFor(() => remoteScopes.at(-1)?.subscriptions.length === 0, "watch was not revoked");
+  });
+
+  test("onUpdate publishes overlapping queries as independent subscriptions", async () => {
+    const remoteScopes: RemoteScope[] = [];
+    const remote = scopeRecordingRemote(remoteScopes);
+    const store = new FakeStorage(remote);
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
+    const stopLive = r.watch("messages:list", { channel: "live" }, () => undefined);
+    const stopOther = r.watch("messages:list", { channel: "other" }, () => undefined);
+    await waitFor(() => remoteScopes.at(-1)?.subscriptions.length === 2, "queries were collapsed");
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      { fn: "messages:list", args: { channel: "live" }, resultCacheKey: expect.any(String) },
+      { fn: "messages:list", args: { channel: "other" }, resultCacheKey: expect.any(String) },
+    ]);
+    stopLive();
+    await waitFor(
+      () => remoteScopes.at(-1)?.subscriptions.length === 1,
+      "removed query subscription remained active",
+    );
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      { fn: "messages:list", args: { channel: "other" }, resultCacheKey: expect.any(String) },
+    ]);
+    stopOther();
+  });
+
+  test("onUpdate translates validator-declared query ids in remote scope args", async () => {
+    const remoteScopes: RemoteScope[] = [];
+    const remote = scopeRecordingRemote(remoteScopes);
+    const store = new FakeStorage(remote);
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
+    const localId = text(
+      await r.mutation("messages:send", {
+        body: "mapped",
+        channel: "live",
+      }),
+    );
+    await store.id.write({
+      table: "messages",
+      localId,
+      convexId: "messages|server-query-id",
+      mapping: "mapped",
+      createdTime: 1,
+      updatedTime: 2,
+    });
+
+    const off = r.watch("messages:get", { id: localId }, () => undefined);
+    await waitFor(
+      () => at(remoteScopes.at(-1)?.subscriptions[0]?.args, "id") === "messages|server-query-id",
+      "watch scope did not translate its query id",
+    );
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      {
+        fn: "messages:get",
+        args: { id: "messages|server-query-id" },
+        resultCacheKey: expect.any(String),
+      },
+    ]);
+    off();
+  });
+
+  test("onUpdate publishes an offline pagination boundary for pre-subscription resolution", async () => {
+    const remoteScopes: RemoteScope[] = [];
+    const remote = scopeRecordingRemote(remoteScopes);
+    const store = new FakeStorage(remote);
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
+    await r.mutation("messages:send", { body: "a", channel: "pages" });
+    await r.mutation("messages:send", { body: "b", channel: "pages" });
+    const first = await r.query("messages:page", {
+      channel: "pages",
+      paginationOpts: { cursor: null, numItems: 1 },
+    });
+    const boundary = text(at(first, "page", 0, "_id"));
+    await store.id.write({
+      table: "messages",
+      localId: boundary,
+      convexId: "hosted-boundary",
+      mapping: "mapped",
+      createdTime: 1,
+      updatedTime: 1,
+    });
+    const off = r.watch(
+      "messages:page",
+      {
+        channel: "pages",
+        paginationOpts: { cursor: text(at(first, "continueCursor")), numItems: 1 },
+      },
+      () => undefined,
+    );
+    await waitFor(
+      () => remoteScopes.at(-1)?.subscriptions[0]?.cursor !== undefined,
+      "pagination watch did not publish its offline boundary",
+    );
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      {
+        fn: "messages:page",
+        args: { channel: "pages", paginationOpts: { cursor: null, numItems: 1 } },
+        resultCacheKey: expect.any(String),
+        cursor: {
+          path: "/paginationOpts/cursor",
+          boundary: {
+            rowId: "hosted-boundary",
+            values: expect.arrayContaining([
+              { field: "_id", value: "hosted-boundary" },
+              { field: "channel", value: "pages" },
+            ]),
+          },
+        },
+      },
+    ]);
+    expect(remoteScopes.at(-1)?.subscriptions[0]?.cursor?.boundary.values).not.toContainEqual(
+      expect.objectContaining({ field: "_creationTime" }),
+    );
+    off();
+  });
+
+  test("remote invalidation discovers newly matching rows without changing the subscription", async () => {
+    const remoteScopes: RemoteScope[] = [];
+    const remote = scopeRecordingRemote(remoteScopes);
+    const store = new FakeStorage(remote);
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
+    await r.mutation("messages:send", {
+      body: "local",
+      channel: "live",
+    });
+    const updates: unknown[] = [];
+
+    const off = r.watch("messages:list", { channel: "live" }, (value) => {
+      updates.push(value);
+    });
+
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["local"]);
+    await waitFor(
+      () => remoteScopes.at(-1)?.subscriptions.length === 1,
+      "watch did not publish its query subscription",
+    );
+
+    const remoteId = "messages|remote-live";
+    const hiddenRemoteId = "messages|remote-hidden";
+    const serverRemoteId = "messages|server-live";
+    const hiddenServerRemoteId = "messages|server-hidden";
+    await store.commit(
+      {
+        deletes: [],
+        idMappings: [
+          {
+            table: "messages",
+            localId: remoteId,
+            convexId: serverRemoteId,
+            mapping: "mapped",
+            createdTime: 100,
+            updatedTime: 100,
+          },
+          {
+            table: "messages",
+            localId: hiddenRemoteId,
+            convexId: hiddenServerRemoteId,
+            mapping: "mapped",
+            createdTime: 101,
+            updatedTime: 101,
+          },
+        ],
+        docWrites: [
+          {
+            cols: { channel: "live" },
+            creationTime: 100,
+            data: { body: "remote", channel: "live" },
+            id: remoteId,
+            table: "messages",
+          },
+          {
+            cols: { channel: "other" },
+            creationTime: 101,
+            data: { body: "hidden", channel: "other" },
+            id: hiddenRemoteId,
+            table: "messages",
+          },
+        ],
+      },
+      { changes: "include", source: "remote" },
+    );
+    r.invalidate(["messages"], "remote");
+
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["local", "remote"]);
+    await waitFor(
+      () => remoteScopes.at(-1)?.subscriptions.length === 1,
+      "watch subscription changed after remote invalidation",
+    );
+    expect(remoteScopes.at(-1)?.subscriptions).toEqual([
+      { fn: "messages:list", args: { channel: "live" }, resultCacheKey: expect.any(String) },
+    ]);
+
+    off();
+  });
+
+  test("onUpdate reports query errors without leaving an unhandled run", async () => {
+    const r = await runner("rt_on_update_error.db");
+    const errors: unknown[] = [];
+    const off = r.watch(
+      "messages:fail",
+      {},
+      () => {
+        throw new Error("should not receive a value");
+      },
+      (error) => {
+        errors.push(error);
+      },
+    );
+
+    const first = await nextUpdate(errors, 0);
+    expect(first).toBeInstanceOf(Error);
+    expect(errorMessage(first)).toBe("query failed");
+    off();
+  });
+
+  test("onUpdate retries a draft query after the running query fails", async () => {
+    const r = await runner("rt_on_update_dirty_error.db");
+    flakyFails = true;
+    const started = new Promise<void>((resolve) => {
+      flakyStarted = resolve;
+    });
+    const updates: unknown[] = [];
+    const errors: unknown[] = [];
+    const off = r.watch(
+      "messages:flakyList",
+      { channel: "live" },
+      (value) => {
+        updates.push(value);
+      },
+      (error) => {
+        errors.push(error);
+      },
+    );
+
+    await started;
+    await r.mutation("messages:send", { channel: "live", body: "a" });
+    const firstError = await nextUpdate(errors, 0);
+    expect(firstError).toBeInstanceOf(Error);
+    expect(errorMessage(firstError)).toBe("flaky query failed");
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["a"]);
+
+    off();
+    flakyStarted = undefined;
+  });
+});

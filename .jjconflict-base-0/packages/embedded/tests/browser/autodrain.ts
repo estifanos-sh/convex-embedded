@@ -1,0 +1,229 @@
+import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
+import { makeFunctionReference } from "convex/server";
+
+import { Worker } from "../../src/browser/runtime";
+import type { RemoteTransportHost } from "../../src/storage/types";
+import { getTimerTime } from "../../src/lib/time";
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+
+const generateUploadUrl = makeFunctionReference<"mutation", Record<string, never>, string>(
+  "files:generateUploadUrl",
+);
+
+interface AutoDrainResult {
+  drained: boolean;
+  mappingState?: string;
+  mappedStorageId?: string;
+  uploadCalls: number;
+}
+
+self.onmessage = (event: MessageEvent<{ storageId: string }>) => {
+  replyToWorkerRequest(run(event.data.storageId));
+};
+
+async function run(storageId: string): Promise<AutoDrainResult> {
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
+  const state = await Worker.open({
+    modules,
+    storagePath: `convex-embedded-${storageId}.db`,
+    storeSchema: storeSchema,
+    wasm,
+  });
+  try {
+    const remote = state.store.remote;
+    if (!remote?.pull) throw new Error("worker runtime has no remote drain support");
+
+    const stageUrl = (await state.runner.mutation(generateUploadUrl, {})) as string;
+    const stored = await state.runner.upload(
+      stageUrl,
+      new Blob(["auto-drain-bytes"], { type: "text/plain" }),
+    );
+    const localStorageId = stored.storageId;
+    const staged = (await state.store.upload.read()).some(
+      (row) => row.localStorageId === localStorageId,
+    );
+    if (!staged) throw new Error("upload was not staged as pending before the drain tick");
+
+    let uploadCalls = 0;
+    const transport = createLoopbackTransport(state, () => {
+      uploadCalls += 1;
+    });
+
+    await remote.start({
+      operationTimeoutMs: 5_000,
+      receiveTimeoutMs: 50,
+      moduleGraphHash: "browser-autodrain",
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+      schemaHash: "browser-autodrain",
+      transport,
+      url: "https://loopback.invalid",
+    });
+    // The browser driver is resident: nothing it is asked to do runs until its actor does.
+    void state.store.binding.remoteRun?.().catch(() => undefined);
+
+    const deadline = getTimerTime() + 8_000;
+    let drained = false;
+    while (getTimerTime() < deadline) {
+      await remote.pull(true);
+      const pending = await state.store.upload.read();
+      if (!pending.some((row) => row.localStorageId === localStorageId)) {
+        drained = true;
+        break;
+      }
+    }
+
+    const mapping = await state.store.id.read("_storage", localStorageId);
+    return {
+      drained,
+      mappedStorageId: mapping?.mapping === "mapped" ? mapping.convexId : undefined,
+      mappingState: mapping?.mapping,
+      uploadCalls,
+    };
+  } finally {
+    await state.store.remote?.close().catch(() => undefined);
+    await state.store.close().catch(() => undefined);
+  }
+}
+
+function createLoopbackTransport(
+  state: Worker,
+  onUpload: () => void,
+): RemoteTransportHost & {
+  upload(args: {
+    bytes: Uint8Array;
+    contentType?: string;
+    localStorageId: string;
+    sha256: string;
+    size: number;
+    uploadUrl: string;
+  }): Promise<{ storageId: string }>;
+} {
+  const ingress = state.store.binding.remoteIngress;
+  if (!ingress) throw new Error("worker runtime has no remote transport ingress");
+  let version = 0;
+  const encodeTs = (value: number) => {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, BigInt(value), true);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  };
+  const stateVersion = (value: number) => ({ identity: 0, querySet: 0, ts: encodeTs(value) });
+  const pushMessage = (message: unknown) => {
+    if (!ingress.frame(JSON.stringify(message))) {
+      throw new Error("loopback ingress refused a frame");
+    }
+  };
+  const respondMutation = async (requestId: number, udfPath: string) => {
+    let result: unknown;
+    if (udfPath === "embedded:upload") {
+      result = { uploadUrl: "https://loopback.invalid/api/storage/upload?token=fake" };
+    } else if (udfPath === "embedded:push") {
+      result = null;
+    } else {
+      throw new Error(`unexpected loopback mutation ${udfPath}`);
+    }
+    const start = version;
+    const end = version + 1;
+    version = end;
+    pushMessage({
+      logLines: [],
+      requestId,
+      result,
+      success: true,
+      ts: encodeTs(end),
+      type: "MutationResponse",
+    });
+    pushMessage({
+      clientClockSkew: null,
+      endVersion: stateVersion(end),
+      modifications: [],
+      serverTs: null,
+      startVersion: stateVersion(start),
+      type: "Transition",
+    });
+  };
+  const respondQuery = (queryId: number) => {
+    const start = version;
+    const end = version + 1;
+    version = end;
+    pushMessage({
+      clientClockSkew: null,
+      endVersion: stateVersion(end),
+      modifications: [
+        {
+          journal: null,
+          logLines: [],
+          queryId,
+          type: "QueryUpdated",
+          value: {
+            cursor: null,
+            projections: [],
+            updates: [],
+          },
+        },
+      ],
+      serverTs: null,
+      startVersion: stateVersion(start),
+      type: "Transition",
+    });
+  };
+
+  return {
+    armWake: ({ delayMs }) => {
+      setTimeout(() => ingress.wake(), delayMs);
+    },
+    close: async () => {
+      ingress.closed("loopback closed");
+    },
+    connect: async () => undefined,
+    monotonicMs: () => performance.now(),
+    nowMs: getTimerTime,
+    runStoreJob: () => undefined,
+    send: async ({ message }) => {
+      const parsed = JSON.parse(message) as {
+        modifications?: Array<{
+          queryId?: number;
+          type?: string;
+          udfPath?: string;
+        }>;
+        type: string;
+        requestId?: number;
+        udfPath?: string;
+      };
+      if (parsed.type === "Mutation" && parsed.udfPath !== undefined) {
+        await respondMutation(parsed.requestId ?? 0, parsed.udfPath);
+      }
+      if (parsed.type === "ModifyQuerySet") {
+        for (const modification of parsed.modifications ?? []) {
+          if (modification.type === "Add" && modification.queryId !== undefined) {
+            respondQuery(modification.queryId);
+          }
+        }
+      }
+    },
+    sleep: ({ timeoutMs }) =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, timeoutMs);
+      }),
+    upload: async (args) => {
+      onUpload();
+      const mappedStorageId = `kg2-hosted-${Math.random().toString(36).slice(2)}`;
+      const fetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        if (input !== args.uploadUrl || init?.method !== "POST" || !init.body) {
+          return new Response("unexpected upload request", { status: 400 });
+        }
+        return new Response(JSON.stringify({ storageId: mappedStorageId }), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        });
+      };
+      try {
+        return await state.remote.transport.upload(args);
+      } finally {
+        globalThis.fetch = fetch;
+      }
+    },
+  };
+}

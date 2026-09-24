@@ -1,0 +1,460 @@
+import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
+import { Clock } from "../../merge/clock";
+import { Checkpoint as Frames, Update } from "../../merge/frame";
+import { hex, Lineage as lineage, unhex } from "../../merge/identity";
+import { bytesHash } from "../../lib/hash";
+import { Sha256 } from "../../lib/sha";
+import { Blobs } from "../blob";
+import {
+  MAX_MERGE_FIELDS_PER_ROW,
+  MAX_SOURCE_BYTES,
+  MAX_SOURCE_CHECKPOINT_CHUNKS,
+  MAX_SOURCE_EFFECTS,
+  type Doc,
+  type Id,
+  type MutationCtx,
+  type QueryCtx,
+} from "../server";
+import { read as readTime } from "../time";
+import { Effects } from "./effect";
+import { FieldEngine, type MergeKind } from "./engine";
+
+const MIN_FOLD_TAIL_EFFECTS = 4;
+
+type Field = Doc<"fields">;
+type Checkpoint = Doc<"checkpoints">;
+type Address = { table: string; rowId: string; field: string };
+type Settlement = {
+  mutationId: string;
+  inserts: readonly { ordinal: number; table: string; id: string }[];
+};
+
+/**
+ * The collaborative fields of the application's rows, one row per field and epoch, with the
+ * folded checkpoint each epoch stands on and the lineage that names a field across its epochs.
+ */
+export class Fields<Ctx extends QueryCtx = QueryCtx> {
+  constructor(private readonly ctx: Ctx) {}
+
+  read(at: Address): Promise<Field | null> {
+    return this.ctx.db
+      .query("fields")
+      .withIndex("by_table_and_rowid_and_field", (q) =>
+        q.eq("table", at.table).eq("rowId", at.rowId).eq("field", at.field),
+      )
+      .unique();
+  }
+
+  /** A row's fields, or `undefined` when there are more than a row may hold. */
+  async list(table: string, rowId: string): Promise<Field[] | undefined> {
+    const fields = await this.ctx.db
+      .query("fields")
+      .withIndex("by_table_and_rowid_and_field", (q) => q.eq("table", table).eq("rowId", rowId))
+      .take(MAX_MERGE_FIELDS_PER_ROW + 1);
+    return fields.length > MAX_MERGE_FIELDS_PER_ROW ? undefined : fields;
+  }
+
+  /** Whether the field holds any causal state in its epoch: a checkpoint, or one placed group. */
+  async occupied(field: Field): Promise<boolean> {
+    const [checkpoint, group] = await Promise.all([
+      this.checkpoint(field),
+      this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch),
+        )
+        .first(),
+    ]);
+    return checkpoint !== undefined || group !== null;
+  }
+
+  /** The checkpoint furthest along the field's epoch, or `undefined` before its first fold. */
+  async checkpoint(field: Field): Promise<Checkpoint | undefined> {
+    const [checkpoint] = await this.ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch),
+      )
+      .order("desc")
+      .take(1);
+    return checkpoint;
+  }
+
+  /** A checkpoint as the wire carries it. */
+  static manifest(this: void, checkpoint: Checkpoint) {
+    return {
+      id: checkpoint._id,
+      epoch: checkpoint.epoch,
+      bytes: checkpoint.bytes,
+      hash: checkpoint.hash,
+      ...(checkpoint.throughCursor === undefined
+        ? {}
+        : { throughCursor: Effects.encode(checkpoint.throughCursor) }),
+    };
+  }
+
+  /**
+   * The field's state folded into one engine — its checkpoint restored with the clock it was
+   * folded with, then every effect since — under one transaction's bounds.
+   */
+  async fold(field: Field) {
+    const checkpoint = await this.checkpoint(field);
+    const [source, tail] = await Promise.all([
+      checkpoint === undefined
+        ? []
+        : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
+      new Effects(this.ctx).tail(field, checkpoint?.throughCursor, MAX_SOURCE_EFFECTS + 1),
+    ]);
+    if (source === undefined) throw new Error("merge field checkpoint exceeds its bounded source.");
+    if (tail.length > MAX_SOURCE_EFFECTS) {
+      throw new Error("merge field tail exceeds its bounded source.");
+    }
+    const bytes =
+      (checkpoint?.bytes ?? 0) + tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
+    if (bytes > MAX_SOURCE_BYTES) throw new Error("merge field bytes exceed its bounded source.");
+    const engine = new FieldEngine();
+    if (checkpoint !== undefined) engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
+    for (const effect of tail) engine.replay(effect.bytes);
+    return { engine, checkpoint, tail: tail.length, bytes };
+  }
+
+  /**
+   * A field's tail folded onto its checkpoint, off the push path. A push only appends and
+   * schedules a fold when a group lands at a fold height; the fold reads the checkpoint row, its
+   * blob's last chunk, and the tail at one snapshot, and writes through a mutation that reads
+   * nothing a push writes, so neither conflicts with the other. A fold another fold overtook
+   * writes nothing.
+   *
+   * A checkpoint is its frames in delivery order, so the folded one is the checkpoint's bytes
+   * followed by the frames the tail placed first: the fold decodes the tail alone and rewrites
+   * only the blob's last chunk. Its clock is the stored clock carried over those frames. `null`
+   * when nothing is due to fold.
+   */
+  async foldRead(fieldId: Id<"fields">, epoch: number) {
+    const field = await this.ctx.db.get("fields", fieldId);
+    if (!field || field.detached || field.epoch !== epoch) return null;
+    const checkpoint = await this.checkpoint(field);
+    const after = checkpoint?.throughCursor;
+    const tail = await new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1);
+    if (tail.length > MAX_SOURCE_EFFECTS) {
+      throw new Error("merge field tail exceeds its bounded source.");
+    }
+    const last = tail.findLast((effect) => typeof effect.appendCursor === "bigint");
+    if (tail.length < MIN_FOLD_TAIL_EFFECTS || last === undefined) return null;
+    const frames = await this.#appended(field, after, tail);
+    const appended = new Frames(frames).encode();
+    const bytes = (checkpoint?.bytes ?? 0) + appended.length;
+    if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
+    // Nothing the component stores withholds a group: a push standing on work not placed is
+    // deferred, and a restore refuses a snapshot any of whose groups would not place.
+    const clock = Clock.extend(
+      checkpoint?.clock,
+      frames.map(({ group, epoch, root, context }) => ({ group, epoch, root, context })),
+    );
+    if (clock === undefined) throw new Error("merge checkpoint clock withholds a group.");
+    const blob =
+      checkpoint === undefined ? null : await this.ctx.db.get("blobs", checkpoint.blobId);
+    if (checkpoint !== undefined && !blob) throw new Error("merge checkpoint blob is unavailable.");
+    const from = blob ? blob.chunks - 1 : 0;
+    const [chunk] = blob
+      ? await this.ctx.db
+          .query("chunks")
+          .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", blob._id).eq("ordinal", from))
+          .take(1)
+      : [];
+    if (blob && !chunk) throw new Error("merge checkpoint blob is incomplete.");
+    const state = blob && (blob.state ?? (await this.#state(blob._id, from)));
+    // The resumed digest covers only what this fold reads, so the chunk and the state it resumes
+    // from are checked against the digest the checkpoint was published under before they extend it.
+    if (
+      blob &&
+      chunk &&
+      state &&
+      (blob.hash !== checkpoint?.hash ||
+        hex(
+          new Sha256(new Uint8Array(state), from * WIRE_BLOB_CHUNK_BYTES).finish(
+            new Uint8Array(chunk.bytes),
+          ),
+        ) !== blob.hash)
+    ) {
+      throw new Error("merge checkpoint blob does not match its digest.");
+    }
+    const rest = new Uint8Array((chunk?.bytes.byteLength ?? 0) + appended.length);
+    if (chunk) rest.set(new Uint8Array(chunk.bytes));
+    rest.set(appended, rest.length - appended.length);
+    return {
+      base: blob && state ? { blobId: blob._id, from, state } : null,
+      rest: rest.buffer,
+      clock,
+      through: Effects.cursor(last),
+      supersedes: checkpoint?._id ?? null,
+    };
+  }
+
+  /**
+   * The SHA-256 state over a blob's first `from` chunks, for a blob stored without it: derived
+   * once, by the fold that first extends the blob, which stores the state its append resumes to.
+   */
+  async #state(blobId: Id<"blobs">, from: number): Promise<ArrayBuffer> {
+    const chunks = (await new Blobs(this.ctx).chunks(blobId, MAX_SOURCE_CHECKPOINT_CHUNKS)) ?? [];
+    if (chunks.length <= from) throw new Error("merge checkpoint blob is incomplete.");
+    const digest = new Sha256();
+    for (const chunk of chunks.slice(0, from)) digest.absorb(new Uint8Array(chunk.bytes));
+    return digest.state.slice().buffer;
+  }
+
+  /**
+   * The field as one checkpoint's bytes — its checkpoint followed by the frames its tail placed
+   * first, exactly as a fold would write it — without decoding the checkpoint; `null` when empty
+   * or past the wire bound.
+   */
+  async snapshot(field: Field): Promise<ArrayBuffer | null> {
+    const checkpoint = await this.checkpoint(field);
+    const after = checkpoint?.throughCursor;
+    const [chunks, tail] = await Promise.all([
+      checkpoint === undefined
+        ? []
+        : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
+      new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1),
+    ]);
+    if (chunks === undefined) throw new Error("merge field checkpoint exceeds its bounded source.");
+    if (tail.length > MAX_SOURCE_EFFECTS) {
+      throw new Error("merge field tail exceeds its bounded source.");
+    }
+    const appended = new Frames(await this.#appended(field, after, tail)).encode();
+    const base = new Uint8Array(Blobs.join(chunks));
+    if (checkpoint !== undefined && (await bytesHash(base)) !== checkpoint.hash) {
+      throw new Error("merge checkpoint blob does not match its digest.");
+    }
+    if (base.length + appended.length === 0) return null;
+    if (base.length + appended.length > WIRE_CHECKPOINT_MAX_BYTES) return null;
+    const bytes = new Uint8Array(base.length + appended.length);
+    bytes.set(base);
+    bytes.set(appended, base.length);
+    return bytes.buffer;
+  }
+
+  /**
+   * The tail's frames a checkpoint gains, in delivery order. A frame joins in the effect whose push
+   * placed it; one the field already held when it arrived again places nothing, and the log keeps
+   * no row naming it for that effect.
+   */
+  async #appended(
+    field: Field,
+    after: bigint | undefined,
+    tail: readonly { effectId: string; bytes: ArrayBuffer }[],
+  ) {
+    const placed = new Map<string, string>();
+    for await (const group of this.ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+        return after === undefined
+          ? range.gte("appendCursor", 0n)
+          : range.gt("appendCursor", after);
+      }))
+      placed.set(group.groupId, group.effectId);
+    const joined = new Set<string>();
+    const again: string[] = [];
+    const frames = tail.flatMap((effect) =>
+      Update.frames(Update.decode(new Uint8Array(effect.bytes))).filter((frame) => {
+        const id = frame.group.id;
+        if (placed.get(id) !== effect.effectId) {
+          if (!joined.has(id)) again.push(id);
+          return false;
+        }
+        placed.delete(id);
+        joined.add(id);
+        return true;
+      }),
+    );
+    // The log and its index agree, or the fold refuses: every row past the checkpoint is joined by
+    // its own effect's frame, and a frame arriving again was held before the checkpoint.
+    if (placed.size > 0) throw new Error("merge field index names a group its log does not carry.");
+    for (const id of again) {
+      const row = await this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", id),
+        )
+        .unique();
+      const cursor = row?.appendCursor;
+      if (!row || (typeof cursor === "bigint" && (after === undefined || cursor > after))) {
+        throw new Error("merge field log carries a group its index does not place.");
+      }
+    }
+    return frames;
+  }
+
+  /** Write the folded checkpoint over the one it read, unless another fold moved the field first. */
+  async foldWrite(
+    this: Fields<MutationCtx>,
+    args: {
+      fieldId: Id<"fields">;
+      epoch: number;
+      throughCursor: bigint;
+      supersedes: Id<"checkpoints"> | null;
+      from: number;
+      chunks: Array<{ bytes: ArrayBuffer; hash: string }>;
+      hash: string;
+      state: ArrayBuffer;
+      clock: ArrayBuffer;
+    },
+  ): Promise<void> {
+    const field = await this.ctx.db.get("fields", args.fieldId);
+    if (!field || field.detached || field.epoch !== args.epoch) return;
+    const current = await this.checkpoint(field);
+    if ((current?._id ?? null) !== args.supersedes) return;
+    const blobs = new Blobs(this.ctx);
+    const blobId = await blobs.extend(
+      current === undefined ? null : { blobId: current.blobId, holder: current._id },
+      args,
+    );
+    if (blobId === null) return;
+    await this.checkpointWrite(field, {
+      throughCursor: args.throughCursor,
+      blobId,
+      bytes:
+        args.from * WIRE_BLOB_CHUNK_BYTES +
+        args.chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0),
+      hash: args.hash,
+      clock: args.clock,
+    });
+    if (current) {
+      const superseded = await this.ctx.db.get("blobs", current.blobId);
+      await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
+    }
+  }
+
+  async create(
+    this: Fields<MutationCtx>,
+    at: Address,
+    kind: MergeKind,
+    epoch: number,
+  ): Promise<Field> {
+    const id = await this.ctx.db.insert("fields", {
+      table: at.table,
+      rowId: at.rowId,
+      field: at.field,
+      kind,
+      epoch,
+      detached: false,
+      createdAt: readTime(),
+      updatedAt: readTime(),
+    });
+    const field = await this.ctx.db.get("fields", id);
+    if (!field) throw new Error("Created merge field was not readable.");
+    return field;
+  }
+
+  /** Detach every field of each deleted row; the history stays for the revisions that reference it. */
+  async detach(
+    this: Fields<MutationCtx>,
+    rows: readonly { table: string; rowId: string }[],
+  ): Promise<void> {
+    for (const row of rows) {
+      const fields = await this.list(row.table, row.rowId);
+      if (fields === undefined) {
+        throw new Error(
+          `Embedded delete accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
+        );
+      }
+      for (const field of fields) {
+        if (!field.detached) {
+          await this.ctx.db.patch("fields", field._id, { detached: true, updatedAt: readTime() });
+        }
+      }
+    }
+  }
+
+  checkpointWrite(
+    this: Fields<MutationCtx>,
+    field: Field,
+    checkpoint: {
+      throughCursor?: bigint;
+      blobId: Id<"blobs">;
+      bytes: number;
+      hash: string;
+      clock: ArrayBuffer;
+    },
+  ): Promise<Id<"checkpoints">> {
+    const now = readTime();
+    return this.ctx.db.insert("checkpoints", {
+      fieldId: field._id,
+      epoch: field.epoch,
+      ...checkpoint,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  /** Delete a checkpoint and, when nothing else holds its blob, the blob's chunks up to `limit` rows. */
+  async checkpointRemove(
+    this: Fields<MutationCtx>,
+    checkpoint: Checkpoint,
+    limit: number,
+  ): Promise<{ deleted: number; isDone: boolean }> {
+    const released = await new Blobs(this.ctx).remove(checkpoint.blobId, checkpoint._id, limit);
+    if (!released.isDone || released.deleted >= limit) return { ...released, isDone: false };
+    await this.ctx.db.delete("checkpoints", checkpoint._id);
+    return { deleted: released.deleted + 1, isDone: true };
+  }
+
+  /** The field's lineage row, keyed by its final identity; `null` for a field never seen. */
+  async #lineage(at: Address) {
+    const { table, rowId, field } = at;
+    const finalKey = await lineage.key({ kind: "final", table, rowId, field });
+    const prior = await this.ctx.db
+      .query("lineages")
+      .withIndex("by_finalkey", (q) => q.eq("finalKey", finalKey))
+      .unique();
+    return { finalKey, prior };
+  }
+
+  /** The epoch a field's lineage stands at, or `undefined` for a field never seen. */
+  async epoch(at: Address): Promise<number | undefined> {
+    return (await this.#lineage(at)).prior?.epoch;
+  }
+
+  /**
+   * Record the field's durable identity across its epochs: its final key, and the provisional key
+   * a replica named it by before the row it belongs to was inserted.
+   */
+  async lineage(
+    this: Fields<MutationCtx>,
+    at: Address,
+    epoch: number,
+    settlement?: Settlement,
+  ): Promise<void> {
+    if (!Number.isSafeInteger(epoch) || epoch < 0)
+      throw new Error("merge lineage epoch is invalid.");
+    const { table, rowId, field } = at;
+    const { finalKey, prior } = await this.#lineage(at);
+    const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
+    let key = finalKey;
+    if (insert !== undefined && settlement !== undefined) {
+      const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
+      const provisional = await lineage.provisional(
+        unhex(identity.slice(3)),
+        settlement.mutationId,
+        insert.ordinal,
+        table,
+        field,
+      );
+      key = await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
+    }
+    if (prior) {
+      if (insert !== undefined && prior.key !== key)
+        throw new Error("merge field lineage cannot be rebound.");
+      if (epoch < prior.epoch) throw new Error("merge field lineage epoch cannot go backwards.");
+      if (epoch > prior.epoch) await this.ctx.db.patch("lineages", prior._id, { epoch });
+      return;
+    }
+    const aliased = await this.ctx.db
+      .query("lineages")
+      .withIndex("by_key", (q) => q.eq("key", key))
+      .unique();
+    if (aliased) throw new Error("merge provisional lineage already resolves to another field.");
+    await this.ctx.db.insert("lineages", { key, finalKey, table, rowId, field, epoch });
+  }
+}

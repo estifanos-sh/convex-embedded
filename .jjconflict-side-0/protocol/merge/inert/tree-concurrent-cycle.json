@@ -1,0 +1,138 @@
+{
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "doc",
+      "kind": "map"
+    }
+  ],
+  "name": "concurrent moves forming a cycle discard the weaker move in every delivery order",
+  "groups": [
+    {
+      "id": "t:1",
+      "actorId": "t",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "t:1:0",
+          "kind": "tree",
+          "owner": {
+            "operationId": "t:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "t:1:1",
+          "containerId": "doc",
+          "key": "t",
+          "value": {
+            "type": "container",
+            "containerId": "t:1:0",
+            "kind": "tree"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s:1",
+      "actorId": "s",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["t:1"],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "s:1:0",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:0",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": {
+            "type": "string",
+            "value": "A"
+          }
+        },
+        {
+          "type": "treeInsert",
+          "id": "s:1:1",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:1",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": {
+            "type": "string",
+            "value": "B"
+          }
+        }
+      ]
+    },
+    {
+      "id": "a:1",
+      "actorId": "a",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["s:1"],
+      "operations": [
+        {
+          "type": "treeMove",
+          "id": "a:1:0",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:0",
+          "parentNodeId": "s:1:1",
+          "afterPositionId": null
+        }
+      ]
+    },
+    {
+      "id": "b:1",
+      "actorId": "b",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["s:1"],
+      "operations": [
+        {
+          "type": "treeMove",
+          "id": "b:1:0",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:1",
+          "parentNodeId": "s:1:0",
+          "afterPositionId": null
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["t:1", "s:1", "a:1", "b:1"],
+    ["t:1", "s:1", "b:1", "a:1"],
+    ["t:1", "b:1", "a:1", "s:1"],
+    ["t:1", "a:1", "s:1", "b:1"]
+  ],
+  "expected": {
+    "projection": {
+      "t": [
+        {
+          "id": "s:1:0",
+          "value": "A",
+          "children": [
+            {
+              "id": "s:1:1",
+              "value": "B",
+              "children": []
+            }
+          ]
+        }
+      ]
+    },
+    "inert": [],
+    "operations": [
+      {
+        "operationId": "a:1:0",
+        "reason": "treeCycle"
+      }
+    ]
+  }
+}

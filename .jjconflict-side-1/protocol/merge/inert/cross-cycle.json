@@ -1,0 +1,129 @@
+{
+  "name": "concurrent cross-republishing renders each cycle as null in every delivery order",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "doc",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "seed:1",
+      "actorId": "seed",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "seed:1:0",
+          "kind": "map",
+          "owner": {
+            "operationId": "seed:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "seed:1:1",
+          "containerId": "doc",
+          "key": "x",
+          "value": {
+            "type": "container",
+            "containerId": "seed:1:0",
+            "kind": "map"
+          }
+        },
+        {
+          "type": "containerCreate",
+          "id": "seed:1:2",
+          "kind": "map",
+          "owner": {
+            "operationId": "seed:1:3",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "seed:1:3",
+          "containerId": "doc",
+          "key": "y",
+          "value": {
+            "type": "container",
+            "containerId": "seed:1:2",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "alice:1:0",
+          "containerId": "seed:1:0",
+          "key": "y",
+          "value": {
+            "type": "container",
+            "containerId": "seed:1:2",
+            "kind": "map"
+          }
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["seed:1"],
+      "operations": [
+        {
+          "type": "mapAssign",
+          "id": "bob:1:0",
+          "containerId": "seed:1:2",
+          "key": "x",
+          "value": {
+            "type": "container",
+            "containerId": "seed:1:0",
+            "kind": "map"
+          }
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["seed:1", "alice:1", "bob:1"],
+    ["seed:1", "bob:1", "alice:1"]
+  ],
+  "expected": {
+    "projection": {
+      "x": {
+        "y": {
+          "x": null
+        }
+      },
+      "y": {
+        "x": {
+          "y": null
+        }
+      }
+    },
+    "inert": [
+      {
+        "containerId": "seed:1:0",
+        "reason": "ownershipCycle"
+      },
+      {
+        "containerId": "seed:1:2",
+        "reason": "ownershipCycle"
+      }
+    ]
+  }
+}

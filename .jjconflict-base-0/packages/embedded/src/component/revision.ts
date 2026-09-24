@@ -1,0 +1,379 @@
+import type { PaginationOptions } from "convex/server";
+import { ConvexError } from "convex/values";
+import { paginator } from "convex-helpers/server/pagination";
+
+import { bytesHash, hashValue } from "../lib/hash";
+import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
+import type { Frame } from "../merge/frame";
+import { Blobs } from "./blob";
+import { Effects } from "./merge/effect";
+import { FieldEngine, Update, type MergeKind } from "./merge/engine";
+import { Fields } from "./merge/field";
+import { Known } from "./merge/history";
+import schema from "./schema";
+import { MAX_MERGE_FIELDS_PER_ROW, type Doc, type MutationCtx, type QueryCtx } from "./server";
+import { read as readTime } from "./time";
+
+type Revision = Doc<"revisions">;
+type Origin = Revision["origin"];
+type Snapshot = { field: string; kind: MergeKind; bytes: ArrayBuffer; hash: string };
+type Where = { table: string; rowId: string };
+
+/**
+ * Who holds a row's collaborative fields. The deployment's component proves each restored group
+ * against its own admitted history and republishes the field. A replica's fields live in its native
+ * store: its runtime folds every snapshot the replica retains from that store, applies the ones it
+ * restores there itself, and the deployment proves the restore again when it replays.
+ */
+export type Holder = "component" | "replica";
+
+const MAX_DELETE = 1024;
+const MAX_LINEAGE = 256;
+
+/**
+ * The retained revisions of the application's rows: each a plain value or a deletion, with a
+ * snapshot of every collaborative field the row held when it was taken.
+ */
+export class Revisions<Ctx extends QueryCtx = QueryCtx> {
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly holder: Holder = "component",
+  ) {}
+
+  async get(table: string, rowId: string, revId: string) {
+    const row = await this.#read(table, rowId, revId);
+    return row ? await this.#value(row) : null;
+  }
+
+  async list(where: Where, paginationOpts: PaginationOptions) {
+    const page = await this.#stream(where).paginate(paginationOpts);
+    return {
+      page: await Promise.all(page.page.map((row) => this.#value(row))),
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  }
+
+  /** The snapshots a restore of this revision would write, with their bytes. */
+  async snapshots(table: string, rowId: string, revId: string): Promise<Snapshot[]> {
+    const row = await this.#read(table, rowId, revId);
+    if (!row) throw new Error("Revision not found.");
+    const blobs = new Blobs(this.ctx);
+    return await Promise.all(
+      (await this.#links(row.revId)).map(async (link) => {
+        const bytes = await blobs.read(link.blobId);
+        return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
+      }),
+    );
+  }
+
+  /**
+   * Retain a revision. Its snapshots are the row's live fields folded now unless given; with
+   * `idempotent`, a revision already holding the same value and snapshots is returned instead.
+   */
+  async create(
+    this: Revisions<MutationCtx>,
+    args: {
+      table: string;
+      rowId: string;
+      value?: unknown;
+      deleted: boolean;
+      origin: Origin;
+      replay?: { mutationId: string; ordinal: number; createdAt: number };
+      idempotent?: boolean;
+      groupId?: string;
+      snapshots?: Snapshot[];
+    },
+  ) {
+    const snapshots = args.snapshots ?? (await this.#live(args.table, args.rowId));
+    if (snapshots.length > MAX_MERGE_FIELDS_PER_ROW)
+      throw new Error("Revision has too many merge fields.");
+    for (const item of snapshots) {
+      if ((await bytesHash(item.bytes)) !== item.hash)
+        throw new Error("merge revision snapshot hash does not match its bytes.");
+    }
+    const fingerprint = await hashValue({
+      deleted: args.deleted,
+      value: args.deleted ? null : args.value,
+      merge: snapshots.map(({ field, kind, hash }) => ({ field, kind, hash })),
+    });
+    if (args.idempotent) {
+      const existing = await this.ctx.db
+        .query("revisions")
+        .withIndex("by_table_and_rowid_and_fingerprint", (q) =>
+          q.eq("table", args.table).eq("rowId", args.rowId).eq("fingerprint", fingerprint),
+        )
+        .unique();
+      if (existing) return await this.#value(existing);
+    }
+    const revId = crypto.randomUUID();
+    await this.ctx.db.insert("revisions", {
+      revId,
+      groupId: args.groupId ?? crypto.randomUUID(),
+      table: args.table,
+      rowId: args.rowId,
+      origin: args.origin,
+      status: "retained",
+      ...(args.value === undefined ? {} : { value: args.value }),
+      deleted: args.deleted,
+      fingerprint,
+      createdAt: args.replay?.createdAt ?? readTime(),
+    });
+    const blobs = new Blobs(this.ctx);
+    for (const item of snapshots) {
+      const blobId = await blobs.write(await Blobs.split(item.bytes), item.hash);
+      if (blobId === null) throw new Error("Revision blob is unavailable.");
+      await this.ctx.db.insert("snapshots", { revId, field: item.field, kind: item.kind, blobId });
+    }
+    const row = await this.#read(args.table, args.rowId, revId);
+    if (!row) throw new Error("Created revision was not readable.");
+    return await this.#value(row);
+  }
+
+  /** Make a retained revision the row's active one, republishing its fields where they are held. */
+  async restore(this: Revisions<MutationCtx>, table: string, rowId: string, revId: string) {
+    const target = await this.#read(table, rowId, revId);
+    if (!target) throw new Error("Revision not found.");
+    if (target.status === "active") return await this.#value(target);
+    if (this.holder === "component") await this.#republish(target);
+    const active = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_table_and_rowid_and_status", (q) =>
+        q.eq("table", table).eq("rowId", rowId).eq("status", "active"),
+      )
+      .take(2);
+    if (active.length > 1 && active.some((row) => row._id !== target._id))
+      throw new Error("Revision active state is inconsistent.");
+    let prior: Revision | undefined;
+    for (const row of active)
+      if (row._id !== target._id) {
+        await this.ctx.db.patch("revisions", row._id, { status: "retained" });
+        prior = row;
+      }
+    const parentRevId =
+      prior && (await this.#lineage(prior.parentRevId, target.revId)) === "unreached"
+        ? prior.revId
+        : target.parentRevId;
+    await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
+    return await this.#value({ ...target, status: "active", parentRevId });
+  }
+
+  /**
+   * Open a new epoch of each field the revision holds, its checkpoint the snapshot rekeyed there;
+   * the restored groups are the epoch's clock, so the next group any replica authors stands on them.
+   */
+  async #republish(this: Revisions<MutationCtx>, target: Revision): Promise<void> {
+    const { table, rowId, revId } = target;
+    const blobs = new Blobs(this.ctx);
+    const fields = new Fields(this.ctx);
+    for (const link of await this.#links(target.revId)) {
+      const kept = await blobs.read(link.blobId);
+      const address = { table, rowId, field: link.field };
+      let field = await fields.read(address);
+      const prior = await fields.epoch(address);
+      const epoch = field ? field.epoch + 1 : prior === undefined ? 0 : prior + 1;
+      await fields.lineage(address, epoch);
+      const admitted = await this.#admitted(field, kept);
+      const engine = new FieldEngine();
+      if (kept.byteLength > 0) {
+        typed(() =>
+          engine.import(Update.rekey(new Uint8Array(kept), BigInt(epoch)).buffer, link.kind),
+        );
+      }
+      const placed = engine.groupHeights();
+      if (placed.length !== admitted.size) throw inadmissible("unknownDependency");
+      for (const { groupId, height } of placed) {
+        if (admitted.get(groupId) !== height) throw inadmissible("contextMismatch");
+      }
+      // The checkpoint is the engine's own: a snapshot naming one group twice holds it once.
+      const snapshot = engine.snapshot();
+      if (kept.byteLength > 0 && snapshot === null) {
+        throw new Error("merge revision snapshot exceeds the checkpoint bound.");
+      }
+      const bytes = snapshot?.buffer ?? new ArrayBuffer(0);
+      const hash = await bytesHash(bytes);
+      if (field) {
+        await this.ctx.db.patch("fields", field._id, {
+          epoch,
+          detached: false,
+          updatedAt: readTime(),
+        });
+        field = { ...field, epoch, detached: false };
+      } else field = await fields.create(address, link.kind, epoch);
+      const blobId = await blobs.write(await Blobs.split(bytes), hash);
+      if (blobId === null) throw new Error("Revision blob is unavailable.");
+      await fields.checkpointWrite(field, {
+        blobId,
+        bytes: bytes.byteLength,
+        hash,
+        clock: engine.exportClock(),
+      });
+      await new Effects(this.ctx).append(field, `restore:${revId}`, engine.groupHeights());
+    }
+  }
+
+  /**
+   * The admitted height of every group `kept` holds, proven against this field's own group rows:
+   * one epoch, and each frame byte-identical to a group the field admitted there. A snapshot is
+   * carried by whoever created the revision, so its bytes alone prove nothing.
+   */
+  async #admitted(
+    field: Doc<"fields"> | null,
+    kept: ArrayBuffer,
+  ): Promise<ReadonlyMap<string, bigint>> {
+    const admitted = new Map<string, bigint>();
+    if (kept.byteLength === 0) return admitted;
+    const frames: readonly Frame[] = typed(() =>
+      Update.frames(Update.decode(new Uint8Array(kept))),
+    );
+    const epochs = new Set(frames.map((frame) => frame.epoch));
+    if (epochs.size > 1) throw inadmissible("foreignEpoch");
+    for (const frame of frames) {
+      if (field === null) throw inadmissible("unadmitted");
+      const row = await this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", Number(frame.epoch)).eq("groupId", frame.group.id),
+        )
+        .unique();
+      // A row written before digests were recorded cannot vouch for bytes; the store is rebuilt.
+      if (row === null || row.digest === undefined) throw inadmissible("unadmitted");
+      if (row.digest !== Known.of(frame).digest) throw inadmissible("duplicateIdentity");
+      admitted.set(frame.group.id, row.height);
+    }
+    return admitted;
+  }
+
+  /** Delete a retained revision and up to `numItems` rows of its snapshots. */
+  async remove(
+    this: Revisions<MutationCtx>,
+    table: string,
+    rowId: string,
+    revId: string,
+    numItems: number,
+  ): Promise<{ deleted: number; isDone: boolean }> {
+    const row = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .unique();
+    if (row && (row.table !== table || row.rowId !== rowId)) return { deleted: 0, isDone: true };
+    if (row?.status === "active") throw new Error("The active revision cannot be removed.");
+    let deleted = 0;
+    if (row) {
+      await this.ctx.db.delete("revisions", row._id);
+      deleted = 1;
+    }
+    const limit = Math.min(MAX_DELETE, Math.max(1, numItems)) + deleted;
+    const blobs = new Blobs(this.ctx);
+    while (deleted < limit) {
+      const [link] = await this.ctx.db
+        .query("snapshots")
+        .withIndex("by_revid", (q) => q.eq("revId", revId))
+        .take(1);
+      if (!link) return { deleted, isDone: true };
+      const released = await blobs.remove(link.blobId, link._id, limit - deleted);
+      deleted += released.deleted;
+      if (!released.isDone || deleted >= limit) return { deleted, isDone: false };
+      await this.ctx.db.delete("snapshots", link._id);
+      deleted += 1;
+    }
+    return { deleted, isDone: false };
+  }
+
+  async #read(table: string, rowId: string, revId: string): Promise<Revision | null> {
+    const row = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .unique();
+    return row?.table === table && row.rowId === rowId ? row : null;
+  }
+
+  async #links(revId: string): Promise<Doc<"snapshots">[]> {
+    const links = await this.ctx.db
+      .query("snapshots")
+      .withIndex("by_revid", (q) => q.eq("revId", revId))
+      .take(MAX_MERGE_FIELDS_PER_ROW + 1);
+    if (links.length > MAX_MERGE_FIELDS_PER_ROW)
+      throw new Error("Revision has too many merge fields.");
+    return links;
+  }
+
+  async #value(row: Revision) {
+    return {
+      revId: row.revId,
+      groupId: row.groupId,
+      table: row.table,
+      rowId: row.rowId,
+      origin: row.origin,
+      status: row.status,
+      parentRevId: row.parentRevId,
+      createdAt: row.createdAt,
+      deleted: row.deleted,
+      value: row.value,
+      merge: await Promise.all(
+        (await this.#links(row.revId)).map(async (link) => {
+          const blob = await this.ctx.db.get("blobs", link.blobId);
+          if (!blob) throw new Error("Revision blob is unavailable.");
+          return { field: link.field, kind: link.kind, hash: blob.hash };
+        }),
+      ),
+    };
+  }
+
+  /** Every live field of the row folded into a snapshot. */
+  async #live(table: string, rowId: string): Promise<Snapshot[]> {
+    const fields = new Fields(this.ctx);
+    const rows = await fields.list(table, rowId);
+    if (rows === undefined) throw new Error("Revision has too many merge fields.");
+    return await Promise.all(
+      rows
+        .filter((field) => !field.detached)
+        .map(async (field) => {
+          const bytes = (await fields.snapshot(field)) ?? new ArrayBuffer(0);
+          return { field: field.field, kind: field.kind, bytes, hash: await bytesHash(bytes) };
+        }),
+    );
+  }
+
+  async #lineage(
+    parentRevId: string | undefined,
+    targetRevId: string,
+  ): Promise<"reaches" | "unreached" | "unknown"> {
+    const seen = new Set<string>();
+    let cursor = parentRevId;
+    while (cursor !== undefined && !seen.has(cursor)) {
+      const revId = cursor;
+      if (revId === targetRevId) return "reaches";
+      if (seen.size >= MAX_LINEAGE) return "unknown";
+      seen.add(revId);
+      const row = await this.ctx.db
+        .query("revisions")
+        .withIndex("by_revid", (q) => q.eq("revId", revId))
+        .unique();
+      cursor = row?.parentRevId;
+    }
+    return "unreached";
+  }
+
+  #stream({ table, rowId }: Where) {
+    return paginator(this.ctx.db, schema)
+      .query("revisions")
+      .withIndex("by_table_and_rowid_and_createdat", (q) => q.eq("table", table).eq("rowId", rowId))
+      .order("desc");
+  }
+}
+
+function inadmissible(refusal: AdmissionCode): ConvexError<{ code: string; refusal: string }> {
+  return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
+}
+
+/** `run`'s value, with a codec or admission refusal it throws raised as a typed inadmissible one. */
+function typed<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    const code = ADMISSION_CODES.find((known) => error instanceof Refusal && known === error.code);
+    if (code === undefined) throw error;
+    throw inadmissible(code);
+  }
+}

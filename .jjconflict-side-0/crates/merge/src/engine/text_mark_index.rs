@@ -1,0 +1,126 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use imbl::{HashMap as PersistentMap, OrdMap as PersistentOrdMap, Vector as PersistentVector};
+
+use super::{
+    text::{MarkWindow, ScalarKey},
+    MaterializedTextMark, OpRef, Operation, Priority,
+};
+
+#[derive(Clone)]
+pub(super) struct MarkEntry {
+    pub(super) op: OpRef,
+    pub(super) key: String,
+    pub(super) window: Arc<MarkWindow>,
+}
+
+/// Per key, the mark that renders on a scalar.
+pub(super) type Winners<'a> = BTreeMap<&'a str, &'a MarkEntry>;
+
+/// A text's marks by priority, and the marks naming each scalar, kept as marks come and go so no
+/// read rebuilds either.
+#[derive(Clone, Default)]
+pub(super) struct MarkIndex {
+    marks: PersistentOrdMap<Priority, MarkEntry>,
+    named: PersistentMap<ScalarKey, PersistentVector<Priority>>,
+}
+
+impl MarkIndex {
+    pub(super) fn empty(&self) -> bool {
+        self.marks.is_empty()
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&Priority, &MarkEntry)> {
+        self.marks.iter()
+    }
+
+    pub(super) fn add(&mut self, op: &OpRef, key: &str, window: Arc<MarkWindow>) {
+        for target in window.targets.iter().filter_map(|id| ScalarKey::decode(id)) {
+            self.named
+                .entry(target)
+                .or_default()
+                .push_back(op.priority());
+        }
+        self.marks.insert(
+            op.priority(),
+            MarkEntry {
+                op: op.clone(),
+                key: key.to_owned(),
+                window,
+            },
+        );
+    }
+
+    pub(super) fn remove(&mut self, op: &OpRef) -> bool {
+        let priority = op.priority();
+        let Some(mark) = self.marks.remove(&priority) else {
+            return false;
+        };
+        for target in mark
+            .window
+            .targets
+            .iter()
+            .filter_map(|id| ScalarKey::decode(id))
+        {
+            if let Some(named) = self.named.get_mut(&target) {
+                named.retain(|entry| *entry != priority);
+                if named.is_empty() {
+                    self.named.remove(&target);
+                }
+            }
+        }
+        true
+    }
+
+    /// Per key, the highest of `covering` whose author had not seen `source`, the insertion that
+    /// wrote the scalar: the same for every scalar of one source under one covering set.
+    pub(super) fn covering<'a, 's>(
+        &'a self,
+        source: &OpRef,
+        covering: impl Iterator<Item = &'s Priority>,
+    ) -> Winners<'a> {
+        let mut winners = Winners::new();
+        for priority in covering {
+            let mark = &self.marks[priority];
+            if !mark.op.saw(source) {
+                Self::offer(&mut winners, mark);
+            }
+        }
+        winners
+    }
+
+    /// The marks naming `key` itself, which win their key over any lower mark.
+    pub(super) fn named(&self, key: &ScalarKey) -> impl Iterator<Item = &MarkEntry> {
+        self.named
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(|priority| &self.marks[priority])
+    }
+
+    pub(super) fn offer<'a>(winners: &mut Winners<'a>, mark: &'a MarkEntry) {
+        if winners
+            .get(mark.key.as_str())
+            .is_none_or(|current| current.op.priority() < mark.op.priority())
+        {
+            winners.insert(mark.key.as_str(), mark);
+        }
+    }
+
+    pub(super) fn render(winners: &Winners<'_>) -> Vec<MaterializedTextMark> {
+        winners
+            .iter()
+            .filter_map(|(key, winner)| {
+                let Operation::TextMarkAssign { value, .. } = winner.op.operation() else {
+                    return None;
+                };
+                Some(MaterializedTextMark {
+                    key: (*key).to_owned(),
+                    operation_id: winner.op.id().to_owned(),
+                    production_operation_id: winner.op.production_id(),
+                    value: value.clone(),
+                })
+            })
+            .collect()
+    }
+}

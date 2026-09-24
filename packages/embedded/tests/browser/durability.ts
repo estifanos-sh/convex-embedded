@@ -170,9 +170,9 @@ describe("OPFS crash images", () => {
       expect(result.trapped).toBe(false);
       expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
       expect(result.later).toEqual([
-        "EMBEDDED_COMMIT_INDETERMINATE",
-        "EMBEDDED_COMMIT_INDETERMINATE",
-        "EMBEDDED_COMMIT_INDETERMINATE",
+        "EMBEDDED_STORE_ENDED",
+        "EMBEDDED_STORE_ENDED",
+        "EMBEDDED_STORE_ENDED",
       ]);
       expect(result.closed).not.toBe("hang");
       const label = `${durability} ${mode} sync failure`;
@@ -190,7 +190,7 @@ describe("OPFS crash images", () => {
       const result = await once<ReopenResult>({ op: "reopen", mode, storageId });
       expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
       expect(result.next).not.toBe("hang");
-      expect(["ok", "EMBEDDED_COMMIT_INDETERMINATE"]).toContain(result.next);
+      expect(["ok", "EMBEDDED_STORE_ENDED"]).toContain(result.next);
       expect(result.opens).toBe(2);
       expect(result.terminal).toBe(false);
       expect(result.acknowledged).toEqual(["crash-0001"]);

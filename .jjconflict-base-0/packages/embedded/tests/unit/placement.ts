@@ -1,0 +1,182 @@
+import { defineTable } from "convex/server";
+import type { GenericValidator } from "convex/values";
+import { v } from "convex/values";
+import { describe, expect, expectTypeOf, test } from "vitest";
+
+import {
+  defineEmbeddedSchema,
+  localTable,
+  replicatedTable,
+  type ServerDataModel,
+} from "../../src/schema/define";
+import { embedded } from "../testkit/schema";
+import { e } from "../../src/schema/values";
+import { validateJson } from "../../src/runtime/validate";
+import * as fn from "../testkit/registered";
+import { at, fields, pluck } from "../testkit/value";
+
+const schema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.text(),
+    expanded: e.local(v.boolean()),
+    secret: e.remote(v.string()),
+    title: v.string(),
+  })
+    .index("by_title", ["title"])
+    .index("by_secret", ["secret"]),
+  preferences: localTable({ compact: v.boolean() }).index("by_compact", ["compact"]),
+  receipts: defineTable({ token: v.string() }),
+});
+
+describe("embedded schema placement", () => {
+  test("carries structural document projection metadata into the storage contract", () => {
+    const structural = defineEmbeddedSchema({
+      docs: replicatedTable({ body: e.doc(v.record(v.string(), v.any())) }),
+    });
+    expect(embedded(structural).analysis.storeSchema.tables[0]?.mergeFields).toEqual([
+      {
+        field: "body",
+        kind: "doc",
+        projection: {
+          keys: { type: "string" },
+          type: "record",
+          values: { fieldType: { type: "any" }, optional: false },
+        },
+      },
+    ]);
+  });
+
+  test("the empty-document guard agrees with the reader that would reject the row", () => {
+    const admits: GenericValidator[] = [
+      v.record(v.string(), v.any()),
+      v.any(),
+      v.object({}),
+      v.object({ blocks: v.optional(v.array(v.any())) }),
+    ];
+    const refuses: GenericValidator[] = [
+      v.object({ blocks: v.array(v.any()) }),
+      v.object({ nested: v.object({ inner: v.string() }) }),
+    ];
+    const convert = (projection: GenericValidator) => () =>
+      embedded(defineEmbeddedSchema({ docs: replicatedTable({ body: e.doc(projection) }) }))
+        .analysis;
+    // The schema zone cannot import the runtime validator, so the guard reimplements its question.
+    // Both readings of every projection must agree or a row passes declaration and fails its read.
+    for (const projection of admits) {
+      expect(convert(projection)).not.toThrow();
+      expect(() => validateJson({}, fn.json(projection), "body")).not.toThrow();
+    }
+    for (const projection of refuses) {
+      expect(convert(projection)).toThrow(/an empty document does not satisfy/);
+      expect(() => validateJson({}, fn.json(projection), "body")).toThrow(/is required but absent/);
+    }
+  });
+
+  test("exports only server tables and fields to Convex", () => {
+    const exported: unknown = JSON.parse(fn.exported(schema));
+    expect(pluck(at(exported, "tables"), "tableName")).toEqual(["documents", "receipts"]);
+    expect(Object.keys(fields(at(exported, "tables", 0, "documentType", "value")))).toEqual([
+      "secret",
+      "title",
+    ]);
+  });
+
+  test("projects the local store and preserves placement validators", () => {
+    const analysis = embedded(schema).analysis;
+    expect(analysis.placements).toMatchObject({
+      localTables: ["preferences"],
+      remoteTables: ["receipts"],
+      replicatedTables: ["documents"],
+      fields: {
+        documents: {
+          merge: ["body"],
+          local: ["expanded"],
+          remote: ["secret"],
+          replicated: ["title"],
+        },
+      },
+    });
+    expect(analysis.placements.validators.documents?.expanded).toEqual({ type: "boolean" });
+    expect(analysis.storeSchema.tables.map((table) => table.name)).toEqual([
+      "documents",
+      "preferences",
+    ]);
+    expect(analysis.storeSchema.tables[0]).toMatchObject({
+      document: { type: "object", value: { title: { fieldType: { type: "string" } } } },
+      indexes: [{ name: "by_title" }, { name: "by_id" }, { name: "by_creation_time" }],
+      localFields: [{ field: "expanded", validator: { type: "boolean" } }],
+      placement: "replicated",
+    });
+    expect(analysis.storeSchema.tables[1]).toMatchObject({ placement: "device" });
+  });
+
+  test("rejects local-field indexes and nested annotations", () => {
+    expect(() =>
+      defineEmbeddedSchema({
+        docs: replicatedTable({ expanded: e.local(v.boolean()) }).index("by_expanded", [
+          "expanded",
+        ]),
+      }),
+    ).toThrow("cannot contain local field");
+    expect(() => replicatedTable({ nested: v.object({ secret: e.remote(v.string()) }) })).toThrow(
+      "must be top-level",
+    );
+  });
+
+  test("preserves placement metadata through asOptional at type and runtime", () => {
+    const optionalSchema = defineEmbeddedSchema({
+      docs: replicatedTable({
+        secret: e.remote(v.string()).asOptional(),
+        title: e.text().asOptional(),
+      }),
+    });
+    type ServerDocument = ServerDataModel<typeof optionalSchema>["docs"]["document"];
+
+    expectTypeOf<ServerDocument["secret"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"title">();
+    expect(embedded(optionalSchema).analysis.placements.fields.docs).toEqual({
+      merge: ["title"],
+      local: [],
+      remote: ["secret"],
+      replicated: [],
+    });
+  });
+
+  test("includes placement metadata in the local schema identity", () => {
+    const replicated = defineEmbeddedSchema({ docs: replicatedTable({ value: v.string() }) });
+    const remote = defineEmbeddedSchema({
+      docs: replicatedTable({ value: e.remote(v.string()) }),
+    });
+    const local = defineEmbeddedSchema({
+      docs: replicatedTable({ value: e.local(v.string()) }),
+    });
+
+    const hashes = [replicated, remote, local].map(
+      (value) => embedded(value).analysis.storeSchema.hash,
+    );
+    expect(new Set(hashes)).toHaveLength(3);
+  });
+
+  test("keeps hosted-only search and vector indexes out of the local contract", () => {
+    const hostedIndexes = defineEmbeddedSchema({
+      docs: replicatedTable({
+        embedding: e.remote(v.array(v.float64())),
+        text: e.remote(v.string()),
+        title: v.string(),
+      })
+        .searchIndex("search_text", { searchField: "text" })
+        .vectorIndex("vector_embedding", { vectorField: "embedding", dimensions: 3 }),
+    });
+
+    const analysis = embedded(hostedIndexes).analysis;
+    type ServerSearchIndexes = ServerDataModel<typeof hostedIndexes>["docs"]["searchIndexes"];
+    type ServerVectorIndexes = ServerDataModel<typeof hostedIndexes>["docs"]["vectorIndexes"];
+    expectTypeOf<keyof ServerSearchIndexes>().toEqualTypeOf<"search_text">();
+    expectTypeOf<keyof ServerVectorIndexes>().toEqualTypeOf<"vector_embedding">();
+    expect(analysis.placements.indexes.docs?.remote).toEqual(["search_text", "vector_embedding"]);
+    expect(analysis.storeSchema.tables[0]?.indexes.map((index) => index.name)).toEqual([
+      "by_id",
+      "by_creation_time",
+    ]);
+  });
+});

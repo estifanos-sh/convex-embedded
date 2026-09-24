@@ -1,0 +1,87 @@
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
+import { storageError } from "../lib/error";
+import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
+import { NativeStore } from "../storage/native";
+import { Store } from "../storage/store";
+import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
+import { ExpoBinding } from "./store";
+
+export interface NativeStoreObject {
+  call(request: Uint8Array): Promise<Uint8Array>;
+  clockRead(): number;
+  close(): Promise<void>;
+  release(): void;
+}
+
+export interface NativeModule {
+  bridgeContractId(): string;
+  storageBindingContractId(): string;
+  wireContractId(): string;
+  open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
+}
+
+const CONTRACTS = [
+  ["bridgeContractId", CURRENT_MOBILE_BRIDGE_CONTRACT_ID, "bridge"],
+  ["wireContractId", CURRENT_WIRE_CONTRACT_ID, "runtime"],
+  ["storageBindingContractId", CURRENT_STORAGE_BINDING_CONTRACT_ID, "storage"],
+] as const;
+
+/** The linked native module, admitted only once it has proved it was built from this package. */
+export class ExpoRuntime {
+  private constructor(private readonly native: NativeModule) {}
+
+  static open(native: NativeModule | null): ExpoRuntime {
+    if (!native) {
+      throw new Error(
+        [
+          "Convex Embedded native storage is not linked into this application.",
+          "Expo Go cannot load custom native modules; use an Expo development build or a release build.",
+          "After installing @estifanos-sh/convex-embedded, rebuild the native application so Expo autolinking can include it.",
+        ].join(" "),
+      );
+    }
+    for (const [name, expected, part] of CONTRACTS) {
+      if (contractId(native, name) !== expected) {
+        throw new Error(
+          `Convex Embedded native ${part} does not match this JavaScript package. Rebuild the native application.`,
+        );
+      }
+    }
+    if (typeof native.open !== "function") {
+      throw new Error(
+        "Convex Embedded native module is missing open(). Rebuild the native application after installing this package.",
+      );
+    }
+    return new ExpoRuntime(native);
+  }
+
+  async store(path: string): Promise<Store<NativeStore>> {
+    try {
+      return new Store(
+        new NativeStore(
+          new ExpoBinding(
+            await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
+          ),
+        ),
+      );
+    } catch (error) {
+      throw storageError(error);
+    }
+  }
+}
+
+function contractId(native: NativeModule, name: (typeof CONTRACTS)[number][0]): string {
+  const read = native[name];
+  if (typeof read !== "function") {
+    throw new Error(
+      `Convex Embedded native module is missing ${name}(). Rebuild the native application after installing this package.`,
+    );
+  }
+  const value = read.call(native);
+  if (typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/.test(value)) {
+    throw new Error(
+      `Convex Embedded native module returned an invalid ${name}(). Rebuild the native application after installing this package.`,
+    );
+  }
+  return value;
+}

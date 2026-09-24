@@ -1,0 +1,720 @@
+/* eslint-disable */
+/**
+ * Generated `ComponentApi` utility.
+ *
+ * THIS CODE IS AUTOMATICALLY GENERATED.
+ *
+ * To regenerate, run `npx convex dev`.
+ * @module
+ */
+
+import type { FunctionReference } from "convex/server";
+
+/**
+ * A utility for referencing a Convex component's exposed API.
+ *
+ * Useful when expecting a parameter like `components.myComponent`.
+ * Usage:
+ * ```ts
+ * async function myFunction(ctx: QueryCtx, component: ComponentApi) {
+ *   return ctx.runQuery(component.someFile.someQuery, { ...args });
+ * }
+ * ```
+ */
+export type ComponentApi<Name extends string | undefined = string | undefined> =
+  {
+    protocol: {
+      causalRead: FunctionReference<
+        "query",
+        "internal",
+        {
+          cursor: string | null;
+          epoch: number;
+          field: string;
+          rowId: string;
+          table: string;
+        },
+        | { kind: "stale" }
+        | {
+            continueCursor: string | null;
+            effects: Array<{
+              bytes: ArrayBuffer;
+              cursor: string;
+              effectId: string;
+              hash: string;
+            }>;
+            isDone: boolean;
+          },
+        Name
+      >;
+      checkpointRead: FunctionReference<
+        "query",
+        "internal",
+        {
+          checkpointId: string;
+          cursor: string | null;
+          epoch: number;
+          field: string;
+          rowId: string;
+          table: string;
+        },
+        | { kind: "stale" }
+        | {
+            checkpoint: {
+              bytes: number;
+              epoch: number;
+              hash: string;
+              id: string;
+              throughCursor?: string;
+            };
+            chunks: Array<{
+              bytes: ArrayBuffer;
+              hash: string;
+              ordinal: number;
+            }>;
+            continueCursor: string | null;
+            effects: Array<{
+              bytes: ArrayBuffer;
+              cursor: string;
+              effectId: string;
+              hash: string;
+            }>;
+            isDone: boolean;
+          },
+        Name
+      >;
+      commit: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          request:
+            | {
+                changes: Array<
+                  | {
+                      fields: any;
+                      op: "put";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                  | {
+                      op: "del";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                >;
+                commitSeq: bigint;
+                consumedSeq: bigint;
+                fingerprint: string;
+                identity?: string;
+                kind: "apply";
+                logicalFingerprint: string;
+                merge: Array<{
+                  actorId: string;
+                  effectId: string;
+                  field: string;
+                  hash: string;
+                  intent:
+                    | {
+                        delete: number;
+                        index: number;
+                        insert: string;
+                        op: "splice";
+                        seed?: string;
+                      }
+                    | { delta: number; op: "add"; seed?: string }
+                    | { op: "add" | "delete"; seed?: string; value: any }
+                    | { op: "merge"; updateHash: string }
+                    | { op: "initialize"; value: any };
+                  kind: "text" | "count" | "doc" | "set";
+                  payload: ArrayBuffer;
+                  rowId: string;
+                  table: string;
+                }>;
+                replayId: string;
+                replicaId: string;
+                runtime: {
+                  contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
+                  moduleGraphHash: string;
+                  schemaHash: string;
+                };
+                settlement: {
+                  inserts: Array<{
+                    id: string;
+                    ordinal: number;
+                    table: string;
+                  }>;
+                  mutationId: string;
+                  outcome: "applied";
+                  result: any;
+                  revisions: Array<{
+                    revId: string;
+                    rowId: string;
+                    table: string;
+                  }>;
+                  schedules: Array<{ id: string; ordinal: number }>;
+                  uploads: Array<{ ordinal: number; url: string }>;
+                };
+                tokenHash: string;
+                verification:
+                  | {
+                      kind: "ready";
+                      witnesses: Array<{
+                        cursor?: string;
+                        epoch: number;
+                        field: string;
+                        genesis: boolean;
+                        rowId: string;
+                        table: string;
+                      }>;
+                    }
+                  | {
+                      kind: "conflict";
+                      reason?: string;
+                      targets: Array<{ rowId: string; table: string }>;
+                    }
+                  | { kind: "unsupported" };
+              }
+            | {
+                changes: Array<
+                  | {
+                      fields: any;
+                      op: "put";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                  | {
+                      op: "del";
+                      plainHash: string;
+                      rowId: string;
+                      table: string;
+                    }
+                >;
+                commitSeq: bigint;
+                consumedSeq: bigint;
+                fingerprint: string;
+                identity?: string;
+                kind: "failure";
+                logicalFingerprint: string;
+                replayId: string;
+                replicaId: string;
+                revisions: Array<
+                  | {
+                      content: "value";
+                      rowId: string;
+                      table: string;
+                      value: any;
+                    }
+                  | { content: "deleted"; rowId: string; table: string }
+                >;
+                runtime: {
+                  contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
+                  moduleGraphHash: string;
+                  schemaHash: string;
+                };
+                settlement:
+                  | {
+                      error: { code: "EMBEDDED_CONFLICT"; reason?: string };
+                      inserts: Array<{
+                        id: string;
+                        ordinal: number;
+                        table: string;
+                      }>;
+                      mutationId: string;
+                      outcome: "conflict";
+                      revisions: Array<{
+                        revId: string;
+                        rowId: string;
+                        table: string;
+                      }>;
+                      schedules: Array<{ id: string; ordinal: number }>;
+                      uploads: Array<{ ordinal: number; url: string }>;
+                    }
+                  | {
+                      error:
+                        | {
+                            code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+                            reason?: string;
+                          }
+                        | {
+                            code: "EMBEDDED_INADMISSIBLE";
+                            refusal:
+                              | "actorChain"
+                              | "actorMismatch"
+                              | "authorTreeCycle"
+                              | "containerKindMismatch"
+                              | "contextMismatch"
+                              | "crossActorVisibility"
+                              | "crossContainerReference"
+                              | "declaredLengthMismatch"
+                              | "dependencyCycle"
+                              | "duplicateIdentity"
+                              | "emptyGroup"
+                              | "foreignEpoch"
+                              | "intentMismatch"
+                              | "invalidTextMarkRange"
+                              | "invalidUtf8"
+                              | "limitExceeded"
+                              | "memberSchemaMismatch"
+                              | "mixedVisibilityGroup"
+                              | "nonCanonical"
+                              | "noncausalReference"
+                              | "ownerNotUnique"
+                              | "ownershipCycle"
+                              | "referenceKindMismatch"
+                              | "requirementNotHeld"
+                              | "scalarOffsetOverflow"
+                              | "scalarOutOfRange"
+                              | "selfDependency"
+                              | "structuralIdentityNotLive"
+                              | "targetNotLive"
+                              | "trailingBytes"
+                              | "truncated"
+                              | "unadmitted"
+                              | "unknownDependency"
+                              | "unknownReference"
+                              | "unknownTag"
+                              | "zeroActor";
+                          };
+                      inserts: Array<{
+                        id: string;
+                        ordinal: number;
+                        table: string;
+                      }>;
+                      mutationId: string;
+                      outcome: "rejected";
+                      revisions: Array<{
+                        revId: string;
+                        rowId: string;
+                        table: string;
+                      }>;
+                      schedules: Array<{ id: string; ordinal: number }>;
+                      uploads: Array<{ ordinal: number; url: string }>;
+                    }
+                  | {
+                      error: { code: "EMBEDDED_REBASE" };
+                      inserts: Array<{
+                        id: string;
+                        ordinal: number;
+                        table: string;
+                      }>;
+                      mutationId: string;
+                      outcome: "rebase";
+                      revisions: Array<{
+                        revId: string;
+                        rowId: string;
+                        table: string;
+                      }>;
+                      schedules: Array<{ id: string; ordinal: number }>;
+                      uploads: Array<{ ordinal: number; url: string }>;
+                    };
+                tokenHash: string;
+              };
+        },
+        | {
+            authoritative: Array<
+              | {
+                  fields: any;
+                  op: "put";
+                  plainHash: string;
+                  rowId: string;
+                  table: string;
+                }
+              | { op: "del"; plainHash: string; rowId: string; table: string }
+            >;
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            merge: Array<{
+              effectId: string;
+              field: string;
+              hash: string;
+              kind: "text" | "count" | "doc" | "set";
+              rowId: string;
+              table: string;
+            }>;
+            mutationId: string;
+            outcome: "applied";
+            result: any;
+            revisions: Array<{ revId: string; rowId: string; table: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          }
+        | {
+            authoritative: Array<
+              | {
+                  fields: any;
+                  op: "put";
+                  plainHash: string;
+                  rowId: string;
+                  table: string;
+                }
+              | { op: "del"; plainHash: string; rowId: string; table: string }
+            >;
+            error: { code: "EMBEDDED_CONFLICT"; reason?: string };
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            merge: Array<{
+              effectId: string;
+              field: string;
+              hash: string;
+              kind: "text" | "count" | "doc" | "set";
+              rowId: string;
+              table: string;
+            }>;
+            mutationId: string;
+            outcome: "conflict";
+            revisions: Array<{ revId: string; rowId: string; table: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          }
+        | {
+            authoritative: Array<
+              | {
+                  fields: any;
+                  op: "put";
+                  plainHash: string;
+                  rowId: string;
+                  table: string;
+                }
+              | { op: "del"; plainHash: string; rowId: string; table: string }
+            >;
+            error:
+              | {
+                  code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+                  reason?: string;
+                }
+              | {
+                  code: "EMBEDDED_INADMISSIBLE";
+                  refusal:
+                    | "actorChain"
+                    | "actorMismatch"
+                    | "authorTreeCycle"
+                    | "containerKindMismatch"
+                    | "contextMismatch"
+                    | "crossActorVisibility"
+                    | "crossContainerReference"
+                    | "declaredLengthMismatch"
+                    | "dependencyCycle"
+                    | "duplicateIdentity"
+                    | "emptyGroup"
+                    | "foreignEpoch"
+                    | "intentMismatch"
+                    | "invalidTextMarkRange"
+                    | "invalidUtf8"
+                    | "limitExceeded"
+                    | "memberSchemaMismatch"
+                    | "mixedVisibilityGroup"
+                    | "nonCanonical"
+                    | "noncausalReference"
+                    | "ownerNotUnique"
+                    | "ownershipCycle"
+                    | "referenceKindMismatch"
+                    | "requirementNotHeld"
+                    | "scalarOffsetOverflow"
+                    | "scalarOutOfRange"
+                    | "selfDependency"
+                    | "structuralIdentityNotLive"
+                    | "targetNotLive"
+                    | "trailingBytes"
+                    | "truncated"
+                    | "unadmitted"
+                    | "unknownDependency"
+                    | "unknownReference"
+                    | "unknownTag"
+                    | "zeroActor";
+                };
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            merge: Array<{
+              effectId: string;
+              field: string;
+              hash: string;
+              kind: "text" | "count" | "doc" | "set";
+              rowId: string;
+              table: string;
+            }>;
+            mutationId: string;
+            outcome: "rejected";
+            revisions: Array<{ revId: string; rowId: string; table: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          }
+        | {
+            authoritative: Array<
+              | {
+                  fields: any;
+                  op: "put";
+                  plainHash: string;
+                  rowId: string;
+                  table: string;
+                }
+              | { op: "del"; plainHash: string; rowId: string; table: string }
+            >;
+            error: { code: "EMBEDDED_REBASE" };
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            merge: Array<{
+              effectId: string;
+              field: string;
+              hash: string;
+              kind: "text" | "count" | "doc" | "set";
+              rowId: string;
+              table: string;
+            }>;
+            mutationId: string;
+            outcome: "rebase";
+            revisions: Array<{ revId: string; rowId: string; table: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          },
+        Name
+      >;
+      detach: FunctionReference<
+        "mutation",
+        "internal",
+        { rows: Array<{ rowId: string; table: string }> },
+        null,
+        Name
+      >;
+      materialize: FunctionReference<
+        "query",
+        "internal",
+        {
+          rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
+        },
+        Array<{ rowId: string; table: string; values: any }>,
+        Name
+      >;
+      progress: FunctionReference<
+        "mutation",
+        "internal",
+        { consumedSeq: bigint; identity?: string; replicaId: string },
+        null,
+        Name
+      >;
+      pull: FunctionReference<
+        "query",
+        "internal",
+        {
+          rows: Array<{
+            disclosedFields?: Array<string>;
+            fields: any;
+            mergeFields: Array<string>;
+            openedFields?: Array<string>;
+            rowId: string;
+            table: string;
+          }>;
+          runtime: {
+            contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
+            moduleGraphHash: string;
+            schemaHash: string;
+          };
+        },
+        {
+          changes: Array<
+            | {
+                fields: any;
+                op: "put";
+                plainHash: string;
+                rowId: string;
+                table: string;
+              }
+            | { op: "del"; plainHash: string; rowId: string; table: string }
+          >;
+          members: Array<{ rowId: string; table: string }>;
+          merge: Array<{
+            checkpoint?: {
+              bytes: number;
+              epoch: number;
+              hash: string;
+              id: string;
+              throughCursor?: string;
+            };
+            epoch: number;
+            field: string;
+            kind: "text" | "count" | "doc" | "set";
+            latestCursor?: string;
+            lazy?: true;
+            recent?: {
+              after: string | null;
+              effects: Array<{
+                bytes: ArrayBuffer;
+                cursor: string;
+                effectId: string;
+                hash: string;
+              }>;
+            };
+            rowId: string;
+            table: string;
+          }>;
+        },
+        Name
+      >;
+    };
+    rev: {
+      create: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          deleted: boolean;
+          replay?: { createdAt: number; mutationId: string; ordinal: number };
+          rowId: string;
+          snapshots?: Array<{
+            bytes: ArrayBuffer;
+            field: string;
+            hash: string;
+            kind: "text" | "count" | "doc" | "set";
+          }>;
+          table: string;
+          value?: any;
+        },
+        {
+          createdAt: number;
+          deleted: boolean;
+          groupId: string;
+          merge: Array<{
+            field: string;
+            hash: string;
+            kind: "text" | "count" | "doc" | "set";
+          }>;
+          origin:
+            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          parentRevId?: string;
+          revId: string;
+          rowId: string;
+          status: "active" | "retained";
+          table: string;
+          value?: any;
+        },
+        Name
+      >;
+      get: FunctionReference<
+        "query",
+        "internal",
+        { revId: string; rowId: string; table: string },
+        {
+          createdAt: number;
+          deleted: boolean;
+          groupId: string;
+          merge: Array<{
+            field: string;
+            hash: string;
+            kind: "text" | "count" | "doc" | "set";
+          }>;
+          origin:
+            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          parentRevId?: string;
+          revId: string;
+          rowId: string;
+          status: "active" | "retained";
+          table: string;
+          value?: any;
+        } | null,
+        Name
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          where: { rowId: string; table: string };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            createdAt: number;
+            deleted: boolean;
+            groupId: string;
+            merge: Array<{
+              field: string;
+              hash: string;
+              kind: "text" | "count" | "doc" | "set";
+            }>;
+            origin:
+              "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+            parentRevId?: string;
+            revId: string;
+            rowId: string;
+            status: "active" | "retained";
+            table: string;
+            value?: any;
+          }>;
+        },
+        Name
+      >;
+      remove: FunctionReference<
+        "mutation",
+        "internal",
+        { numItems: number; revId: string; rowId: string; table: string },
+        { deleted: number; isDone: boolean },
+        Name
+      >;
+      restore: FunctionReference<
+        "mutation",
+        "internal",
+        { revId: string; rowId: string; table: string },
+        {
+          createdAt: number;
+          deleted: boolean;
+          groupId: string;
+          merge: Array<{
+            field: string;
+            hash: string;
+            kind: "text" | "count" | "doc" | "set";
+          }>;
+          origin:
+            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          parentRevId?: string;
+          revId: string;
+          rowId: string;
+          status: "active" | "retained";
+          table: string;
+          value?: any;
+        },
+        Name
+      >;
+      retain: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          deleted: boolean;
+          origin:
+            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          rowId: string;
+          snapshots?: Array<{
+            bytes: ArrayBuffer;
+            field: string;
+            hash: string;
+            kind: "text" | "count" | "doc" | "set";
+          }>;
+          table: string;
+          value?: any;
+        },
+        {
+          createdAt: number;
+          deleted: boolean;
+          groupId: string;
+          merge: Array<{
+            field: string;
+            hash: string;
+            kind: "text" | "count" | "doc" | "set";
+          }>;
+          origin:
+            "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
+          parentRevId?: string;
+          revId: string;
+          rowId: string;
+          status: "active" | "retained";
+          table: string;
+          value?: any;
+        },
+        Name
+      >;
+    };
+  };

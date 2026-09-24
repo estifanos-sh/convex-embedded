@@ -1,0 +1,120 @@
+{
+  "law": "container.composition",
+  "name": "implicit map retraction controls dynamic owner liveness and visibility",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "page",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:1:0",
+          "kind": "set",
+          "owner": {
+            "operationId": "alice:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:1:1",
+          "containerId": "page",
+          "key": "tags",
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "set"
+          }
+        },
+        {
+          "type": "setAdd",
+          "id": "alice:1:2",
+          "containerId": "alice:1:0",
+          "value": {
+            "type": "string",
+            "value": "red"
+          }
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "mapRetract",
+          "id": "alice:2:0",
+          "containerId": "page",
+          "key": "tags"
+        }
+      ]
+    },
+    {
+      "id": "alice:3",
+      "actorId": "alice",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "alice:3:0",
+          "groupId": "alice:2",
+          "visible": false
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2", "alice:3"],
+    ["alice:3", "alice:2", "alice:1"]
+  ],
+  "prefixes": [
+    {
+      "delivery": ["alice:1", "alice:2"],
+      "expected": {
+        "page": {
+          "kind": "map",
+          "entries": []
+        }
+      }
+    }
+  ],
+  "expected": {
+    "page": {
+      "kind": "map",
+      "entries": [
+        {
+          "key": "tags",
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "set"
+          }
+        }
+      ]
+    },
+    "alice:1:0": {
+      "kind": "set",
+      "values": [
+        {
+          "type": "string",
+          "value": "red"
+        }
+      ]
+    }
+  }
+}

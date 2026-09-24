@@ -1,0 +1,746 @@
+{
+  "description": "Downward-closed causal contexts. A context names one leaf per actor; it is closed when every leaf's own context is below it. Each step delivers one group, or restarts the field from what it placed; `refused` is the refusal a direct delivery draws, and `states` what is placed after the step.",
+  "cases": [
+    {
+      "name": "empty and append cuts",
+      "shape": "empty/append",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "a1",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 1,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0",
+          "states": {
+            "a0": "placed"
+          }
+        },
+        {
+          "deliver": "a1",
+          "states": {
+            "a1": "placed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a join after a fork",
+      "shape": "fork/join",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "a1",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 1,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "b1",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 1,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 1,
+              "height": 2
+            },
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 1,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "b0"
+        },
+        {
+          "deliver": "a1"
+        },
+        {
+          "deliver": "b1"
+        },
+        {
+          "deliver": "c0",
+          "states": {
+            "c0": "placed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a cut omitting an ancestor of a group it holds",
+      "shape": "omitted ancestor",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "b0"
+        },
+        {
+          "deliver": "c0",
+          "refused": "contextMismatch",
+          "states": {
+            "c0": "unplaced"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a leaf below what a dominating head saw",
+      "shape": "dominated unequal roots",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "a1",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 1,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 1,
+              "height": 2
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 3
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "a1"
+        },
+        {
+          "deliver": "b0"
+        },
+        {
+          "deliver": "c0",
+          "refused": "contextMismatch",
+          "states": {
+            "c0": "unplaced"
+          }
+        }
+      ]
+    },
+    {
+      "name": "many witnesses under one head",
+      "shape": "overlapping witnesses K>>R",
+      "groups": [
+        {
+          "name": "pd1",
+          "actor": "000000000000000000000000000000d1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "pd2",
+          "actor": "000000000000000000000000000000d2",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "pd3",
+          "actor": "000000000000000000000000000000d3",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "pd4",
+          "actor": "000000000000000000000000000000d4",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "pd5",
+          "actor": "000000000000000000000000000000d5",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "pd6",
+          "actor": "000000000000000000000000000000d6",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "w0",
+          "actor": "000000000000000000000000000000e1",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000d1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d2",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d3",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d4",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d5",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d6",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "y0",
+          "actor": "000000000000000000000000000000f1",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000d1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d2",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d3",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d4",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d5",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d6",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000e1",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        },
+        {
+          "name": "z0",
+          "actor": "000000000000000000000000000000f2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000d1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d2",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d4",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d5",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000d6",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000e1",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "pd1"
+        },
+        {
+          "deliver": "pd2"
+        },
+        {
+          "deliver": "pd3"
+        },
+        {
+          "deliver": "pd4"
+        },
+        {
+          "deliver": "pd5"
+        },
+        {
+          "deliver": "pd6"
+        },
+        {
+          "deliver": "w0"
+        },
+        {
+          "deliver": "y0",
+          "states": {
+            "y0": "placed"
+          }
+        },
+        {
+          "deliver": "z0",
+          "refused": "contextMismatch",
+          "states": {
+            "z0": "unplaced"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a counter gap",
+      "shape": "gap",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "a2",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 2,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "a2",
+          "refused": "actorChain",
+          "states": {
+            "a2": "unplaced"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unfamiliar cut waits until it is certified",
+      "shape": "pending offline cut",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "c0",
+          "states": {
+            "c0": "unplaced"
+          }
+        },
+        {
+          "deliver": "b0",
+          "states": {
+            "b0": "unplaced",
+            "c0": "unplaced"
+          }
+        },
+        {
+          "deliver": "a0",
+          "states": {
+            "a0": "placed",
+            "b0": "placed",
+            "c0": "placed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an uncertifiable cut never places once its leaves arrive",
+      "shape": "pending omitted ancestor",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "c0",
+          "states": {
+            "c0": "unplaced"
+          }
+        },
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "b0",
+          "states": {
+            "a0": "placed",
+            "b0": "placed",
+            "c0": "unplaced"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a restored field certifies against the cuts it restored",
+      "shape": "restore/existing-history bootstrap",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        },
+        {
+          "name": "d0",
+          "actor": "000000000000000000000000000000d4",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "b0"
+        },
+        {
+          "restart": true
+        },
+        {
+          "deliver": "d0",
+          "refused": "contextMismatch",
+          "states": {
+            "d0": "unplaced"
+          }
+        },
+        {
+          "deliver": "c0",
+          "states": {
+            "c0": "placed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a refused cut refuses again and starves no sibling",
+      "shape": "retry fairness",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        },
+        {
+          "name": "d0",
+          "actor": "000000000000000000000000000000d4",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            },
+            {
+              "actor": "000000000000000000000000000000b2",
+              "counter": 0,
+              "height": 2
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "b0"
+        },
+        {
+          "deliver": "c0",
+          "refused": "contextMismatch"
+        },
+        {
+          "deliver": "c0",
+          "refused": "contextMismatch"
+        },
+        {
+          "deliver": "d0",
+          "states": {
+            "c0": "unplaced",
+            "d0": "placed"
+          }
+        }
+      ]
+    }
+  ]
+}

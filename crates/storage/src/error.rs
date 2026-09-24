@@ -19,6 +19,10 @@ pub enum StorageError {
     #[error("commit outcome is indeterminate; reopen before resolving its outcome: {0}")]
     CommitIndeterminate(#[source] Box<Self>),
 
+    /// A call on a store instance a failed durable sync ended. Only a reopen serves again.
+    #[error("the store instance ended after a durable sync failed; reopen it")]
+    Ended,
+
     #[error("invalid identifier: {0:?}")]
     InvalidIdent(String),
 
@@ -68,6 +72,7 @@ impl StorageError {
         match self {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
+            Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             _ => "EMBEDDED_STORAGE",
         }
@@ -89,6 +94,7 @@ impl StorageError {
             Self::Clock
             | Self::CommitIndeterminate(_)
             | Self::Decode { .. }
+            | Self::Ended
             | Self::Desync { .. }
             | Self::Inadmissible(_)
             | Self::IncompatibleStore(_)
@@ -136,6 +142,7 @@ impl StorageError {
             (Self::CommitIndeterminate(source), Err(rb)) => {
                 Self::CommitIndeterminate(Box::new(source.with_rollback(Err(rb))))
             }
+            (_, Err(Self::Ended)) | (Self::Ended, Err(_)) => Self::Ended,
             (error, Err(rb)) => Self::Unsatisfiable(format!(
                 "operation failed ({error}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
             )),
@@ -171,6 +178,23 @@ mod tests {
         }
         .commit();
         assert_eq!(error.code(), "EMBEDDED_COMMIT_INDETERMINATE");
+    }
+
+    #[test]
+    fn an_ended_store_is_its_own_permanent_category() {
+        assert_eq!(StorageError::Ended.code(), "EMBEDDED_STORE_ENDED");
+        assert!(!StorageError::Ended.is_transient());
+        assert_eq!(StorageError::Ended.commit().code(), "EMBEDDED_STORE_ENDED");
+        for (error, rollback) in [
+            (StorageError::Ended, Ok(())),
+            (StorageError::Ended, Err(StorageError::Ended)),
+            (
+                StorageError::Unsatisfiable("refused".to_owned()),
+                Err(StorageError::Ended),
+            ),
+        ] {
+            assert_eq!(error.with_rollback(rollback).code(), "EMBEDDED_STORE_ENDED");
+        }
     }
 
     #[test]

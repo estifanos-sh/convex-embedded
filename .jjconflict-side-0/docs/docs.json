@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "id": "convex-embedded",
+  "title": "Convex Embedded",
+  "description": "The local-first runtime for Convex applications.",
+  "repository": "estifanos-sh/convex-embedded",
+  "installCommand": "pnpm add @estifanos-sh/convex-embedded",
+  "startSlug": "/platform/browser",
+  "llmsDescription": "Local-first storage and replication for Convex applications using @estifanos-sh/convex-embedded.",
+  "hero": {
+    "eyebrow": "Local-first runtime for Convex",
+    "status": "Open source",
+    "deck": "Ordinary Convex schemas and functions, backed by durable device storage and replication.",
+    "paletteLabel": "Add Embedded to a Convex project",
+    "paletteSlug": "/platform/browser",
+    "paletteText": "local \u00b7 replicated \u00b7 remote",
+    "cards": [
+      {
+        "slug": "/platform/browser",
+        "title": "Browser",
+        "body": "Bundle one worker-owned WASM storage runtime."
+      },
+      {
+        "slug": "/platform/expo",
+        "title": "Expo",
+        "body": "Use the native storage library through Metro."
+      },
+      {
+        "slug": "/features/collaborative-fields",
+        "title": "Collaborative fields",
+        "body": "Author one atomic typed plan and apply it through an authorized field."
+      },
+      {
+        "slug": "/platform/node",
+        "title": "Node and Bun",
+        "body": "Run device-capable functions with native storage in-process."
+      }
+    ]
+  },
+  "sidebar": [
+    {
+      "label": "Platforms",
+      "items": [
+        {
+          "title": "Browser and Vite",
+          "slug": "/platform/browser"
+        },
+        {
+          "title": "Expo and Metro",
+          "slug": "/platform/expo"
+        },
+        {
+          "title": "Node and Bun",
+          "slug": "/platform/node"
+        }
+      ]
+    },
+    {
+      "label": "Data",
+      "items": [
+        {
+          "title": "Collaborative fields",
+          "slug": "/features/collaborative-fields"
+        },
+        {
+          "title": "Guarantees",
+          "slug": "/features/guarantees"
+        }
+      ]
+    }
+  ]
+}

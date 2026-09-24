@@ -1,0 +1,110 @@
+{
+  "name": "an edit to a container its author had already seen replaced stays held and renders nothing",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "page",
+      "kind": "map"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:1:0",
+          "kind": "text",
+          "owner": {
+            "operationId": "alice:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:1:1",
+          "containerId": "page",
+          "key": "body",
+          "value": {
+            "type": "container",
+            "containerId": "alice:1:0",
+            "kind": "text"
+          }
+        },
+        {
+          "type": "textInsert",
+          "id": "alice:1:2",
+          "containerId": "alice:1:0",
+          "afterScalarId": null,
+          "text": "A"
+        }
+      ]
+    },
+    {
+      "id": "alice:2",
+      "actorId": "alice",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "alice:2:0",
+          "kind": "text",
+          "owner": {
+            "operationId": "alice:2:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "alice:2:1",
+          "containerId": "page",
+          "key": "body",
+          "value": {
+            "type": "container",
+            "containerId": "alice:2:0",
+            "kind": "text"
+          }
+        },
+        {
+          "type": "textInsert",
+          "id": "alice:2:2",
+          "containerId": "alice:2:0",
+          "afterScalarId": null,
+          "text": "B"
+        }
+      ]
+    },
+    {
+      "id": "charlie:1",
+      "actorId": "charlie",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:2"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "charlie:1:0",
+          "containerId": "alice:1:0",
+          "afterScalarId": "alice:1:2/0",
+          "text": "?"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["alice:1", "alice:2", "charlie:1"],
+    ["alice:1", "charlie:1", "alice:2"]
+  ],
+  "expected": {
+    "projection": {
+      "body": "B"
+    },
+    "inert": []
+  }
+}

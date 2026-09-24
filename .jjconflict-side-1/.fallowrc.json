@@ -1,0 +1,166 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "entry": [
+    "packages/embedded/src/bundler/bundle.ts",
+    "packages/embedded/src/browser/embedded.ts",
+    "packages/embedded/src/browser.ts",
+    "packages/embedded/src/component/merge.ts",
+    "packages/embedded/src/component/merge/engine.ts",
+    "packages/embedded/src/component/merge/field.ts",
+    "packages/embedded/src/component/convex.config.ts",
+    "packages/embedded/src/component/crons.ts",
+    "packages/embedded/src/component/_generated/component.ts",
+    "packages/embedded/src/component/file.ts",
+    "packages/embedded/src/component/protocol.ts",
+    "packages/embedded/src/component/rev.ts",
+    "packages/embedded/src/component/schema.ts",
+    "packages/embedded/src/devtools.ts",
+    "packages/embedded/src/devtools/testing.ts",
+    "packages/embedded/src/storage/binding.ts",
+    "packages/embedded/src/node.ts",
+    "packages/embedded/src/bun.ts",
+    "packages/embedded/src/bun/addon.ts",
+    "packages/embedded/src/server/define.ts",
+    "packages/embedded/src/bundler/unplugin.ts",
+    "packages/embedded/src/schema/values.ts",
+    "packages/embedded/src/bundler/vite.ts",
+    "packages/embedded/tests/unit/**/*.ts",
+    "packages/embedded/tests/bun/**/*.ts",
+    "packages/embedded/tests/storage/**/*.ts",
+    "packages/embedded/tests/runtime/**/*.ts",
+    "packages/embedded/tests/server/**/*.ts",
+    "packages/embedded/tests/remote/**/*.ts",
+    "packages/embedded/tests/surface/**/*.ts",
+    "packages/embedded/tests/fixture/**/*.ts",
+    "packages/embedded/tests/testkit/remote.ts",
+    "demos/browser/vite/tests/**/*.ts",
+    "packages/embedded/src/expo.ts",
+    "packages/embedded/src/local/generated.ts",
+    "packages/embedded/tests/browser/demo.setup.ts",
+    "packages/embedded/tests/browser/artifact.ts",
+    "packages/embedded/tests/browser/devtools.ts",
+    "packages/embedded/tests/browser/{coordination,demo,field-author,gauntlet,memory,protocol,recovery,runtime,stress,webkit}.ts",
+    "packages/embedded/tests/bench/{runtime,causal,runtime.bench,soak}.ts",
+    "packages/embedded/tests/browser/convex/**/*.ts",
+    "packages/embedded/tests/browser/local/**/*.ts",
+    "packages/embedded/tests/config/bench.ts",
+    "packages/embedded/tests/vite.config.ts"
+  ],
+  "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
+  "workspaces": {
+    "patterns": ["packages/*", "demos/*", "demos/browser/*"]
+  },
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": [
+    "@napi-rs/cli",
+    "binaryen",
+    "@estifanos-sh/convex-embedded-darwin-arm64",
+    "@estifanos-sh/convex-embedded-linux-arm64-gnu",
+    "@estifanos-sh/convex-embedded-linux-x64-gnu",
+    "@estifanos-sh/convex-embedded-win32-arm64",
+    "@estifanos-sh/convex-embedded-win32-x64",
+    "expo-dev-client",
+    "expo-crypto",
+    "react-native-web",
+    "~convex"
+  ],
+  "ignorePatterns": ["vendor/**", "dist/**", "**/_generated/**"],
+  "ignoreUnresolvedImports": [
+    "**/wasm/index.wasm",
+    "**/wasm/memory.json",
+    "**/thread/browser-worker.mjs",
+    "**/thread/browser-worker.mjs[?]url",
+    "**/browser-embedded.mjs",
+    "**/dist/bun/native.mjs",
+    "**/dist/component/schema.mjs",
+    "**/dist/component/schema.js",
+    "**/dist/component/convex.config.mjs",
+    "**/dist/component/convex.config.js",
+    "**/dist/devtools/testing.mjs",
+    "**/dist/internal/storage.mjs",
+    "**/dist/native/**/convex-embedded.node",
+    "**/dist/node.mjs",
+    "@estifanos-sh/convex-embedded/internal/local",
+    "**/tests/bench/.out/**"
+  ],
+  "boundaries": {
+    "zones": [
+      {
+        "name": "component-transport",
+        "patterns": ["packages/embedded/src/component/protocol.ts"]
+      },
+      {
+        "name": "component-public",
+        "patterns": [
+          "packages/embedded/src/component/merge.ts",
+          "packages/embedded/src/component/merge/**",
+          "packages/embedded/src/component/rev.ts",
+          "packages/embedded/src/component/file.ts",
+          "packages/embedded/src/component/mutation.ts"
+        ]
+      },
+      {
+        "name": "lib",
+        "patterns": ["packages/embedded/src/lib/**"]
+      },
+      {
+        "name": "contract",
+        "patterns": ["packages/embedded/src/contract/**"]
+      },
+      {
+        "name": "merge",
+        "patterns": ["packages/embedded/src/merge/**"]
+      },
+      {
+        "name": "component",
+        "patterns": ["packages/embedded/src/component/**"]
+      },
+      {
+        "name": "internals",
+        "patterns": ["packages/embedded/src/*/**"]
+      },
+      {
+        "name": "entrypoints",
+        "patterns": ["packages/embedded/src/*.ts"]
+      }
+    ],
+    "rules": [
+      {
+        "from": "component-public",
+        "allow": ["lib", "contract", "merge", "component"]
+      },
+      {
+        "from": "component-transport",
+        "allow": ["lib", "contract", "component-public", "component"]
+      },
+      {
+        "from": "merge",
+        "allow": ["lib"]
+      },
+      {
+        "from": "internals",
+        "allow": [
+          "component-transport",
+          "component-public",
+          "component",
+          "lib",
+          "contract",
+          "merge",
+          "internals"
+        ]
+      },
+      {
+        "from": "component",
+        "allow": [
+          "component-transport",
+          "component-public",
+          "component",
+          "lib",
+          "contract",
+          "merge",
+          "internals"
+        ]
+      }
+    ]
+  }
+}

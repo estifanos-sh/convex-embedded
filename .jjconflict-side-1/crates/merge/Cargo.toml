@@ -1,0 +1,29 @@
+[package]
+name = "merge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Opinionated merge primitives optimized for Convex"
+
+[lints]
+workspace = true
+
+[features]
+# Work counters for cost gates in this crate's own integration tests.
+testkit = []
+
+[dependencies]
+base64 = "0.22"
+imbl = "7"
+num-bigint = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+criterion = "0.5"
+proptest = "1.11"
+
+[[bench]]
+name = "engine"
+harness = false

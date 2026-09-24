@@ -1,0 +1,367 @@
+use crate::row::Row;
+use crate::StorageError;
+use std::cmp::Ordering;
+
+use super::mutation::CommitResult;
+
+/// Durable remote work retained by the local store.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemotePending {
+    pub mutations: usize,
+    pub settlements: usize,
+    pub uploads: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowHead {
+    pub table: String,
+    pub local_document_id: String,
+    /// The rev id currently projecting to the visible row.
+    pub current_rev_id: String,
+    pub server_document_id: String,
+    pub projection_hash: String,
+    pub current_root_id: Option<String>,
+    pub current_node_id: Option<String>,
+    /// The last server-adopted projection hash. `None` means this row was never confirmed by the
+    /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
+    pub server_base: Option<String>,
+    /// Last server-accepted materialized row, used to restore an unverified rejection.
+    pub server_row: Option<String>,
+    pub logical_clock: f64,
+    pub updated_time: i64,
+}
+
+impl RowHead {
+    /// One projection row as every projection read selects it.
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        Ok(Self {
+            table: row.text(0)?,
+            server_document_id: row.text(1)?,
+            local_document_id: row.text(2)?,
+            current_rev_id: row.text(3)?,
+            projection_hash: row.text(4)?,
+            current_root_id: row.optional_text(5)?,
+            current_node_id: row.optional_text(6)?,
+            server_base: row.optional_text(7)?,
+            server_row: row.optional_text(8)?,
+            logical_clock: row.real(9)?,
+            updated_time: row.int(10)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct AuthoritativeRow {
+    pub table: String,
+    pub local_document_id: Option<String>,
+    pub server_document_id: String,
+    /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
+    pub plain_hash: String,
+    pub projection_hash: String,
+    pub current_root_id: Option<String>,
+    pub current_node_id: Option<String>,
+    pub row: Option<String>,
+    pub logical_clock: Option<f64>,
+    pub received_time: i64,
+}
+
+/// Hosted identity of one row in an authorized query result.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub struct RemoteMember {
+    pub table: String,
+    pub server_document_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RemoteBlob {
+    pub(crate) key: String,
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
+/// and sole primary key; the store fills the partition column from its active identity, and
+/// `skeleton_hash` gates the zero-write fast path.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultEntry {
+    pub key: String,
+    pub function: String,
+    pub args: String,
+    pub schema_hash: String,
+    pub module_hash: String,
+    pub skeleton: Vec<u8>,
+    pub paths: Vec<u8>,
+    pub skeleton_hash: String,
+    pub clock: f64,
+}
+
+/// One indivisible pull transaction. Cursor progress cannot be recorded without applying the
+/// corresponding projections and complete membership replacement.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RemotePageWrite {
+    pub subscription: String,
+    pub members: Vec<RemoteMember>,
+    pub projections: Vec<AuthoritativeRow>,
+    pub merge: Vec<super::mutation::RemoteMergeChange>,
+    pub blobs: Vec<RemoteBlob>,
+    pub cursor: Option<String>,
+    pub received_time: i64,
+    /// The retained authored-result cache entry, written inside this page's transaction so
+    /// it commits atomically with membership/projection/merge and a rollback strands no results row.
+    /// Boxed so a resultless pull keeps `RemotePageWrite` small (the common projection/merge page).
+    pub result: Option<Box<ResultEntry>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePageReceipt {
+    pub page_id: String,
+}
+
+impl RemotePageReceipt {
+    pub(crate) fn decode(&self) -> Result<(), StorageError> {
+        Self::decode_id(&self.page_id)
+    }
+
+    pub(crate) fn decode_id(value: &str) -> Result<(), StorageError> {
+        let valid = |value: &str| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        };
+        if !valid(value) {
+            return Err(StorageError::Unsatisfiable(
+                "remote page receipt requires a lowercase SHA-256 page id".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePageAttempt {
+    pub subscription: String,
+    pub page_id: String,
+    pub previous_page_id: Option<String>,
+    pub(crate) opened_by: [u8; 16],
+    pub(crate) ready_to_repull: bool,
+}
+
+impl RemotePageAttempt {
+    pub(crate) fn decode_row(row: Row<'_>) -> Result<Self, StorageError> {
+        let opened_by: [u8; 16] = row.blob(3)?.try_into().map_err(|_| StorageError::Decode {
+            expected: "16-byte store open id",
+            index: 3,
+            got: "wrong byte length".to_owned(),
+        })?;
+        let attempt = Self {
+            subscription: row.text(0)?,
+            page_id: row.text(1)?,
+            previous_page_id: row.optional_text(2)?,
+            opened_by,
+            ready_to_repull: match row.int(4)? {
+                0 => false,
+                1 => true,
+                _ => {
+                    return Err(StorageError::IncompatibleStore(
+                        "invalid remote page attempt state".to_owned(),
+                    ))
+                }
+            },
+        };
+        attempt.decode().map_err(|_| {
+            StorageError::IncompatibleStore("invalid remote page attempt".to_owned())
+        })?;
+        Ok(attempt)
+    }
+
+    pub(crate) fn decode(&self) -> Result<(), StorageError> {
+        if self.subscription.is_empty() {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt subscription must not be empty".to_owned(),
+            ));
+        }
+        RemotePageReceipt::decode_id(&self.page_id)?;
+        if self.opened_by == [0; 16] {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt requires a nonzero store open id".to_owned(),
+            ));
+        }
+        if let Some(previous) = &self.previous_page_id {
+            RemotePageReceipt::decode_id(previous)?;
+            if previous == &self.page_id {
+                return Err(StorageError::Unsatisfiable(
+                    "remote page attempt must differ from its previous receipt".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemotePageAttemptResolution {
+    Applied,
+    NotApplied,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthoritativeApplyResult {
+    pub committed: Vec<CommitResult>,
+    /// Documents the server authoritatively re-rooted (a CAS reject): the local edit lost and was
+    /// preserved as an archived rev. Surfaced as a conflict the app can act on.
+    pub reroots: Vec<RetainedRevision>,
+}
+
+/// A server re-root: a local edit lost a compare-and-swap and was archived instead of destroyed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetainedRevision {
+    pub table: String,
+    pub local_document_id: String,
+    pub archived_rev_id: String,
+    pub server_rev_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePageWriteResult {
+    pub projection: AuthoritativeApplyResult,
+    pub projection_deleted: usize,
+    pub merge: Vec<super::doc::RowChange>,
+    /// The retained-result cache key this page durably rewrote, or `None` when the page
+    /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
+    /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.
+    pub result_changed: Option<String>,
+}
+
+/// One hosted/local document-ID binding accepted with an applied push verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteIdMapping {
+    pub table: String,
+    pub server_document_id: String,
+    pub local_document_id: String,
+}
+
+/// One local/hosted schedule-ID binding accepted with an applied push verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteScheduleMapping {
+    pub local_id: String,
+    pub server_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RemoteRowTarget {
+    pub table: String,
+    pub local_document_id: String,
+    pub server_rev_id: Option<String>,
+    /// Whether the rejected local after-image actually diverges and must remain inspectable.
+    pub retain: bool,
+}
+
+/// All local state implied by one terminal hosted push verdict.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteSettlementWrite {
+    pub mutation_id: String,
+    pub expected_commit_seq: i64,
+    pub now_ms: i64,
+    pub outcome: RemoteSettlementOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemoteSettlementOutcome {
+    Applied {
+        ids: Vec<RemoteIdMapping>,
+        schedules: Vec<RemoteScheduleMapping>,
+        projections: Vec<AuthoritativeRow>,
+        merge: Vec<super::mutation::MergeRemoteWrite>,
+    },
+    Rejected {
+        rejection: Rejection,
+        schedules: Vec<String>,
+        targets: Vec<RemoteRowTarget>,
+        projections: Vec<AuthoritativeRow>,
+    },
+}
+
+/// Why the deployment settled a write without applying it: the closed code a rejected mutation
+/// keeps durably. Application reasons never cross into storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    Conflict,
+    Rejected,
+    Divergence,
+    Inadmissible,
+    /// The deployment had already settled and reclaimed it, so its outcome is not known here:
+    /// the next pull carries the authoritative rows.
+    Reclaimed,
+}
+
+impl Rejection {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Conflict => "EMBEDDED_CONFLICT",
+            Self::Rejected => "EMBEDDED_REJECTED",
+            Self::Divergence => "EMBEDDED_DIVERGENCE",
+            Self::Inadmissible => "EMBEDDED_INADMISSIBLE",
+            Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteSettlementWriteResult {
+    pub projection: AuthoritativeApplyResult,
+}
+
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) enum RecordOrder {
+    Adopt,
+    Known,
+    Stale,
+}
+
+impl AuthoritativeRow {
+    /// The clock a projection of this row carries: the row's own when it is finite, else the
+    /// existing head's, else zero.
+    pub(crate) fn clock(&self, existing: Option<&RowHead>) -> f64 {
+        self.logical_clock
+            .filter(|clock| clock.is_finite())
+            .or_else(|| existing.map(|state| RowHead::finite_clock(state.logical_clock)))
+            .unwrap_or(0.0)
+    }
+
+    // Persisted logical clocks are bit-identical when they are the same clock, so a total order fits.
+    pub(crate) fn order(&self, existing: Option<&RowHead>) -> RecordOrder {
+        let Some(existing) = existing else {
+            return RecordOrder::Adopt;
+        };
+        let known = || {
+            if self.projection_hash == existing.projection_hash {
+                RecordOrder::Known
+            } else {
+                RecordOrder::Adopt
+            }
+        };
+        let Some(clock) = self.logical_clock.filter(|clock| clock.is_finite()) else {
+            return known();
+        };
+        if existing.server_base.is_none() {
+            return RecordOrder::Adopt;
+        }
+        match clock.total_cmp(&RowHead::finite_clock(existing.logical_clock)) {
+            Ordering::Greater => RecordOrder::Adopt,
+            Ordering::Equal => known(),
+            Ordering::Less => RecordOrder::Stale,
+        }
+    }
+}
+
+impl RowHead {
+    fn finite_clock(clock: f64) -> f64 {
+        if clock.is_finite() {
+            clock
+        } else {
+            0.0
+        }
+    }
+}

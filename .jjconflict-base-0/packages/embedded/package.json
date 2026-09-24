@@ -1,0 +1,304 @@
+{
+  "name": "@estifanos-sh/convex-embedded",
+  "version": "0.0.1",
+  "description": "Embedded runtime and Convex server wrapper for local-first Convex apps.",
+  "keywords": [
+    "convex",
+    "expo",
+    "local-first",
+    "offline",
+    "react-native",
+    "sqlite",
+    "wasm"
+  ],
+  "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",
+  "bugs": {
+    "url": "https://github.com/estifanos-sh/convex-embedded/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/estifanos-sh/convex-embedded.git"
+  },
+  "files": [
+    "dist/*-*.cjs",
+    "dist/*-*.d.cts",
+    "dist/*-*.d.mts",
+    "dist/*-*.mjs",
+    "dist/browser-embedded.d.mts",
+    "dist/browser-embedded.mjs",
+    "dist/artifact.json",
+    "dist/browser.d.mts",
+    "dist/browser.mjs",
+    "dist/bun.d.mts",
+    "dist/bun.mjs",
+    "dist/bun/native.d.mts",
+    "dist/bun/native.mjs",
+    "dist/bundler.d.mts",
+    "dist/bundler.mjs",
+    "dist/component/_generated/component.d.mts",
+    "dist/component/_generated/component.mjs",
+    "dist/component/convex.config.d.mts",
+    "dist/component/convex.config.js",
+    "dist/component/merge/engine.d.mts",
+    "dist/component/merge/engine.js",
+    "dist/component/merge/field.d.mts",
+    "dist/component/merge/field.js",
+    "dist/component/protocol.d.mts",
+    "dist/component/protocol.js",
+    "dist/component/rev.d.mts",
+    "dist/component/rev.js",
+    "dist/component/schema.d.mts",
+    "dist/component/schema.js",
+    "dist/devtools/index.d.mts",
+    "dist/devtools/index.mjs",
+    "dist/expo/index.d.mts",
+    "dist/expo/index.mjs",
+    "dist/internal/local.d.mts",
+    "dist/internal/local.mjs",
+    "dist/internal/storage.d.mts",
+    "dist/internal/storage.mjs",
+    "dist/local.d.mts",
+    "dist/local.mjs",
+    "dist/node.d.mts",
+    "dist/node.mjs",
+    "dist/metro.cjs",
+    "dist/metro.d.cts",
+    "dist/metro.d.mts",
+    "dist/metro.mjs",
+    "dist/server.d.mts",
+    "dist/server.mjs",
+    "dist/schema.cjs",
+    "dist/schema.d.cts",
+    "dist/schema.d.mts",
+    "dist/schema.mjs",
+    "dist/text.d.mts",
+    "dist/text.mjs",
+    "dist/thread/browser-worker.mjs",
+    "dist/wasm/memory.json",
+    "dist/unplugin.d.mts",
+    "dist/unplugin.mjs",
+    "dist/values.cjs",
+    "dist/values.d.cts",
+    "dist/values.d.mts",
+    "dist/values.mjs",
+    "dist/vite.d.mts",
+    "dist/vite.mjs",
+    "dist/wasm/index.wasm",
+    "native/android/arm64-v8a/libconvex_embedded_mobile.so",
+    "native/android/armeabi-v7a/libconvex_embedded_mobile.so",
+    "native/android/x86/libconvex_embedded_mobile.so",
+    "native/android/x86_64/libconvex_embedded_mobile.so",
+    "native/apple/ConvexEmbedded.xcframework/Info.plist",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/convex_embedded_mobile.h",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/module.modulemap",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64/libconvex_embedded_mobile.a",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/convex_embedded_mobile.h",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/module.modulemap",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/libconvex_embedded_mobile.a",
+    "android/build.gradle",
+    "android/src/main/AndroidManifest.xml",
+    "android/src/main/java/dev/convex/embedded/mobile/Native.kt",
+    "android/src/main/java/expo/modules/convexembedded/ConvexEmbeddedNativeModule.kt",
+    "ios/ConvexEmbeddedNativeModule.swift",
+    "README.md",
+    "LICENSE",
+    "expo-module.config.json",
+    "ConvexEmbeddedNative.podspec"
+  ],
+  "type": "module",
+  "exports": {
+    "./bundler": {
+      "types": "./dist/bundler.d.mts",
+      "import": "./dist/bundler.mjs"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.mts",
+      "import": "./dist/browser.mjs"
+    },
+    "./bun": {
+      "types": "./dist/bun.d.mts",
+      "import": "./dist/bun.mjs"
+    },
+    "./bun/native": {
+      "types": "./dist/bun/native.d.mts",
+      "import": "./dist/bun/native.mjs"
+    },
+    "./devtools": {
+      "types": "./dist/devtools/index.d.mts",
+      "import": "./dist/devtools/index.mjs"
+    },
+    "./node": {
+      "types": "./dist/node.d.mts",
+      "import": "./dist/node.mjs"
+    },
+    "./expo": {
+      "types": "./dist/expo/index.d.mts",
+      "import": "./dist/expo/index.mjs"
+    },
+    "./metro": {
+      "import": {
+        "types": "./dist/metro.d.mts",
+        "default": "./dist/metro.mjs"
+      },
+      "require": {
+        "types": "./dist/metro.d.cts",
+        "default": "./dist/metro.cjs"
+      }
+    },
+    "./values": {
+      "import": {
+        "types": "./dist/values.d.mts",
+        "default": "./dist/values.mjs"
+      },
+      "require": {
+        "types": "./dist/values.d.cts",
+        "default": "./dist/values.cjs"
+      }
+    },
+    "./schema": {
+      "import": {
+        "types": "./dist/schema.d.mts",
+        "default": "./dist/schema.mjs"
+      },
+      "require": {
+        "types": "./dist/schema.d.cts",
+        "default": "./dist/schema.cjs"
+      }
+    },
+    "./convex.config": {
+      "types": "./dist/component/convex.config.d.mts",
+      "import": "./dist/component/convex.config.js",
+      "default": "./dist/component/convex.config.js"
+    },
+    "./convex.config.js": {
+      "types": "./dist/component/convex.config.d.mts",
+      "import": "./dist/component/convex.config.js",
+      "default": "./dist/component/convex.config.js"
+    },
+    "./_generated/component.js": {
+      "types": "./dist/component/_generated/component.d.mts",
+      "import": "./dist/component/_generated/component.mjs"
+    },
+    "./server": {
+      "types": "./dist/server.d.mts",
+      "import": "./dist/server.mjs"
+    },
+    "./local": {
+      "types": "./dist/local.d.mts",
+      "import": "./dist/local.mjs"
+    },
+    "./internal/local": {
+      "types": "./dist/internal/local.d.mts",
+      "import": "./dist/internal/local.mjs"
+    },
+    "./text": {
+      "types": "./dist/text.d.mts",
+      "import": "./dist/text.mjs"
+    },
+    "./unplugin": {
+      "types": "./dist/unplugin.d.mts",
+      "import": "./dist/unplugin.mjs"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.mts",
+      "import": "./dist/vite.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "prepack": "vp run build",
+    "mobile": "node scripts/mobile.ts",
+    "mobile:android": "node scripts/mobile.ts android",
+    "mobile:compile:android": "node tests/commands/mobile.ts android",
+    "mobile:compile:ios": "node tests/commands/mobile.ts ios",
+    "mobile:ios": "node scripts/mobile.ts ios",
+    "mobile:verify": "node scripts/mobile.ts verify",
+    "native": "node scripts/native.ts",
+    "size": "tsx tests/bench/commands/size.ts",
+    "test:bun": "node tests/commands/bun.ts",
+    "test:node": "node tests/commands/node-smoke.ts",
+    "test:stress:node": "node tests/commands/node-stress.ts",
+    "wasm": "vp pack && node scripts/wasm.ts",
+    "dev": "vp pack --watch",
+    "test": "vp pack && node tests/commands/default-lanes.ts",
+    "test:unit": "node tests/commands/lane.ts unit",
+    "test:runtime": "node tests/commands/lane.ts runtime",
+    "test:storage": "node tests/commands/lane.ts storage",
+    "test:server": "node tests/commands/lane.ts server",
+    "test:remote": "node tests/commands/lane.ts remote",
+    "test:browser": "node tests/commands/browser.ts",
+    "test:demo": "node tests/commands/lane.ts demo",
+    "test:soak": "vitest run --config tests/vite.config.ts --project soak",
+    "test:gauntlet": "vitest run --config tests/vite.config.ts --project gauntlet",
+    "test:surface": "node tests/commands/lane.ts surface",
+    "bench": "tsx tests/bench/commands/run.ts",
+    "bench:causal": "tsx tests/bench/commands/causal.ts",
+    "bench:wal-fence": "vitest run --config tests/vite.config.ts --project wal-fence",
+    "bench:cost": "node tests/commands/lane.ts cost",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@napi-rs/wasm-runtime": "catalog:",
+    "convex-helpers": "catalog:",
+    "oxc-parser": "catalog:",
+    "unplugin": "catalog:"
+  },
+  "devDependencies": {
+    "@convex-dev/migrations": "catalog:",
+    "@emnapi/core": "catalog:",
+    "@emnapi/runtime": "catalog:",
+    "@napi-rs/cli": "catalog:",
+    "@types/node": "catalog:",
+    "@types/ws": "catalog:",
+    "@vitest/browser-playwright": "catalog:",
+    "binaryen": "catalog:",
+    "convex": "catalog:",
+    "convex-test": "catalog:",
+    "expo": "catalog:",
+    "expo-crypto": "catalog:",
+    "fast-check": "catalog:",
+    "playwright": "catalog:",
+    "react-native": "catalog:",
+    "tsx": "^4.20.6",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:",
+    "ws": "catalog:"
+  },
+  "peerDependencies": {
+    "@opentelemetry/api": ">=1.9.0",
+    "convex": "^1.43.0",
+    "expo": ">=54.0.0",
+    "expo-crypto": ">=15.0.0",
+    "react-native": ">=0.81.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    },
+    "expo": {
+      "optional": true
+    },
+    "expo-crypto": {
+      "optional": true
+    },
+    "react-native": {
+      "optional": true
+    }
+  },
+  "optionalDependencies": {
+    "@codemirror/lang-json": "catalog:",
+    "@codemirror/lint": "catalog:",
+    "@tanstack/devtools": "catalog:",
+    "codemirror": "catalog:",
+    "solid-js": "catalog:"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  }
+}

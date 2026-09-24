@@ -1,0 +1,171 @@
+import { Failure } from "../runtime/failure";
+import type { UserIdentity } from "convex/server";
+import { ConvexError } from "convex/values";
+
+import {
+  EmbeddedError,
+  IndeterminateMutationError,
+  StoreEndedError,
+  type EmbeddedErrorCode,
+} from "../lib/error";
+import type { ConnectionFrame } from "../runtime/connection";
+
+/**
+ * A connection frame the worker produces; `fence` orders the frames of one leader term across
+ * the worker boundary.
+ */
+export interface WorkerFrame extends ConnectionFrame {
+  readonly fence?: {
+    readonly leader: string;
+    readonly incarnation: string;
+    readonly generation: number;
+    readonly sequence: number;
+  };
+}
+import type { RunnerPath } from "../runtime/runner";
+import type { Span } from "../runtime/trace";
+
+/** The page's port to its worker; the frames cross typed by this build, which the worker admits. */
+export type EmbeddedWorker = {
+  addEventListener(type: "message", callback: (event: { data: WorkerResponse }) => void): void;
+  addEventListener(type: "error" | "messageerror", callback: (event: unknown) => void): void;
+  close?(): void;
+  postMessage(message: WorkerRequest): void;
+  removeEventListener(type: "message", callback: (event: { data: WorkerResponse }) => void): void;
+  removeEventListener(type: "error" | "messageerror", callback: (event: unknown) => void): void;
+  start?(): void;
+  terminate?(): void;
+};
+
+export interface RuntimeIdentity {
+  moduleGraphHash: string;
+  packageVersion: string;
+  contractId: string;
+  schemaHash: string;
+  setupGraphHash?: string;
+  setupReference?: string;
+  storageId: string;
+  storageBindingId: string;
+}
+
+export interface RemoteInit {
+  authFetchToken: boolean;
+  convexClientHeader?: string;
+  moduleGraphHash: string;
+  operationTimeoutMs?: number;
+  contractId: string;
+  receiveTimeoutMs?: number;
+  schemaHash: string;
+  url: string;
+}
+
+export interface InitRequest {
+  id: number;
+  identity?: RuntimeIdentity;
+  op: "init";
+  remote?: RemoteInit;
+  runnerId: string;
+  setup?: { graphHash: string; reference: string };
+  storagePath: string;
+  storageOwner?: boolean;
+}
+
+/**
+ * What the page sends the worker. A port method crosses as one `call` under its own path; the
+ * rest is what a call cannot say: the worker's opening and closing, a watch subscription, whether
+ * the page observes spans, the device's network hint, and the answer to an auth token request.
+ */
+export type WorkerRequest =
+  | InitRequest
+  | { args: unknown[]; id: number; op: "call"; path: RunnerPath; runnerId: string }
+  | {
+      args: Record<string, unknown>;
+      auth?: UserIdentity | null;
+      id: number;
+      name: string;
+      op: "watch.open";
+      runnerId: string;
+      watchId: number;
+    }
+  | { id: number; op: "watch.close"; runnerId: string; watchId: number }
+  | { id: number; op: "observe"; runnerId: string; spans: boolean }
+  | { id: number; online: boolean; op: "network"; runnerId: string }
+  | {
+      authRequestId: number;
+      error?: SerializedError;
+      id: number;
+      op: "auth";
+      runnerId: string;
+      token?: string | null;
+    }
+  | { id: number; op: "owner"; runnerId: string }
+  | { id: number; op: "close"; runnerId: string };
+
+export type WorkerResponse =
+  | { error?: SerializedError; id: number; op: "result"; result?: unknown }
+  | { id: number; mutationId: string; op: "accepted" }
+  | { op: "watch.value"; value: unknown; watchId: number }
+  | { op: "watch.patch"; patch: WatchPatch; watchId: number }
+  | { error: SerializedError; op: "watch.error"; watchId: number }
+  | { op: "span"; span: Span }
+  | { frame: WorkerFrame; op: "connection" }
+  /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
+  | { op: "settled"; rejected: boolean }
+  | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }
+  | { error: SerializedError; op: "terminal" };
+
+export interface SerializedError {
+  embeddedCode?: EmbeddedErrorCode;
+  message: string;
+  name?: string;
+  stack?: string;
+  convex?: string;
+}
+
+export type WatchPatch = {
+  changes: Array<{ index: number; value: unknown }>;
+  kind: "arrayRows";
+  length: number;
+};
+
+export function deserializeError(error: SerializedError): Error {
+  if (error.convex !== undefined) {
+    const out = Failure.decode(error.convex);
+    if (error.stack !== undefined) out.stack = error.stack;
+    return out;
+  }
+  if (error.embeddedCode !== undefined) {
+    const out =
+      error.embeddedCode === "EMBEDDED_COMMIT_INDETERMINATE"
+        ? new IndeterminateMutationError(error.message)
+        : error.embeddedCode === "EMBEDDED_STORE_ENDED"
+          ? new StoreEndedError(error.message)
+          : new EmbeddedError(error.embeddedCode, error.message);
+    if (error.stack !== undefined) out.stack = error.stack;
+    return out;
+  }
+  const out = new Error(error.message);
+  out.name = error.name ?? "Error";
+  out.stack = error.stack;
+  return out;
+}
+
+export function serializeError(error: unknown): SerializedError {
+  if (error instanceof ConvexError) {
+    return {
+      convex: Failure.encode(error),
+      message: error.message,
+      name: error.name,
+      stack: error.stack,
+    };
+  }
+  if (error instanceof Error) {
+    return {
+      embeddedCode: error instanceof EmbeddedError ? error.code : undefined,
+      message: error.message,
+      name: error.name,
+      stack: error.stack,
+    };
+  }
+  return { message: String(error) };
+}

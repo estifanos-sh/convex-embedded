@@ -1,0 +1,20 @@
+# Timing, allocation and cost gates assert on wall time or process-wide counters, so they run with
+# the machine to themselves; everything else runs in parallel.
+[profile.default]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = 'binary(engine_bench) | binary(merge_author_bench) | binary(remote_page_bench) | binary(pull_merge_bench) | binary(checkpoint_cost_gate) | binary(stress) | binary(memory) | test(/^engine::tree::(read_tests|scale_tests)::/)'
+threads-required = "num-test-threads"
+
+[profile.ci]
+failure-output = "immediate-final"
+
+# The mutants profile drops the release-scale work-counter gates, which assert cost rather than
+# semantics and take minutes in a debug build; every law and convergence test still runs.
+[profile.mutants]
+default-filter = "not (test(/scale_tests::|read_tests::warm_tree_reads|read_tests::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/) | binary(/bench|cost_gate/))"
+fail-fast = true
+slow-timeout = { period = "60s", terminate-after = 3 }

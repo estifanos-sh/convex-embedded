@@ -1,0 +1,430 @@
+/// <reference lib="dom" />
+
+import type { EmbeddedConnectionState } from "../../../runtime/connection";
+import { wait } from "../../../lib/time";
+import { SYSTEM_TABLES } from "../../../runtime/rows";
+import type { Span } from "../../../runtime/trace";
+import type { TableDef } from "../../../storage/types";
+import type { PanelClient } from "../../panel";
+import { strings } from "../../spans";
+import { button, el, empty, replace, rowId, setStatus } from "../dom";
+import { JsonEditor, jsonViewer, parseObject, stringify } from "../json";
+import type { Tab } from "../app";
+
+const CELL_MAX = 80;
+
+interface Loaded {
+  cursor: string | null;
+  error: string | null;
+  loading: boolean;
+  rows: Record<string, unknown>[];
+  stale: boolean;
+  table: string;
+}
+
+/** The store's tables, one page at a time, with one document open to read, edit, or erase. */
+export class DataTab implements Tab {
+  readonly id = "data";
+  readonly label = "Data";
+  private tables: TableDef[] | undefined;
+  private loaded: Loaded | undefined;
+  private selected: string | null = null;
+  private editing = false;
+  private editError = "";
+  private editor: JsonEditor | undefined;
+  private generation = 0;
+  private reload: (() => void) | undefined;
+  private stops: Array<() => void> = [];
+  private readonly list = el("aside", { className: "ce-data-list" });
+  private readonly main = el("main", { className: "ce-data-main" });
+  private readonly detail = el("aside", { className: "ce-admin-detail" });
+  private readonly root = el("div", { className: "ce-data" }, this.list, this.main, this.detail);
+  private readonly sentinels = new IntersectionObserver(
+    (entries) => {
+      const { loaded } = this;
+      if (entries.some((entry) => entry.isIntersecting) && loaded?.cursor && !loaded.loading) {
+        void this.load(loaded.table, loaded.cursor);
+      }
+    },
+    { root: this.main, rootMargin: "220px" },
+  );
+
+  constructor(private readonly client: PanelClient) {}
+
+  open(host: HTMLElement): void {
+    host.replaceChildren(this.root);
+    this.stops = [
+      this.client.connection.subscribe((state) => this.connected(state)),
+      this.client.trace.subscribe((span) => this.committed(span)),
+    ];
+    this.connected(this.client.connection.get());
+  }
+
+  close(): void {
+    this.generation += 1;
+    this.reload?.();
+    this.editor?.close();
+    this.editor = undefined;
+    this.sentinels.disconnect();
+    for (const stop of this.stops) stop();
+    this.stops = [];
+  }
+
+  /** The runtime's tables are read once it is ready; a failed open shows its error and the reset. */
+  private connected(state: EmbeddedConnectionState): void {
+    if (state.local.status === "ready" && this.tables === undefined) {
+      const generation = this.generation;
+      this.client.devtools.schema().then(
+        (tables) => {
+          if (generation !== this.generation) return;
+          this.tables = tables;
+          this.render();
+          if (this.loaded === undefined) void this.load(tables[0]?.name ?? SYSTEM_TABLES[0]);
+        },
+        () => undefined,
+      );
+    }
+    if (state.local.status !== "ready" && state.local.status !== "starting") {
+      this.tables = undefined;
+      this.loaded = undefined;
+    }
+    this.render();
+  }
+
+  private committed(span: Span): void {
+    const { loaded } = this;
+    if (span.name !== "store.commit" || span.end === undefined || loaded === undefined) return;
+    if (!strings(span.attributes, "tables").includes(loaded.table)) return;
+    loaded.stale = true;
+    this.reload?.();
+    this.reload = wait(100, () => this.refresh());
+  }
+
+  private refresh(): void {
+    const { loaded } = this;
+    if (loaded === undefined || loaded.loading || this.editing) return;
+    loaded.stale = false;
+    void this.load(loaded.table);
+  }
+
+  private async load(table: string, cursor: string | null = null): Promise<void> {
+    const generation = this.generation;
+    const previous = this.loaded;
+    const loaded: Loaded = {
+      cursor,
+      error: null,
+      loading: true,
+      rows: cursor === null || previous?.table !== table ? [] : previous.rows,
+      stale: false,
+      table,
+    };
+    this.loaded = loaded;
+    if (previous?.table !== table) {
+      this.selected = null;
+      this.editing = false;
+      this.editError = "";
+    }
+    this.render();
+    try {
+      const page = await this.client.devtools.rows(table, cursor);
+      if (generation !== this.generation || this.loaded !== loaded) return;
+      loaded.rows = loaded.rows.concat(page.rows);
+      loaded.cursor = page.cursor;
+    } catch (error) {
+      if (generation !== this.generation || this.loaded !== loaded) return;
+      loaded.error = message(error);
+      loaded.cursor = null;
+    }
+    loaded.loading = false;
+    this.render();
+    if (loaded.stale) this.refresh();
+  }
+
+  private render(): void {
+    this.renderList();
+    this.renderMain();
+    this.renderDetail();
+  }
+
+  private renderList(): void {
+    const { local } = this.client.connection.get();
+    const names = [...(this.tables ?? []).map((table) => table.name), ...SYSTEM_TABLES];
+    replace(
+      this.list,
+      el("div", { className: "ce-label", text: "Tables" }),
+      ...(this.tables === undefined
+        ? [empty(local.status === "failed" ? "Local store failed." : "Waiting for the client.")]
+        : names.map((name) =>
+            el("button", {
+              className: "ce-item",
+              dataset: { active: name === this.loaded?.table },
+              on: { click: () => void this.load(name) },
+              text: name,
+            }),
+          )),
+    );
+  }
+
+  private renderMain(): void {
+    const { loaded } = this;
+    const { local } = this.client.connection.get();
+    this.sentinels.disconnect();
+    if (local.status === "failed") {
+      replace(
+        this.main,
+        el(
+          "div",
+          { className: "ce-state" },
+          el("strong", { className: "ce-state-title", text: "Local store failed to open" }),
+          el(
+            "details",
+            { className: "ce-state-details" },
+            el("summary", { text: "Show error details" }),
+            el("pre", { className: "ce-state-detail", text: local.error.message }),
+          ),
+          this.client.devtools.resettable
+            ? el(
+                "div",
+                { className: "ce-state-actions" },
+                button(
+                  "Delete local store and reopen",
+                  () => void this.reset(),
+                  "ce-button-danger",
+                ),
+              )
+            : null,
+        ),
+      );
+      return;
+    }
+    if (loaded === undefined) {
+      replace(
+        this.main,
+        empty(local.status === "ready" ? "Loading tables..." : "Waiting for the client."),
+      );
+      return;
+    }
+    const schema = this.tables?.find((table) => table.name === loaded.table);
+    replace(
+      this.main,
+      el(
+        "div",
+        { className: "ce-data-head" },
+        el("strong", { text: loaded.table }),
+        el("span", { text: `${loaded.rows.length} loaded` }),
+        loaded.loading ? el("span", { text: "loading" }) : null,
+        button("Clear local data", () => void this.clear(), "ce-button-danger"),
+      ),
+      schema?.indexes.length
+        ? el(
+            "div",
+            { className: "ce-indexes" },
+            ...schema.indexes.map((index) =>
+              el(
+                "div",
+                {},
+                el("code", { text: index.name }),
+                el("span", { text: index.fields.join(", ") }),
+              ),
+            ),
+          )
+        : null,
+      loaded.error !== null
+        ? el(
+            "div",
+            { className: "ce-state" },
+            el("strong", { className: "ce-state-title", text: "Rows unavailable" }),
+            el("pre", { className: "ce-state-detail", text: loaded.error }),
+            el(
+              "div",
+              { className: "ce-state-actions" },
+              button("Retry", () => void this.load(loaded.table)),
+            ),
+          )
+        : loaded.rows.length === 0
+          ? empty(loaded.loading ? "Loading rows..." : "No rows.")
+          : this.table(loaded.rows),
+    );
+    if (loaded.cursor !== null && loaded.error === null) {
+      const sentinel = el("div", { className: "ce-sentinel" });
+      this.main.append(sentinel);
+      this.sentinels.observe(sentinel);
+    }
+  }
+
+  private table(rows: Record<string, unknown>[]): HTMLElement {
+    const fields = columns(rows);
+    return el(
+      "table",
+      { className: "ce-table" },
+      el("thead", {}, el("tr", {}, ...fields.map((column) => el("th", { text: column })))),
+      el(
+        "tbody",
+        {},
+        ...rows.map((row) => {
+          const id = rowId(row);
+          return el(
+            "tr",
+            {
+              className: "ce-row",
+              dataset: { active: id === this.selected },
+              on: {
+                click: () => {
+                  this.selected = id;
+                  this.editing = false;
+                  this.editError = "";
+                  this.renderMain();
+                  this.renderDetail();
+                },
+              },
+            },
+            ...fields.map((column) => el("td", {}, cell(row[column]))),
+          );
+        }),
+      ),
+    );
+  }
+
+  private renderDetail(): void {
+    const { loaded, selected } = this;
+    this.editor?.close();
+    this.editor = undefined;
+    const row = loaded?.rows.find((entry) => rowId(entry) === selected);
+    this.root.dataset.detail = String(row !== undefined);
+    if (loaded === undefined || row === undefined || selected === null) {
+      this.detail.replaceChildren();
+      return;
+    }
+    const editable = this.tables?.some((table) => table.name === loaded.table) ?? false;
+    const status = el("span", { className: "ce-status" });
+    replace(
+      this.detail,
+      el(
+        "div",
+        { className: "ce-detail-head" },
+        el("span", { text: "Document" }),
+        el("code", { text: selected }),
+        el(
+          "div",
+          {},
+          editable && !this.editing
+            ? button("Edit", () => {
+                this.editing = true;
+                this.renderDetail();
+              })
+            : null,
+          button("Copy ID", () => void navigator.clipboard?.writeText(selected)),
+          button("Close", () => {
+            this.selected = null;
+            this.editing = false;
+            this.renderMain();
+            this.renderDetail();
+          }),
+        ),
+      ),
+      this.editing && editable
+        ? this.editorBlock(loaded, selected, row, status)
+        : el("div", { className: "ce-section" }, jsonViewer(row)),
+      status,
+    );
+  }
+
+  private editorBlock(
+    loaded: Loaded,
+    id: string,
+    row: Record<string, unknown>,
+    status: HTMLElement,
+  ): HTMLElement {
+    const { _id, _creationTime, ...fields } = row;
+    const editor = new JsonEditor(stringify(fields));
+    this.editor = editor;
+    const done = () => {
+      this.editing = false;
+      this.editError = "";
+      if (loaded.stale) this.refresh();
+      else this.renderDetail();
+    };
+    return el(
+      "div",
+      { className: "ce-section" },
+      editor.element,
+      el(
+        "div",
+        { className: "ce-actions" },
+        button("Save", () => {
+          Promise.resolve()
+            .then(() => this.client.devtools.write(loaded.table, id, parseObject(editor.value)))
+            .then(
+              () => {
+                done();
+                setStatus(status, "Saved", "success");
+              },
+              (error: unknown) => {
+                this.editError = message(error);
+                this.renderDetail();
+              },
+            );
+        }),
+        button("Cancel", done),
+        button(
+          "Delete",
+          () => {
+            if (!confirm(`Delete ${id} from ${loaded.table}?`)) return;
+            this.client.devtools.remove(loaded.table, id).then(
+              () => {
+                this.selected = null;
+                done();
+                setStatus(status, "Deleted", "success");
+              },
+              (error: unknown) => setStatus(status, message(error), "error"),
+            );
+          },
+          "ce-button-danger",
+        ),
+      ),
+      this.editError ? el("div", { className: "ce-error", text: this.editError }) : null,
+    );
+  }
+
+  private async clear(): Promise<void> {
+    if (
+      !confirm(
+        "Clear all local embedded data for this browser origin? This removes OPFS-backed local rows and cannot be undone.",
+      )
+    ) {
+      return;
+    }
+    await this.client.devtools.clear();
+    if (this.loaded) void this.load(this.loaded.table);
+  }
+
+  private async reset(): Promise<void> {
+    if (
+      !confirm(
+        "Delete this browser's local embedded store and reopen it fresh? Hosted Convex data is retained.",
+      )
+    )
+      return;
+    await this.client.devtools.resetLocalStore().catch(() => undefined);
+  }
+}
+
+function columns(rows: Record<string, unknown>[]): string[] {
+  const set = new Set<string>();
+  for (const row of rows) for (const key of Object.keys(row)) set.add(key);
+  const rank = (key: string) => (key === "_id" ? 0 : key === "_creationTime" ? 1 : 2);
+  return [...set].sort((left, right) => rank(left) - rank(right) || left.localeCompare(right));
+}
+
+function cell(value: unknown): HTMLElement {
+  const preview =
+    value === undefined ? "" : typeof value === "string" ? value : stringify(value, 0);
+  return el("span", {
+    className: value === null || value === undefined ? "ce-cell-dim" : "ce-cell",
+    text: preview.length > CELL_MAX ? `${preview.slice(0, CELL_MAX)}...` : preview,
+  });
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
