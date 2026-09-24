@@ -1,7 +1,7 @@
 use super::repository::merge_manifest_from_row;
 use super::{
-    text_value, FieldAt, FxHashSet, StorageError, Txn, Value, READ_CAP,
-    REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    text_value, FieldAt, StorageError, Txn, Value, READ_CAP, REMOTE_PUSH_ENVELOPE_PREFIX,
+    REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
 use crate::sql;
 use crate::types::{
@@ -11,10 +11,6 @@ use crate::types::{
 
 /// The most fields one inventory page reports: each is hydrated to count what it renders inert.
 pub(crate) const INVENTORY_PAGE_MAX: usize = 64;
-
-/// The deployment's replay window (`REPLAY_TTL_MS` in `component/ledger.ts`): a push retried
-/// after it is a new request rather than a replay of the old one.
-pub(crate) const DRAFT_REPLAY_WINDOW_MS: i64 = 60_000;
 
 impl Txn<'_> {
     pub(super) fn recovery_inventory_read(
@@ -58,30 +54,13 @@ impl Txn<'_> {
         )?;
         let is_done = manifests.len() <= limit;
         manifests.truncate(limit);
-        let expired = self.recovery_expired_effects()?;
         let entries = manifests
             .iter()
             .map(|manifest| {
                 let groups = self.recovery_group_counts(manifest)?;
                 let stranded =
                     self.recovery_count(sql::merge_state::COUNT_STRANDED, manifest, None)?;
-                let expired_here = expired
-                    .iter()
-                    .filter(|(table, row_id, field, _)| {
-                        (table.as_str(), row_id.as_str(), field.as_str())
-                            == (
-                                manifest.table.as_str(),
-                                manifest.row_id.as_str(),
-                                manifest.field.as_str(),
-                            )
-                    })
-                    .map(|(_, _, _, effect_id)| effect_id.as_str())
-                    .collect::<FxHashSet<_>>();
-                let expired_count = if expired_here.is_empty() {
-                    0
-                } else {
-                    self.recovery_expired_count(manifest, &expired_here)?
-                };
+                let expired_count = self.recovery_expired_count(manifest)?;
                 let inert = if manifest.held {
                     self.merge_field_current_read(manifest, |field| {
                         Ok(u64::try_from(field.inert(manifest.kind)?.len()).unwrap_or(u64::MAX))
@@ -149,83 +128,26 @@ impl Txn<'_> {
         })
     }
 
-    /// The merge groups every push queued longer than the replay window names, as
-    /// (table, row, field, effect).
-    fn recovery_expired_effects(
-        &self,
-    ) -> Result<Vec<(String, String, String, String)>, StorageError> {
+    /// The field's pending groups whose push was queued longer than the replay window ago.
+    fn recovery_expired_count(&self, manifest: &MergeFieldManifest) -> Result<u64, StorageError> {
         let horizon = crate::clock::wall_ms()
             .map(crate::clock::millis)?
-            .saturating_sub(DRAFT_REPLAY_WINDOW_MS);
-        let mut envelopes = Vec::new();
-        self.driver.run_rows(
-            sql::replication::READ_REMOTE_PUSH_ENVELOPE_TIMES,
-            vec![
-                text_value(self.identity_key),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
-            ],
-            |row| {
-                if row.int(1)? < horizon {
-                    envelopes.push(row.text(0)?);
-                }
-                Ok(())
-            },
-        )?;
-        let mut effects = Vec::new();
-        for envelope in envelopes {
-            let envelope: serde_json::Value =
-                serde_json::from_str(&self.hydrate_push_envelope(&envelope)?).map_err(|error| {
-                    StorageError::Unsatisfiable(format!("queued push envelope is corrupt: {error}"))
-                })?;
-            for reference in envelope
-                .get("merge")
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let text = |key: &str| {
-                    reference
-                        .get(key)
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            StorageError::Unsatisfiable(format!(
-                                "queued push merge reference has no {key}"
-                            ))
-                        })
-                };
-                effects.push((
-                    text("table")?,
-                    text("rowId")?,
-                    text("field")?,
-                    text("effectId")?,
-                ));
-            }
-        }
-        Ok(effects)
-    }
-
-    /// How many of `effects` are still pending at the manifest's epoch.
-    fn recovery_expired_count(
-        &self,
-        manifest: &MergeFieldManifest,
-        effects: &FxHashSet<&str>,
-    ) -> Result<u64, StorageError> {
+            .saturating_sub(crate::WIRE_REPLAY_WINDOW_MS);
         let mut count = 0;
         self.driver.run_rows(
-            sql::merge_state::READ_PENDING_IDS,
+            sql::merge_state::COUNT_EXPIRED,
             vec![
                 text_value(self.identity_key),
                 text_value(&manifest.table),
                 text_value(&manifest.row_id),
                 text_value(&manifest.field),
                 Value::from_i64(manifest.epoch),
+                Value::from_i64(horizon),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
             ],
             |row| {
-                if effects.contains(row.text(0)?.as_str()) {
-                    count += 1;
-                }
+                count = u64::try_from(row.int(0)?).unwrap_or(0);
                 Ok(())
             },
         )?;

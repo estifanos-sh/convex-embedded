@@ -94,5 +94,9 @@
     "owner": "server",
     "chunkBytes": 196608,
     "maxBytes": 12582912
+  },
+  "replay": {
+    "owner": "server",
+    "windowMs": 60000
   }
 }

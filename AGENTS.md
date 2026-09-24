@@ -172,7 +172,7 @@ inert count, and one `FieldDisposition` — `unheld`, `rejected`, `stranded`, `e
 fresh process alike: `rejected` (the deployment refused the group) is terminal — retained,
 never hydrated or pushed again; `stranded` (a group held at an epoch other than its field's,
 left behind when the field's epoch moved on) is terminal the same way; `expired` (a pending group
-whose push was queued longer than the deployment's replay window, `REPLAY_TTL_MS`) continues —
+whose push was queued longer than the deployment's replay window, `replay.windowMs` in `protocol/embedded.json`) continues —
 the next push carries it as a fresh request, and its group identity makes a second delivery one
 contribution; `unheld` holds no history and exports nothing. A store whose active contract names
 another physical layout is `incompatible`: open refuses it with `IncompatibleStore` and leaves

@@ -682,3 +682,15 @@ fn wall() -> i64 {
     let ms = wall_ms().unwrap() as i64;
     ms
 }
+
+/// The device's expiry horizon is the deployment's replay window: one value in
+/// `protocol/embedded.json`, generated into both languages, never a second literal.
+#[test]
+fn the_expiry_horizon_is_the_generated_replay_window() {
+    let descriptor: serde_json::Value =
+        serde_json::from_str(include_str!("../../../protocol/embedded.json")).unwrap();
+    assert_eq!(
+        descriptor["replay"]["windowMs"].as_i64(),
+        Some(WIRE_REPLAY_WINDOW_MS)
+    );
+}

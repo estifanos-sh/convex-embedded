@@ -252,6 +252,7 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         super::replication::CREATE_ID_MAPPINGS_DELETED_INDEX,
         super::assets::CREATE_UPLOADS,
         super::replication::CREATE_REMOTE,
+        super::replication::CREATE_REMOTE_QUEUED_INDEX,
         super::replication::CREATE_REMOTE_PAGE_RECEIPTS,
         super::replication::CREATE_REMOTE_PAGE_ATTEMPTS,
         super::schedules::CREATE_SCHEDULES,

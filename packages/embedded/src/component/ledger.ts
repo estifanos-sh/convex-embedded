@@ -2,6 +2,7 @@ import type { Infer } from "convex/values";
 
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
+import { WIRE_REPLAY_WINDOW_MS } from "../contract/generated";
 import { read as readTime } from "./time";
 
 type Settlement = Infer<typeof settlementValidator>;
@@ -10,8 +11,6 @@ type Replay = Doc<"replays">;
 
 const MAX_SETTLEMENT_PRUNE = 64;
 const REPLAY_SWEEP_SLICE = 8;
-/** How long a request's ledger row outlives it; a retry of the request after this is a new push. */
-const REPLAY_TTL_MS = 60_000;
 
 /** A replica's delivery identity: a nonzero lowercase 32-hex string. */
 export class ReplicaId {
@@ -99,7 +98,7 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
       fingerprint: request.fingerprint,
       replicaId: request.replicaId,
       mutationId: settlement.mutationId,
-      expiresAt: readTime() + REPLAY_TTL_MS,
+      expiresAt: readTime() + WIRE_REPLAY_WINDOW_MS,
     });
   }
 
