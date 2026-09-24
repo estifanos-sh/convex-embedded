@@ -1,3 +1,4 @@
+import { storeReopen } from "../../lib/error";
 import { REPLAY_SAFE } from "../../runtime/runner";
 import { BundleIdentity, runtimeScope } from "../identity";
 import {
@@ -489,7 +490,10 @@ export class Coordinator {
     this.reopening = (async () => {
       this.state = { kind: "promoting" };
       this.promotion = undefined;
-      await leader.close();
+      // An ended store answers its own close with its end, which is the reopen this is.
+      await leader.close().catch((error: unknown) => {
+        if (!storeReopen(error)) throw error;
+      });
       await this.promote();
     })()
       .catch((error: unknown) =>

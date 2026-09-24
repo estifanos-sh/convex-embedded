@@ -80,6 +80,22 @@ const rootSchema: StoreSchema = {
   ],
 };
 
+/**
+ * The schema the protocol harness delivers into. Protocol cases judge merge law over arbitrary
+ * member values; member schema is the device's and the hosted mutation's check, never the
+ * component's, so the bare component the harness compares against would accept what a narrower
+ * validator refuses.
+ */
+const protocolSchema: StoreSchema = {
+  ...rootSchema,
+  tables: rootSchema.tables.map((table) => ({
+    ...table,
+    mergeFields: table.mergeFields?.map((field) =>
+      field.kind === "set" ? { ...field, member: { type: "any" } } : field,
+    ),
+  })),
+};
+
 const aliasSchema: StoreSchema = {
   hash: "1".repeat(64),
   tables: [
@@ -2671,7 +2687,7 @@ type FieldKind = "count" | "doc" | "set" | "text";
 /** A device field on one fresh row, and the path that merges an update into it as a push does. */
 const deviceField = async <K extends "map" | "text" = "map">(name: string, kind: FieldKind) => {
   const store = await open(tmp(`native_protocol_${name}.db`));
-  await store.setup(rootSchema);
+  await store.setup(protocolSchema);
   const rowId = "roots|000000000000400080000000000000a1";
   await store.commit({
     deletes: [],
@@ -2690,7 +2706,7 @@ const deviceField = async <K extends "map" | "text" = "map">(name: string, kind:
   });
   const merge = async (update: ArrayBuffer) => {
     const staged = new Staged();
-    const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+    const writer = new Writer(store, tables(protocolSchema), new Ids(), staged);
     await writer.field.merge("roots", branded("roots", rowId), kind, { update });
     await store.commit(staged.batch());
   };

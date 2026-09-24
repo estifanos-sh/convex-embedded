@@ -284,7 +284,9 @@ Retention keeps what anyone can still need and nothing forever. A field's canoni
 current epoch: every effect and group row of it, and its latest checkpoint. That history is never
 collected, because pulls page it, replays deduplicate against its effect ids, a hosted action
 answers from it, and admission judges against its groups. A checkpoint a later fold superseded,
-and every row of an earlier epoch, are collectable. A retention `hold` names one field epoch, or
+and every row of an earlier epoch, are collectable, except an epoch's groups while a retained
+revision's snapshot was admitted there: restoring it proves its bytes against them, so removing
+the revision schedules the field's pass. A retention `hold` names one field epoch, or
 one checkpoint of it, for a `reason` — `restore`, `export`, or `read` (a pending reader paging a
 checkpoint) — and lapses at its `expiresAt`, so an abandoned reader pins nothing. A fold deletes
 the checkpoint it supersedes only when no unexpired hold names it; otherwise collection takes it

@@ -297,8 +297,12 @@ pub(super) fn plan(
     // A lazy manifest only lets a replica hold a field it has never seen; a field it holds is
     // left to the subscription that discloses it, including across an epoch it has not yet
     // followed, so a list of rows never fetches the history of every field on them.
-    if merge.lazy {
-        return Ok(lazy_merge_plan(merge, local.is_some()));
+    // A field with no hosted history is disclosed only for its canonical lineage; there is
+    // nothing to fetch, and a causal read of it would answer `stale`.
+    let history_less =
+        merge.checkpoint.is_none() && merge.latest_cursor.is_none() && merge.recent.is_none();
+    if merge.lazy || history_less {
+        return Ok(manifest_only_plan(merge, local.is_some()));
     }
     // A hosted checkpoint is history, not a better spelling of history this replica already
     // holds. A replica with any base at this epoch — a checkpoint or an observed tail — is
@@ -526,12 +530,12 @@ fn fetch_absorbs(
             .is_some_and(|change| newer.latest_cursor <= change.accepted_cursor)
 }
 
-fn lazy_merge_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
+fn manifest_only_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
     if held {
         return MergePlan::Converged;
     }
     MergePlan::Inline(storage::RemoteMergeChange {
-        lazy: true,
+        lazy: merge.lazy,
         ..change(merge, None, Vec::new(), None)
     })
 }

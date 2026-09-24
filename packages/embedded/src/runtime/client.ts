@@ -795,7 +795,10 @@ export class EmbeddedClient {
         const state = await this.started;
         await Promise.allSettled(this.inflight);
         await Promise.all(watches.map((watch) => watch.detach()));
-        await state.close();
+        // An ended store answers its own close with its end, which is the reopen this is.
+        await state.close().catch((error: unknown) => {
+          if (!storeReopen(error)) throw error;
+        });
         if (this.closed) return;
         this.started = this.launch(this.openSetup);
         await this.started;

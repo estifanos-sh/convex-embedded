@@ -121,10 +121,23 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       createdAt: args.replay?.createdAt ?? readTime(),
     });
     const blobs = new Blobs(this.ctx);
+    const fields = new Fields(this.ctx);
     for (const item of snapshots) {
       const blobId = await blobs.write(await Blobs.split(item.bytes), item.hash);
       if (blobId === null) throw new Error("Revision blob is unavailable.");
-      await this.ctx.db.insert("snapshots", { revId, field: item.field, kind: item.kind, blobId });
+      const field =
+        item.bytes.byteLength === 0
+          ? null
+          : await fields.read({ table: args.table, rowId: args.rowId, field: item.field });
+      // A snapshot holds the field's groups at the epoch it was taken at, which is the one its
+      // restore proves against; decoding it here would put a decode on the push path.
+      await this.ctx.db.insert("snapshots", {
+        revId,
+        field: item.field,
+        kind: item.kind,
+        blobId,
+        ...(field === null ? {} : { fieldId: field._id, epoch: field.epoch }),
+      });
     }
     const row = await this.#read(args.table, args.rowId, revId);
     if (!row) throw new Error("Created revision was not readable.");
@@ -279,6 +292,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       if (!released.isDone || deleted >= limit) return { deleted, isDone: false };
       await this.ctx.db.delete("snapshots", link._id);
       deleted += 1;
+      if (link.fieldId !== undefined) await new Retention(this.ctx).schedule(link.fieldId);
     }
     return { deleted, isDone: false };
   }

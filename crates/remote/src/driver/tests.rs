@@ -6418,6 +6418,47 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     );
 }
 
+/// A field with no hosted history is disclosed only for its canonical lineage: epoch zero and no
+/// checkpoint, cursor, or window. There is nothing to fetch, and a causal read of it answers
+/// `stale`, so the replica takes the manifest inline, or leaves a field it already holds.
+#[test]
+fn a_history_less_manifest_is_taken_inline_and_never_fetched() {
+    let store = documents_merge_store("remote-merge-history-less-manifest.db");
+    store
+        .remote()
+        .page()
+        .write(&documents_page_write("srv1"))
+        .unwrap();
+    let hosted = pull::PullMerge {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::MergeFieldKind::Text,
+        epoch: 0,
+        lineage: [0x2d; 32],
+        lazy: false,
+        checkpoint: None,
+        latest_cursor: None,
+        recent: None,
+    };
+    let driver = test_driver(
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+    );
+
+    let MergePlan::Inline(change) = plan(&driver, &hosted).unwrap() else {
+        panic!("a history-less field is taken inline, never fetched");
+    };
+    assert_eq!(change.epoch, 0);
+    assert_eq!(change.lineage, [0x2d; 32]);
+    assert!(!change.lazy);
+    assert!(change.checkpoint.is_none());
+    assert!(change.effects.is_empty());
+    assert!(change.accepted_cursor.is_none());
+}
+
 /// A field held only through a lazy manifest has observed nothing; the subscription that
 /// discloses it brings the whole history: the window when it starts at the first effect, else a
 /// fetch from the start.

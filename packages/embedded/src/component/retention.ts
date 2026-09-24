@@ -18,7 +18,8 @@ export const COLLECT_SLICE = 256;
 /**
  * The retention floor of hosted merge history. A field's current epoch and its latest checkpoint
  * are canonical and never collected; an earlier epoch, or a checkpoint a later fold superseded, is
- * collected only once no unexpired hold names it. Collection deletes at most `limit` rows a call
+ * collected only once no unexpired hold names it. An epoch's groups also stay while a retained
+ * revision's snapshot was admitted there, since restoring it proves its bytes against them. Collection deletes at most `limit` rows a call
  * and derives its next step from what is left, so a pass that stops anywhere resumes by running
  * again.
  */
@@ -208,6 +209,7 @@ export class Retention {
       // The current epoch's log and clock are canonical: a pull, a replay, and admission read them.
       if (current || pinned.size > 0) continue;
       for (const table of ["effects", "groups"] as const) {
+        if (table === "groups" && (await this.#snapshotted(fieldId, epoch))) continue;
         if (budget <= 0) return this.#result(limit, budget, false, held, invalidated);
         const removed =
           table === "effects"
@@ -228,6 +230,15 @@ export class Retention {
     invalidated: Collected["invalidated"],
   ): Collected {
     return { deleted: limit - budget, isDone, held, invalidated };
+  }
+
+  /** Whether a retained revision's snapshot was admitted at this epoch: restoring it reads its groups. */
+  async #snapshotted(fieldId: Id<"fields">, epoch: number): Promise<boolean> {
+    const link = await this.ctx.db
+      .query("snapshots")
+      .withIndex("by_fieldid_and_epoch", (q) => q.eq("fieldId", fieldId).eq("epoch", epoch))
+      .first();
+    return link !== null;
   }
 
   async #groups(

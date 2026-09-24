@@ -232,7 +232,11 @@ export default defineSchema({
     field: v.string(),
     kind: mergeKindValidator,
     blobId: v.id("blobs"),
+    /** The field epoch the snapshot's groups were admitted at; restoring it proves against them. */
+    fieldId: v.optional(v.id("fields")),
+    epoch: v.optional(v.number()),
   })
     .index("by_revid", ["revId"])
-    .index("by_blobid", ["blobId"]),
+    .index("by_blobid", ["blobId"])
+    .index("by_fieldid_and_epoch", ["fieldId", "epoch"]),
 });
