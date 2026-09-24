@@ -1,9 +1,9 @@
-import shutil
 from pathlib import Path
+import shutil
 from typing import TYPE_CHECKING, override
 
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import RefusalError
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -29,7 +29,10 @@ class Lane(Command):
         parser.add_argument(
             "--path",
             type=Path,
-            help="where it goes (default: $CONVEX_EMBEDDED_LANES or ~/dev/.rifts/convex-embedded, then w-<name>)",
+            help=(
+                "where it goes (default: $CONVEX_EMBEDDED_LANES or "
+                "~/dev/.rifts/convex-embedded, then w-<name>)"
+            ),
         )
 
     @override
@@ -37,7 +40,7 @@ class Lane(Command):
         """Add the lane's workspace: its env files, its install, its own change."""
         path: Path = args.path or self.home / f"w-{args.name}"
         if path.exists():
-            raise ToolError(f"{path} already exists")
+            raise RefusalError(action=f"create a lane at {path}", reason="it already exists")
         self.shell.run("jj", "workspace", "add", "--name", args.name, path, "-r", args.base)
         for relative in self.env_files():
             (path / relative).parent.mkdir(parents=True, exist_ok=True)

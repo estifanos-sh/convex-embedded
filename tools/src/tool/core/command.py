@@ -5,6 +5,7 @@ if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
 
     from tool.core.outcome import Outcome
+    from tool.core.output import Output
     from tool.core.shell import Shell
     from tool.core.workspace import Workspace
 
@@ -17,9 +18,10 @@ class Command(ABC):
     # A command that passes hands every argument it does not know to the tool it wraps.
     passthrough: ClassVar[bool] = False
 
-    def __init__(self, workspace: Workspace, shell: Shell) -> None:
+    def __init__(self, workspace: Workspace, shell: Shell, output: Output) -> None:
         self.workspace = workspace
         self.shell = shell
+        self.output = output
 
     @classmethod
     @abstractmethod

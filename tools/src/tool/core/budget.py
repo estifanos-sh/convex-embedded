@@ -8,12 +8,12 @@ while it collects the slots, and a one-slot step takes the gate shared only whil
 """
 
 import contextlib
+from dataclasses import dataclass
 import os
+from pathlib import Path
 import sys
 import time
 import tomllib
-from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tool.core.jobserver import Jobserver
@@ -72,7 +72,10 @@ class Budget:
 
     @classmethod
     def open(cls, env: Mapping[str, str]) -> Budget:
-        """Open the budget `CONVEX_EMBEDDED_BUDGET_{DIR,SLOTS,CORES,TOKENS}` or its `config.toml` sets."""
+        """Open the budget `CONVEX_EMBEDDED_BUDGET_{DIR,SLOTS,CORES,TOKENS}` sets.
+
+        A variable that is unset falls back to the budget's `config.toml`.
+        """
         cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         directory = Path(env.get("CONVEX_EMBEDDED_BUDGET_DIR") or cache / "convex-embedded/budget")
         directory.mkdir(parents=True, exist_ok=True)

@@ -1,11 +1,11 @@
 """A separate process that holds one budget lease, so the tests can contend across processes."""
 
+from dataclasses import dataclass
 import json
 import os
+from pathlib import Path
 import sys
 import time
-from dataclasses import dataclass
-from pathlib import Path
 
 from tool.core.budget import Budget
 from tool.core.shell import Shell
@@ -31,7 +31,7 @@ class Holder:
         acquire = budget.jobserver.acquire if self.kind == "compile" else budget.acquire
         with acquire(shell) as leased:
             started = time.time()
-            print("held", flush=True)
+            shell.output.result("held")
             time.sleep(self.seconds)
             fields = {"start": started, "end": time.time(), "env": dict(leased.env)}
         with self.record.open("a") as out:

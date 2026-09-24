@@ -1,8 +1,8 @@
-import re
 from dataclasses import dataclass
+import re
 from typing import ClassVar
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +37,7 @@ class Deployment:
                 and version
                 and self.version(version.group(1)) > self.version(self.minimum)
             ):
-                raise ToolError(
-                    f"{current} targets iOS {version.group(1)}, newer than package minimum "
-                    f"{self.minimum}"
+                what = f"{current}'s iOS target {version.group(1)}"
+                raise InvalidError(
+                    what=what, expected=f"at most the package minimum {self.minimum}"
                 )

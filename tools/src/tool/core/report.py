@@ -1,8 +1,7 @@
-import json
-import sys
-import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+import json
+import time
 from typing import TYPE_CHECKING
 
 from tool.core.error import ToolError
@@ -10,6 +9,7 @@ from tool.core.outcome import Outcome
 from tool.core.shell import Shell
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
     from pathlib import Path
 
     from tool.core.tally import Tally
@@ -30,7 +30,8 @@ class Step:
         status = "ok  " if self.ok else "FAIL"
         tests = ""
         if self.tally is not None:
-            tests = f"  {self.tally.executed} run, {self.tally.failed} failed, {self.tally.skipped} skipped"
+            tally = self.tally
+            tests = f"  {tally.executed} run, {tally.failed} failed, {tally.skipped} skipped"
         return f"{status} {self.name:<12} {self.seconds:7.1f}s{tests}"
 
 
@@ -50,9 +51,9 @@ class Report:
     def run(self, bodies: Mapping[str, Body], shell: Shell) -> None:
         """Run each body as a step, its output logged to the step's own file."""
         for name, body in bodies.items():
-            print(f"== {name} {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
+            shell.output.step(name)
             done = self.step(name, lambda log, body=body: body(shell.logged(log)))
-            print(done.line(), file=sys.stderr, flush=True)
+            shell.output.progress(done.line())
 
     def step(self, name: str, body: Callable[[Path], Outcome | None]) -> Step:
         log = self.directory / f"{name}.txt"

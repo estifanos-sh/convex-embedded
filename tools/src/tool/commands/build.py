@@ -1,19 +1,19 @@
+from enum import StrEnum
 import json
 import os
+from pathlib import Path
 import platform
 import shutil
 import sys
 import tempfile
-import uuid
-from enum import StrEnum
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, override
+import uuid
 
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import FailureError, InvalidError, MissingError
 from tool.mobile.artifacts import Artifacts
 from tool.mobile.prepare import Toolchain
 from tool.wasm import Wasm
@@ -72,7 +72,10 @@ class Build(Command):
         parser.add_argument(
             "--prepare",
             action="store_true",
-            help="mobile only: install the pinned rustup, targets, cargo-ndk and NDK first (eas implies it)",
+            help=(
+                "mobile only: install the pinned rustup, targets, cargo-ndk and NDK first "
+                "(eas implies it)"
+            ),
         )
         parser.add_argument(
             "--dry-run", action="store_true", help="mobile --prepare: print, do not run"
@@ -83,7 +86,7 @@ class Build(Command):
         with Budget.open(self.shell.env).jobserver.acquire(
             self.shell, f"build {args.artifact}"
         ) as built:
-            build = Build(self.workspace, built)
+            build = Build(self.workspace, built, self.output)
             match args.artifact:
                 case Artifact.NATIVE:
                     build.native(args.features)
@@ -96,7 +99,7 @@ class Build(Command):
 
     @classmethod
     def target(cls) -> str:
-        """Return the addon directory name, spelled as Node spells `process.platform-process.arch`."""
+        """Return the addon directory name, as Node spells `process.platform-process.arch`."""
         machine = platform.machine().lower()
         arch = cls.ARCHES.get(machine, machine)
         match sys.platform:
@@ -128,7 +131,9 @@ class Build(Command):
             )
         source = target_dir / "release" / self.LIBRARIES.get(sys.platform, "libnode.so")
         if not source.exists():
-            raise ToolError(f"native build completed without a release artifact at {source}")
+            raise FailureError(
+                what="native build", detail=f"produced no release artifact at {source}"
+            )
         destination = (
             self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
         )
@@ -156,12 +161,15 @@ class Build(Command):
         return destination
 
     def wasm(self, *, testkit: bool = False) -> Path:
-        """Build the browser WASM artifact; `testkit` adds the counting allocator and is never packed."""
+        """Build the browser WASM artifact.
+
+        `testkit` adds the counting allocator, and its artifact is never packed.
+        """
         output = self.workspace.package / ("dist/wasm-testkit" if testkit else "dist/wasm")
         artifact = output / "index.wasm"
         napi = self.workspace.bin("napi")
         if shutil.which(napi) is None:
-            raise ToolError("missing @napi-rs/cli; run `vp install` before building WASM")
+            raise MissingError(what="@napi-rs/cli", fix="run `vp install` before building WASM")
         rustc = self.shell.read("rustup", "which", "rustc").strip()
         with Budget.open(self.shell.env).jobserver.acquire(self.shell, "wasm build") as built:
             built.run(
@@ -187,7 +195,7 @@ class Build(Command):
                 },
             )
         if not artifact.exists():
-            raise ToolError(f"WASM build did not produce {artifact}")
+            raise FailureError(what="WASM build", detail=f"produced no {artifact}")
         self.optimize(artifact)
         (output / "index.debug.wasm").unlink(missing_ok=True)
         (output / "index.d.ts").unlink(missing_ok=True)
@@ -204,9 +212,12 @@ class Build(Command):
             self.shell.say("Skipping wasm-opt -Oz: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.")
             return
         if wasm_opt is None:
-            raise ToolError(
-                "missing wasm-opt; run `vp install` to install binaryen, or set "
-                "CONVEX_EMBEDDED_SKIP_WASM_OPT=1 for an explicitly unoptimized build"
+            raise MissingError(
+                what="wasm-opt",
+                fix=(
+                    "run `vp install` to install binaryen, or set "
+                    "CONVEX_EMBEDDED_SKIP_WASM_OPT=1 for an explicitly unoptimized build"
+                ),
             )
         self.shell.run(
             wasm_opt,
@@ -228,19 +239,21 @@ class Build(Command):
         if target == Target.EAS:
             target = os.environ.get("EAS_BUILD_PLATFORM", "")
             if target not in self.MOBILE:
-                raise ToolError('EAS_BUILD_PLATFORM must be "android" or "ios" for the EAS hook')
+                raise InvalidError(what="EAS_BUILD_PLATFORM", expected='"android" or "ios"')
             prepare = True
         if prepare:
             if target not in self.MOBILE:
-                raise ToolError("--prepare needs ios, android or eas")
+                raise InvalidError(
+                    what="--prepare", expected="ios, android or eas", received=target
+                )
             shell = Toolchain(self.workspace, shell, dry_run=dry_run).prepare(target)
             if dry_run:
-                print(f"+ uv run tool build mobile {target}")
+                self.output.result(f"+ uv run tool build mobile {target}")
                 return
         Artifacts(self.workspace, shell).run(target)
 
     def package(self) -> None:
-        """Build everything `npm pack` ships: the checked contracts, the TS build, every artifact."""
+        """Build everything `npm pack` ships: checked contracts, the TS build, every artifact."""
         [contract] = Contract.open(self.workspace, self.shell)
         contract.check(self.workspace)
         self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)

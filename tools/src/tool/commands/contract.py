@@ -1,6 +1,6 @@
 import json
-import sys
 from pathlib import Path
+import sys
 from typing import TYPE_CHECKING, override
 
 from tool.contract.contract import Contract

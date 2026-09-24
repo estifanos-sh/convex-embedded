@@ -1,12 +1,12 @@
+from dataclasses import dataclass
 import json
+from pathlib import Path
 import shutil
 import tarfile
 import tempfile
-from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MissingError
 from tool.release.manifest import Manifest
 from tool.release.platform import Platform
 
@@ -30,7 +30,7 @@ class Tarball:
         with tarfile.open(self.path) as archive:
             member = archive.extractfile(f"package/{name}")
             if member is None:
-                raise ToolError(f"Embedded tarball has no {name}")
+                raise MissingError(what=f"{name} in the embedded tarball")
             return member.read().decode()
 
     def verify(self, mode: Mode) -> None:
@@ -38,13 +38,17 @@ class Tarball:
         manifest = Manifest(json.loads(self.member("package.json")))
         for name in sorted({*Manifest.REQUIRED, *manifest.exported}):
             if f"package/{name}" not in files:
-                raise ToolError(f"Embedded tarball is missing required artifact: {name}")
+                raise MissingError(what=f"required artifact {name} in the embedded tarball")
         manifest.verify(mode)
         manifest.pinned()
         Manifest.readme(self.member("README.md"))
         manifest.artifact(json.loads(self.member("dist/artifact.json")))
         if '"catalog:"' in json.dumps(manifest.data):
-            raise ToolError("Embedded tarball contains unresolved pnpm catalog dependency ranges.")
+            raise InvalidError(
+                what="the embedded tarball's dependency ranges",
+                expected="resolved",
+                received="catalog:",
+            )
 
     def qualify(self, shell: Shell, mode: Mode) -> None:
         """Install the exact archive into a fresh consumer outside the workspace, and import it.

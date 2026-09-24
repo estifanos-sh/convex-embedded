@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, override
 
 from tool.core.budget import Budget, Lease
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import FailureError
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -41,7 +41,10 @@ class Mutants(Command):
             self.diff(args.args)
 
     def change(self) -> Path:
-        """Write the working-copy change to `target/change.diff`, which affected tests and mutants read."""
+        """Write the working-copy change to `target/change.diff`.
+
+        Affected tests and mutants read it.
+        """
         path = self.workspace.root / "target/change.diff"
         path.parent.mkdir(exist_ok=True)
         path.write_text(self.shell.read("jj", "diff", "--git"))
@@ -61,15 +64,16 @@ class Mutants(Command):
             budget.acquire(self.shell, "mutants", whole=whole) as leased,
             budget.jobserver.acquire(leased, "mutants") as built,
         ):
-            Mutants(self.workspace, built).judge(scope, extra)
+            Mutants(self.workspace, built, self.output).judge(scope, extra)
 
     def judge(self, scope: list[str], extra: list[str]) -> None:
         shell = self.shell
         mutants = shell.with_env(
             {
                 "NEXTEST_PROFILE": "mutants",
-                # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only workspace
-                # crates, so dependencies still come from the cache and a mutant rebuilds in seconds.
+                # sccache refuses CARGO_INCREMENTAL, but `build.incremental` reaches only
+                # workspace crates, so dependencies still come from the cache and a mutant
+                # rebuilds in seconds.
                 "CARGO_BUILD_INCREMENTAL": "true",
             }
         )
@@ -108,8 +112,9 @@ class Mutants(Command):
                 check=False,
             )
 
-        # A mutant is judged by its own crate's tests first, so a merge mutant rebuilds only merge;
-        # the few that survive are judged again with storage, whose corpus exercises merge's admission.
+        # A mutant is judged by its own crate's tests first, so a merge mutant rebuilds only
+        # merge; the few that survive are judged again with storage, whose corpus exercises
+        # merge's admission.
         status = run()
         if status == self.SURVIVED:
             missed = (self.workspace.root / "target/mutants.out/missed.txt").read_text().split()
@@ -120,9 +125,12 @@ class Mutants(Command):
                 "storage",
                 *[arg for name in missed for arg in ("--re", f"^{re.escape(name)}$")],
             )
-        # A mutant that runs the suite past the timeout (an unbounded loop) was detected, not missed.
+        # A mutant that runs the suite past the timeout (an unbounded loop) was detected, not
+        # missed.
         if status == self.TIMED_OUT:
             shell.say("Every surviving mutant timed out; see target/mutants.out/timeout.txt.")
             status = 0
         if status != 0:
-            raise ToolError(f"cargo mutants exited {status}; see target/mutants.out/missed.txt")
+            raise FailureError(
+                what="cargo mutants", code=status, detail="see target/mutants.out/missed.txt"
+            )

@@ -19,6 +19,7 @@ from tool.commands.validate import Validate
 from tool.core.budget import COMMAND
 from tool.core.commands import Commands
 from tool.core.error import ToolError
+from tool.core.output import Output
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
 
@@ -46,14 +47,15 @@ def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     args = commands.parse(argv)
     workspace = Workspace.open()
+    output = Output()
     try:
         label = " ".join(["tool", *argv])
-        shell = Shell(workspace.root).with_env({COMMAND: label})
-        outcome = args.command(workspace, shell).run(args)
+        shell = Shell(workspace.root, output=output).with_env({COMMAND: label})
+        outcome = args.command(workspace, shell, output).run(args)
         if outcome is not None:
             outcome.raise_problems()
     except ToolError as error:
-        print(f"tool {args.command.name}: {error}", file=sys.stderr)
+        output.error(args.command.name, error)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

@@ -1,8 +1,8 @@
-import re
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, ClassVar
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MismatchError, MissingError, ToolError
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
@@ -29,9 +29,9 @@ class Sdk:
         selected = [part.strip() for part in requested.split(",")]
         chosen = [value for value in every if value in selected]
         if len(chosen) != len(selected):
-            raise ToolError(
-                f"CONVEX_EMBEDDED_MOBILE_SLICES must name distinct slices from {', '.join(every)}; "
-                f"received {requested}"
+            expected = f"distinct slices from {', '.join(every)}"
+            raise InvalidError(
+                what="CONVEX_EMBEDDED_MOBILE_SLICES", expected=expected, received=requested
             )
         return chosen
 
@@ -70,34 +70,29 @@ class Sdk:
             candidate = sdk / "ndk" / self.ANDROID_NDK_VERSION
             if (candidate / "source.properties").exists():
                 return candidate
-        raise ToolError(
-            f"Android NDK {self.ANDROID_NDK_VERSION} was not found. Set ANDROID_NDK_HOME, or "
-            "install the pinned NDK under ANDROID_HOME/ANDROID_SDK_ROOT."
-        )
+        fix = "set ANDROID_NDK_HOME, or install the pinned NDK under ANDROID_HOME/ANDROID_SDK_ROOT"
+        raise MissingError(what=f"Android NDK {self.ANDROID_NDK_VERSION}", fix=fix)
 
     def verify_cargo_ndk(self, shell: Shell) -> None:
         try:
             version = shell.read("cargo", "ndk", "--version")
         except ToolError, OSError:
-            raise ToolError(
-                f"cargo-ndk {self.CARGO_NDK_VERSION} is required; it is not installed."
-            ) from None
+            raise MissingError(what=f"cargo-ndk {self.CARGO_NDK_VERSION}") from None
         if self.CARGO_NDK_VERSION not in version:
-            raise ToolError(
-                f"cargo-ndk {self.CARGO_NDK_VERSION} is required; received {version.strip()}"
+            raise MismatchError(
+                what="cargo-ndk", expected=self.CARGO_NDK_VERSION, found=version.strip()
             )
 
     def verify_ndk(self, ndk: Path) -> None:
         properties = ndk / "source.properties"
         if not properties.exists():
-            raise ToolError(
-                f"Android NDK {self.ANDROID_NDK_VERSION} is required; {ndk} is not an NDK."
-            )
+            expected = f"Android NDK {self.ANDROID_NDK_VERSION}"
+            raise MismatchError(what=str(ndk), expected=expected, found="not an NDK")
         revision = re.search(r"Pkg\.Revision\s*=\s*(\S+)", properties.read_text())
         if revision is None or revision.group(1) != self.ANDROID_NDK_VERSION:
             found = revision.group(1) if revision else "an unknown revision"
-            raise ToolError(
-                f"Android NDK {self.ANDROID_NDK_VERSION} is required; {ndk} is {found}."
+            raise MismatchError(
+                what=f"the NDK at {ndk}", expected=self.ANDROID_NDK_VERSION, found=found
             )
 
     def pinned(self, ndk: Path | None) -> bool:

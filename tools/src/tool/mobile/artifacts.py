@@ -1,13 +1,13 @@
 import json
+from pathlib import Path
 import re
 import shutil
 import sys
 import tempfile
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MismatchError, MissingError, RefusalError, ToolError
 from tool.mobile.apple import AppleSlice
 from tool.mobile.deployment import Deployment
 from tool.mobile.sdk import Sdk
@@ -88,7 +88,7 @@ class Artifacts:
 
     def ios(self) -> None:
         if sys.platform != "darwin":
-            raise ToolError("iOS XCFrameworks require Xcode on macOS")
+            raise RefusalError(action="build iOS XCFrameworks", reason="they need Xcode on macOS")
         chosen = self.apple_slices()
         for entry in chosen:
             self.shell.run(
@@ -159,13 +159,13 @@ class Artifacts:
         text = self.header.read_text()
         for symbol in self.C_SYMBOLS:
             if symbol not in text:
-                raise ToolError(f"mobile C header is missing {symbol}")
+                raise MissingError(what=f"{symbol} in the mobile C header")
 
     def verify_apple(self) -> None:
         self.verify_header()
         framework = self.native / "apple/ConvexEmbedded.xcframework"
         if not framework.exists():
-            raise ToolError(f"missing mobile Apple artifact: {framework}")
+            raise MissingError(what=f"mobile Apple artifact {framework}")
         info = framework / "Info.plist"
         self.require(info)
         expected = self.apple_slices()
@@ -173,14 +173,14 @@ class Artifacts:
             plist_text = info.read_text()
             for entry in expected:
                 if entry.identifier not in plist_text:
-                    raise ToolError(f"Apple XCFramework is missing {entry.identifier}")
+                    raise MissingError(what=f"{entry.identifier} in the Apple XCFramework")
                 self.apple_files(framework, entry.identifier, f"{self.LIBRARY}.a", "Headers")
             return
         plist = json.loads(self.shell.read("plutil", "-convert", "json", "-o", "-", info))
         libraries = plist.get("AvailableLibraries") or []
         if len(libraries) != len(expected):
             names = ", ".join(entry.identifier for entry in expected)
-            raise ToolError(f"Apple XCFramework must declare exactly these slices: {names}")
+            raise InvalidError(what="the Apple XCFramework's slices", expected=f"exactly {names}")
         for wanted in expected:
             entry = next(
                 (item for item in libraries if item.get("LibraryIdentifier") == wanted.identifier),
@@ -193,7 +193,8 @@ class Artifacts:
                 or ",".join(entry.get("SupportedArchitectures", [])) != "arm64"
                 or entry.get("BinaryPath") != f"{self.LIBRARY}.a"
             ):
-                raise ToolError(f"Apple XCFramework has an invalid {wanted.identifier} declaration")
+                what = f"the Apple XCFramework's {wanted.identifier} declaration"
+                raise InvalidError(what=what, expected=f"an ios arm64 {self.LIBRARY}.a slice")
             library = self.apple_files(
                 framework, wanted.identifier, entry["LibraryPath"], entry["HeadersPath"]
             )
@@ -211,17 +212,21 @@ class Artifacts:
         self.require(header)
         self.require(module_map)
         if 'header "convex_embedded_mobile.h"' not in module_map.read_text():
-            raise ToolError(f"{identifier} has an invalid module map")
+            raise InvalidError(
+                what=f"the {identifier} module map", expected="one naming its header"
+            )
         text = header.read_text()
         for symbol in self.C_SYMBOLS:
             if symbol not in text:
-                raise ToolError(f"{identifier} packaged header is missing {symbol}")
+                raise MissingError(what=f"{symbol} in the {identifier} packaged header")
         return library
 
     def apple_symbols(self, library: Path) -> None:
         architecture = self.shell.read("xcrun", "lipo", "-archs", library).strip()
         if architecture != "arm64":
-            raise ToolError(f"{library} has unexpected architectures: {architecture}")
+            raise MismatchError(
+                what=f"{library}'s architecture", expected="arm64", found=architecture
+            )
         with tempfile.TemporaryDirectory(prefix="convex-embedded-mobile-") as scratch:
             work = Path(scratch)
             members = [
@@ -230,7 +235,7 @@ class Artifacts:
                 if member.startswith("convex_embedded_mobile") and member.endswith(".o")
             ]
             if not members:
-                raise ToolError(f"{library} has no {architecture} object files")
+                raise MissingError(what=f"{architecture} object files in {library}")
             symbols = ""
             for member in members:
                 self.shell.read("xcrun", "ar", "-x", library, member, cwd=work)
@@ -242,7 +247,7 @@ class Artifacts:
             self.shell.read("xcrun", "ar", "-x", library, cwd=work)
             objects = sorted(work.glob("*.o"))
             if not objects:
-                raise ToolError(f"{library} has no object files")
+                raise MissingError(what=f"object files in {library}")
             for start in range(0, len(objects), self.OTOOL_BATCH):
                 batch = objects[start : start + self.OTOOL_BATCH]
                 deployment.check(self.shell.read("xcrun", "otool", "-l", *batch))
@@ -255,14 +260,16 @@ class Artifacts:
             self.require(library)
             self.contract_ids(library, abi)
             if self.ANDROID_MACHINES[abi] not in self.shell.read(readelf, "-hW", library):
-                raise ToolError(f"Android artifact has the wrong ABI: {abi}")
+                raise InvalidError(what=f"the {abi} Android artifact", expected="built for its ABI")
             alignments = [
                 int(line.split()[-1], 16)
                 for line in self.shell.read(readelf, "-lW", library).splitlines()
                 if re.match(r"^\s*LOAD\s", line)
             ]
             if not alignments or any(alignment < self.PAGE_ALIGNMENT for alignment in alignments):
-                raise ToolError(f"Android artifact is not 16 KiB page aligned: {abi}")
+                raise InvalidError(
+                    what=f"the {abi} Android artifact", expected="16 KiB page aligned"
+                )
             symbols = self.shell.read(nm, "-D", "--defined-only", "--just-symbol-name", library)
             self.require_symbols(symbols, self.JNI_SYMBOLS, abi)
 
@@ -274,7 +281,7 @@ class Artifacts:
         prebuilt = ndk / "toolchains/llvm/prebuilt"
         hosts = [entry for entry in prebuilt.iterdir() if not entry.name.startswith(".")]
         if len(hosts) != 1:
-            raise ToolError(f"could not resolve {name} from the Android NDK")
+            raise MissingError(what=f"one {name} under {prebuilt}", fix=f"found {len(hosts)} hosts")
         tool = hosts[0] / "bin" / name
         self.require(tool)
         return str(tool)
@@ -284,16 +291,16 @@ class Artifacts:
         for label, source, constant in self.CONTRACTS:
             value = self.workspace.contract(source, constant)
             if value.encode() not in data:
-                raise ToolError(f"{name} does not embed the current {label} contract ID: {value}")
+                raise MissingError(what=f"the current {label} contract ID {value} in {name}")
 
     @staticmethod
     def require(path: Path) -> None:
         if not path.exists() or path.stat().st_size == 0:
-            raise ToolError(f"missing or empty mobile artifact: {path}")
+            raise MissingError(what=f"or empty mobile artifact {path}")
 
     @staticmethod
     def require_symbols(output: str, symbols: tuple[str, ...], name: str) -> None:
         exported = {line.strip().removeprefix("_") for line in output.splitlines() if line.strip()}
         for symbol in symbols:
             if symbol not in exported:
-                raise ToolError(f"{name} is missing native symbol {symbol}")
+                raise MissingError(what=f"native symbol {symbol} in {name}")

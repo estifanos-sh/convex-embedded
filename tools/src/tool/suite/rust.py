@@ -1,11 +1,11 @@
+from pathlib import Path
 import re
 import shutil
 import tempfile
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tool.commands.mutants import Mutants
-from tool.core.error import ToolError
+from tool.core.error import FailureError
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
@@ -43,10 +43,10 @@ class Rust:
         self.hygienic(["cargo", "nextest", "run", *self.SELECTION, *selected], extra)
 
     def affected(self) -> str | None:
-        """Return a nextest filter over the crates the working-copy change touches and their dependents."""
+        """Return a nextest filter over the changed crates and every crate depending on them."""
         root = self.workspace.root
         crates: set[str] = set()
-        patch = Mutants(self.workspace, self.shell).change().read_text()
+        patch = Mutants(self.workspace, self.shell, self.shell.output).change().read_text()
         # cargo-fuzz keeps `crates/fuzz` out of the workspace, so nextest cannot name it.
         members = set(re.findall(r'"crates/([^"]+)"', (root / "Cargo.toml").read_text()))
         for path in re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.MULTILINE):
@@ -55,7 +55,7 @@ class Rust:
                 if name := re.search(r'^name\s*=\s*"([^"]+)"', manifest, re.MULTILINE):
                     crates.add(name.group(1))
                     continue
-            # turso_core is excluded from the workspace, so nextest can only name what depends on it.
+            # turso_core is excluded from the workspace, so nextest can name only its dependents.
             if path.startswith("vendor/turso-core/"):
                 crates.add("storage")
             elif path in self.WHOLE:
@@ -64,7 +64,7 @@ class Rust:
 
     def hygienic(self, command: list[str], extra: list[str]) -> None:
         """Run `command` under a private TMPDIR; fail if it fails or leaves anything there."""
-        # The build runs under the usual TMPDIR first: the compiler's own temporaries are not the tests'.
+        # The build runs under the usual TMPDIR first: compiler temporaries are not the tests'.
         self.shell.run(*command, "--no-run", *extra)
         root = Path(tempfile.mkdtemp(prefix="convex-embedded-hygiene-"))
         try:
@@ -74,7 +74,9 @@ class Rust:
             shutil.rmtree(root, ignore_errors=True)
         if left:
             listed = "\n".join(left[: self.LISTED])
-            raise ToolError(f"tests left {len(left)} entries in TMPDIR:\n{listed}")
+            raise FailureError(
+                what="tests", detail=f"left {len(left)} entries in TMPDIR:\n{listed}"
+            )
         self.shell.say("tests left no entries in TMPDIR")
         if code != 0:
-            raise ToolError(f"cargo exited {code}")
+            raise FailureError(what="cargo", code=code)

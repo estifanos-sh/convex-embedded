@@ -1,10 +1,9 @@
 """The package size report: every shipped artifact raw, gzip -9 and brotli q11."""
 
-import json
-import re
-import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
+import json
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +31,8 @@ class Sizes:
         }
     )
     DEPENDENCY = re.compile(
-        r"""(?:\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?|import\(\s*|new URL\(\s*)["'](\./[^"']+)["']"""
+        r"""(?:\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?|import\(\s*|new URL\(\s*)"""
+        r"""["'](\./[^"']+)["']"""
     )
     PROFILES = ("browser-runtime", "install-payload")
     LARGEST = 12
@@ -117,9 +117,7 @@ class Sizes:
         return [entries[path] for path in seen if path in entries]
 
     def cargo(self, *args: str) -> str:
-        result = subprocess.run(
-            ["cargo", *args], cwd=self.shell.cwd, capture_output=True, text=True, check=False
-        )
+        result = self.shell.capture("cargo", *args)
         return (result.stdout if result.returncode == 0 else result.stdout + result.stderr).strip()
 
     @classmethod

@@ -1,5 +1,5 @@
-import gzip
 from dataclasses import dataclass
+import gzip
 from typing import TYPE_CHECKING
 
 import brotli
@@ -50,7 +50,8 @@ class Entry:
 
     def line(self) -> str:
         human = self.human
-        return f"  {self.path}: raw {human(self.raw)}, gzip {human(self.gzip)}, brotli {human(self.brotli)}"
+        sizes = f"raw {human(self.raw)}, gzip {human(self.gzip)}, brotli {human(self.brotli)}"
+        return f"  {self.path}: {sizes}"
 
     @staticmethod
     def human(value: int) -> str:

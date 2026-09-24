@@ -21,6 +21,8 @@ target-version = "py314"
 
 [tool.ruff.lint]
 select = ["ALL"]
+# pep257 leaves out the summary-on-the-first-line rule; this package keeps it.
+extend-select = ["D212"]
 # Each ignore is a deliberate project policy; everything else is fixed, never waived.
 ignore = [
   # Docstrings are not required: a comment or docstring says only what the code cannot (CLAUDE.md).
@@ -33,9 +35,6 @@ ignore = [
   "D105",
   "D106",
   "D107",
-  # D203 and D213 contradict D211 and D212; ruff keeps one of each pair.
-  "D203",
-  "D213",
   # No per-file copyright header; the license is the repository's.
   "CPY001",
   # They conflict with `ruff format`, per ruff's documentation.
@@ -43,23 +42,51 @@ ignore = [
   "ISC001",
   # `tool` and its subpackages are implicit namespace packages, deliberately.
   "INP001",
-  # The formatter owns line length.
-  "E501",
-  # A CLI prints.
-  "T201",
   # Running tools as subprocesses, found on PATH, is this package's job.
   "S603",
   "S607",
-  # `ToolError` is the CLI's one user-facing error, printed as `tool <command>: <message>`. The
-  # message is written where the facts are; a class per message would add types nothing catches.
-  "TRY003",
-  "EM101",
-  "EM102",
 ]
 
 [tool.ruff.lint.per-file-ignores]
-# pytest's assertions are `assert`.
-"tests/**" = ["S101"]
+# Each escape hatch banned below has one owner, which alone may use it.
+"src/tool/core/shell.py" = ["TID251"]
+"src/tool/core/output.py" = ["T201", "TID251"]
+"src/tool/cli.py" = ["TID251"]
+# pytest's assertions are `assert`; the budget tests drive child processes from outside `tool`.
+"tests/**" = ["S101", "TID251"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+# `print` is a builtin, which banned-api cannot name; T201 bans it outside `Output` instead.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"subprocess".msg = "run processes through `tool.core.shell.Shell`"
+"os.path".msg = "use `pathlib`"
+"sys.exit".msg = "only `tool.cli.main` exits"
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.ruff.lint.flake8-type-checking]
+strict = true
+
+[tool.ruff.lint.isort]
+known-first-party = ["tool"]
+force-sort-within-sections = true
+
+# Each limit is the largest the code has now (a rule fires only above it), so no function grows
+# past today's worst; lower a limit when that function shrinks.
+[tool.ruff.lint.pylint]
+max-args = 5
+max-branches = 9
+max-returns = 5
+max-statements = 32
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.format]
+docstring-code-format = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

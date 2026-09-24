@@ -1,11 +1,10 @@
+from dataclasses import dataclass
 import json
 import re
 import shutil
-import subprocess
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MismatchError, MissingError, RefusalError
 from tool.release.manifest import Manifest
 from tool.release.platform import PLATFORMS, Platform
 from tool.release.tarball import Tarball
@@ -36,9 +35,9 @@ class Package:
     def own(self, action: str) -> Manifest:
         manifest = Manifest.open(self.path)
         if manifest.data.get("name") != Platform.PACKAGE:
-            raise ToolError(
-                f"Refusing to {action} {manifest.data.get('name')}; expected package "
-                f"{Platform.PACKAGE}."
+            raise RefusalError(
+                action=f"{action} {manifest.data.get('name')}",
+                reason=f"expected {Platform.PACKAGE}",
             )
         return manifest
 
@@ -48,7 +47,9 @@ class Package:
         if version is None:
             return
         if not self.SEMVER.fullmatch(version):
-            raise ToolError(f"Embedded package build version must be semver; received {version}.")
+            raise InvalidError(
+                what="the embedded package build version", expected="semver", received=version
+            )
         manifest.data["version"] = version
         manifest.write(self.path)
 
@@ -69,7 +70,7 @@ class Package:
         # Exact, never a caret: a consumer must not pair this runtime with an addon built against
         # another wire contract, which the loader would refuse at open.
         if not manifest.version:
-            raise ToolError("Embedded package must carry a version before binding platform addons.")
+            raise MissingError(what="the embedded package version the platform addons are bound to")
         optional = dict(data.get("optionalDependencies") or {})
         for platform in PLATFORMS:
             optional[platform.name] = manifest.version
@@ -85,35 +86,28 @@ class Package:
             if dependencies is None:
                 continue
             if not isinstance(dependencies, dict):
-                raise ToolError(f"Embedded package {section} must be a dependency map.")
+                raise InvalidError(what=f"embedded package {section}", expected="a dependency map")
             for name, spec in dependencies.items():
                 if spec == "catalog:":
                     if name not in catalog.ranges:
-                        raise ToolError(
-                            f"Embedded package {section}.{name} has no default catalog range."
-                        )
+                        raise MissingError(what=f"a default catalog range for {section}.{name}")
                     dependencies[name] = catalog.ranges[name]
                 elif spec.startswith("catalog:"):
-                    raise ToolError(
-                        f"Embedded package {section}.{name} uses an unsupported named pnpm "
-                        "catalog range."
+                    raise InvalidError(
+                        what=f"{section}.{name}", expected="the default catalog", received=spec
                     )
 
     def platforms(self) -> None:
         """Assemble one npm package per Node target, from the addons staged under `dist/native`."""
         version = Manifest.open(self.path).version
         if not version:
-            raise ToolError(
-                "Embedded package must carry a version before assembling platform addons."
-            )
+            raise MissingError(what="the embedded package version the platform addons are built at")
         root = self.directory / "npm"
         shutil.rmtree(root, ignore_errors=True)
         for platform in PLATFORMS:
             source = self.directory / "dist/native" / platform.target / Platform.ADDON
             if not source.exists() or source.stat().st_size == 0:
-                raise ToolError(
-                    f"Embedded package is missing the {platform.target} Node addon: {source}"
-                )
+                raise MissingError(what=f"the {platform.target} Node addon at {source}")
             target = root / platform.target
             target.mkdir(parents=True)
             shutil.copyfile(source, target / Platform.ADDON)
@@ -128,19 +122,25 @@ class Package:
             target = self.directory / "npm" / platform.target
             manifest = Manifest.open(target / "package.json").data
             if manifest.get("name") != platform.name:
-                raise ToolError(
-                    f"Refusing to publish {manifest.get('name')}; expected {platform.name}."
+                raise RefusalError(
+                    action=f"publish {manifest.get('name')}", reason=f"expected {platform.name}"
                 )
             if manifest.get("version") != root.version:
-                raise ToolError(
-                    f"{platform.name} is at {manifest.get('version')}; expected {root.version}."
+                raise MismatchError(
+                    what=f"{platform.name}'s version",
+                    expected=root.version,
+                    found=manifest.get("version"),
                 )
             if manifest.get("os") != [platform.os] or manifest.get("cpu") != [platform.cpu]:
-                raise ToolError(f"{platform.name} does not select {platform.os}/{platform.cpu}.")
+                raise MismatchError(
+                    what=f"{platform.name}'s os/cpu",
+                    expected=f"{platform.os}/{platform.cpu}",
+                    found=f"{manifest.get('os')}/{manifest.get('cpu')}",
+                )
             for name in (Platform.ADDON, "LICENSE", "README.md"):
                 path = target / name
                 if not path.is_file() or path.stat().st_size == 0:
-                    raise ToolError(f"{platform.name} is missing required artifact: {name}")
+                    raise MissingError(what=f"required artifact {name} in {platform.name}")
             Manifest({**manifest, "name": Platform.PACKAGE}).verify(mode)
 
     def verify(self, mode: Mode) -> None:
@@ -150,7 +150,7 @@ class Package:
         for name in sorted({*Manifest.REQUIRED, *manifest.exported}):
             path = self.directory / name
             if not path.is_file() or path.stat().st_size == 0:
-                raise ToolError(f"Embedded package is missing required artifact: {name}")
+                raise MissingError(what=f"required artifact {name} in the embedded package")
         Manifest.readme((self.directory / "README.md").read_text())
         manifest.artifact(json.loads((self.directory / "dist/artifact.json").read_text()))
 
@@ -158,13 +158,13 @@ class Package:
         self.verify(mode)
         tarball = Tarball(self.npm_pack(shell, self.directory, destination, "convex-embedded.tgz"))
         tarball.verify(mode)
-        print(tarball.path)
+        shell.output.result(tarball.path)
         return tarball
 
     def pack_platforms(self, shell: Shell, destination: Path, mode: Mode) -> None:
         self.verify_platforms(mode)
         for platform in PLATFORMS:
-            print(
+            shell.output.result(
                 self.npm_pack(
                     shell,
                     self.directory / "npm" / platform.target,
@@ -182,22 +182,21 @@ class Package:
         )
         created = [path for path in destination.glob("*.tgz") if path not in before]
         if len(created) != 1:
-            raise ToolError(
-                f"expected npm pack in {directory} to create one tarball, found {len(created)}"
+            raise MismatchError(
+                what=f"the tarballs npm pack created in {directory}", expected=1, found=len(created)
             )
         return created[0].rename(destination / stable)
 
-    def published(self, specifier: str) -> None:
+    def published(self, shell: Shell, specifier: str) -> None:
         """Require npm to render exactly the README of this verified directory."""
-        answer = subprocess.run(
-            ["npm", "view", specifier, "readme", "--json"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        answer = shell.capture("npm", "view", specifier, "readme", "--json")
         published = json.loads(answer.stdout) if answer.returncode == 0 and answer.stdout else None
         if not isinstance(published, str):
-            raise ToolError(f"npm did not return a README for {specifier}.")
+            raise MissingError(what=f"the README npm returns for {specifier}")
         Manifest.readme(published)
         if published != (self.directory / "README.md").read_text():
-            raise ToolError(f"npm README for {specifier} does not match the assembled package.")
+            raise MismatchError(
+                what=f"the npm README for {specifier}",
+                expected="the assembled package's",
+                found="different",
+            )

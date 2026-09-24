@@ -1,5 +1,5 @@
-import sys
 from pathlib import Path
+import sys
 from typing import TYPE_CHECKING, ClassVar
 
 from tool.core.error import ToolError
@@ -39,7 +39,10 @@ class Preflight:
         except ToolError, OSError:
             return [
                 (
-                    "rustup could not list its installed targets, so the pinned targets are unverified.",
+                    (
+                        "rustup could not list its installed targets, so the pinned targets are "
+                        "unverified."
+                    ),
                     "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
                 )
             ]
@@ -48,7 +51,10 @@ class Preflight:
             return []
         return [
             (
-                f"Rust targets {', '.join(absent)}, pinned in rust-toolchain.toml, are not installed.",
+                (
+                    f"Rust targets {', '.join(absent)}, pinned in rust-toolchain.toml, are not "
+                    "installed."
+                ),
                 f"rustup target add {' '.join(absent)}",
             )
         ]
@@ -63,7 +69,10 @@ class Preflight:
         what = (
             "The iphoneos SDK is not reachable from the active developer directory."
             if app
-            else "Xcode is not installed, and the Command Line Tools carry no iphoneos SDK. Install Xcode."
+            else (
+                "Xcode is not installed, and the Command Line Tools carry no iphoneos SDK. "
+                "Install Xcode."
+            )
         )
         return [(what, f"sudo xcode-select -s {developer}")]
 
@@ -77,8 +86,8 @@ class Preflight:
                 missing.append(
                     (
                         (
-                            "No Android SDK was found (ANDROID_HOME, ANDROID_SDK_ROOT, Android Studio, "
-                            "or the Homebrew command-line tools)."
+                            "No Android SDK was found (ANDROID_HOME, ANDROID_SDK_ROOT, Android "
+                            "Studio, or the Homebrew command-line tools)."
                         ),
                         "brew install --cask android-commandlinetools",
                     )
@@ -111,18 +120,19 @@ class Preflight:
         """Print every unmet prerequisite with its fix; install or change nothing."""
         missing = self.prerequisites()
         if not missing:
-            print(
-                "Mobile toolchain ready: every prerequisite the iOS and Android builds pin is present."
+            self.shell.output.result(
+                "Mobile toolchain ready: every prerequisite the iOS and Android builds pin is "
+                "present."
             )
             return
         lines = [
             (
-                f"Mobile toolchain preflight found {len(missing)} unmet prerequisite(s). Nothing was "
-                "installed or changed; each fix below is yours to run:"
+                f"Mobile toolchain preflight found {len(missing)} unmet prerequisite(s). "
+                "Nothing was installed or changed; each fix below is yours to run:"
             ),
             "",
         ]
         for index, (what, fix) in enumerate(missing, 1):
             lines += [f"  {index}. {what}", f"     {fix}", ""]
         lines.append("Re-run `uv run tool setup --mobile` to check them again.")
-        print("\n".join(lines), file=sys.stderr)
+        self.shell.output.warning("\n".join(lines))

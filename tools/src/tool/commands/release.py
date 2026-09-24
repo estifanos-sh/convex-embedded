@@ -66,4 +66,4 @@ class Release(Command):
             case "pack":
                 package.pack(self.shell, args.destination.resolve(), args.mode)
             case "published-readme":
-                package.published(args.specifier)
+                package.published(self.shell, args.specifier)

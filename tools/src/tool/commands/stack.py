@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, override
 
 from tool.conflicts import Conflicts
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import FailureError, InvalidError, RefusalError, ToolError
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -57,7 +57,7 @@ class Stack(Command):
             "jj", "log", "-r", revset, "--no-graph", "-T", 'change_id.short() ++ "\\n"'
         ).split()
         if len(found) != 1:
-            raise ToolError(f"{revision} names {len(found)} changes; name exactly one")
+            raise InvalidError(what=revision, expected="exactly one change", received=len(found))
         return found[0]
 
     def resolve(self, base: str, top: str) -> None:
@@ -84,7 +84,8 @@ class Stack(Command):
                 title = self.shell.read(
                     "jj", "log", "-r", change, "--no-graph", "-T", "description.first_line()"
                 )
-                raise ToolError(f"stopped at {change} ({title.strip()}): {' '.join(hand)}")
+                action = f"regenerate past {change} ({title.strip()})"
+                raise RefusalError(action=action, reason=f"resolve by hand: {' '.join(hand)}")
             # A merge commit has several parents; the choice does not matter, since the generated
             # files are regenerated from the commit's own sources.
             parents = self.shell.read(
@@ -99,6 +100,6 @@ class Stack(Command):
             try:
                 conflicts.regenerate(parents[0], regen)
             except ToolError as failure:
-                raise ToolError(f"generation failed at {change}: {failure}") from None
+                raise FailureError(what=f"generation at {change}", detail=str(failure)) from None
             self.shell.run("jj", "squash", "--quiet")
             self.shell.say(f"resolved {change}: {len(regen)} generated files")

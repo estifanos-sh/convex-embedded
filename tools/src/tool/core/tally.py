@@ -1,10 +1,13 @@
-import json
 from dataclasses import dataclass
+import json
 from pathlib import Path
-from typing import Any
-from xml.etree.ElementTree import Element, ParseError
+from typing import TYPE_CHECKING, Any
+from xml.etree.ElementTree import ParseError
 
 from defusedxml import ElementTree
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +29,10 @@ class Tally:
 
     @classmethod
     def open(cls, report: Path) -> Tally | None:
-        """Read a vitest `--reporter=json` or nextest JUnit report; `None` when the run wrote none."""
+        """Read a vitest `--reporter=json` or nextest JUnit report.
+
+        Return `None` when the run wrote none.
+        """
         try:
             match report.suffix:
                 case ".json":

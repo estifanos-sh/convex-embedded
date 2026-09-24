@@ -1,13 +1,13 @@
+from dataclasses import dataclass
 import hashlib
 import json
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar, Self
 
 from tool.contract.canonical import Canonical
 from tool.contract.declaration import Declaration
 from tool.contract.surfaces import Surfaces
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MismatchError
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -42,7 +42,7 @@ class Contract:
         for path in declarations:
             declaration = Declaration.decode(path.read_text())
             if declaration is None:
-                raise ToolError(f"{path} is not a valid declaration")
+                raise InvalidError(what=str(path), expected="a valid declaration")
             contracts.append(cls(declaration, surfaces))
         return contracts
 
@@ -120,12 +120,14 @@ class Contract:
                 f"pub const WIRE_ENDPOINT_UPLOAD: &str = {json.dumps(endpoints['upload'])};\n"
             ),
             root / "packages/embedded/src/browser/coordinator/contract.ts": (
-                f"{header}export const CURRENT_BROWSER_COORDINATION_CONTRACT_ID = {browser} as const;\n"
+                f"{header}export const CURRENT_BROWSER_COORDINATION_CONTRACT_ID = "
+                f"{browser} as const;\n"
             ),
             root / "packages/embedded/src/expo/contract.ts": (
                 f"{header}export const CURRENT_MOBILE_BRIDGE_CONTRACT_ID = {mobile} as const;\n"
                 f"export const CURRENT_WIRE_CONTRACT_ID = {wire} as const;\n"
-                "/** Every path the mobile bridge dispatches, as `MOBILE_DECLARATION` declares it. */\n"
+                "/** Every path the mobile bridge dispatches, as `MOBILE_DECLARATION` "
+                "declares it. */\n"
                 f"export type MobileOperation ={operations};\n"
             ),
             root / "packages/embedded/src/storage/contract.ts": (
@@ -179,7 +181,11 @@ class Contract:
         drift = self.drift(workspace.root)
         if drift:
             names = ", ".join(str(path.relative_to(workspace.root)) for path in drift)
-            raise ToolError(f"generated contract drift: {names}; run `uv run tool contract`")
+            raise MismatchError(
+                what="the generated contract",
+                expected="its sources; run `uv run tool contract`",
+                found=f"drifted in {names}",
+            )
 
     def write(self, workspace: Workspace, shell: Shell) -> None:
         drift = self.drift(workspace.root)

@@ -1,8 +1,8 @@
 import contextlib
+from dataclasses import dataclass
 import fcntl
 import json
 import os
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, overload
 
 if TYPE_CHECKING:

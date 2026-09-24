@@ -1,7 +1,7 @@
 import json
+from pathlib import Path
 import tempfile
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 from tool.commands.build import Build
@@ -11,7 +11,7 @@ from tool.commands.mutants import Mutants
 from tool.commands.test import Test
 from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import InvalidError
 from tool.core.outcome import Outcome
 from tool.core.report import Report
 from tool.core.tally import Tally
@@ -73,7 +73,8 @@ class Validate(Command):
         bodies = self.changed() if args.changed else self.full()
         unknown = {*args.skip, *args.only} - bodies.keys()
         if unknown:
-            raise ToolError(f"unknown steps {sorted(unknown)}; the steps are {', '.join(bodies)}")
+            expected = f"among {', '.join(bodies)}"
+            raise InvalidError(what="steps", expected=expected, received=sorted(unknown))
         skipped = {*args.skip, *(["deploy"] if args.no_deploy else [])}
         chosen = {step: bodies[step] for step in args.only or bodies if step not in skipped}
         name = args.name or time.strftime("%Y%m%d-%H%M%S")
@@ -85,8 +86,8 @@ class Validate(Command):
         else:
             with Budget.open(self.shell.env).acquire(self.shell, "validate", whole=True) as leased:
                 report.run(chosen, leased)
-        print(report.summary(), end="")
-        print(f"report: {directory / 'report.json'}")
+        self.output.result(report.summary(), end="")
+        self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(
             problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",)
         )
@@ -94,40 +95,40 @@ class Validate(Command):
     def full(self) -> dict[str, Body]:
         workspace = self.workspace
         bodies: dict[str, Body] = {
-            "install": lambda shell: Validate(workspace, shell).install(),
-            "generate": lambda shell: Generate(workspace, shell).write(),
-            "contract": lambda shell: Check(workspace, shell).contract(),
-            "fmt": lambda shell: Check(workspace, shell).fmt(),
-            "check": lambda shell: Check(workspace, shell).vp(),
-            "dead": lambda shell: Check(workspace, shell).dead(),
-            "clippy": lambda shell: Check(workspace, shell).clippy(),
-            "native": lambda shell: Validate(workspace, shell).native(),
-            "wasm": lambda shell: Validate(workspace, shell).wasm(),
-            "deploy": lambda shell: Validate(workspace, shell).deploy(),
-            "rust": lambda shell: Validate(workspace, shell).nextest(),
+            "install": lambda shell: Validate(workspace, shell, self.output).install(),
+            "generate": lambda shell: Generate(workspace, shell, self.output).write(),
+            "contract": lambda shell: Check(workspace, shell, self.output).contract(),
+            "fmt": lambda shell: Check(workspace, shell, self.output).fmt(),
+            "check": lambda shell: Check(workspace, shell, self.output).vp(),
+            "dead": lambda shell: Check(workspace, shell, self.output).dead(),
+            "clippy": lambda shell: Check(workspace, shell, self.output).clippy(),
+            "native": lambda shell: Validate(workspace, shell, self.output).native(),
+            "wasm": lambda shell: Validate(workspace, shell, self.output).wasm(),
+            "deploy": lambda shell: Validate(workspace, shell, self.output).deploy(),
+            "rust": lambda shell: Validate(workspace, shell, self.output).nextest(),
             **{lane: self.lane(lane) for lane in self.LANES},
-            "browser": lambda shell: Test(workspace, shell).browser(),
-            "smoke": lambda shell: Test(workspace, shell).smoke(),
+            "browser": lambda shell: Test(workspace, shell, self.output).browser(),
+            "smoke": lambda shell: Test(workspace, shell, self.output).smoke(),
         }
         return {step: bodies[step] for step in self.STEPS}
 
     def changed(self) -> dict[str, Body]:
         workspace = self.workspace
         return {
-            "contract": lambda shell: Check(workspace, shell).contract(),
-            "check": lambda shell: Check(workspace, shell).vp(),
-            "affected": lambda shell: Validate(workspace, shell).affected(),
-            "mutants": lambda shell: Mutants(workspace, shell).diff(),
+            "contract": lambda shell: Check(workspace, shell, self.output).contract(),
+            "check": lambda shell: Check(workspace, shell, self.output).vp(),
+            "affected": lambda shell: Validate(workspace, shell, self.output).affected(),
+            "mutants": lambda shell: Mutants(workspace, shell, self.output).diff(),
         }
 
     def lane(self, name: str) -> Body:
-        return lambda shell: Test(self.workspace, shell).lane(name)
+        return lambda shell: Test(self.workspace, shell, self.output).lane(name)
 
     def install(self) -> None:
         self.shell.run("pnpm", "install")
 
     def wasm(self) -> None:
-        Build(self.workspace, self.shell).wasm()
+        Build(self.workspace, self.shell, self.output).wasm()
 
     def deploy(self) -> None:
         self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once")
@@ -142,7 +143,7 @@ class Validate(Command):
 
     def native(self) -> None:
         shell = self.shell.with_env({"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"})
-        Build(self.workspace, shell).native("testkit")
+        Build(self.workspace, shell, self.output).native("testkit")
 
     def affected(self) -> Outcome | None:
         selected = Rust(self.workspace, self.shell).affected()
@@ -156,7 +157,7 @@ class Validate(Command):
             Budget.open(self.shell.env).acquire(self.shell, "nextest") as leased,
             Budget.open(leased.env).jobserver.acquire(leased) as built,
         ):
-            return Validate(self.workspace, built).junit(*selection)
+            return Validate(self.workspace, built, self.output).junit(*selection)
 
     def junit(self, *selection: str) -> Outcome:
         """Run nextest's `ci` profile and read its JUnit report."""

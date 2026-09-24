@@ -1,9 +1,9 @@
-import json
 from http.client import HTTPSConnection
+import json
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from tool.core.error import ToolError
+from tool.core.error import FailureError, MismatchError
 
 if TYPE_CHECKING:
     from tool.core.shell import Shell
@@ -35,14 +35,16 @@ class Hosted:
         if deployment:
             name = deployment.split(":", 1)[-1]
             if not (url.hostname or "").startswith(f"{name}."):
-                raise ToolError(
-                    f"CONVEX_DEPLOYMENT {deployment} does not match VITE_CONVEX_URL {remote}"
-                )
+                expected = f"the one VITE_CONVEX_URL {remote} names"
+                raise MismatchError(what="CONVEX_DEPLOYMENT", expected=expected, found=deployment)
         contract = self.contract
         origin = f"{url.scheme}://{url.netloc}"
         found = self.identity(url.netloc, origin, contract)
         if found != contract:
-            return f"the deployment at {origin} is at contract {found or 'missing'}, this revision at {contract}."
+            return (
+                f"the deployment at {origin} is at contract {found or 'missing'}, "
+                f"this revision at {contract}."
+            )
         self.shell.say(f"Verified Embedded deployment {origin} at contract {contract}.")
         return None
 
@@ -55,7 +57,8 @@ class Hosted:
             return (answer.get("value") or {}).get("contractId")
         data = answer.get("errorData")
         if not isinstance(data, dict) or data.get("code") != "EMBEDDED_PROTOCOL_MISMATCH":
-            raise ToolError(f"identity query to {origin} failed: {answer.get('errorMessage')}")
+            detail = str(answer.get("errorMessage"))
+            raise FailureError(what=f"identity query to {origin}", detail=detail)
         expected = data.get("expected") or ["unknown"]
         return expected[0] if isinstance(expected[0], str) else "unknown"
 

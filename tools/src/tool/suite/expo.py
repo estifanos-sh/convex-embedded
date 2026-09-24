@@ -1,11 +1,11 @@
 import json
 import os
+from pathlib import Path
 import shutil
 import tempfile
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-from tool.core.error import ToolError
+from tool.core.error import MissingError
 from tool.mobile.sdk import Sdk
 
 if TYPE_CHECKING:
@@ -79,7 +79,7 @@ class Expo:
         ).read_text()
         for expected in self.PROVIDER:
             if expected not in provider:
-                raise ToolError(f"Expo autolinking provider is missing {expected}")
+                raise MissingError(what=f"{expected} in the Expo autolinking provider")
         derived = ios.parent / "derived"
         self.shell.run(
             "xcodebuild",
@@ -108,8 +108,8 @@ class Expo:
             for line in self.shell.read("xcrun", "nm", "-gUj", binary, cwd=ios).splitlines()
         }
         if not symbols >= self.SYMBOLS:
-            raise ToolError(
-                "compiled Expo app is missing the Convex Embedded native storage symbols"
+            raise MissingError(
+                what="Convex Embedded native storage symbols in the compiled Expo app"
             )
 
     def android(self, android: Path) -> None:

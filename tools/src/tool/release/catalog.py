@@ -1,5 +1,5 @@
-import re
 from dataclasses import dataclass
+import re
 from typing import TYPE_CHECKING, Self
 
 if TYPE_CHECKING:

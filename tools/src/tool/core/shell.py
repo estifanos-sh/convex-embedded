@@ -1,15 +1,17 @@
-import os
-import shlex
-import subprocess
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+import os
 from pathlib import Path
+import shlex
+import subprocess
 
-from tool.core.error import ToolError
+from tool.core.error import FailureError
+from tool.core.output import Output
 
 type Arg = str | Path
 type Env = Mapping[str, str | None]
+type Captured = subprocess.CompletedProcess[str]
+type Process = subprocess.Popen[bytes]
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +23,7 @@ class Shell:
     log: Path | None = None
     # Descriptors every command inherits, such as the budget's build lock.
     keep: tuple[int, ...] = ()
+    output: Output = field(default_factory=Output)
 
     @staticmethod
     def merge(base: Mapping[str, str], overrides: Env) -> dict[str, str]:
@@ -47,7 +50,7 @@ class Shell:
 
     def say(self, message: str) -> None:
         if self.log is None:
-            print(message, file=sys.stderr, flush=True)
+            self.output.progress(message)
         else:
             with self.log.open("a") as out:
                 out.write(f"{message}\n")
@@ -75,15 +78,25 @@ class Shell:
                     check=False,
                 ).returncode
         if check and code != 0:
-            raise ToolError(f"`{shlex.join(command)}` exited {code}")
+            raise FailureError(what=f"`{shlex.join(command)}`", code=code)
         return code
 
     def read(
         self, *args: Arg, cwd: Path | None = None, env: Env | None = None, check: bool = True
     ) -> str:
-        command = [str(arg) for arg in args]
-        result = subprocess.run(
-            command,
+        result = self.capture(*args, cwd=cwd, env=env)
+        if check and result.returncode != 0:
+            raise FailureError(
+                what=f"`{shlex.join(result.args)}`",
+                code=result.returncode,
+                detail=result.stderr.strip(),
+            )
+        return result.stdout
+
+    def capture(self, *args: Arg, cwd: Path | None = None, env: Env | None = None) -> Captured:
+        """Run a command to completion; return its exit code and both streams, however it exits."""
+        return subprocess.run(
+            [str(arg) for arg in args],
             cwd=cwd or self.cwd,
             env=self.merge(self.env, env or {}),
             capture_output=True,
@@ -91,15 +104,28 @@ class Shell:
             pass_fds=self.keep,
             check=False,
         )
-        if check and result.returncode != 0:
-            raise ToolError(
-                f"`{shlex.join(command)}` exited {result.returncode}: {result.stderr.strip()}"
+
+    def spawn(self, *args: Arg, log: Path, env: Env | None = None, piped: bool = False) -> Process:
+        """Start a command without waiting for it, its output appended to `log`.
+
+        A `piped` command keeps its stdout for the caller to read, logs only its stderr, and runs
+        detached in its own session so it outlives this process.
+        """
+        with log.open("ab") as out:
+            return subprocess.Popen(
+                [str(arg) for arg in args],
+                cwd=self.cwd,
+                env=self.merge(self.env, env or {}),
+                stdin=subprocess.DEVNULL if piped else None,
+                stdout=subprocess.PIPE if piped else out,
+                stderr=out if piped else subprocess.STDOUT,
+                pass_fds=self.keep,
+                start_new_session=piped,
             )
-        return result.stdout
 
     def succeeds(self, *args: Arg) -> bool:
         try:
             self.read(*args)
-        except ToolError, OSError:
+        except FailureError, OSError:
             return False
         return True

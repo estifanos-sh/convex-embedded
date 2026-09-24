@@ -28,11 +28,11 @@ class Conflicts:
         return [line.split()[0] for line in listed.splitlines() if line.strip()]
 
     def regenerate(self, source: str, files: list[str]) -> None:
-        """Restore generated files from `source`, then regenerate them from this commit's sources."""
+        """Restore generated files from `source`, then regenerate them from this commit."""
         if files:
             self.shell.run("jj", "restore", "--from", source, *files)
         if "pnpm-lock.yaml" in files:
             self.shell.run("pnpm", "install", "--offline", "--silent")
         if "Cargo.lock" in files:
             self.shell.read("cargo", "metadata", "--format-version", "1")
-        Generate(self.workspace, self.shell).write()
+        Generate(self.workspace, self.shell, self.shell.output).write()

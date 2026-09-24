@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.commands.build import Build
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import FailureError
 from tool.worker import Worker
 
 if TYPE_CHECKING:
@@ -66,14 +66,14 @@ class Laws(Command):
     @override
     def run(self, args: Namespace) -> None:
         if not args.no_build:
-            Build(self.workspace, self.shell).native("testkit")
+            Build(self.workspace, self.shell, self.output).native("testkit")
         if args.long:
             self.long(args.workers, args.cases)
         else:
             self.lane()
 
     def lane(self) -> None:
-        """Run the fixed-seed pass: both properties derandomized, the lane's definition of parity."""
+        """Run the fixed-seed pass, both properties derandomized: the lane's parity."""
         self.shell.run(*self.rust)
         self.shell.run(*self.typescript, cwd=self.workspace.package)
 
@@ -104,5 +104,5 @@ class Laws(Command):
         self.shell.say(f"long: {len(running)} workers from seed {base}, {cases} cases each")
         failed = [f"{worker.name}: {worker.log}" for worker in running if worker.process.wait()]
         if failed:
-            raise ToolError("laws --long found a counterexample:\n" + "\n".join(failed))
+            raise FailureError(what="laws --long", detail="\n".join(["counterexample:", *failed]))
         self.shell.say(f"long: {len(running)} workers passed; logs in {root}")

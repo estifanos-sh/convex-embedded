@@ -1,13 +1,12 @@
 import os
+from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tool.commands.build import Build
-from tool.core.error import ToolError
+from tool.core.error import MissingError
 from tool.core.outcome import Outcome
 from tool.core.shell import Shell
 from tool.core.tally import Tally
@@ -30,9 +29,13 @@ class Bun:
         target = re.sub(r"-musl$", "-gnu", Build.target())
         addon = self.workspace.package / "dist/native" / target / "convex-embedded.node"
         if shutil.which("bun") is None:
-            raise ToolError("the Bun lane needs `bun` on PATH; install it from https://bun.sh")
+            raise MissingError(
+                what="`bun` on PATH for the Bun lane", fix="install it from https://bun.sh"
+            )
         if not addon.exists():
-            raise ToolError(f"the Bun lane needs {addon}; run `uv run tool build native` first")
+            raise MissingError(
+                what=f"{addon} for the Bun lane", fix="run `uv run tool build native` first"
+            )
         tally, problem = self.test()
         if problem is not None:
             return Outcome(tally, (problem,))
@@ -41,13 +44,7 @@ class Bun:
 
     def test(self) -> tuple[Tally, str | None]:
         """Run `bun test`; return its tally and why it failed, if it did."""
-        run = subprocess.run(
-            ["bun", "test", "./tests/bun/client.ts"],
-            cwd=self.workspace.package,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        run = self.shell.capture("bun", "test", "./tests/bun/client.ts", cwd=self.workspace.package)
         # `bun test` writes its report to stderr, so both streams are read.
         output = run.stdout + run.stderr
         self.shell.say(output)

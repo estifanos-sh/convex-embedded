@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from tool.core.error import ToolError
+from tool.core.error import OutcomeError
 
 if TYPE_CHECKING:
     from tool.core.tally import Tally
@@ -25,4 +25,4 @@ class Outcome:
 
     def raise_problems(self) -> None:
         if self.problems:
-            raise ToolError("\n".join(self.problems))
+            raise OutcomeError(problems=self.problems)

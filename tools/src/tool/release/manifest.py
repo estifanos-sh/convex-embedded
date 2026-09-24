@@ -1,9 +1,9 @@
+from dataclasses import dataclass
 import json
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MismatchError, MissingError, RefusalError
 from tool.release.mode import Mode
 from tool.release.platform import PLATFORMS, Platform
 
@@ -96,22 +96,31 @@ class Manifest:
     def verify(self, mode: Mode) -> None:
         name, version = self.data.get("name"), self.version or ""
         if name != Platform.PACKAGE:
-            raise ToolError(f"Refusing to publish {name}; only {Platform.PACKAGE} is allowed.")
+            raise RefusalError(
+                action=f"publish {name}", reason=f"only {Platform.PACKAGE} is allowed"
+            )
         repository = json.dumps(self.data.get("repository"), separators=(",", ":"))
         if Platform.REPOSITORY not in repository:
-            raise ToolError(f"Embedded package repository must be {Platform.REPOSITORY}.")
+            raise MismatchError(
+                what="the embedded package repository",
+                expected=Platform.REPOSITORY,
+                found=repository,
+            )
         for script in self.LIFECYCLE:
             if (self.data.get("scripts") or {}).get(script):
-                raise ToolError(f"Embedded package must not publish the {script} lifecycle script.")
+                raise RefusalError(
+                    action="publish the embedded package",
+                    reason=f"it has a {script} lifecycle script",
+                )
         stable = re.fullmatch(r"\d+\.\d+\.\d+", version) and version != "0.0.0"
         if mode == Mode.RELEASE and not stable:
-            raise ToolError(
-                f"Embedded releases require a nonzero stable x.y.z version; received {version}."
+            raise InvalidError(
+                what="a release version", expected="a nonzero stable x.y.z", received=version
             )
         prerelease = re.fullmatch(r"\d+\.\d+\.\d+-[0-9A-Za-z][0-9A-Za-z.-]*", version)
         if mode == Mode.PRERELEASE and not prerelease:
-            raise ToolError(
-                f"Embedded prereleases require an x.y.z-prerelease version; received {version}."
+            raise InvalidError(
+                what="a prerelease version", expected="x.y.z-prerelease", received=version
             )
 
     def pinned(self) -> None:
@@ -120,20 +129,22 @@ class Manifest:
         for platform in PLATFORMS:
             found = optional.get(platform.name)
             if found != self.version:
-                raise ToolError(
-                    f"Embedded package must depend on {platform.name}@{self.version}; found {found}."
+                raise MismatchError(
+                    what=f"the {platform.name} dependency", expected=self.version, found=found
                 )
 
     def artifact(self, artifact: object) -> None:
         """Require the emitted artifact record to prove the runtime was built at this version."""
         if not isinstance(artifact, dict) or artifact.get("packageVersion") != self.version:
-            raise ToolError(
-                f"Embedded artifact version does not match package manifest version {self.version}."
+            raise MismatchError(
+                what="the embedded artifact's packageVersion",
+                expected=self.version,
+                found=artifact.get("packageVersion") if isinstance(artifact, dict) else None,
             )
 
     @classmethod
     def readme(cls, text: str) -> None:
-        """Require npm's package page to stay self-contained while the documentation site does not exist."""
+        """Require npm's package page to stay self-contained until the documentation site exists."""
         for section in cls.README:
             if section not in text:
-                raise ToolError(f"Embedded package README is missing required section: {section}")
+                raise MissingError(what=f"README section {section} in the embedded package")

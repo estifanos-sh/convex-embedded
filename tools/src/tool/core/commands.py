@@ -1,7 +1,9 @@
-from argparse import ArgumentParser, Namespace
+from argparse import ArgumentParser
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from argparse import Namespace
+
     from tool.core.command import Command
 
 
@@ -19,7 +21,10 @@ class Commands:
             command.arguments(parser)
 
     def parse(self, argv: list[str]) -> Namespace:
-        """Parse `argv`; a passthrough command's unknown arguments, and all after `--`, land in `args`."""
+        """Parse `argv`.
+
+        A passthrough command's unknown arguments, and all after `--`, land in `args`.
+        """
         split = argv.index("--") if "--" in argv else len(argv)
         args, extra = self.parser.parse_known_args(argv[:split])
         extra += argv[split + 1 :]

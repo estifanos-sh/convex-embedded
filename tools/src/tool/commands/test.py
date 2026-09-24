@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, override
 from tool.commands.build import Build
 from tool.core.budget import Budget
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MissingError
 from tool.core.outcome import Outcome
 from tool.suite.bun import Bun
 from tool.suite.expo import Expo
@@ -79,13 +79,16 @@ class Test(Command):
     @override
     def run(self, args: Namespace) -> Outcome | None:
         if args.args and args.lane is not Lane.RUST:
-            raise ToolError(f"unrecognized arguments: {' '.join(args.args)}")
+            received = " ".join(args.args)
+            raise InvalidError(
+                what="extra arguments", expected="for the rust lane", received=received
+            )
         what = f"test {args.lane or 'default'}"
         with (
             Budget.open(self.shell.env).acquire(self.shell, what) as leased,
             Budget.open(leased.env).jobserver.acquire(leased) as built,
         ):
-            test = Test(self.workspace, built)
+            test = Test(self.workspace, built, self.output)
             match args.lane:
                 case None:
                     return test.default()
@@ -94,7 +97,9 @@ class Test(Command):
                     return None
                 case Lane.MOBILE:
                     if args.platform is None:
-                        raise ToolError("`tool test mobile` needs ios or android")
+                        raise MissingError(
+                            what="`tool test mobile` platform", fix="name ios or android"
+                        )
                     Expo(self.workspace, built).compile(args.platform)
                     return None
                 case lane if lane in self.SPECIAL:
@@ -135,13 +140,16 @@ class Test(Command):
         return outcome
 
     def browser(self) -> Outcome:
-        """Run the Chromium and WebKit lanes; hosted tests run only against a deployment on this contract."""
+        """Run the Chromium and WebKit lanes.
+
+        Hosted tests run only against a deployment on this contract.
+        """
         hosted = Hosted(self.workspace, self.shell)
         unhosted = hosted.unhosted()
         if unhosted is not None:
             self.shell.say(f"Hosted browser tests are skipped: {unhosted}")
         self.shell.run(self.workspace.vp, "pack", cwd=self.workspace.package)
-        build = Build(self.workspace, self.shell)
+        build = Build(self.workspace, self.shell, self.output)
         build.wasm()
         build.wasm(testkit=True)
         env: Env = {} if unhosted is None else {"CONVEX_EMBEDDED_HOSTED": "off"}

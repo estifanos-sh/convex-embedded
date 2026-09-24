@@ -1,10 +1,10 @@
-import os
 from enum import StrEnum
+import os
 from typing import TYPE_CHECKING, ClassVar, override
 
 from tool.commands.build import Build
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import MissingError
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -71,14 +71,14 @@ class Demo(Command):
                 self.package()
                 self.shell.run(self.workspace.vp, "exec", "convex", "dev")
             case action, demo:
-                raise ToolError(f"the {demo} demo has no {action} action")
+                raise MissingError(what=f"a {action} action for the {demo} demo")
 
     def package(self) -> None:
         self.shell.run(self.workspace.vp, "run", "build:ts", cwd=self.workspace.package)
 
     def deploy(self) -> None:
         self.package()
-        Build(self.workspace, self.shell).wasm()
+        Build(self.workspace, self.shell, self.output).wasm()
         self.shell.run(
             self.workspace.vp,
             "exec",

@@ -1,11 +1,13 @@
+from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 import os
+from pathlib import Path
 import re
 import shlex
 import tempfile
-from dataclasses import dataclass
-from functools import cached_property
-from pathlib import Path
+
+from tool.core.error import MissingError
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,8 @@ class Workspace:
 
     @classmethod
     def open(cls) -> Workspace:
-        # tools/src/tool/core/workspace.py: uv installs the project editable, so this is the checkout.
+        # tools/src/tool/core/workspace.py: uv installs the project editable, so this is the
+        # checkout.
         return cls(Path(__file__).resolve().parents[4])
 
     @property
@@ -45,7 +48,10 @@ class Workspace:
         return self.root / ".env.local"
 
     def value(self, name: str, file: Path | None = None) -> str | None:
-        """Return an environment variable, else its assignment in `file` (the workspace `.env.local`)."""
+        """Return an environment variable, else its assignment in `file`.
+
+        `file` defaults to the workspace `.env.local`.
+        """
         override = os.environ.get(name, "").strip()
         if override:
             return override
@@ -80,7 +86,7 @@ class Workspace:
         return self.value("CONVEX_EMBEDDED_VP") or str(self.root / "node_modules/.bin/vp")
 
     def bin(self, name: str) -> str:
-        """Return a package binary from `node_modules/.bin`, the package's before the workspace's."""
+        """Return a package binary from `node_modules/.bin`, the package's before the root's."""
         for base in (self.package, self.root):
             candidate = base / "node_modules/.bin" / name
             if candidate.exists():
@@ -102,5 +108,5 @@ class Workspace:
         text = (self.package / source).read_text()
         match = re.search(rf'{name}\s*=\s*"([^"]+)"', text)
         if match is None:
-            raise LookupError(f"{name} is not declared in {source}")
+            raise MissingError(what=f"{name} in {source}")
         return match.group(1)

@@ -1,13 +1,13 @@
-import json
-import re
 from enum import StrEnum
+import json
 from pathlib import Path
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
 from tool.commands.build import Build
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import InvalidError
 from tool.size.report import Sizes
 
 if TYPE_CHECKING:
@@ -127,7 +127,9 @@ class Bench(Command):
         ]
         if stray:
             listed = ", ".join(f"--{name.replace('_', '-')}" for name in sorted(set(stray)))
-            raise ToolError(f"{listed} does not apply to bench {args.suite}")
+            raise InvalidError(
+                what=f"bench {args.suite} flags", expected="its own", received=listed
+            )
         env = {
             variable: "1" if value is True else str(value)
             for name, variable in flags.items()
@@ -162,12 +164,15 @@ class Bench(Command):
                     )
 
     def runtime(self, flags: dict[str, str]) -> None:
-        """Run the node runtime benchmarks, then the cold-start pass; native layers build the addon."""
+        """Run the node runtime benchmarks, then the cold-start pass.
+
+        Native layers build the addon first.
+        """
         workspace = self.workspace
         env = {**workspace.environment(), **flags}
         layers = (env.get("EMBEDDED_BENCH_LAYER") or "all").split(",")
         if any(layer.strip() != "memory" for layer in layers):
-            Build(workspace, self.shell).native()
+            Build(workspace, self.shell, self.output).native()
         out = env.get("EMBEDDED_BENCH_OUT")
         self.shell.run(
             workspace.vp,
@@ -211,7 +216,9 @@ class Bench(Command):
         if args.out:
             Path(args.out).write_text(json.dumps(value, indent=2) + "\n")
         if args.json:
-            print(json.dumps(value, indent=2))
+            self.output.result(json.dumps(value, indent=2))
             return
         previous = json.loads(args.compare.read_text()) if args.compare else None
-        print(Sizes.render(value, previous, str(args.compare) if args.compare else None))
+        self.output.result(
+            Sizes.render(value, previous, str(args.compare) if args.compare else None)
+        )

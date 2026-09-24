@@ -1,6 +1,6 @@
 from typing import ClassVar
 
-from tool.core.error import ToolError
+from tool.core.error import InvalidError, MissingError
 
 
 class Wasm:
@@ -29,7 +29,9 @@ class Wasm:
         value = shift = 0
         while True:
             if self.offset >= len(self.data) or shift > self.MAX_SHIFT:
-                raise ToolError("invalid WASM unsigned LEB")
+                raise InvalidError(
+                    what="a WASM unsigned LEB", expected="at most 5 bytes inside the module"
+                )
             byte = self.byte()
             value |= (byte & self.PAYLOAD) << shift
             if byte & self.CONTINUATION == 0:
@@ -56,7 +58,7 @@ class Wasm:
             if section == self.IMPORT_SECTION:
                 return self.imported()
             self.offset = end
-        raise ToolError("WASM artifact does not import memory")
+        raise MissingError(what="a memory import in the WASM artifact")
 
     def imported(self) -> int:
         for _ in range(self.unsigned()):
@@ -73,5 +75,7 @@ class Wasm:
                 case self.GLOBAL:
                     self.offset += 2
                 case _:
-                    raise ToolError("unknown WASM import kind")
-        raise ToolError("WASM artifact does not import memory")
+                    raise InvalidError(
+                        what="a WASM import kind", expected="function, table, memory or global"
+                    )
+        raise MissingError(what="a memory import in the WASM artifact")

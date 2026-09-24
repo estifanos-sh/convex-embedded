@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, override
 from urllib.parse import urlparse
 
 from tool.core.command import Command
-from tool.core.error import ToolError
+from tool.core.error import MissingError
 from tool.core.workspace import Workspace
 from tool.mobile.preflight import Preflight
 
@@ -50,10 +50,9 @@ class Setup(Command):
         self.deployment(interactive=interactive, link=args.link)
         url = self.workspace.deployment_url()
         if not url:
-            raise ToolError(
-                f"missing Convex deployment URL; set VITE_CONVEX_URL in {self.workspace.env_path}"
-            )
-        print(NEXT_STEPS.format(url=url))
+            fix = f"set VITE_CONVEX_URL in {self.workspace.env_path}"
+            raise MissingError(what="Convex deployment URL", fix=fix)
+        self.output.result(NEXT_STEPS.format(url=url))
 
     def env_file(self) -> None:
         env_path = self.workspace.env_path
@@ -62,15 +61,15 @@ class Setup(Command):
         example = self.workspace.root / ".env.example"
         template = example.read_text() if example.exists() else ""
         env_path.write_text(re.sub(r"^([A-Z0-9_]+)=.*$", r"\1=", template, flags=re.MULTILINE))
-        print(f"Created {env_path} from .env.example.")
+        self.output.result(f"Created {env_path} from .env.example.")
 
     def browsers(self) -> None:
         playwright = (self.workspace.vp, "exec", "playwright", "install", "chromium", "webkit")
         if self.shell.run(*playwright, cwd=self.workspace.package, check=False):
-            print(
-                "Could not install the Playwright browsers; the browser and webkit lanes will report "
-                "that they ran no tests until `vp exec playwright install chromium webkit` succeeds.",
-                file=sys.stderr,
+            self.output.warning(
+                "Could not install the Playwright browsers; the browser and webkit lanes will "
+                "report that they ran no tests until `vp exec playwright install chromium webkit` "
+                "succeeds."
             )
 
     def deployment(self, *, interactive: bool, link: bool) -> None:
@@ -80,14 +79,19 @@ class Setup(Command):
             stored = Workspace.dotenv(env_path)
             if not (stored.get("VITE_CONVEX_URL") or stored.get("CONVEX_URL")):
                 self.write("VITE_CONVEX_URL", url)
-                print(f"Persisted VITE_CONVEX_URL to {env_path}.")
+                self.output.result(f"Persisted VITE_CONVEX_URL to {env_path}.")
         elif not interactive:
-            raise ToolError(
-                f"missing Convex deployment URL. Set VITE_CONVEX_URL in {env_path} or the "
-                "environment, or run `uv run tool setup` in an interactive terminal."
+            raise MissingError(
+                what="Convex deployment URL",
+                fix=(
+                    f"set VITE_CONVEX_URL in {env_path} or the environment, or run "
+                    "`uv run tool setup` in an interactive terminal"
+                ),
             )
         elif link:
-            print("Provisioning a Convex dev deployment with `convex dev --once --configure`...")
+            self.output.result(
+                "Provisioning a Convex dev deployment with `convex dev --once --configure`..."
+            )
             self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once", "--configure")
         else:
             while not self.https(
@@ -95,11 +99,9 @@ class Setup(Command):
                     "Convex deployment URL from `npx convex dashboard` (https://...): "
                 ).strip()
             ):
-                print(
-                    "Enter a valid https:// Convex URL, or press Ctrl-C to cancel.", file=sys.stderr
-                )
+                self.output.warning("Enter a valid https:// Convex URL, or press Ctrl-C to cancel.")
             self.write("VITE_CONVEX_URL", answer)
-            print(f"Set VITE_CONVEX_URL in {env_path}.")
+            self.output.result(f"Set VITE_CONVEX_URL in {env_path}.")
 
     def write(self, name: str, value: str) -> None:
         path = self.workspace.env_path

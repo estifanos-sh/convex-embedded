@@ -1,12 +1,12 @@
-import json
-import re
 from dataclasses import dataclass
+import json
 from pathlib import Path
+import re
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from tool.contract.canonical import Canonical
-from tool.core.error import ToolError
+from tool.core.error import InvalidError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -46,7 +46,7 @@ class Declaration:
     def open(cls, workspace: Workspace, shell: Shell) -> Self:
         declaration = cls.decode(shell.read("node", cls.EVALUATE, workspace.root / cls.PATH))
         if declaration is None:
-            raise ToolError(f"{cls.PATH} is not a valid declaration")
+            raise InvalidError(what=str(cls.PATH), expected="a valid declaration")
         return declaration
 
     @classmethod

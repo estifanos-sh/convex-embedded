@@ -15,21 +15,22 @@ refills it to exactly `tokens`.
 """
 
 import contextlib
+from dataclasses import dataclass
 import os
+from pathlib import Path
 import select
-import subprocess
 import sys
 import time
-from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tool.core.error import FailureError
 from tool.core.lock import Lock
+from tool.core.output import Output
+from tool.core.shell import Shell
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from tool.core.shell import Shell
 
 IDLE = 600.0
 TOKEN = b"+"
@@ -68,14 +69,14 @@ class Jobserver:
         """Own the FIFO: fill it, refill it while no build runs, and exit once idle."""
         owner = Lock.open(self.directory / "owner.lock", block=False)
         if owner is None:
-            print("ready", flush=True)
+            Output().result("ready")
             return
         owner.write({"pid": os.getpid(), "tokens": self.tokens})
         self.fifo.unlink(missing_ok=True)
         os.mkfifo(self.fifo, 0o600)
         pipe = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
         os.write(pipe, TOKEN * self.tokens)
-        print("ready", flush=True)
+        Output().result("ready")
         sys.stdout.close()
         idle_since = time.monotonic()
         while True:
@@ -100,21 +101,19 @@ class Jobserver:
             if self.owner is not None and self.fifo.is_fifo():
                 return
             log = self.directory / "owner.log"
-            with log.open("a") as errors:
-                daemon = subprocess.Popen(
-                    [sys.executable, "-m", "tool.core.jobserver"],
-                    env={
-                        **os.environ,
-                        "CONVEX_EMBEDDED_BUDGET_DIR": str(self.directory),
-                        "CONVEX_EMBEDDED_BUDGET_TOKENS": str(self.tokens),
-                    },
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=errors,
-                    start_new_session=True,
-                )
+            daemon = Shell(Path.cwd(), dict(os.environ)).spawn(
+                sys.executable,
+                "-m",
+                "tool.core.jobserver",
+                log=log,
+                env={
+                    "CONVEX_EMBEDDED_BUDGET_DIR": str(self.directory),
+                    "CONVEX_EMBEDDED_BUDGET_TOKENS": str(self.tokens),
+                },
+                piped=True,
+            )
             if daemon.stdout is None or daemon.stdout.readline().strip() != b"ready":
-                raise RuntimeError(f"the jobserver owner did not start; see {log}")
+                raise FailureError(what="starting the jobserver owner", detail=f"see {log}")
             daemon.stdout.close()
         finally:
             start.close()

@@ -2,17 +2,17 @@
 
 import hashlib
 import os
+from pathlib import Path
 import platform
 import re
 import shlex
 import sys
 import tempfile
-import urllib.request
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
+import urllib.request
 
-from tool.core.error import ToolError
+from tool.core.error import FailureError, MismatchError, MissingError, RefusalError, ToolError
 from tool.core.shell import Shell
 from tool.mobile.sdk import Sdk
 
@@ -24,7 +24,9 @@ RUSTUP_INSTALLERS = MappingProxyType(
     {
         "aarch64-apple-darwin": "20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5",
         "x86_64-apple-darwin": "9c331076f62b4d0edeae63d9d1c9442d5fe39b37b05025ec8d41c5ed35486496",
-        "x86_64-unknown-linux-gnu": "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c",
+        "x86_64-unknown-linux-gnu": (
+            "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c"
+        ),
     }
 )
 ANDROID_TARGETS = MappingProxyType(
@@ -55,10 +57,10 @@ class Toolchain:
         self.shell = shell
 
     def current(self) -> Shell:
-        return Shell(self.shell.cwd, self.env, self.shell.log)
+        return Shell(self.shell.cwd, self.env, self.shell.log, output=self.shell.output)
 
     def run(self, *args: str) -> None:
-        print(f"+ {shlex.join(args)}", flush=True)
+        self.shell.output.result(f"+ {shlex.join(args)}")
         if not self.dry_run:
             self.current().run(*args)
 
@@ -79,7 +81,7 @@ class Toolchain:
         channel = re.search(r'channel\s*=\s*"([^"]+)"', toolchain)
         components = re.search(r"components\s*=\s*\[([^\]]+)\]", toolchain)
         if channel is None or components is None:
-            raise ToolError("rust-toolchain.toml names no channel or components")
+            raise MissingError(what="a channel or components in rust-toolchain.toml")
         slices = (
             self.sdk.slices(Sdk.IOS_TRIPLES)
             if target == "ios"
@@ -116,11 +118,11 @@ class Toolchain:
             ("linux", "x86_64"): "x86_64-unknown-linux-gnu",
         }.get((sys.platform, platform.machine()))
         if host is None:
-            raise ToolError(
-                f"rustup {RUSTUP_VERSION} bootstrap supports macOS arm64, macOS x64 and Linux x64"
-            )
+            action = f"bootstrap rustup {RUSTUP_VERSION} on {sys.platform} {platform.machine()}"
+            reason = "it supports only macOS arm64, macOS x64 and Linux x64"
+            raise RefusalError(action=action, reason=reason)
         url = f"https://static.rust-lang.org/rustup/archive/{RUSTUP_VERSION}/{host}/rustup-init"
-        print(f"+ curl {url}", flush=True)
+        self.shell.output.result(f"+ curl {url}")
         if self.dry_run:
             return
         with tempfile.TemporaryDirectory(prefix="convex-embedded-rustup-") as scratch:
@@ -129,10 +131,8 @@ class Toolchain:
                 installer.write_bytes(response.read())
             digest = hashlib.sha256(installer.read_bytes()).hexdigest()
             if digest != RUSTUP_INSTALLERS[host]:
-                raise ToolError(
-                    f"rustup installer SHA-256 mismatch: expected {RUSTUP_INSTALLERS[host]}, "
-                    f"received {digest}"
-                )
+                what = "the rustup installer's SHA-256"
+                raise MismatchError(what=what, expected=RUSTUP_INSTALLERS[host], found=digest)
             installer.chmod(0o755)
             self.run(
                 str(installer),
@@ -179,9 +179,11 @@ class Toolchain:
             return
         if sdk is None or pinned is None:
             if self.dry_run:
-                print(f"+ sdkmanager 'ndk;{Sdk.ANDROID_NDK_VERSION}'")
+                self.shell.output.result(f"+ sdkmanager 'ndk;{Sdk.ANDROID_NDK_VERSION}'")
                 return
-            raise ToolError("ANDROID_HOME or ANDROID_SDK_ROOT must point to the Android SDK")
+            raise MissingError(
+                what="the Android SDK", fix="point ANDROID_HOME or ANDROID_SDK_ROOT at it"
+            )
         tools = sdk / "cmdline-tools"
         if tools.exists():
             self._path(
@@ -189,5 +191,6 @@ class Toolchain:
             )
         self.run("sdkmanager", "--install", f"ndk;{Sdk.ANDROID_NDK_VERSION}")
         if not self.dry_run and not self.sdk.pinned(pinned):
-            raise ToolError(f"Android NDK {Sdk.ANDROID_NDK_VERSION} was not installed at {pinned}")
+            what = f"installing Android NDK {Sdk.ANDROID_NDK_VERSION}"
+            raise FailureError(what=what, detail=f"it is not at {pinned}")
         self.env["ANDROID_NDK_HOME"] = self.env["ANDROID_NDK_ROOT"] = str(pinned)
