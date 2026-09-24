@@ -21,8 +21,12 @@ napi = { version = "2", features = ["napi6", "async", "serde-json"] }
 napi-derive = "2"
 remote = { path = "../remote" }
 serde_json = "1"
+merge = { path = "../merge", optional = true }
 storage = { path = "../storage" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[features]
+testkit = ["storage/testkit", "dep:merge"]
 
 [build-dependencies]
 napi-build = "2"

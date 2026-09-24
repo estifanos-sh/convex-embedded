@@ -144,6 +144,9 @@ jobs:
           vp run rust
 
       - name: Build the node native addon
+        # The storage lane's protocol equivalence harness drives the testkit ingest hooks.
+        env:
+          CONVEX_EMBEDDED_NATIVE_FEATURES: testkit
         run: vp run @estifanos-sh/convex-embedded#native
 
       - name: Setup Bun

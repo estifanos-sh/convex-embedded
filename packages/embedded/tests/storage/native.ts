@@ -29,6 +29,16 @@ import { mergeFixtures, readMergeFixture } from "../testkit/merge/fixture";
 import type { Scenario } from "../../src/merge/model";
 import { State } from "../../src/merge/state";
 import { emptyMergeValue } from "../../src/schema/field";
+import {
+  carried,
+  code as refusalCode,
+  hostedPaths,
+  miss,
+  semanticCases,
+  update as joined,
+  type Outcome,
+  type Path,
+} from "../testkit/merge/verdict";
 import { Value as RuntimeValue } from "../../src/runtime/value";
 import {
   applicationJson,
@@ -2778,6 +2788,98 @@ describe("projection and observation", () => {
     await handle.close();
     await store.close();
   });
+});
+
+/**
+ * The device's ingest paths for the semantic corpus: the structural merge an application forwards
+ * (`field.merge`), and pull, checkpoint and hydrate admission, which the native artifact reaches
+ * through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
+ */
+const devicePaths: readonly Path[] = [
+  {
+    name: "device merge",
+    async run(production) {
+      const { accepted, attempt } = carried(production);
+      const { store, handle, merge, rowId } = await deviceField(
+        `verdict_${Math.random().toString(36).slice(2)}`,
+        production.field,
+      );
+      const read = async () =>
+        ((await store.doc.read("roots", rowId)) as Record<string, unknown>)[production.field] ??
+        emptyMergeValue(production.field);
+      try {
+        for (const frame of accepted) await merge(frame.slice().buffer);
+      } catch (error) {
+        return `accepted prefix refused: ${String(error)}`;
+      }
+      const before = await read();
+      let refusal: string | undefined;
+      const admission = await merge(joined(attempt)).then(
+        () => "admitted" as const,
+        (error: unknown) => {
+          refusal = refusalCode(error) ?? /refused (\w+)$/.exec(String(error))?.[1];
+          return "refused" as const;
+        },
+      );
+      const after = await read();
+      await handle.close();
+      await store.close();
+      return { admission, before, after, code: refusal } satisfies Outcome;
+    },
+  },
+  ...(["pull", "checkpoint", "hydrate"] as const).map((name): Path => ({
+    name: `device ${name}`,
+    async run(production) {
+      const hook = (
+        nativeModule() as unknown as {
+          testkitSemanticAttempt?: (
+            kind: string,
+            path: string,
+            accepted: string[],
+            attempt: string[],
+          ) => string;
+        }
+      ).testkitSemanticAttempt;
+      if (hook === undefined) {
+        return "the native artifact has no testkit hooks: build it with CONVEX_EMBEDDED_NATIVE_FEATURES=testkit";
+      }
+      const outcome = JSON.parse(
+        hook(production.field, name, [...production.accepted], [...production.attempt]),
+      ) as { error?: string; admission: "admitted" | "refused"; code: string | null } & Outcome;
+      if (outcome.error !== undefined) return outcome.error;
+      return { ...outcome, code: outcome.code ?? undefined };
+    },
+  })),
+];
+
+/**
+ * Every semantic-invalid case through every ingest path — the hosted component's structural
+ * commit, fold import, checkpoint import and restore, and the device's merge, pull, checkpoint and
+ * hydrate — held to one judge, and every path that refuses names the same refusal.
+ */
+describe("semantic verdicts", () => {
+  test.each(semanticCases.map((entry) => [entry.key, entry] as const))(
+    "%s",
+    async (_, { verdict, production }) => {
+      const refusals = new Map<string, string | undefined>();
+      const misses: string[] = [];
+      for (const path of [...hostedPaths, ...devicePaths]) {
+        const outcome = await path.run(production);
+        const reason = miss(verdict, outcome);
+        if (reason !== undefined) misses.push(`${path.name}: ${reason}`);
+        if (typeof outcome !== "string" && outcome.admission === "refused") {
+          refusals.set(path.name, outcome.code);
+        }
+      }
+      expect(misses).toEqual([]);
+      const paths = [...hostedPaths, ...devicePaths].map(({ name }) => name);
+      expect(Object.fromEntries(refusals), "every path names the case's refusal").toEqual(
+        "refused" in verdict
+          ? Object.fromEntries(paths.map((name) => [name, verdict.refused]))
+          : {},
+      );
+    },
+  );
 });
 
 describe("object keys are data", () => {
