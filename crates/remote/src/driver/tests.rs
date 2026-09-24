@@ -6815,29 +6815,56 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
 }
 
 /// A transport that panics on its first wait. `trap` catches the panic where it is raised, so
-/// the hook has run and nothing unwinds: the actor then hangs with every channel open, exactly
+/// the hook has run and nothing unwinds, then halts the thread with every channel open, exactly
 /// as a wasm actor thread does once its abort traps.
 struct PanickingTransport {
     trap: bool,
+    /// Transport calls the actor made after its trap: a trapped thread runs nothing more.
+    after: Arc<std::sync::atomic::AtomicUsize>,
+    trapped: bool,
+}
+
+impl PanickingTransport {
+    fn new(trap: bool) -> Self {
+        Self {
+            trap,
+            after: Arc::default(),
+            trapped: false,
+        }
+    }
+
+    fn used(&self) {
+        if self.trapped {
+            self.after.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 impl RemoteTransport for PanickingTransport {
     fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
+        self.used();
         future::ready(Ok(())).boxed()
     }
 
     fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        self.used();
         future::ready(Ok(())).boxed()
     }
 
     fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        self.used();
         future::ready(Ok(TransportEvent::Timeout)).boxed()
     }
 
     fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         if self.trap {
             assert!(std::panic::catch_unwind(|| panic!("injected actor trap")).is_err());
-            return future::pending().boxed();
+            self.trapped = true;
+            // A trap halts the thread where it stands. Returning a pending wait instead would let
+            // the actor poll its commands in the same turn and answer a caller the trap stranded.
+            loop {
+                std::thread::park();
+            }
         }
         panic!("injected actor panic");
     }
@@ -6926,7 +6953,7 @@ async fn a_malformed_settlement_reaches_every_waiting_caller_as_the_actors_typed
 async fn an_actor_panic_reaches_waiting_callers_as_a_typed_exit() {
     let mut driver = test_driver(
         test_store("remote-actor-panic-exit.db"),
-        PanickingTransport { trap: false },
+        PanickingTransport::new(false),
     );
     driver.session.connected = true;
     let handle = driver.handle();
@@ -6945,7 +6972,7 @@ async fn an_actor_panic_reaches_waiting_callers_as_a_typed_exit() {
 async fn a_trapped_actor_still_answers_its_callers_and_its_run_with_the_panic() {
     let mut driver = test_driver(
         test_store("remote-actor-trap-exit.db"),
-        PanickingTransport { trap: true },
+        PanickingTransport::new(true),
     );
     driver.session.connected = true;
     let handle = driver.handle();
@@ -6960,6 +6987,42 @@ async fn a_trapped_actor_still_answers_its_callers_and_its_run_with_the_panic() 
         .await
         .expect("a trapped actor must not leave its run waiting");
     assert_panic_exit(&finished.unwrap_err(), "injected actor trap");
+}
+
+/// A caller whose command is queued before the actor reaches its trap is still answered with the
+/// panic: a trapped actor serves nothing more, so the exit it published is the only answer. The
+/// interleaving is pinned by queueing the pull before the actor starts and letting the actor run
+/// to its trap before the caller is polled again.
+#[tokio::test]
+async fn a_caller_queued_before_the_trap_is_answered_with_the_panic() {
+    let transport = PanickingTransport::new(true);
+    let after = Arc::clone(&transport.after);
+    let mut driver = test_driver(test_store("remote-actor-trap-queued.db"), transport);
+    driver.session.connected = true;
+    let handle = driver.handle();
+    let end = driver.end();
+    let mut pulled = Box::pin(handle.pull_ready(false));
+    assert!(futures_util::poll!(pulled.as_mut()).is_pending());
+    let _trapped = run_on_own_thread(driver);
+    tokio::time::timeout(Duration::from_secs(5), end.finished())
+        .await
+        .expect("the trap publishes the actor's exit")
+        .unwrap_err();
+    let deadline = std::time::Instant::now() + Duration::from_millis(250);
+    while after.load(std::sync::atomic::Ordering::SeqCst) == 0
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        after.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the actor served a command after its trap"
+    );
+    let pulled = tokio::time::timeout(Duration::from_secs(5), pulled)
+        .await
+        .expect("a trapped actor must not leave its caller waiting");
+    assert_panic_exit(&pulled.unwrap_err(), "injected actor trap");
 }
 
 /// The applied settlement a hosted push answers with, as the one fixture the browser actor's
