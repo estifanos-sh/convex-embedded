@@ -245,18 +245,25 @@ export default defineSchema({
     fieldId: v.id("fields"),
     epoch: v.number(),
     checkpointId: v.id("checkpoints"),
+    /** The build its pages belong to; absent on a finding, whose field rebuilds on its next fold. */
+    build: v.optional(v.string()),
     groups: v.optional(v.string()),
+    /** The cell and map values index; absent once a group carries what it does not keep yet. */
+    values: v.optional(v.string()),
     causal: v.optional(v.string()),
     count: v.number(),
     finding: v.optional(v.string()),
-  }).index("by_checkpointid", ["checkpointId"]),
+  })
+    .index("by_checkpointid", ["checkpointId"])
+    .index("by_fieldid", ["fieldId"]),
 
-  /** An arena's content-addressed pages, per field so a fold retires the ones it replaced. */
+  /** An arena's content-addressed pages, per field and build, so dead builds are collected whole. */
   arenaPages: defineTable({
     fieldId: v.id("fields"),
+    build: v.string(),
     digest: v.string(),
     bytes: v.bytes(),
-  }).index("by_fieldid_and_digest", ["fieldId", "digest"]),
+  }).index("by_fieldid_and_build_and_digest", ["fieldId", "build", "digest"]),
 
   blobs: defineTable({
     hash: v.string(),

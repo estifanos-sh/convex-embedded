@@ -47,7 +47,9 @@ const effectPage = {
 const foldArgs = { fieldId: v.id("fields"), epoch: v.number() };
 const arenaFold = v.union(
   v.object({
+    build: v.string(),
     groups: v.string(),
+    values: v.optional(v.string()),
     causal: v.string(),
     count: v.number(),
     pages: v.array(v.object({ digest: v.string(), bytes: v.bytes() })),

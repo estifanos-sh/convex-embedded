@@ -26,7 +26,7 @@ afterEach(() => vi.restoreAllMocks());
 /** One device assigning a map key per group, as the product fold cost bench authors it. */
 class Author {
   readonly #actor: Uint8Array;
-  readonly #clock = new Clock(0n);
+  readonly #clock: Clock;
   readonly frames: Frame[] = [];
   #counter = 0n;
 
@@ -34,8 +34,10 @@ class Author {
     readonly at: Address,
     readonly actorId = "07070707070707070707070707070707",
     readonly value = "v",
+    readonly epoch = 0n,
   ) {
     this.#actor = unhex(actorId);
+    this.#clock = new Clock(epoch);
   }
 
   async next(): Promise<MergeEffect> {
@@ -45,7 +47,7 @@ class Author {
     const frame = new Frame(
       {
         groupId,
-        epoch: 0n,
+        epoch: this.epoch,
         authorContextRoot: unhex(this.#clock.root),
         authorContext: this.#clock.context.leaves,
       },
@@ -132,13 +134,13 @@ test.each(sizes)(
 );
 
 /** The field's newest checkpoint as stored, and the canonical replay of its whole log. */
-async function stored(host: Host, at: Address) {
+async function stored(host: Host, at: Address, epoch = 0) {
   const fieldId = await host.fieldId(at);
   return await host.convex.run(async (ctx) => {
     const [checkpoint] = await ctx.db
       .query("checkpoints")
       .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
+        q.eq("fieldId", fieldId).eq("epoch", epoch),
       )
       .order("desc")
       .take(1);
@@ -161,7 +163,7 @@ async function stored(host: Host, at: Address) {
     const effects = await ctx.db
       .query("effects")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
-        q.eq("fieldId", fieldId).eq("epoch", 0),
+        q.eq("fieldId", fieldId).eq("epoch", epoch),
       )
       .collect();
     const canonical = new FieldEngine(0n);
@@ -170,18 +172,16 @@ async function stored(host: Host, at: Address) {
       .query("arenaRoots")
       .withIndex("by_checkpointid", (q) => q.eq("checkpointId", checkpoint._id))
       .unique();
-    const load = async (digest: string) =>
-      (
-        await ctx.db
-          .query("arenaPages")
-          .withIndex("by_fieldid_and_digest", (q) => q.eq("fieldId", fieldId).eq("digest", digest))
-          .first()
-      )?.bytes;
-    const held = new Set(
-      (await ctx.db.query("arenaPages").collect())
-        .filter((page) => page.fieldId === fieldId)
-        .map((page) => page.digest),
+    const held = (await ctx.db.query("arenaPages").collect()).filter(
+      (page) => page.fieldId === fieldId,
     );
+    // One read of the table: walking a whole index page by page is more index ranges than one
+    // Convex function may read.
+    const live = new Map(
+      held.filter((page) => page.build === root?.build).map((page) => [page.digest, page.bytes]),
+    );
+    const load = async (digest: string) => live.get(digest);
+
     const records = root?.groups === undefined ? undefined : await Arena.records(root.groups, load);
     return {
       arena: {
@@ -189,7 +189,9 @@ async function stored(host: Host, at: Address) {
         records: records
           ?.map((record) => ({ ...record, height: record.height.toString() }))
           .toSorted((left, right) => (left.id < right.id ? -1 : 1)),
-        pages: held.size,
+        pages: held.length,
+        values:
+          root?.values === undefined ? undefined : await Arena.observations(root.values, load),
       },
       checkpoint,
       blob,
@@ -200,6 +202,7 @@ async function stored(host: Host, at: Address) {
       canonical: {
         bytes: canonical.snapshot()?.buffer,
         clock: new TextDecoder().decode(canonical.exportClock()),
+        table: canonical.materialized("doc").table,
       },
     };
   });
@@ -288,8 +291,17 @@ test.each([1, 2, 3])(
     );
     const scratch = await Arena.insert("", expected, async () => undefined);
     expect(folded.arena.root?.groups).toBe(scratch.groups);
-    // Retired pages go with the fold that replaced them: what is held is the one live tree.
-    expect(folded.arena.pages).toBe(new Set(scratch.pages.map((page) => page.digest)).size + 1);
+    // The values index reads as State materializes the field.
+    expect(folded.arena.values).toEqual(folded.canonical.table);
+    // Retired pages go with the fold that replaced them: nothing is left for collection.
+    const fieldId = await host.fieldId(at);
+    expect(
+      await host.convex.run(async (ctx) => {
+        const field = await ctx.db.get("fields", fieldId);
+        if (field === null) throw new Error("field missing");
+        return await new Arena(ctx).collect(field, folded.checkpoint._id, 4096);
+      }),
+    ).toEqual({ deleted: 0, isDone: true });
     // Every fold after the first rewrote one blob in place.
     expect(blobs.size).toBeLessThanOrEqual(3);
   },
@@ -621,8 +633,11 @@ test("the shadow arena rebuilds where it is missing, and a corrupt page is a fin
     const root = folded.arena.root?.groups ?? "";
     const page = await ctx.db
       .query("arenaPages")
-      .withIndex("by_fieldid_and_digest", (q) =>
-        q.eq("fieldId", folded.checkpoint.fieldId).eq("digest", root),
+      .withIndex("by_fieldid_and_build_and_digest", (q) =>
+        q
+          .eq("fieldId", folded.checkpoint.fieldId)
+          .eq("build", folded.arena.root?.build ?? "")
+          .eq("digest", root),
       )
       .first();
     if (page === null) throw new Error("root page missing");
@@ -642,4 +657,83 @@ test("the shadow arena rebuilds where it is missing, and a corrupt page is a fin
   folded = await stored(host, at);
   expect(folded.arena.root?.finding).toBeUndefined();
   expect(folded.arena.root?.groups).toBe((await canonical()).groups);
+});
+
+test("a restore opens an epoch whose arena its first fold rebuilds; collection takes the old epoch's", async () => {
+  const at: Address = { table: "documents", rowId: "documents:restored", field: "body" };
+  const host = new Host();
+  const authors = [
+    new Author(at, "2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"),
+    new Author(at, "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"),
+  ];
+  const grow = async (count: number, from: readonly Author[]) => {
+    for (let index = 0; index < count; index += 1) {
+      const author = from[index % from.length];
+      if (author === undefined) throw new Error("author missing");
+      expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+    }
+  };
+  const fold = async (epoch: number) =>
+    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch });
+  await grow(64, authors);
+  await fold(0);
+  const revision = await host.convex.mutation(api.rev.create, {
+    table: at.table,
+    rowId: at.rowId,
+    deleted: false,
+  });
+  await grow(8, authors);
+  await fold(0);
+  const before = await stored(host, at);
+  expect(before.arena.root?.groups).toBeDefined();
+  await host.convex.mutation(api.rev.restore, {
+    table: at.table,
+    rowId: at.rowId,
+    revId: revision.revId,
+  });
+  const opened = await stored(host, at, 1);
+  expect(opened.arena.root).toBeNull();
+  const restored = Checkpoint.decode(new Uint8Array(opened.bytes)).frames;
+  expect(restored.every((frame) => frame.epoch === 1n)).toBe(true);
+
+  const later = new Author(at, "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c", "w", 1n);
+  await grow(8, [later]);
+  await fold(1);
+  const folded = await stored(host, at, 1);
+  const expected = [...restored, ...later.frames]
+    .map(Arena.record)
+    .toSorted((left, right) => (left.id < right.id ? -1 : 1));
+  expect(folded.arena.root?.finding).toBeUndefined();
+  expect(folded.arena.root?.epoch).toBe(1);
+  expect(folded.arena.root?.count).toBe(expected.length);
+  expect(folded.arena.root?.groups).toBe(
+    (await Arena.insert("", expected, async () => undefined)).groups,
+  );
+  const engine = new FieldEngine(1n);
+  engine.import(new Checkpoint([...restored, ...later.frames]).encode().slice().buffer);
+  expect(folded.arena.values).toEqual(engine.materialized("doc").table);
+
+  // The epoch-0 arena is dead: collection deletes its root and pages in bounded steps, then
+  // finds nothing more.
+  const fieldId = await host.fieldId(at);
+  const collect = () =>
+    host.convex.run(async (ctx) => {
+      const field = await ctx.db.get("fields", fieldId);
+      if (field === null) throw new Error("field missing");
+      return await new Arena(ctx).collect(field, folded.checkpoint._id, 16);
+    });
+  let steps = 0;
+  let total = 0;
+  for (let step = await collect(); ; step = await collect()) {
+    steps += 1;
+    total += step.deleted;
+    expect(step.deleted).toBeLessThanOrEqual(16);
+    if (step.isDone) break;
+  }
+  expect(steps).toBeGreaterThan(1);
+  expect(total).toBeGreaterThan(before.arena.pages);
+  expect(await collect()).toEqual({ deleted: 0, isDone: true });
+  const after = await stored(host, at, 1);
+  expect(after.arena.root?.groups).toBe(folded.arena.root?.groups);
+  expect(after.arena.pages).toBe(folded.arena.pages - before.arena.pages);
 });

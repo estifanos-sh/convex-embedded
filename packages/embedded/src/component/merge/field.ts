@@ -190,6 +190,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       frames,
       heights,
       clock,
+      `${field.epoch}:${Effects.cursor(last)}`,
       async () =>
         checkpoint === undefined
           ? []
