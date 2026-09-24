@@ -528,3 +528,93 @@ fn a_concurrent_insert_seeks_its_predecessor_in_history_flat_work() {
         );
     }
 }
+
+fn insert_at(id: &str, after: Option<&str>, text: &str) -> Operation {
+    Operation::TextInsert {
+        id: id.to_owned(),
+        container_id: "text".to_owned(),
+        after_scalar_id: after.map(str::to_owned),
+        text: text.to_owned(),
+    }
+}
+
+/// Every delivery order of concurrent insertions landing in a gap whose order labels have run
+/// out, beside hidden and retracted siblings, renders one text: a first group writes enough
+/// insertions at the document's start to exhaust the labels there and relabel them.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release relabel sweep")]
+fn concurrent_insertions_converge_across_relabel_windows() {
+    let dense = (0..5_000)
+        .map(|ordinal| insert_at(&format!("base:1:{ordinal}"), None, "x"))
+        .collect::<Vec<_>>();
+    let groups = [
+        group("base:1", &[], dense),
+        group("a:1", &[], vec![insert_at("a:1:0", None, "lo")]),
+        group(
+            "zed:1",
+            &["base:1"],
+            vec![
+                insert_at("zed:1:0", None, "hi"),
+                insert_at("zed:1:1", Some("base:1:2500/0"), "mid"),
+                Operation::TextRetract {
+                    id: "zed:1:2".to_owned(),
+                    container_id: "text".to_owned(),
+                    scalar_ids: (2_490..2_500)
+                        .map(|ordinal| format!("base:1:{ordinal}/0"))
+                        .collect(),
+                },
+            ],
+        ),
+        group(
+            "b:1",
+            &["base:1"],
+            vec![insert_at("b:1:0", Some("base:1:2500/0"), "hidden")],
+        ),
+        group(
+            "b:2",
+            &["b:1"],
+            vec![Operation::GroupVisibilityAssign {
+                id: "b:2:0".to_owned(),
+                group_id: "b:1".to_owned(),
+                visible: false,
+            }],
+        ),
+    ];
+    let mut relabelled = 0;
+    let mut rendered = None;
+    let mut order = (0..groups.len()).collect::<Vec<_>>();
+    let mut visit = |order: &[usize]| {
+        let mut doc = Doc::new();
+        for index in order {
+            doc.engine.deliver(&groups[*index]).expect("group delivers");
+        }
+        relabelled += doc.state().work().take().schedule;
+        let observed = doc.engine.observe();
+        match &rendered {
+            None => rendered = Some(observed),
+            Some(first) => assert_eq!(&observed, first, "delivery {order:?}"),
+        }
+    };
+    permute(&mut order, 0, &mut visit);
+    assert!(relabelled > 0, "the dense gap never relabelled");
+    let text = rendered.expect("a delivery")["text"]["text"]
+        .as_str()
+        .expect("text")
+        .to_owned();
+    assert!(text.starts_with("hi"));
+    assert!(text.ends_with("lo"));
+    assert!(!text.contains("hidden"));
+    assert_eq!(text.chars().count(), 2 + 5_000 - 10 + 3 + 2);
+}
+
+fn permute(order: &mut [usize], at: usize, visit: &mut impl FnMut(&[usize])) {
+    if at == order.len() {
+        visit(order);
+        return;
+    }
+    for index in at..order.len() {
+        order.swap(at, index);
+        permute(order, at + 1, visit);
+        order.swap(at, index);
+    }
+}

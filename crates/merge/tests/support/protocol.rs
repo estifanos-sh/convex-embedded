@@ -219,9 +219,25 @@ pub(crate) fn evaluate(
     scenario: &Scenario,
     delivery: &[String],
 ) -> Result<Value, merge::EngineError> {
-    let mut engine = merge::Engine::new(&scenario.epoch, &scenario.containers)?;
-    let definitions: HashMap<&str, &Group> = scenario
-        .groups
+    Ok(engine(
+        &scenario.epoch,
+        &scenario.containers,
+        &scenario.groups,
+        delivery,
+    )?
+    .observe())
+}
+
+/// The engine that delivers `delivery`, named from `groups`, in order: the one scenario loop every
+/// Rust fixture runner shares.
+pub(crate) fn engine(
+    epoch: &str,
+    containers: &[Container],
+    groups: &[Group],
+    delivery: &[String],
+) -> Result<merge::Engine, merge::EngineError> {
+    let mut engine = merge::Engine::new(epoch, containers)?;
+    let definitions: HashMap<&str, &Group> = groups
         .iter()
         .map(|group| (group.id.as_str(), group))
         .collect();
@@ -231,5 +247,5 @@ pub(crate) fn evaluate(
             .unwrap_or_else(|| panic!("delivery names unknown group {id}"));
         engine.deliver(group)?;
     }
-    Ok(engine.observe())
+    Ok(engine)
 }
