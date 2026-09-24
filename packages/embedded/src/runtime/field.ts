@@ -447,6 +447,18 @@ export class Field<
         method: "operation.get",
         args,
       }),
+    /** The contributions that directly replaced one: each saw it and no other that saw it. */
+    replacement: Object.freeze({
+      list: (args: {
+        id: OperationId<S>;
+        paginationOpts: PaginationOpts;
+      }): Promise<Page<Contribution<S, FieldValue<S>>>> =>
+        this.read({
+          address: { kind: ROOT_KINDS[this.address.kind], ref: null },
+          method: "operation.replacement.list",
+          args,
+        }),
+    }),
   });
 
   readonly change = Object.freeze({

@@ -80,6 +80,10 @@ interface Common<S> {
   activity: Read<Empty, Activity>;
   "inert.list": Read<Paged, binding.Page<binding.InertEntry<S>>>;
   "operation.get": Read<{ id: binding.OperationId<S> }, binding.Contribution<S, Value<S>> | null>;
+  "operation.replacement.list": Read<
+    { id: binding.OperationId<S> } & Paged,
+    binding.Page<binding.Contribution<S, Value<S>>>
+  >;
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
@@ -277,7 +281,7 @@ export const FieldValue = {
       case "container":
         return Object.freeze({ id: Identity.decode<S, never>(object.id), kind: kind(object.kind) });
       case "array":
-        return list(FieldValue.decode<S>, "array value")(object.items);
+        return list((item) => FieldValue.decode<S>(item), "array value")(object.items);
       case "object":
         return Object.freeze(
           Object.fromEntries(
@@ -310,7 +314,8 @@ export const FieldValue = {
     if (input instanceof ArrayBuffer) {
       return { type: "bytes", base64: base64(new Uint8Array(input)) };
     }
-    if (Array.isArray(input)) return { type: "array", items: input.map(FieldValue.encode) };
+    if (Array.isArray(input))
+      return { type: "array", items: input.map((item) => FieldValue.encode(item)) };
     const object = fields(input, "field value");
     const ref = containerRef(object);
     if (ref !== undefined)
@@ -351,7 +356,7 @@ const treeEntry = <S>(input: unknown): binding.TreeEntry<S, Value<S>> => {
   const object = fields(input, "tree entry");
   return Object.freeze({
     id: Identity.decode<S, "node">(object.id),
-    parentNodeId: nullable(Identity.decode<S, "node">)(object.parentNodeId),
+    parentNodeId: nullable((id) => Identity.decode<S, "node">(id))(object.parentNodeId),
     positionId: Identity.decode<S, "position:tree">(object.positionId),
     value: FieldValue.decode<S>(object.value),
   });
@@ -434,7 +439,7 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
     container: changedContainer<S>(object.container),
     owners: list(changedContainer<S>, "change owners")(object.owners),
   };
-  const element = Identity.decode<S, "element">;
+  const element = (id: unknown) => Identity.decode<S, "element">(id);
   switch (object.type) {
     case "reset":
       return Object.freeze({ ...base, type: "reset" });
@@ -473,8 +478,8 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
       return Object.freeze({
         ...base,
         type: "text",
-        left: nullable(ScalarId.decode<S>)(object.left),
-        right: nullable(ScalarId.decode<S>)(object.right),
+        left: nullable((id) => ScalarId.decode<S>(id))(object.left),
+        right: nullable((id) => ScalarId.decode<S>(id))(object.right),
         removed: list(scalarRun<S>, "removed scalars")(object.removed),
         values: list(changedText<S>, "text values")(object.values),
       });
@@ -573,15 +578,16 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
     activity,
     "inert.list": page(inertEntry<S>),
     "operation.get": nullable(contribution<S>),
+    "operation.replacement.list": page(contribution<S>),
   };
-  const position = { "position.capture": Identity.decode<S, never> };
+  const position = { "position.capture": (id: unknown) => Identity.decode<S, never>(id) };
   return {
     cell: { get: nullable(cellEntry<S>), "operation.list": contributions<S>, ...shared },
     count: { get: (input) => integer(input, "count"), ...shared },
     set: {
       get: nullable(cellEntry<S>),
       has: (input) => boolean(input, "membership"),
-      list: page(FieldValue.decode<S>),
+      list: page((value) => FieldValue.decode<S>(value)),
       ...shared,
     },
     map: {

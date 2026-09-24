@@ -226,6 +226,13 @@ struct OperationListArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReplacementListArgs {
+    id: MergeToken,
+    pagination_opts: MergeReadPagination,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentityArgs {
     id: MergeToken,
@@ -335,99 +342,151 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         let (kind, address, method, args) = request.into_parts()?;
         match (kind, method.as_str()) {
-            (_, "inert.list") => {
+            (_, "inert.list" | "operation.get" | "operation.replacement.list" | "activity") => {
+                self.field_read(&address, &method, args)
+            }
+            (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree, _) => {
+                self.ordered_read(kind, &address, &method, args)
+            }
+            _ => self.unordered_read(kind, &address, &method, args),
+        }
+    }
+
+    /// Reads of the field as a whole, or of any container regardless of its kind.
+    fn field_read(
+        &self,
+        address: &MergeReadContainer,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<MergeMaterializedReadResult, StorageError> {
+        match method {
+            "inert.list" => {
                 let args = decode_args::<ListArgs>(args)?;
                 MergeMaterializedReadResult::encode(
-                    &self.inert_list(&address, args.pagination_opts)?,
+                    &self.inert_list(address, args.pagination_opts)?,
                 )
             }
-            (_, "operation.get") => {
+            "operation.get" => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.operation_get(&address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.operation_get(address, &args.id)?)
             }
-            (kind @ (ContainerKind::Cell | ContainerKind::Map), "operation.list") => {
-                MergeMaterializedReadResult::encode(&self.operation_list(
-                    &address,
-                    kind,
-                    decode_args::<OperationListArgs>(args)?,
-                )?)
-            }
-            (_, "activity") => {
+            "activity" => {
                 decode_args::<EmptyArgs>(args)?;
-                let activity = self.activity(&address)?.map(|activity| match activity {
+                let activity = self.activity(address)?.map(|activity| match activity {
                     ContainerActivity::Active => "active",
                     ContainerActivity::Dormant => "dormant",
                 });
                 MergeMaterializedReadResult::encode(&activity)
             }
-            (
-                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
-                "position.capture",
-            ) => MergeMaterializedReadResult::encode(&self.position_capture(&address, args, kind)?),
+            "operation.replacement.list" => {
+                let args = decode_args::<ReplacementListArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.operation_replacement_list(
+                    address,
+                    &args.id,
+                    args.pagination_opts,
+                )?)
+            }
+            _ => Err(read_error(format!("unsupported read {method}"))),
+        }
+    }
+
+    /// Reads of a cell, count, set, or map.
+    fn unordered_read(
+        &self,
+        kind: ContainerKind,
+        address: &MergeReadContainer,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<MergeMaterializedReadResult, StorageError> {
+        match (kind, method) {
+            (kind @ (ContainerKind::Cell | ContainerKind::Map), "operation.list") => {
+                MergeMaterializedReadResult::encode(&self.operation_list(
+                    address,
+                    kind,
+                    decode_args::<OperationListArgs>(args)?,
+                )?)
+            }
             (ContainerKind::Cell, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                let value = self.cell_get(&address)?.map(|(operation_id, value)| {
+                let value = self.cell_get(address)?.map(|(operation_id, value)| {
                     serde_json::json!({ "operationId": operation_id, "value": value })
                 });
                 MergeMaterializedReadResult::encode(&value)
             }
             (ContainerKind::Count, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.count_get(&address)?)
+                MergeMaterializedReadResult::encode(&self.count_get(address)?)
             }
             (ContainerKind::Set, "has") => {
                 let args = decode_args::<ValueArgs>(args)?;
                 let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
-                MergeMaterializedReadResult::encode(&self.set_has(&address, &value)?)
+                MergeMaterializedReadResult::encode(&self.set_has(address, &value)?)
             }
             (ContainerKind::Set, "get") => {
                 let args = decode_args::<ValueArgs>(args)?;
                 let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
-                let entry = self.set_get(&address, &value)?.map(|(operation_id, value)| {
+                let entry = self.set_get(address, &value)?.map(|(operation_id, value)| {
                     serde_json::json!({ "operationId": operation_id, "value": value })
                 });
                 MergeMaterializedReadResult::encode(&entry)
             }
             (ContainerKind::Set, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.set_list(&address, args.pagination_opts)?)
+                MergeMaterializedReadResult::encode(&self.set_list(address, args.pagination_opts)?)
             }
             (ContainerKind::Map, "get") => {
                 let args = decode_args::<KeyArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.map_get(&address, &args.key)?)
+                MergeMaterializedReadResult::encode(&self.map_get(address, &args.key)?)
             }
             (ContainerKind::Map, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.map_list(&address, args.pagination_opts)?)
+                MergeMaterializedReadResult::encode(&self.map_list(address, args.pagination_opts)?)
             }
+            _ => Err(read_error(format!("unsupported read {kind:?}.{method}"))),
+        }
+    }
+
+    /// Reads of a sequence, text, or tree.
+    fn ordered_read(
+        &self,
+        kind: ContainerKind,
+        address: &MergeReadContainer,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<MergeMaterializedReadResult, StorageError> {
+        match (kind, method) {
+            (
+                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
+                "position.capture",
+            ) => MergeMaterializedReadResult::encode(&self.position_capture(address, args, kind)?),
             (ContainerKind::Sequence, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.sequence_get(&address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.sequence_get(address, &args.id)?)
             }
             (ContainerKind::Sequence, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.sequence_list(
-                    &address,
+                    address,
                     args.position.as_ref(),
                     args.pagination_opts,
                 )?)
             }
             (ContainerKind::Sequence, "range") => {
                 let args = decode_args::<RangeArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.sequence_range(&address, &args)?)
+                MergeMaterializedReadResult::encode(&self.sequence_range(address, &args)?)
             }
             (ContainerKind::Text, "range") => {
                 let args = decode_args::<RangeArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.text_range(&address, &args)?)
+                MergeMaterializedReadResult::encode(&self.text_range(address, &args)?)
             }
             (ContainerKind::Tree, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.tree_get(&address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.tree_get(address, &args.id)?)
             }
             (ContainerKind::Tree, "list") => {
                 let args = decode_args::<TreeListArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.tree_list(
-                    &address,
+                    address,
                     args.parent_node_id.as_ref(),
                     args.position.as_ref(),
                     args.pagination_opts,
@@ -435,12 +494,12 @@ impl<'a> MergeMaterializedReader<'a> {
             }
             (ContainerKind::Text, "get") => {
                 let args = decode_args::<TextIdentityArgs>(args)?;
-                MergeMaterializedReadResult::encode(&self.text_get(&address, &args.id)?)
+                MergeMaterializedReadResult::encode(&self.text_get(address, &args.id)?)
             }
             (ContainerKind::Text, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.text_list(
-                    &address,
+                    address,
                     args.position.as_ref(),
                     args.pagination_opts,
                 )?)
@@ -448,7 +507,7 @@ impl<'a> MergeMaterializedReader<'a> {
             (ContainerKind::Text, "mark.list") => {
                 let args = decode_args::<TextMarkListArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.text_mark_list(
-                    &address,
+                    address,
                     &args.scalar_id,
                     args.pagination_opts,
                 )?)
@@ -666,6 +725,43 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
+    /// The contributions that directly replaced one, a page at a time. Only the root names the
+    /// field.
+    fn operation_replacement_list(
+        &self,
+        address: &MergeReadContainer,
+        id: &MergeToken,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadOperationEntry>, StorageError> {
+        let MergeReadContainer::Root { .. } = address else {
+            return Err(read_error("operations are read through the field's root"));
+        };
+        let operation = self
+            .checked_identity(id, IdentityKind::Operation)?
+            .operation_id()
+            .map_err(read_error)?;
+        self.with_engine(|engine| {
+            let materialized = engine.materialized();
+            let (total, _) = materialized
+                .replacers(&operation, 0, 0)
+                .ok_or_else(|| read_error("operation is no contribution a slot holds"))?;
+            self.window(
+                &format!("root:operation.replacement.list:{}", id.key),
+                total,
+                pagination,
+                |offset, limit| {
+                    let (_, entries) = materialized
+                        .replacers(&operation, offset, limit)
+                        .ok_or_else(|| read_error("operation is no contribution a slot holds"))?;
+                    Ok(entries
+                        .into_iter()
+                        .map(|entry| self.operation_entry(engine, entry))
+                        .collect())
+                },
+            )
+        })
+    }
+
     /// The contributions to a cell or one map key, or only the maximal ones, a page at a time.
     fn operation_list(
         &self,
@@ -690,6 +786,7 @@ impl<'a> MergeMaterializedReader<'a> {
             let (total, _) = materialized
                 .contributions(container, key, maximal, 0, 0)
                 .ok_or_else(|| read_error("container is not active"))?;
+            let (sealed, count) = Self::basis_parts(engine, container, &selector, key)?;
             let named = key.unwrap_or_default();
             let selector = format!(
                 "{selector}:operation.list:{maximal}:{}:{named}",
@@ -708,10 +805,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 page,
                 basis: self
                     .basis_codec()
-                    .encode(
-                        selector.as_bytes(),
-                        u64::try_from(total).map_err(read_error)?,
-                    )
+                    .encode(&sealed, count)
                     .map_err(read_error)?,
                 total: total.to_string(),
             })
@@ -1687,12 +1781,59 @@ impl<'a> MergeMaterializedReader<'a> {
         }
     }
 
+    /// Whether `basis` still names the slot's maximal set: the same contributions, in order.
+    pub(crate) fn basis_holds(
+        &self,
+        address: &MergeReadContainer,
+        kind: ContainerKind,
+        key: Option<&str>,
+        basis: &str,
+    ) -> Result<(), StorageError> {
+        let stale = || read_error("basis no longer names the slot's maximal contributions");
+        self.with_engine(|engine| {
+            let (container, selector) = self.resolve_kind(engine, address, kind)?;
+            let (sealed, count) = Self::basis_parts(engine, container, &selector, key)?;
+            let held = self
+                .basis_codec()
+                .decode(&sealed, basis)
+                .map_err(|_| stale())?;
+            if held != count {
+                return Err(stale());
+            }
+            Ok(())
+        })
+    }
+
+    /// What a basis seals: the slot, and its maximal contributions in order.
+    fn basis_parts(
+        engine: &Engine,
+        container: &str,
+        selector: &str,
+        key: Option<&str>,
+    ) -> Result<(Vec<u8>, u64), StorageError> {
+        let maximal = engine
+            .materialized()
+            .maximal(container, key)
+            .ok_or_else(|| read_error("container is not active"))?;
+        let count = u64::try_from(maximal.len()).map_err(read_error)?;
+        let named = key.unwrap_or_default();
+        let mut sealed =
+            format!("{selector}:{}:{}:{named}", key.is_some(), named.len()).into_bytes();
+        for operation in maximal {
+            let operation =
+                operation.ok_or_else(|| read_error("a contribution has no production identity"))?;
+            sealed.extend_from_slice(operation.as_bytes());
+        }
+        Ok((sealed, count))
+    }
+
+    /// A basis outlives writes to other slots, so it binds no materialized version.
     fn basis_codec(&self) -> ScopedCursor<'_> {
         ScopedCursor {
             domain: BASIS_DOMAIN,
             key: self.cursor_key,
             scope: &self.scope,
-            version: self.version,
+            version: 0,
             max_encoded_bytes: MAX_CURSOR_BYTES,
         }
     }
@@ -2205,10 +2346,10 @@ mod tests {
         let (all, pages) = contributions(&reader, false);
         assert_eq!(all.len(), 71);
         assert_eq!(all[70].disposition, "replaced");
-        assert_ne!(
+        assert_eq!(
             pages[0].basis,
             reader_basis(&reader, true),
-            "each listing has its own basis"
+            "every listing of a slot names its one maximal set"
         );
     }
 
@@ -2317,7 +2458,61 @@ mod tests {
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 4, [0x55; 32]);
         let (_, pages) = contributions(&later, false);
         let (_, earlier) = contributions(&reader, false);
-        assert_ne!(pages[0].basis, earlier[0].basis, "a basis names its cut");
+        assert_eq!(
+            pages[0].basis, earlier[0].basis,
+            "a basis names the slot's maximal set, not the field's cut"
+        );
+    }
+
+    fn basis_holds(field: &MergeField, version: i64, basis: &str) -> Result<(), StorageError> {
+        MergeMaterializedReader::new(field, MergeFieldKind::Doc, scope(), version, [0x55; 32])
+            .basis_holds(&root_map(), ContainerKind::Map, Some("title"), basis)
+    }
+
+    #[test]
+    fn a_basis_holds_until_the_slots_maximal_set_changes() {
+        let mut field = contested(2);
+        let reader =
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32]);
+        let basis = reader_basis(&reader, true);
+        assert!(basis_holds(&field, 3, &basis).is_ok());
+        let mut forged = basis.clone().into_bytes();
+        forged[0] = if forged[0] == b'A' { b'B' } else { b'A' };
+        assert!(basis_holds(&field, 3, &String::from_utf8(forged).unwrap()).is_err());
+        assert!(
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32])
+                .basis_holds(&root_map(), ContainerKind::Map, Some("other"), &basis)
+                .is_err(),
+            "another key's basis"
+        );
+
+        let unseen = field
+            .fork()
+            .author(MergeFieldKind::Doc, [150; 16], 7, &title("late"))
+            .expect("a contribution concurrent with the read");
+        field
+            .author(
+                MergeFieldKind::Doc,
+                [151; 16],
+                7,
+                &[AuthoredOperation::MapAssign {
+                    container: None,
+                    key: "elsewhere".to_owned(),
+                    value: CanonicalValue::Null,
+                }],
+            )
+            .expect("an unrelated write");
+        assert!(
+            basis_holds(&field, 4, &basis).is_ok(),
+            "a write to another slot leaves the basis holding"
+        );
+        field
+            .admit(MergeFieldKind::Doc, &unseen)
+            .expect("admit the concurrent contribution");
+        assert!(
+            basis_holds(&field, 5, &basis).is_err(),
+            "a contribution the reader never saw makes the basis stale"
+        );
     }
 
     #[test]

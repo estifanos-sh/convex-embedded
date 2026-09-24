@@ -9,6 +9,7 @@ import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
+import type { PlanValue } from "../../src/merge/plan";
 import type { ContainerRef, PointObservation } from "../../src/merge/binding";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { Update, operationText } from "../../src/merge/frame";
@@ -2758,7 +2759,7 @@ describe("operation provenance", () => {
       paginationOpts: { numItems: 64, cursor: null },
     });
     expect(conflict).toMatchObject({ isDone: true, total: 1n });
-    expect(conflict.basis).not.toBe(head.basis);
+    expect(conflict.basis).toBe(head.basis);
     await expect(
       handle.root.operation.list({
         key: "title",
@@ -2772,6 +2773,102 @@ describe("operation provenance", () => {
         paginationOpts: { numItems: 1, cursor: head.continueCursor },
       }),
     ).rejects.toThrow();
+    await handle.close();
+    await store.close();
+  });
+
+  test("a resolution holds only against the basis it read", async () => {
+    const { store, handle, title } = await field(
+      "resolve",
+      "roots|000000000000400080000000000000c4",
+    );
+    await title("first");
+    const second = await title("second");
+    const basis = async () =>
+      (
+        await handle.root.operation.list({
+          key: "title",
+          maximal: true,
+          paginationOpts: { numItems: 64, cursor: null },
+        })
+      ).basis;
+    const read = await basis();
+    await handle.author((group) => {
+      group.map.assign({ target: group.root, key: "elsewhere", value: 1 });
+      return null;
+    });
+    expect(await basis()).toBe(read);
+    const resolved = await handle.author((group) => {
+      group.map.assign({ target: group.root, key: "title", value: "resolved", basis: read });
+      return null;
+    });
+    const conflict = await handle.root.operation.list({
+      key: "title",
+      maximal: true,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(conflict.total).toBe(1n);
+    expect(first(conflict.page).groupId.key).toBe(resolved.id.key);
+    const replaced = await handle.root.operation.list({
+      key: "title",
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    const secondEntry = first(replaced.page.filter((entry) => entry.groupId.key === second.id.key));
+    const links = await handle.operation.replacement.list({
+      id: secondEntry.operationId,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(links.page.map((entry) => entry.groupId.key)).toEqual([resolved.id.key]);
+
+    await expect(
+      handle.author((group) => {
+        group.map.assign({ target: group.root, key: "title", value: "stale", basis: read });
+        return null;
+      }),
+    ).rejects.toThrow(/basis/);
+    await handle.close();
+    await store.close();
+  });
+
+  test("a resolution re-creates a nested value and never republishes an existing container", async () => {
+    const { store, handle } = await field("nested", "roots|000000000000400080000000000000c5");
+    await handle.author((group) => {
+      group.map.assign({ target: group.root, key: "page", value: group.map() });
+      return null;
+    });
+    const existing = first(
+      [await handle.root.get({ key: "page" })].flatMap((entry) => entry ?? []),
+    );
+    const read = (
+      await handle.root.operation.list({
+        key: "page",
+        maximal: true,
+        paginationOpts: { numItems: 64, cursor: null },
+      })
+    ).basis;
+    await expect(
+      handle.author((group) => {
+        group.map.assign({
+          target: group.root,
+          key: "page",
+          value: forged<PlanValue>(existing.value),
+          basis: read,
+        });
+        return null;
+      }),
+    ).rejects.toThrow();
+    await handle.author((group) => {
+      const page = group.map();
+      group.map.assign({ target: page, key: "title", value: "kept" });
+      group.map.assign({ target: group.root, key: "page", value: page, basis: read });
+      return null;
+    });
+    const conflict = await handle.root.operation.list({
+      key: "page",
+      maximal: true,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(conflict.total).toBe(1n);
     await handle.close();
     await store.close();
   });

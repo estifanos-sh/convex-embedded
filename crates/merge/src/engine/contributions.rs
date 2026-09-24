@@ -6,8 +6,12 @@
 //! priority (a group's height exceeds every height it merged), and what an author saw is closed
 //! under causality, so the maximal set is the live contributions no higher maximal one saw.
 
+use std::sync::Arc;
+
+use imbl::{HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap};
+
 use super::order::{Chunk, Item, Order};
-use super::{OpRef, Priority};
+use super::{OpKey, OpRef, Priority};
 
 #[derive(Clone)]
 pub(super) struct Contribution {
@@ -29,15 +33,114 @@ impl Item for Contribution {
 pub(super) struct Contributions {
     retained: Order<Contribution>,
     maximal: Order<Contribution>,
+    /// Each actor's contributions: an author saw every earlier group of its own actor, so only
+    /// the latest one per actor that a contribution saw can be one it directly replaced.
+    actors: PersistentOrdMap<Arc<str>, PersistentOrdMap<Priority, OpRef>>,
+    /// What directly replaced each contribution, and what each one directly replaced.
+    replacers: PersistentMap<OpKey, PersistentOrdMap<Priority, OpRef>>,
+    replaced: PersistentMap<OpKey, Vec<OpRef>>,
+    /// Contributions released once: only one of these can return beneath a contribution that saw
+    /// it, since causal delivery brings nothing an author saw after what it wrote.
+    departed: PersistentSet<OpKey>,
 }
 
 impl Contributions {
     pub(super) fn retain(&mut self, op: &OpRef) {
         insert(&mut self.retained, op);
+        self.actors
+            .entry(Arc::clone(&op.group.actor))
+            .or_default()
+            .insert(op.priority(), op.clone());
+        self.link(op);
+        if self.departed.remove(&op.key()).is_some() {
+            for above in self.first_seers(op) {
+                self.unlink(&above);
+                self.link(&above);
+            }
+        }
     }
 
     pub(super) fn release(&mut self, op: &OpRef) {
         remove(&mut self.retained, &op.priority());
+        if let Some(own) = self.actors.get_mut(&op.group.actor) {
+            own.remove(&op.priority());
+            if own.is_empty() {
+                self.actors.remove(&op.group.actor);
+            }
+        }
+        self.unlink(op);
+        let above: Vec<OpRef> = self
+            .replacers
+            .remove(&op.key())
+            .map(|replacers| replacers.values().cloned().collect())
+            .unwrap_or_default();
+        for replacer in &above {
+            self.unlink(replacer);
+            self.link(replacer);
+        }
+        self.departed.insert(op.key());
+    }
+
+    /// The contributions `op` directly replaced: per actor, the latest one it saw, less any other
+    /// such one saw. Costs the slot's actors times the contributions concurrent with `op`.
+    fn direct(&self, op: &OpRef) -> Vec<OpRef> {
+        let priority = op.priority();
+        let latest: Vec<&OpRef> = self
+            .actors
+            .values()
+            .filter_map(|own| {
+                own.range(..priority.clone())
+                    .rev()
+                    .map(|(_, candidate)| candidate)
+                    .find(|candidate| op.saw(candidate))
+            })
+            .collect();
+        latest
+            .iter()
+            .filter(|candidate| {
+                !latest
+                    .iter()
+                    .any(|other| other.key() != candidate.key() && other.saw(candidate))
+            })
+            .map(|candidate| (*candidate).clone())
+            .collect()
+    }
+
+    /// Per actor, the earliest contribution above `op` that saw it: the only ones that can have
+    /// replaced it directly.
+    fn first_seers(&self, op: &OpRef) -> Vec<OpRef> {
+        let priority = op.priority();
+        self.actors
+            .values()
+            .filter_map(|own| {
+                own.range(priority.clone()..)
+                    .map(|(_, candidate)| candidate)
+                    .find(|candidate| candidate.key() != op.key() && candidate.saw(op))
+                    .cloned()
+            })
+            .collect()
+    }
+
+    fn link(&mut self, op: &OpRef) {
+        let direct = self.direct(op);
+        for replaced in &direct {
+            self.replacers
+                .entry(replaced.key())
+                .or_default()
+                .insert(op.priority(), op.clone());
+        }
+        self.replaced.insert(op.key(), direct);
+    }
+
+    fn unlink(&mut self, op: &OpRef) {
+        for replaced in self.replaced.remove(&op.key()).unwrap_or_default() {
+            if let Some(replacers) = self.replacers.get_mut(&replaced.key()) {
+                replacers.remove(&op.priority());
+                if replacers.is_empty() {
+                    self.replacers.remove(&replaced.key());
+                }
+            }
+        }
     }
 
     /// `op` joins the live contributions: it is maximal unless a maximal one saw it, and it
@@ -107,6 +210,22 @@ impl Contributions {
             page.push(entry.op.clone());
         }
         (length, page)
+    }
+
+    /// The contributions that directly replaced `op`: each saw it, and saw no other contribution
+    /// that saw it. How many, and the `limit` of them from `offset`, by descending priority.
+    pub(super) fn replacers(&self, op: &OpRef, offset: usize, limit: usize) -> (usize, Vec<OpRef>) {
+        let Some(replacers) = self.replacers.get(&op.key()) else {
+            return (0, Vec::new());
+        };
+        let page = replacers
+            .values()
+            .rev()
+            .skip(offset)
+            .take(limit)
+            .cloned()
+            .collect();
+        (replacers.len(), page)
     }
 
     /// Walk work a page of `limit` from `offset` costs: chunks and entries examined.
@@ -450,5 +569,48 @@ mod tests {
             work[1] <= work[0] + 8,
             "100k page grew with history: {work:?}"
         );
+    }
+
+    fn replacers(cell: &CellState, op: &OpRef) -> Vec<String> {
+        ids(&cell.contributions().replacers(op, 0, 64).1)
+    }
+
+    #[test]
+    fn replacement_links_name_only_direct_replacers() {
+        let root = assign(0, 0, 1, &[]);
+        let left = assign(1, 1, 2, &[&root]);
+        let right = assign(1, 1, 3, &[&root]);
+        let join = assign(2, 2, 4, &[&left, &right]);
+        let skip = assign(3, 3, 5, &[&root, &left]);
+        let mut cell = CellState::default();
+        for op in [&root, &left, &right, &join, &skip] {
+            cell.add(op);
+        }
+        assert_eq!(replacers(&cell, &root), ids(&[right.clone(), left.clone()]));
+        assert_eq!(replacers(&cell, &left), ids(&[skip.clone(), join.clone()]));
+        assert_eq!(replacers(&cell, &right), ids(std::slice::from_ref(&join)));
+        assert!(replacers(&cell, &join).is_empty());
+        let (count, first) = cell.contributions().replacers(&left, 1, 1);
+        assert_eq!((count, ids(&first)), (2, ids(std::slice::from_ref(&join))));
+
+        cell.remove(&left);
+        assert_eq!(
+            replacers(&cell, &root),
+            ids(&[skip.clone(), right.clone()]),
+            "an undone replacer hands its links to what replaced it"
+        );
+        cell.add(&left);
+        assert_eq!(replacers(&cell, &root), ids(&[right.clone(), left.clone()]));
+        assert_eq!(replacers(&cell, &left), ids(&[skip, join]));
+    }
+
+    #[test]
+    fn a_link_costs_the_slot_actors_not_its_history() {
+        let (cell, ops) = chain(100_000);
+        assert_eq!(
+            replacers(&cell, &ops[500]),
+            ids(std::slice::from_ref(&ops[501]))
+        );
+        assert!(replacers(&cell, &ops[99_999]).is_empty());
     }
 }

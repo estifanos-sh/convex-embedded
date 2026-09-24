@@ -176,7 +176,16 @@ export interface PlanGroup<
    */
   require(observation: RangeObservation<unknown>, holds: "members"): void;
   readonly cell: (() => PlanContainer<"cell">) & {
-    assign(args: { target: PlanTarget<"cell">; value: PlanValue }): PlanSymbol<"operation">;
+    /**
+     * Assigns the explicit cell target. With `basis`, the assignment resolves the conflict that
+     * basis was read from, and the group is refused unless the cell's maximal contributions are
+     * still exactly the ones it names.
+     */
+    assign(args: {
+      target: PlanTarget<"cell">;
+      value: PlanValue;
+      basis?: string;
+    }): PlanSymbol<"operation">;
   };
   readonly count: (() => PlanContainer<"count">) & {
     add(args: { target: PlanTarget<"count">; delta: bigint }): PlanSymbol<"operation">;
@@ -198,12 +207,15 @@ export interface PlanGroup<
      * Assigns a key on the explicit map target.
      *
      * The assignment is ordered with every other operation in this group and becomes visible only
-     * when the whole group is accepted.
+     * when the whole group is accepted. With `basis`, it resolves the key's conflict that basis was
+     * read from, and the group is refused unless the key's maximal contributions are still
+     * exactly the ones it names.
      */
     assign(args: {
       target: PlanTarget<"map">;
       key: string;
       value: PlanValue;
+      basis?: string;
     }): PlanSymbol<"operation">;
     /** Removes the value currently associated with `key` on the explicit map target. */
     retract(args: { target: PlanTarget<"map">; key: string }): PlanSymbol<"operation">;
@@ -352,6 +364,13 @@ const external = (input: unknown): Wire => {
   };
 };
 
+const basis = (input: unknown): { basis?: string } => {
+  if (input === undefined) return {};
+  if (typeof input !== "string" || input.length === 0)
+    throw new Error("A basis is a read's sealed basis");
+  return { basis: input };
+};
+
 /** The token a requirement names as evidence, or `null` when the slot was observed empty. */
 const evidence = (identity: unknown) => (identity === null ? null : external(identity).token);
 
@@ -436,6 +455,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
             type: "cellAssign",
             target: this.#target(args.target, "container:cell"),
             value: this.#value(args.value),
+            ...basis(args.basis),
           }),
       }),
       count: Object.assign(() => create("count"), {
@@ -472,6 +492,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
             target: this.#target(args.target, "container:map"),
             key: this.#key(args.key),
             value: this.#value(args.value),
+            ...basis(args.basis),
           }),
         retract: (args: Args<PlanGroup["map"]["retract"]>) =>
           this.#operation({

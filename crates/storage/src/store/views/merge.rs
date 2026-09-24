@@ -129,6 +129,32 @@ impl Author<'_> {
             let field = txn.store().merge_author_field(request)?;
             let (result, group_id, update) = txn.atomic(|| {
                 let scope = txn.merge_lineage_ensure(&field.at())?;
+                let bases = plan.bases(field.kind.root())?;
+                if !bases.is_empty() {
+                    let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "basis no longer names the slot's maximal contributions".to_owned(),
+                        )
+                    })?;
+                    let cursor_key = txn.merge_materialized_cursor_key()?;
+                    txn.merge_field_current_read(&manifest, |doc| {
+                        let reader = crate::field::MergeMaterializedReader::new(
+                            doc,
+                            field.kind,
+                            scope,
+                            manifest.version,
+                            cursor_key,
+                        );
+                        bases.iter().try_for_each(|basis| {
+                            reader.basis_holds(
+                                &basis.address,
+                                basis.kind,
+                                basis.key.as_deref(),
+                                &basis.basis,
+                            )
+                        })
+                    })?;
+                }
                 let reservation =
                     txn.merge_writer_reserve_field_in_transaction(&field.at(), field.kind)?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;

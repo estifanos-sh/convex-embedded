@@ -600,6 +600,51 @@ impl<'a> Materialized<'a> {
         Some((length, page))
     }
 
+    /// The maximal contributions of a cell or map key by descending priority: what a basis seals.
+    /// Costs the conflict's width.
+    #[must_use]
+    pub fn maximal(
+        self,
+        container_id: &str,
+        key: Option<&str>,
+    ) -> Option<Vec<Option<OperationId>>> {
+        let (_, page) = match (key, &self.slot_any(container_id)?.out) {
+            (None, KindState::Cell(state)) => state.contributions().page(true, 0, usize::MAX),
+            (Some(key), KindState::Map(state)) => state
+                .contributions(key)
+                .map_or((0, Vec::new()), |held| held.page(true, 0, usize::MAX)),
+            _ => return None,
+        };
+        Some(page.iter().map(super::OpRef::production_id).collect())
+    }
+
+    /// The contributions that directly replaced `operation` in its slot, by descending priority:
+    /// how many, and the `limit` from `offset`. `None` when no active slot holds it.
+    #[must_use]
+    pub fn replacers(
+        self,
+        operation: &OperationId,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(usize, Vec<MaterializedContribution>)> {
+        let op = self.op(operation)?;
+        let container = op.operation().container_id()?.to_owned();
+        self.contribution_of(&container, &op)?;
+        let (length, page) = match (&self.slot_any(&container)?.out, op.operation()) {
+            (KindState::Cell(state), _) => state.contributions().replacers(&op, offset, limit),
+            (KindState::Map(state), super::Operation::MapAssign { key, .. }) => {
+                state.contributions(key)?.replacers(&op, offset, limit)
+            }
+            _ => return None,
+        };
+        Some((
+            length,
+            page.iter()
+                .filter_map(|replacer| self.contribution_of(&container, replacer))
+                .collect(),
+        ))
+    }
+
     /// One operation of the field by its production bytes, when it is a contribution an active
     /// cell or map holds now.
     #[must_use]

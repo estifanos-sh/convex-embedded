@@ -118,7 +118,59 @@ pub struct MergeAuthorPlan {
     result: MergeAuthorProjection,
 }
 
+/// A resolving assignment's basis, checked against the field before the group is authored.
+pub(crate) struct MergeAuthorBasis {
+    pub(crate) address: super::read::MergeReadContainer,
+    pub(crate) kind: ContainerKind,
+    pub(crate) key: Option<String>,
+    pub(crate) basis: String,
+}
+
 impl MergeAuthorPlan {
+    /// Every basis the plan's assignments name. A basis observes an existing slot, so one naming
+    /// a container this plan creates is refused.
+    pub(crate) fn bases(&self, root: ContainerKind) -> Result<Vec<MergeAuthorBasis>, StorageError> {
+        self.commands
+            .iter()
+            .filter_map(|command| match command {
+                MergeAuthorCommand::CellAssign {
+                    target,
+                    basis: Some(basis),
+                    ..
+                } => Some((target, ContainerKind::Cell, None, basis)),
+                MergeAuthorCommand::MapAssign {
+                    target,
+                    key,
+                    basis: Some(basis),
+                    ..
+                } => Some((target, ContainerKind::Map, Some(key), basis)),
+                _ => None,
+            })
+            .map(|(target, kind, key, basis)| {
+                let address = match target {
+                    MergeAuthorTarget::Root if kind == root => {
+                        super::read::MergeReadContainer::Root { kind }
+                    }
+                    MergeAuthorTarget::External { token } => {
+                        super::read::MergeReadContainer::Dynamic {
+                            id: token.clone(),
+                            kind,
+                        }
+                    }
+                    MergeAuthorTarget::Root | MergeAuthorTarget::Slot { .. } => {
+                        return Err(author_error("a basis observes an existing cell or map key"))
+                    }
+                };
+                Ok(MergeAuthorBasis {
+                    address,
+                    kind,
+                    key: key.cloned(),
+                    basis: basis.clone(),
+                })
+            })
+            .collect()
+    }
+
     pub fn from_json(json: &str) -> Result<Self, StorageError> {
         if json.len() > AUTHOR_PLAN_MAX_BYTES {
             return Err(author_error("plan exceeds its byte limit"));
@@ -143,6 +195,8 @@ enum MergeAuthorCommand {
         slot: u32,
         target: MergeAuthorTarget,
         value: MergeAuthorPlanValue,
+        #[serde(default)]
+        basis: Option<String>,
     },
     CountAdd {
         slot: u32,
@@ -164,6 +218,8 @@ enum MergeAuthorCommand {
         target: MergeAuthorTarget,
         key: String,
         value: MergeAuthorPlanValue,
+        #[serde(default)]
+        basis: Option<String>,
     },
     MapRetract {
         slot: u32,
@@ -1061,6 +1117,7 @@ impl MergeFieldDraft {
                 slot,
                 target,
                 value,
+                basis: _,
             } => {
                 let target = Self::target(slots, &target)?;
                 let operation =
@@ -1100,6 +1157,7 @@ impl MergeFieldDraft {
                 target,
                 key,
                 value,
+                basis: _,
             } => {
                 let target = Self::target(slots, &target)?;
                 let operation =

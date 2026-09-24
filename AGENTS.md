@@ -136,12 +136,25 @@ with its own `disposition`, decided per contribution and never by the page it la
 projection prefers another), `replaced` (a live contribution's author saw it), or `retracted` (a
 retraction covers it). `operation.list({ maximal: true })` pages only the `current` and
 `concurrent` ones: the slot's conflict. `field.operation.get` answers one operation token of the
-field. Every page carries a sealed `basis` that names the snapshot and the whole listed set's
-size, never the page, and `total` counts that set, so a page is complete only when it holds
-`total` entries. A resolution is an ordinary later group whose author saw each contribution its
-basis names; a contribution its author never saw stays maximal. A resolution never republishes an
-existing dynamic container: a nested value is created again in the resolving group. The default
-projection's total priority is a separate decision, and conflict facts never change it.
+field, and `field.operation.replacement.list` pages the contributions that directly replaced it:
+each saw it, and saw no other contribution that saw it. Every page carries a sealed `basis` naming
+the slot's maximal contributions, the same on every page of every listing of the slot, and `total`
+counts the listing, so a page is complete only when it holds `total` entries. A basis survives
+writes to other slots and goes stale when the slot's maximal set changes. A resolution is an
+ordinary `assign` in a later group that names the `basis` it read; authoring refuses it unless
+the slot's maximal set is still exactly that basis, and a contribution that arrives after the
+resolution was authored stays maximal beside it. A resolution never republishes an existing
+dynamic container: a nested value is created again in the resolving group. A contribution's
+provenance is its group: listings carry `groupId`, never an actor or replica identity, and whether
+the application authorized a group is its settlement, not a disposition; a rejected group's
+contributions leave every listing with it. The author of a replaced contribution reads it as
+every reader does: `replaced`, with its replacement links and unchanged payload, and `current` or
+`concurrent` again if its replacers are undone. Text-mark and placement slots are not listed yet:
+a mark's slot is one scalar and key, so a mark contributes to every scalar it covers and its
+conflict is derived from the covering marks rather than kept per slot; a placement's current
+holder is decided by the tree cycle law as well as priority, so it needs a `discarded`
+disposition first. The default projection's total priority is a separate decision, and conflict
+facts never change it.
 A `Transaction` is the atomic boundary across several fields and rows:
 `transaction.stage(field, plan)` authors one group per field without applying it, and
 `transaction.commit(mutation, args)` runs one application mutation that forwards every staged
