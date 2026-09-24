@@ -28,6 +28,10 @@ enum KeptValue {
     Set(Vec<CanonicalValue>),
     Map(Vec<MaterializedMapEntry>),
     Sequence(Vec<MaterializedSequenceEntry>),
+    /// A sequence the delivery only inserts into and retracts from: the change is read off the
+    /// delivery, and all the baseline keeps is which of the elements it retracts were rendered —
+    /// the whole sequence would cost each delivered group the length of the list.
+    SequenceEdits(HashSet<String>),
     Text(Arc<Vec<MaterializedTextScalar>>),
     /// A text the delivery only inserts into, retracts from, and marks: the change is read off
     /// the delivery, and all the baseline keeps is which of the scalars it retracts were
@@ -79,6 +83,25 @@ fn marked_spans(
         })
         .flat_map(|scalar_ids| materialized.text_marked_span(container, scalar_ids))
         .collect()
+}
+
+/// The sequence inserts and retracts `groups` aim at `container`, when they are all that aims at
+/// it.
+fn sequence_edits<'a>(groups: &'a [Group], container: &str) -> Option<Vec<&'a Operation>> {
+    let mut edits = Vec::new();
+    for operation in groups.iter().flat_map(|group| group.operations.iter()) {
+        if operation.container_id() != Some(container) {
+            continue;
+        }
+        if !matches!(
+            operation,
+            Operation::SequenceInsert { .. } | Operation::SequenceRetract { .. }
+        ) {
+            return None;
+        }
+        edits.push(operation);
+    }
+    (!edits.is_empty()).then_some(edits)
 }
 
 /// What a change derivation reads of the engine as it stood before a delivery, kept instead of
@@ -168,15 +191,28 @@ pub(super) struct ChangeCommit<'a> {
 }
 
 fn structural(group: &Group) -> bool {
-    group.operations.iter().any(|operation| {
-        !matches!(
-            operation,
-            Operation::TextInsert { .. }
-                | Operation::TextRetract { .. }
-                | Operation::TextMarkAssign { .. }
-                | Operation::TextMarkRetract { .. }
-        )
+    group.operations.iter().any(|operation| match operation {
+        Operation::TextInsert { .. }
+        | Operation::TextRetract { .. }
+        | Operation::TextMarkAssign { .. }
+        | Operation::TextMarkRetract { .. } => false,
+        // An element that holds no container places a value and publishes no owner.
+        Operation::SequenceInsert { value, .. } | Operation::MapAssign { value, .. } => {
+            holds_container(value)
+        }
+        _ => true,
     })
+}
+
+fn holds_container(value: &CanonicalValue) -> bool {
+    match value {
+        CanonicalValue::Container { .. } => true,
+        CanonicalValue::Array { items } => items.iter().any(holds_container),
+        CanonicalValue::Object { entries } => {
+            entries.iter().any(|entry| holds_container(&entry.value))
+        }
+        _ => false,
+    }
 }
 
 /// `engine.changes().since(before, ...)`: the journal items one engine's state adds to another.
@@ -274,9 +310,25 @@ impl ChangeBaseline {
                 ContainerKind::Count => KeptValue::Count(materialized.count(&id)),
                 ContainerKind::Set => KeptValue::Set(materialized.set(&id).unwrap_or_default()),
                 ContainerKind::Map => KeptValue::Map(materialized.map(&id).unwrap_or_default()),
-                ContainerKind::Sequence => {
-                    KeptValue::Sequence(materialized.sequence(&id).unwrap_or_default())
-                }
+                ContainerKind::Sequence => match sequence_edits(&self.delivery, &id) {
+                    Some(edits) => KeptValue::SequenceEdits(
+                        edits
+                            .iter()
+                            .filter_map(|operation| match operation {
+                                Operation::SequenceRetract { element_id, .. } => Some(element_id),
+                                _ => None,
+                            })
+                            .filter(|element| {
+                                materialized
+                                    .sequence_entry(&id, element)
+                                    .flatten()
+                                    .is_some()
+                            })
+                            .cloned()
+                            .collect(),
+                    ),
+                    None => KeptValue::Sequence(materialized.sequence(&id).unwrap_or_default()),
+                },
                 ContainerKind::Text => match text_edits(&self.delivery, &id) {
                     Some(edits) => KeptValue::TextEdits {
                         visible: edits
@@ -609,6 +661,10 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
+        if let Some(KeptValue::SequenceEdits(visible)) = self.before.values.get(id) {
+            self.derive_sequence_edits(id, visible, container, owners, items);
+            return;
+        }
         let before = self.before.sequence(id);
         let after = self.after.materialized().sequence(id).unwrap_or_default();
         if before == after {
@@ -636,6 +692,61 @@ impl ChangeCommit<'_> {
                 .map(sequence_entry)
                 .collect(),
         }));
+    }
+
+    /// The change a delivery of sequence inserts and retracts made, read off the operations: each
+    /// insert that renders is one element between its rendered neighbours, and each retract
+    /// removes the element it names when that was rendered before and is not now.
+    fn derive_sequence_edits(
+        &self,
+        id: &str,
+        visible_before: &HashSet<String>,
+        container: &ChangeAddress,
+        owners: &[ChangeAddress],
+        items: &mut Vec<ChangeItem>,
+    ) {
+        let after = self.after.materialized();
+        let item = |left, right, removed, values| {
+            ChangeItem::Sequence(SequenceChange {
+                tag: SequenceTag::Sequence,
+                version: self.version.to_string(),
+                is_last: false,
+                origin: self.origin.clone(),
+                container: container.clone(),
+                owners: owners.to_vec(),
+                left,
+                right,
+                removed,
+                values,
+            })
+        };
+        for operation in sequence_edits(&self.before.delivery, id).unwrap_or_default() {
+            match operation {
+                Operation::SequenceInsert { element_id, .. } => {
+                    let Some(entry) = after.sequence_entry(id, element_id).flatten() else {
+                        continue;
+                    };
+                    let Some((left, right)) = after.sequence_visible_neighbours(id, element_id)
+                    else {
+                        continue;
+                    };
+                    items.push(item(left, right, Vec::new(), vec![sequence_entry(entry)]));
+                }
+                Operation::SequenceRetract { element_id, .. } => {
+                    if !visible_before.contains(element_id)
+                        || after.sequence_entry(id, element_id).flatten().is_some()
+                    {
+                        continue;
+                    }
+                    let Some((left, right)) = after.sequence_visible_neighbours(id, element_id)
+                    else {
+                        continue;
+                    };
+                    items.push(item(left, right, vec![element_id.clone()], Vec::new()));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn derive_text(
@@ -1193,6 +1304,106 @@ mod tests {
             assert_eq!(items.len(), 1, "{expected}");
             assert_eq!(type_name(&items[0]), expected);
             assert!(item_is_last(&items[0]));
+        }
+    }
+
+    /// A sequence delivery of inserts and retracts, derived off the delivery alone, reports what
+    /// the whole before-and-after diff reports.
+    #[test]
+    fn sequence_edits_derive_what_the_whole_diff_derives() {
+        let mut current = engine(ContainerKind::Sequence);
+        let mut inserted: Vec<String> = Vec::new();
+        for step in 1..=60_usize {
+            let counter = u64::try_from(step).expect("step");
+            let id = format!("{ACTOR}:{counter}:0");
+            let operation = if counter.is_multiple_of(4) && !inserted.is_empty() {
+                let element_id = inserted.remove(step * 7 % inserted.len());
+                Operation::SequenceRetract {
+                    id,
+                    container_id: "field".to_owned(),
+                    element_id,
+                }
+            } else {
+                let anchor =
+                    (!inserted.is_empty()).then(|| inserted[step * 5 % inserted.len()].clone());
+                inserted.push(id.clone());
+                Operation::SequenceInsert {
+                    id: id.clone(),
+                    container_id: "field".to_owned(),
+                    element_id: id,
+                    after_position_id: anchor,
+                    value: CanonicalValue::String {
+                        value: counter.to_string(),
+                    },
+                }
+            };
+            let dependencies = if counter > 1 {
+                vec![format!("{ACTOR}:{}", counter - 1)]
+            } else {
+                Vec::new()
+            };
+            let delivered = group(ACTOR, counter, dependencies, vec![operation]);
+            let edits = current
+                .changes()
+                .baseline(std::slice::from_ref(&delivered))
+                .expect("edits baseline");
+            let whole = current.changes().whole().expect("whole baseline");
+            let mut after = current.clone();
+            after.deliver(&delivered).expect("delivery");
+            let from_edits = after
+                .changes()
+                .since(&edits, ordinary(counter), counter, None)
+                .expect("edits change");
+            let from_whole = after
+                .changes()
+                .since(&whole, ordinary(counter), counter, None)
+                .expect("whole change");
+            assert_eq!(
+                serde_json::to_value(&from_edits).expect("json"),
+                serde_json::to_value(&from_whole).expect("json"),
+                "delivery {counter}"
+            );
+            current = after;
+        }
+    }
+
+    /// A map delivery of plain assignments, derived without the whole engine, reports what the
+    /// whole before-and-after diff reports.
+    #[test]
+    fn plain_map_assignments_derive_what_the_whole_diff_derives() {
+        let mut current = engine(ContainerKind::Map);
+        for counter in 1..=40_u64 {
+            let delivered = group(
+                if counter % 3 == 0 { OTHER } else { ACTOR },
+                counter,
+                Vec::new(),
+                vec![Operation::MapAssign {
+                    id: format!("{ACTOR}:{counter}:0"),
+                    container_id: "field".to_owned(),
+                    key: format!("k{}", counter % 7),
+                    value: CanonicalValue::String {
+                        value: counter.to_string(),
+                    },
+                }],
+            );
+            let kept = current
+                .changes()
+                .baseline(std::slice::from_ref(&delivered))
+                .expect("kept baseline");
+            let whole = current.changes().whole().expect("whole baseline");
+            let mut after = current.clone();
+            after.deliver(&delivered).expect("delivery");
+            let json = |baseline| {
+                serde_json::to_value(
+                    after
+                        .changes()
+                        .since(baseline, ordinary(counter), counter, None)
+                        .expect("change"),
+                )
+                .expect("json")
+            };
+            assert_eq!(json(&kept), json(&whole), "delivery {counter}");
+            current = after;
         }
     }
 

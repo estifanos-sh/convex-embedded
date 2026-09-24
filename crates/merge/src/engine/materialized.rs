@@ -293,6 +293,19 @@ impl<'a> Materialized<'a> {
         Some(state.entry(element_id))
     }
 
+    /// The rendered elements either side of `element_id`'s place in the sequence.
+    pub(super) fn sequence_visible_neighbours(
+        self,
+        container_id: &str,
+        element_id: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let slot = self.slot(container_id, ContainerKind::Sequence)?;
+        let KindState::Sequence(state) = &slot.out else {
+            unreachable!("the slot kind was checked")
+        };
+        state.visible_neighbours(element_id)
+    }
+
     #[must_use]
     pub fn sequence_page(
         self,

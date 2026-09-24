@@ -577,9 +577,9 @@ fn devices_offline_for_long_divergent_histories_converge_without_losing_an_ackno
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release-only scale sweep")]
 fn the_divergence_sweep_reports_counted_cost_per_group() {
-    // `DIVERGENCE_SWEEP=16x1000,...` runs chosen points; the largest outlasts a test timeout.
+    // `DIVERGENCE_SWEEP=3x1000,16x150,...` runs other points.
     let points = std::env::var("DIVERGENCE_SWEEP").map_or_else(
-        |_| vec![(3, 150), (8, 500)],
+        |_| vec![(3, 150), (8, 500), (16, 1_000)],
         |points| {
             points
                 .split(',')
@@ -602,4 +602,89 @@ fn the_divergence_sweep_reports_counted_cost_per_group() {
             report.allocations_per_group
         );
     }
+}
+
+/// Allocations per group of pulling `size` groups of one device's history into a fresh device,
+/// for the body and the document separately.
+fn import_cost(size: usize) -> (u64, u64) {
+    let base = base();
+    let source = store(&format!("divergence_import_source_{size}.db"));
+    let empty = Order {
+        body: Vec::new(),
+        doc: Vec::new(),
+    };
+    source
+        .remote()
+        .page()
+        .write(&page(&base, &empty, "cursor:base"))
+        .unwrap();
+    let row = row_of(&source)["_id"].as_str().unwrap().to_owned();
+    let list = list(&source, &row);
+    let (mut body, mut doc) = (Vec::new(), Vec::new());
+    for commit in 0..size {
+        let committed = source
+            .doc()
+            .commit(
+                WriteBatch {
+                    merge_ops: vec![splice(&row, 0, 0, "x")],
+                    ..WriteBatch::default()
+                },
+                &CommitOptions::default(),
+            )
+            .unwrap();
+        body.extend(committed.merge_ops);
+        doc.extend(author(
+            &source,
+            &row,
+            &json!([{"type": "sequenceInsert", "slot": 0,
+                     "target": {"type": "external", "token": list},
+                     "anchor": {"type": "end"},
+                     "value": {"type": "string", "value": format!("{commit}")}}]),
+        ));
+    }
+    let measure = |order: Order, name: &str| {
+        let target = store(&format!("divergence_import_{name}_{size}.db"));
+        target
+            .remote()
+            .page()
+            .write(&page(&base, &empty, "cursor:base"))
+            .unwrap();
+        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        target
+            .remote()
+            .page()
+            .write(&page(&base, &order, "cursor:import"))
+            .unwrap();
+        (ALLOCATIONS.load(Ordering::Relaxed) - before) / u64::try_from(size).unwrap()
+    };
+    let body_cost = measure(
+        Order {
+            body: effects(&body.iter().collect::<Vec<_>>()),
+            doc: Vec::new(),
+        },
+        "body",
+    );
+    let doc_cost = measure(
+        Order {
+            body: Vec::new(),
+            doc: effects(&doc.iter().collect::<Vec<_>>()),
+        },
+        "doc",
+    );
+    (body_cost, doc_cost)
+}
+
+#[test]
+fn a_pulled_tail_imports_at_a_flat_allocation_cost_per_group() {
+    let small = import_cost(100);
+    let large = import_cost(400);
+    println!("import allocations per group: 100 -> {small:?}, 400 -> {large:?}");
+    assert!(
+        large.0 <= small.0 + small.0 / 4,
+        "body: {small:?} -> {large:?}"
+    );
+    assert!(
+        large.1 <= small.1 + small.1 / 4,
+        "doc: {small:?} -> {large:?}"
+    );
 }

@@ -484,6 +484,30 @@ impl SequenceState {
         ))
     }
 
+    /// The rendered elements either side of where `element_id` stands in the walk, whether it
+    /// renders there or was retracted from there.
+    pub(super) fn visible_neighbours(
+        &self,
+        element_id: &str,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let element = self.elements.get(element_id)?;
+        let placement = element
+            .shown
+            .as_ref()
+            .or_else(|| element.placements.get_max().map(|(_, placement)| placement))?;
+        let before = self.position_index(placement, PositionAffinity::Right)?;
+        let at = |index: usize| {
+            self.page(index, 1)
+                .1
+                .into_iter()
+                .next()
+                .map(|entry| entry.element_id)
+        };
+        let left = before.checked_sub(1).and_then(at);
+        let right = at(before + usize::from(element.shown.is_some()));
+        Some((left, right))
+    }
+
     pub(super) fn position_index(&self, anchor: &str, affinity: PositionAffinity) -> Option<usize> {
         let (label, at) = self.locate(anchor)?;
         let chunk = self.order.find(label)?;
