@@ -114,6 +114,9 @@ WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id >
 pub(crate) const READ_PENDING_PAYLOADS: &str = "\
 SELECT bytes FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
 document_id = ? AND field = ? AND epoch = ? AND status = 'pending'";
+pub(crate) const COUNT_EFFECTS: &str = "\
+SELECT COUNT(*) FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
+document_id = ? AND field = ? AND epoch = ? AND status = ?";
 pub(crate) const HAS_PENDING: &str = "\
 SELECT 1 FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
 document_id = ? AND field = ? AND epoch = ? AND status = 'pending' LIMIT 1";

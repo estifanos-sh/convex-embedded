@@ -162,6 +162,18 @@ Diagnostics are spans: named, attributed, timed, and published to `trace.subscri
 and when they close. Connection state is never derived from a span. A listener observes an already
 committed local transition and cannot change it by throwing.
 
+Inventory and cut never mutate. `store.recovery().inventory().list` pages every merge field,
+at most 64 per page after an `InventoryCursor`, as its epoch, version, held flag, group counts
+by settlement (`pending`, `accepted`, `applied`, `rejected`), inert count, and one
+`FieldDisposition` — `unheld`, `rejected`, `pending`, or `settled`, the first that applies.
+`store.recovery().cut().read(at)` takes one `FieldCut` of a held field inside one read
+transaction: the stored checkpoint, the acknowledged tail after it, the pending and rejected
+drafts beside them, the accepted clock, the `state` checkpoint the history folds to, and a
+`digest` over the rest. `FieldCut::decode` refuses a cut whose digest, hashes, settlements, group
+epochs, or state disagree with the history it carries. `store.recovery().cut().restore(at, cut)`
+reinstates only the cut's own field, only while that field is absent or still at the cut's epoch,
+through the ordinary `MergeRestore` commit and its checks; drafts are carried, never restored.
+
 Identity names are not interchangeable. `runnerId` addresses transient local browser or process
 routing. `replicaId` is a durable, internal, nonzero 16-byte delivery identity scoped by the local
 store identity partition. `actorId` is the field-epoch writer identity and owns that actor's group

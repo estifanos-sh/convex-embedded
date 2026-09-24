@@ -18,7 +18,7 @@ fn fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
 
 /// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
 /// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
-fn merge_manifest_from_row(
+pub(super) fn merge_manifest_from_row(
     at: &FieldAt<'_>,
     base: usize,
     row: Row<'_>,
