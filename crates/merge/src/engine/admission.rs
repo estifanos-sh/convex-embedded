@@ -383,7 +383,7 @@ impl Engine {
             let mut containers = Vec::new();
             collect_value_containers(value, &mut containers);
             for container in containers {
-                self.judge_publication(source, value, &container)?;
+                self.judge_publication(source, &container)?;
             }
         }
         match operation {
@@ -529,24 +529,17 @@ impl Engine {
         }
     }
 
-    /// A dynamic container is published exactly once, by the group that creates it; another
-    /// group's container is judged as the republication it is before its kind.
-    fn judge_publication(
-        &self,
-        source: &OpRef,
-        value: &CanonicalValue,
-        container: &str,
-    ) -> Result<(), Refusal> {
-        let Operation::ContainerCreate { kind, .. } =
+    /// A dynamic container is published exactly once, by the group that creates it. The wire carries
+    /// a reference without its kind, and the decoder takes it from that create, so a published kind
+    /// cannot disagree with the created one.
+    fn judge_publication(&self, source: &OpRef, container: &str) -> Result<(), Refusal> {
+        let Operation::ContainerCreate { .. } =
             self.site(source, container, Accepts::Create, false)?
         else {
             return Err(Refusal::ReferenceKindMismatch);
         };
         if !same_group(source, container) {
             return Err(Refusal::OwnerNotUnique);
-        }
-        if declared_kind(value, container).is_some_and(|declared| declared != *kind) {
-            return Err(Refusal::ContainerKindMismatch);
         }
         Ok(())
     }
@@ -771,18 +764,3 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The kind a value's reference to `container` declares.
-fn declared_kind(value: &CanonicalValue, container: &str) -> Option<ContainerKind> {
-    match value {
-        CanonicalValue::Container { container_id, kind } => {
-            (container_id == container).then_some(*kind)
-        }
-        CanonicalValue::Array { items } => {
-            items.iter().find_map(|item| declared_kind(item, container))
-        }
-        CanonicalValue::Object { entries } => entries
-            .iter()
-            .find_map(|entry| declared_kind(&entry.value, container)),
-        _ => None,
-    }
-}
