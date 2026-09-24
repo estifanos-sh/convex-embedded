@@ -24,6 +24,7 @@ import { WIRE_SURFACE } from "../../src/contract/generated";
 import { MAX_MATERIALIZE_ROWS } from "../../src/component/server";
 import { seedEntropy } from "../../src/lib/entropy";
 import {
+  type HostedIntent,
   assertIntentField,
   validateCountAdd,
   validateSetField,
@@ -173,6 +174,12 @@ interface ReplayCtx {
         field: string,
         change: { update: ArrayBuffer },
       ): Promise<void>;
+      author(
+        table: string,
+        id: string,
+        field: string,
+        change: { action: string; intent: HostedIntent },
+      ): Promise<unknown>;
     };
     text: {
       splice(
@@ -1581,6 +1588,26 @@ describe("server surface", () => {
         expect.not.arrayContaining(["summary"]),
       );
     });
+  });
+
+  test("a mutation replayed from a device cannot author as the hosted writer", async () => {
+    const rowId = "counters:1";
+    const { run } = await replayHarness([], async (ctx) => {
+      await ctx.db.field.author("counters", rowId, "value", {
+        action: "a",
+        intent: { op: "add", delta: 1 },
+      });
+      return null;
+    }).then(
+      () => ({ run: Promise.resolve() }),
+      (error: unknown) => ({ run: Promise.reject(error) }),
+    );
+    await expect(run).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ConvexError &&
+        at(error.data, "code") === "EMBEDDED_REJECTED" &&
+        text(at(error.data, "reason")).includes("EMBEDDED_UNSUPPORTED"),
+    );
   });
 
   test("materializes one row once for every read in a mutation transaction", async () => {

@@ -152,6 +152,22 @@ refused group throws before anything is written, so it spends no counter. A devi
 names a hosted actor is refused as `actorMismatch`, like one naming the seed actor. A component
 function is reachable only from the application's own server code, so a job is authorized by
 being application code; it never runs on a client's behalf without the application's own check.
+Application server code reaches it as `ctx.db.field.author(table, id, field, { action, intent })`
+beside `ctx.db.field.merge`, in a mutation no device carried (an internal mutation, a scheduled
+function, a cron, or an action through `ctx.runMutation`), and it resolves `{ id, applied }`. A
+mutation replayed from a device and the device runtime refuse it with `EMBEDDED_UNSUPPORTED`,
+since a device authors through its own field handle.
+
+Guarantees a job's author relies on:
+
+| Law         | Guarantee                                                                                                                                                            |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity    | A job authors as its field epoch's hosted writer; it cannot name, and no device can claim, that actor.                                                               |
+| Idempotency | One `action` applies at most one group; a retry answers it with `applied: false`; another intent under it is `EMBEDDED_MUTATION_ID_REUSE`.                           |
+| Atomicity   | The group and the mutation's row writes commit or roll back together.                                                                                                |
+| Counter     | A refused or rolled-back authoring spends no counter.                                                                                                                |
+| Concurrency | Two jobs authoring one field serialize under OCC; a group derived from a stale snapshot is refused `duplicateIdentity` at placement, never forks the writer's chain. |
+| Convergence | A job's group merges with concurrent device groups exactly as a device's would.                                                                                      |
 
 Use `assign` for cell, map, and text-mark contributions; `add` for count and set
 contributions; `insert` for sequence, text, and tree content; `move` for a new ordered placement;

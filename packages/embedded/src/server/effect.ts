@@ -200,6 +200,13 @@ export class EffectCursor {
           // verifies it against the payload before anything is written.
           await this.consume(kind, table, id, field, { op: "merge", updateHash: effect.hash });
         },
+        author: (): never => {
+          throw new ConvexError({
+            code: "EMBEDDED_UNSUPPORTED",
+            message:
+              "field.author authors as the hosted writer, so it runs only in server code a device did not call; a device authors through its field handle.",
+          });
+        },
       },
       set: {
         add: async (table: string, id: string, field: string, value: unknown) => {

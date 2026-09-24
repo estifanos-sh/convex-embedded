@@ -3,9 +3,32 @@ import { hashValue } from "../lib/hash";
 import type { EmbeddedMergeKind } from "./meta";
 
 /** The merge intents `ctx.db` accepts inside a mutation, hosted and embedded alike. */
+/** The intent a hosted job authors: the same shape a device carries for one field kind. */
+export type HostedIntent =
+  | { op: "splice"; index: number; delete: number; insert: string }
+  | { op: "add"; delta: number }
+  | { op: "add" | "delete"; value: unknown };
+
+/** One group a hosted job authored, or already had applied under the same action. */
+export interface HostedAuthored {
+  readonly id: string;
+  readonly applied: boolean;
+}
+
 export type MergeIntentWriter = {
   field: {
     merge(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
+    /**
+     * Author one group as the field's hosted writer, from server code with no device: a scheduled
+     * job, a cron, or a bot. `action` is fixed before the job runs; a retry under it answers the
+     * group already applied. A mutation replayed from a device refuses it.
+     */
+    author(
+      table: string,
+      id: string,
+      field: string,
+      change: { action: string; intent: HostedIntent },
+    ): Promise<HostedAuthored>;
   };
   text: {
     splice(

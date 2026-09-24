@@ -16,6 +16,7 @@ import { hashValue } from "../lib/hash";
 import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import { validatorJson } from "../schema/meta";
+import type { HostedAuthored, HostedIntent } from "../schema/field";
 import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
 import type { Embedded } from "./define";
@@ -286,11 +287,34 @@ function hostedIntentCtx(
         "A direct hosted call to a mutation that executes a merge intent method fails unless it carries an Embedded-generated effect.",
     });
   };
+  const author = async (
+    table: string,
+    id: string,
+    field: string,
+    change: { action: string; intent: HostedIntent },
+  ): Promise<HostedAuthored> => {
+    const kind = installation.mergeFields.get(table)?.get(field)?.kind;
+    if (kind !== "text" && kind !== "count" && kind !== "set") {
+      throw new Error(`${table}.${field} is not a text, count, or set merge field.`);
+    }
+    if ((await capture.visible(table, id)) === null) {
+      throw new Error(`field.author: document not found: ${id}`);
+    }
+    const authored = await ctx.runMutation(installation.component.protocol.author, {
+      table,
+      rowId: id,
+      field,
+      kind,
+      action: change.action,
+      intent: change.intent,
+    });
+    return { id: authored.groupId, applied: authored.applied };
+  };
   return {
     ...ctx,
     db: Object.assign(capture, {
       count: { add: reject },
-      field: { merge: reject },
+      field: { merge: reject, author },
       set: { add: reject, delete: reject },
       text: { splice: reject },
     }),

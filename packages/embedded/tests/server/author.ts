@@ -2,10 +2,13 @@ import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
-import { FieldEngine } from "../../src/component/merge/engine";
+import { Admission } from "../../src/component/merge/admission";
+import { FieldEngine, rootKind } from "../../src/component/merge/engine";
+import { Rows } from "../../src/component/merge/rows";
 import { Fields } from "../../src/component/merge/field";
 import { bytesHash } from "../../src/lib/hash";
-import { HostedActor, hex } from "../../src/merge/identity";
+import { Frame } from "../../src/merge/frame";
+import { HostedActor, hex, unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { ACTOR, frame } from "../testkit/merge/requirement";
 
@@ -222,5 +225,36 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
     }
     expect(actors.size).toBe(1);
     expect(await HostedActor.of(tags, 0)).not.toBe([...actors][0]);
+  });
+
+  test("of two jobs authored from one snapshot, the later placement is refused and its retry lands next", async () => {
+    // Convex serializes the two transactions under OCC, and convex-test runs them one at a time,
+    // so the race is staged by hand: job B derives its group from the snapshot job A also read,
+    // A commits first, and B's stale group then reaches placement.
+    const host = new Host();
+    await author(host, counter, "count", "seed", { op: "add", delta: 1 });
+    const hosted = unhex(await HostedActor.of(counter, 0));
+    const stale = await host.convex.run(async (ctx) => {
+      const field = await ctx.db.get(await host.fieldIdIn(ctx, counter));
+      if (field === null) throw new Error("field missing");
+      const snapshot = (await new Fields(ctx).fold(field)).engine;
+      return (await snapshot.author("count", hosted, { op: "add", delta: 7 }))?.bytes.slice()
+        .buffer;
+    });
+    if (stale === undefined) throw new Error("job B authored nothing");
+    await author(host, counter, "count", "job:a", { op: "add", delta: 2 });
+    const judged = await host.convex.run(async (ctx) => {
+      const field = await ctx.db.get(await host.fieldIdIn(ctx, counter));
+      if (field === null) throw new Error("field missing");
+      const frames = [Frame.decode(new Uint8Array(stale))];
+      return new Admission(await Rows.open(ctx, field, frames), rootKind("count")).judge(
+        frames,
+        new Set(),
+      );
+    });
+    expect(judged).toEqual({ refused: "duplicateIdentity" });
+    const retried = await author(host, counter, "count", "job:b", { op: "add", delta: 7 });
+    expect(retried.counter).toBe("2");
+    expect(Number(await value(host, counter, "count"))).toBe(10);
   });
 });
