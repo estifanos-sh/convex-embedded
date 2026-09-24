@@ -1,4 +1,5 @@
 use super::scoped;
+use crate::driver::Checkpoint;
 use crate::store::{Ordering, StorageError};
 
 scoped! { Wal }
@@ -27,7 +28,7 @@ impl Wal<'_> {
     }
 
     fn truncated(txn: &crate::store::txn::Txn<'_>) -> Result<(), StorageError> {
-        txn.driver.wal_write()?;
+        txn.driver.checkpoint(Checkpoint::Truncate)?;
         let store = txn.store();
         store.wal_backfilled.store(0, Ordering::Release);
         store.wal_checkpoint_due.store(false, Ordering::Release);
@@ -42,12 +43,9 @@ impl Wal<'_> {
     /// runs these steps as separate jobs so queued work interleaves between them.
     pub fn write_bounded(&self, frames: u64) -> Result<WalWrite, StorageError> {
         self.store.read(|txn| {
-            let backfilled = &txn.store().wal_backfilled;
-            let through = backfilled
-                .load(Ordering::Acquire)
-                .saturating_add(frames.max(1));
-            let (written, total, max_frame) = txn.driver.wal_backfill(through)?;
-            backfilled.store(total, Ordering::Release);
+            let (max_frame, total) = txn.driver.checkpoint(Checkpoint::Step { frames })?;
+            let written =
+                total.saturating_sub(txn.store().wal_backfilled.swap(total, Ordering::AcqRel));
             if total < max_frame {
                 return Ok(WalWrite {
                     frames: written,

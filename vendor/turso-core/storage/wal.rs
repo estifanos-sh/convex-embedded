@@ -728,10 +728,12 @@ pub trait Wal: Debug + Send + Sync {
     fn finish_append_frames_commit(&self) -> Result<()>;
 
     fn should_checkpoint(&self) -> bool;
+    /// The one WAL checkpoint entry: `operation` names both the mode and who holds the
+    /// checkpoint lock. On early failure any guard it took or consumed is released.
     fn checkpoint(
         &self,
         pager: &Pager,
-        mode: CheckpointMode,
+        operation: CheckpointOperation,
         sync_mode: crate::SyncMode,
     ) -> Result<IOResult<CheckpointResult>>;
     fn install_durable_backfill_proof(
@@ -770,12 +772,13 @@ pub trait Wal: Debug + Send + Sync {
     fn backfill_frame(&self) -> u64;
     fn rollback(&self, rollback_to: Option<RollbackTo>);
     fn abort_checkpoint(&self);
+    /// A completion that holds every guard `operation` owns until `completion` settles.
     fn checkpoint_barrier(
         &self,
         completion: Completion,
         result: Option<CheckpointResult>,
         database: Arc<crate::Database>,
-        vacuum: bool,
+        operation: CheckpointOperation,
     ) -> Completion;
     fn get_last_checksum(&self) -> (u32, u32);
 
@@ -823,16 +826,6 @@ pub trait Wal: Debug + Send + Sync {
     /// their read transaction, so once the exclusive lock is acquired no new
     /// normal reader or writer can enter.
     fn begin_vacuum_blocking_tx(&self) -> Result<()>;
-
-    /// Checkpoint using a checkpoint lock already held by the caller. The
-    /// method consumes that raw checkpoint-lock ownership: on success the guard
-    /// is held by the checkpoint state machine, and on early failure it is
-    /// released before returning.
-    fn vacuum_checkpoint_with_held_lock(
-        &self,
-        pager: &Pager,
-        sync_mode: crate::SyncMode,
-    ) -> Result<IOResult<CheckpointResult>>;
 
     /// Release the exclusive VACUUM lock acquired by `begin_vacuum_blocking_tx`.
     /// VACUUM calls this once done, after which new
@@ -2995,14 +2988,42 @@ enum CheckpointLocks {
     },
 }
 
-/// CheckpointLockSource says whether the checkpoint state machine should acquire checkpoint_lock
-/// itself or consume checkpoint_lock already held by the caller.
-/// Most of the time, the default `Acquire` is used, except for VACUUM.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum CheckpointLockSource {
-    #[default]
-    Acquire,
-    HeldByCaller,
+/// One checkpoint operation: its mode, and which locks it owns. Every checkpoint entry takes
+/// one, so lock ownership is chosen by type, never by a flag beside the mode.
+#[derive(Clone, Copy, Debug)]
+pub enum CheckpointOperation {
+    /// Acquires the checkpoint lock (and the writer lock the mode needs) itself.
+    Mode(CheckpointMode),
+    /// One bounded PASSIVE step: backfills at most `frames` frames past the backfilled prefix,
+    /// so a caller drains a long WAL as a sequence of short checkpoints.
+    Step { frames: u64 },
+    /// VACUUM's TRUNCATE: consumes the checkpoint lock and the exclusive VACUUM lock the caller
+    /// already holds, and keeps the VACUUM lock until the checkpoint's IO settles.
+    VacuumHeldLock,
+}
+
+impl CheckpointOperation {
+    pub const TRUNCATE: Self = Self::Mode(CheckpointMode::Truncate {
+        upper_bound_inclusive: None,
+    });
+
+    pub fn mode(self) -> CheckpointMode {
+        match self {
+            Self::Mode(mode) => mode,
+            Self::Step { .. } => CheckpointMode::Passive {
+                upper_bound_inclusive: None,
+            },
+            Self::VacuumHeldLock => CheckpointMode::Truncate {
+                upper_bound_inclusive: None,
+            },
+        }
+    }
+}
+
+impl From<CheckpointMode> for CheckpointOperation {
+    fn from(mode: CheckpointMode) -> Self {
+        Self::Mode(mode)
+    }
 }
 
 /// Database checkpointers takes the following locks, in order:
@@ -3875,35 +3896,15 @@ impl Wal for WalFile {
     fn checkpoint(
         &self,
         pager: &Pager,
-        mode: CheckpointMode,
+        operation: CheckpointOperation,
         sync_mode: crate::SyncMode,
     ) -> Result<IOResult<CheckpointResult>> {
-        self.checkpoint_inner(pager, mode, sync_mode, CheckpointLockSource::Acquire)
+        self.checkpoint_inner(pager, operation, sync_mode)
             .inspect_err(|e| {
                 tracing::debug!("WAL checkpoint failed: {e}");
                 let _ = self.checkpoint_guard.write().take();
                 self.ongoing_checkpoint.write().state = CheckpointState::Start;
             })
-    }
-
-    fn vacuum_checkpoint_with_held_lock(
-        &self,
-        pager: &Pager,
-        sync_mode: crate::SyncMode,
-    ) -> Result<IOResult<CheckpointResult>> {
-        self.checkpoint_inner(
-            pager,
-            CheckpointMode::Truncate {
-                upper_bound_inclusive: None,
-            },
-            sync_mode,
-            CheckpointLockSource::HeldByCaller,
-        )
-        .inspect_err(|e| {
-            tracing::debug!("WAL checkpoint failed: {e}");
-            let _ = self.checkpoint_guard.write().take();
-            self.ongoing_checkpoint.write().state = CheckpointState::Start;
-        })
     }
 
     fn install_durable_backfill_proof(
@@ -4047,9 +4048,9 @@ impl Wal for WalFile {
         completion: Completion,
         result: Option<CheckpointResult>,
         database: Arc<crate::Database>,
-        vacuum: bool,
+        operation: CheckpointOperation,
     ) -> Completion {
-        let vacuum_guard = if vacuum {
+        let vacuum_guard = if matches!(operation, CheckpointOperation::VacuumHeldLock) {
             let guard = self.vacuum_lock_guard.write().take();
             turso_assert!(
                 guard.as_ref().is_some_and(VacuumLockGuard::is_write),
@@ -4745,10 +4746,10 @@ impl WalFile {
     fn checkpoint_inner(
         &self,
         pager: &Pager,
-        mode: CheckpointMode,
+        operation: CheckpointOperation,
         sync_mode: crate::SyncMode,
-        lock_source: CheckpointLockSource,
     ) -> Result<IOResult<CheckpointResult>> {
+        let mode = operation.mode();
         loop {
             let state = self.ongoing_checkpoint.read().state.clone();
             tracing::debug!(?state);
@@ -4762,7 +4763,7 @@ impl WalFile {
                     let nbackfills = snapshot.nbackfills;
                     tracing::debug!("shared_wal: max_frame={max_frame}, nbackfills={nbackfills}");
                     let needs_backfill = max_frame > nbackfills;
-                    if matches!(lock_source, CheckpointLockSource::HeldByCaller) {
+                    if matches!(operation, CheckpointOperation::VacuumHeldLock) {
                         turso_assert!(
                             needs_backfill,
                             "held checkpoint-lock path requires WAL frames to backfill",
@@ -4777,7 +4778,7 @@ impl WalFile {
                         )));
                     }
                     // acquire the appropriate exclusive locks depending on the checkpoint mode
-                    self.acquire_proper_checkpoint_guard(mode, lock_source)?;
+                    self.acquire_proper_checkpoint_guard(operation)?;
                     let mut max_frame = self.determine_max_safe_checkpoint_frame();
 
                     if let CheckpointMode::Truncate {
@@ -4796,6 +4797,9 @@ impl WalFile {
                     } = mode
                     {
                         max_frame = max_frame.min(upper_bound);
+                    }
+                    if let CheckpointOperation::Step { frames } = operation {
+                        max_frame = max_frame.min(nbackfills.saturating_add(frames.max(1)));
                     }
 
                     {
@@ -5172,11 +5176,8 @@ impl WalFile {
             .store(snapshot.checkpoint_seq, Ordering::Release);
     }
 
-    fn acquire_proper_checkpoint_guard(
-        &self,
-        mode: CheckpointMode,
-        lock_source: CheckpointLockSource,
-    ) -> Result<()> {
+    fn acquire_proper_checkpoint_guard(&self, operation: CheckpointOperation) -> Result<()> {
+        let mode = operation.mode();
         let needs_new_guard = {
             let guard = self.checkpoint_guard.read();
             !matches!(
@@ -5195,11 +5196,11 @@ impl WalFile {
             if self.checkpoint_guard.read().is_some() {
                 let _ = self.checkpoint_guard.write().take();
             }
-            let guard = match lock_source {
-                CheckpointLockSource::Acquire => {
+            let guard = match operation {
+                CheckpointOperation::Mode(_) | CheckpointOperation::Step { .. } => {
                     CheckpointLocks::new(self.coordination.clone(), mode)?
                 }
-                CheckpointLockSource::HeldByCaller => {
+                CheckpointOperation::VacuumHeldLock => {
                     CheckpointLocks::from_held_vacuum_checkpoint_lock(self.coordination.clone())?
                 }
             };
@@ -6149,7 +6150,7 @@ pub mod test {
     ) -> CheckpointResult {
         let wal = pager.wal.as_ref().expect("wal should be present");
         loop {
-            match wal.checkpoint(pager, mode, SyncMode::Full) {
+            match wal.checkpoint(pager, mode.into(), SyncMode::Full) {
                 Ok(IOResult::IO(io)) => io.wait(db.io.as_ref()).unwrap(),
                 Ok(IOResult::Done(result)) => return result,
                 Err(err) => panic!("checkpoint should succeed: {err:?}"),
@@ -9510,7 +9511,7 @@ pub mod test {
         let result = {
             let pager = conn1.pager.load();
             let wal = pager.wal.as_ref().unwrap();
-            wal.checkpoint(&pager, CheckpointMode::Restart, SyncMode::Full)
+            wal.checkpoint(&pager, CheckpointMode::Restart.into(), SyncMode::Full)
         };
 
         assert!(
@@ -9868,7 +9869,7 @@ pub mod test {
         {
             let pager = conn1.pager.load();
             let wal = pager.wal.as_ref().unwrap();
-            let result = wal.checkpoint(&pager, CheckpointMode::Restart, SyncMode::Full);
+            let result = wal.checkpoint(&pager, CheckpointMode::Restart.into(), SyncMode::Full);
 
             assert!(
                 matches!(result, Err(LimboError::Busy)),
@@ -9976,7 +9977,7 @@ pub mod test {
             let pager = writer.pager.load();
             let wal = pager.wal.as_ref().unwrap();
             loop {
-                match wal.checkpoint(&pager, CheckpointMode::Full, SyncMode::Full) {
+                match wal.checkpoint(&pager, CheckpointMode::Full.into(), SyncMode::Full) {
                     Ok(IOResult::IO(io)) => {
                         // Drive any pending IO (should quickly become Busy or Done)
                         io.wait(db.io.as_ref()).unwrap();

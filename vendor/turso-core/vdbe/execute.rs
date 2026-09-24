@@ -594,11 +594,12 @@ pub fn op_checkpoint(
     load_insn!(
         Checkpoint {
             database,
-            checkpoint_mode,
+            operation,
             dest,
         },
         insn
     );
+    let checkpoint_mode = &operation.mode();
     if !program.connection.auto_commit.load(Ordering::SeqCst) {
         // TODO: sqlite returns "Runtime error: database table is locked (6)" when a table is in use
         // when a checkpoint is attempted. We don't have table locks, so return TableLocked for any
@@ -686,7 +687,7 @@ pub fn op_checkpoint(
             automatic: false,
         });
     }
-    let step_result = pager.checkpoint(*checkpoint_mode, program.connection.get_sync_mode(), true);
+    let step_result = pager.checkpoint(*operation, program.connection.get_sync_mode(), true);
     match step_result {
         Ok(IOResult::Done(CheckpointResult {
             wal_max_frame,

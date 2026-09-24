@@ -54,6 +54,17 @@ The changes below must be re-applied when bumping the pin, then `VERSION` must b
    Embedded disables default features and does not expose these metrics, avoiding
    an unused statement-metrics clone and connection write lock after every statement.
 
+7. `storage/wal.rs`, `storage/pager.rs`, `vdbe/{insn,execute,explain,vacuum,mod}.rs`,
+   `translate/pragma.rs`, `lib.rs` — every checkpoint takes one `CheckpointOperation`:
+   `Mode(CheckpointMode)` acquires its own locks, `Step { frames }` is one PASSIVE checkpoint of
+   at most `frames` frames past the backfilled prefix, and `VacuumHeldLock` is VACUUM's TRUNCATE
+   under the checkpoint and VACUUM locks it consumes. `Wal::checkpoint` and `Pager::checkpoint`
+   are the only entries (the `vacuum_checkpoint_with_held_lock` pair is gone), the pager's
+   checkpoint state records the operation instead of a mode and a lock source, and
+   `Wal::checkpoint_barrier` and `Pager::retain_failed_checkpoint_io` keep the guards the
+   operation owns instead of taking a `vacuum` flag. `PRAGMA wal_checkpoint(<n>)` with a number
+   is a `Step`, so a bounded step is statement-owned like every other checkpoint.
+
 Points 3 and 4 also change upstream behaviour when `collate-locale` *is*
 enabled: an unknown collation name now errors where upstream degraded to
 `BINARY`. That matches SQLite's `no such collation sequence`.

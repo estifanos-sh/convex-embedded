@@ -19,7 +19,7 @@ use crate::storage::encryption::{CipherMode, EncryptionKey};
 use crate::storage::pager::AutoVacuumMode;
 use crate::storage::pager::Pager;
 use crate::storage::sqlite3_ondisk::CacheSize;
-use crate::storage::wal::CheckpointMode;
+use crate::storage::wal::{CheckpointMode, CheckpointOperation};
 use crate::translate::emitter::{Resolver, TransactionMode};
 use crate::translate::plan::BitSet;
 use crate::util::{normalize_ident, parse_signed_number, parse_string, IOExt as _};
@@ -910,7 +910,7 @@ fn query_pragma(
             // Allocate two more here as one was allocated at the top.
             let passive_allowed = connection.mv_store_for_db(database_id).is_none()
                 || connection.experimental_mvcc_passive_checkpoint_enabled();
-            let mode = match value {
+            let operation: CheckpointOperation = match value {
                 Some(ast::Expr::Name(name)) => {
                     let mode_name = normalize_ident(name.as_str());
                     let mode = CheckpointMode::from_str(&mode_name).map_err(|e| {
@@ -922,20 +922,28 @@ fn query_pragma(
                                 .into(),
                         ));
                     }
-                    mode
+                    mode.into()
+                }
+                // Embedded divergence (see UPSTREAM.md): a frame count is one bounded PASSIVE
+                // step, so a step is a statement like any other checkpoint and its text is fixed.
+                Some(Expr::Literal(Literal::Numeric(frames))) if passive_allowed => {
+                    CheckpointOperation::Step {
+                        frames: frames.parse().map_err(|_| {
+                            LimboError::ParseError(format!("Unknown Checkpoint Mode: {frames}"))
+                        })?,
+                    }
                 }
                 _ if passive_allowed => CheckpointMode::Passive {
                     upper_bound_inclusive: None,
-                },
-                _ => CheckpointMode::Truncate {
-                    upper_bound_inclusive: None,
-                },
+                }
+                .into(),
+                _ => CheckpointOperation::TRUNCATE,
             };
 
             program.alloc_registers(2);
             program.emit_insn(Insn::Checkpoint {
                 database: database_id,
-                checkpoint_mode: mode,
+                operation,
                 dest: register,
             });
             program.emit_result_row(register, 3);

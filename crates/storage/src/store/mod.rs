@@ -268,8 +268,8 @@ pub struct EmbeddedStore {
     change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
-    /// Frames of the current WAL generation already backfilled into the database file: where the
-    /// next bounded WAL write resumes. The engine reports it only as the result of a checkpoint.
+    /// Frames of the current WAL generation backfilled as of the last checkpoint step, so a step
+    /// reports the frames it wrote; the engine reports only the running total.
     wal_backfilled: std::sync::atomic::AtomicU64,
 }
 

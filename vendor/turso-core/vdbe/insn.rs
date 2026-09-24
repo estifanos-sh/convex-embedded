@@ -359,7 +359,7 @@ pub enum Insn {
     /// Checkpoint the database (applying wal file content to database file).
     Checkpoint {
         database: usize,                 // checkpoint database P1
-        checkpoint_mode: CheckpointMode, // P2 checkpoint mode
+        operation: crate::storage::wal::CheckpointOperation, // P2 checkpoint operation
         dest: usize,                     // P3 checkpoint result
     },
     /// Divide lhs by rhs and place the remainder in dest register.

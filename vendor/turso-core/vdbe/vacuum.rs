@@ -1369,7 +1369,7 @@ impl VacuumInPlaceOpContext {
             .take()
             .expect("published VACUUM checkpoint requires committed image");
         install_committed_vacuum_image(connection, self.db, &committed_image);
-        let retained = pager.retain_failed_checkpoint_io(completion, error, database, true);
+        let retained = pager.retain_failed_checkpoint_io(completion, error, database);
         self.cleanup_state.checkpoint_cleanup = CheckpointLockCleanup::None;
         self.cleanup_state.vacuum_lock_held = false;
         Ok(Some(retained))
@@ -2252,7 +2252,11 @@ fn vacuum_in_place_step(
                 if cleanup_state.checkpoint_cleanup == CheckpointLockCleanup::ReleaseRaw {
                     cleanup_state.checkpoint_cleanup = CheckpointLockCleanup::AbortCheckpoint;
                 }
-                match source_pager.vacuum_checkpoint_with_held_lock(SyncMode::Full, true) {
+                match source_pager.checkpoint(
+                    crate::storage::wal::CheckpointOperation::VacuumHeldLock,
+                    SyncMode::Full,
+                    true,
+                ) {
                     Ok(crate::IOResult::Done(result)) => {
                         cleanup_state.checkpoint_cleanup = CheckpointLockCleanup::None;
                         turso_assert!(

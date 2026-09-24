@@ -24,6 +24,14 @@ use turso_core::{
 use crate::row::Row;
 use turso_core::types::Text;
 
+/// A checkpoint the store runs: one bounded PASSIVE step, or the whole log backfilled and the
+/// WAL truncated.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Checkpoint {
+    Step { frames: u64 },
+    Truncate,
+}
+
 pub(crate) struct Driver {
     io: Arc<dyn IO>,
     /// Keep the database alive for the connection lifetime.
@@ -99,10 +107,21 @@ impl Driver {
         }
     }
 
-    pub(crate) fn wal_write(&self) -> Result<(), StorageError> {
-        let busy = self
-            .run_row("PRAGMA wal_checkpoint(TRUNCATE)", Vec::new(), |row| {
-                row.int(0)
+    /// Runs one checkpoint operation as a `PRAGMA wal_checkpoint` statement, so its guards,
+    /// leased IO, and failed-IO drain are owned by the statement: `(frames in the log, frames
+    /// backfilled in total)`.
+    pub(crate) fn checkpoint(&self, checkpoint: Checkpoint) -> Result<(u64, u64), StorageError> {
+        let step;
+        let sql = match checkpoint {
+            Checkpoint::Step { frames } => {
+                step = format!("PRAGMA wal_checkpoint({})", frames.max(1));
+                step.as_str()
+            }
+            Checkpoint::Truncate => "PRAGMA wal_checkpoint(TRUNCATE)",
+        };
+        let (busy, log, backfilled) = self
+            .run_row(sql, Vec::new(), |row| {
+                Ok((row.int(0)?, row.int(1)?, row.int(2)?))
             })?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("WAL checkpoint returned no status".into())
@@ -110,21 +129,8 @@ impl Driver {
         if busy != 0 {
             return Err(turso_core::LimboError::Busy.into());
         }
-        Ok(())
-    }
-
-    /// Backfills the WAL's committed frames numbered at most `through` into the database file,
-    /// without restarting the log: `(frames this call backfilled, frames backfilled in total,
-    /// frames in the log)`.
-    pub(crate) fn wal_backfill(&self, through: u64) -> Result<(u64, u64, u64), StorageError> {
-        let result = self.conn.checkpoint(turso_core::CheckpointMode::Passive {
-            upper_bound_inclusive: Some(through),
-        })?;
-        Ok((
-            result.wal_checkpoint_backfilled,
-            result.wal_total_backfilled,
-            result.wal_max_frame,
-        ))
+        let frames = |count: i64| u64::try_from(count).unwrap_or(0);
+        Ok((frames(log), frames(backfilled)))
     }
 
     pub(crate) fn wal_fence_write(&self) -> Result<(), StorageError> {

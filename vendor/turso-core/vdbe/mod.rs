@@ -1018,7 +1018,7 @@ impl ProgramState {
             if let Err(error) = io.drain_completions(std::slice::from_ref(completion)) {
                 if let Some(owner) = &self.checkpoint {
                     let (barrier, error) = owner.pager.retain_failed_checkpoint_io(
-                        completion.clone(), result.err().unwrap_or(error), owner.database.clone(), false,
+                        completion.clone(), result.err().unwrap_or(error), owner.database.clone(),
                     );
                     self.io_completions = Some(IOCompletions::Single(barrier));
                     return Err(error);
@@ -1774,7 +1774,7 @@ impl Program {
                     if let Some(owner) = state.checkpoint.as_ref().filter(|owner| owner.automatic) {
                         let IOCompletions::Single(completion) = io;
                         let _retained = owner.pager.retain_failed_checkpoint_io(
-                            completion.clone(), err.into(), owner.database.clone(), false,
+                            completion.clone(), err.into(), owner.database.clone(),
                         );
                     } else {
                     if state.checkpoint.is_some() {

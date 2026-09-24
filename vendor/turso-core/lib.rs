@@ -164,7 +164,10 @@ pub use storage::{
     database::{DatabaseStorage, IOContext},
     encryption::{CipherMode, EncryptionContext, EncryptionKey},
     pager::{Page, PageRef, Pager},
-    wal::{CheckpointMode, CheckpointResult, Wal, WalAutoActions, WalFile, WalFileShared},
+    wal::{
+        CheckpointMode, CheckpointOperation, CheckpointResult, Wal, WalAutoActions, WalFile,
+        WalFileShared,
+    },
 };
 #[cfg(feature = "test_helper")]
 pub use storage::pager::CheckpointHookPhase;
