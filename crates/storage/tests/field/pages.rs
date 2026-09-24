@@ -157,6 +157,7 @@ fn long_text(size: usize) -> Engine {
         let id = format!("actor:{counter}");
         engine
             .deliver(&Group {
+                lineage: [0; 32],
                 id: id.clone(),
                 actor_id: "actor".to_owned(),
                 counter: counter.to_string(),

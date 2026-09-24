@@ -34,6 +34,7 @@ impl AuthorSource for Empty {
 fn author() -> Author {
     Author::new(
         GroupHeader {
+            lineage: [0; 32],
             actor: [0x31; 16],
             counter: 9,
             epoch: 4,

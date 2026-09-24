@@ -21,6 +21,7 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
         let late = decode_group(
             &encode_group(
                 &GroupHeader {
+                    lineage: [0; 32],
                     actor: [0x11; 16],
                     counter: 0,
                     epoch: 1,
@@ -40,6 +41,7 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
         for counter in 0..count {
             let frame = encode_group(
                 &GroupHeader {
+                    lineage: [0; 32],
                     actor: [0xaa; 16],
                     counter,
                     epoch: 1,

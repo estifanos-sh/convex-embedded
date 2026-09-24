@@ -6,6 +6,7 @@ use merge::{Author, GroupHeader};
 fn author() -> Author {
     Author::new(
         GroupHeader {
+            lineage: [0; 32],
             actor: [0x31; 16],
             counter: 1,
             epoch: 7,

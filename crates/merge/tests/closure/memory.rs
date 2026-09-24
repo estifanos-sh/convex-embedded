@@ -44,6 +44,7 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
         let root = context_digest(&scope, &actor_clock_root(&context).expect("clock"));
         for (_, id) in &actors {
             let group = Group {
+                lineage: [0; 32],
                 id: format!("{id}:{round}"),
                 actor_id: id.clone(),
                 counter: round.to_string(),
@@ -126,6 +127,7 @@ fn offline_run(wide: u64) -> usize {
         .map(|index| (actor(index), merge::bytes::hex(&actor(index))))
         .collect();
     let group = |id: &str, counter: u64, context: &[ActorClockLeaf]| Group {
+        lineage: [0; 32],
         id: format!("{id}:{counter}"),
         actor_id: id.to_owned(),
         counter: counter.to_string(),

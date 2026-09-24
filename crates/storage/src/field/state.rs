@@ -74,6 +74,9 @@ pub(crate) struct MergeField {
     /// The manifest version whose paged text projection this field's engine last recorded; the
     /// engine's changes since then are all a projection update rewrites.
     projected: Cell<Option<i64>>,
+    /// The field's canonical lineage key: every group it holds or authors names it, and a frame
+    /// naming another is `foreignField`. The all-zero key of an unscoped field matches no field's.
+    lineage: [u8; 32],
 }
 
 impl Default for MergeField {
@@ -87,6 +90,7 @@ impl Default for MergeField {
             counters: Some(PersistentOrdMap::new()),
             unverified: RefCell::new(PersistentSet::new()),
             projected: Cell::new(None),
+            lineage: [0; 32],
         }
     }
 }
@@ -107,6 +111,18 @@ impl MergeField {
     #[must_use]
     pub(crate) fn fork(&self) -> Self {
         self.clone()
+    }
+
+    /// This field scoped to its canonical lineage key.
+    #[must_use]
+    pub(crate) fn scoped(mut self, lineage: [u8; 32]) -> Self {
+        self.lineage = lineage;
+        self
+    }
+
+    /// The canonical lineage key this field is scoped to.
+    pub(crate) const fn lineage(&self) -> [u8; 32] {
+        self.lineage
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -270,12 +286,16 @@ impl MergeField {
         later: &HashSet<String>,
     ) -> Result<(), StorageError> {
         self.validate_epoch(group)?;
+        if group.lineage != self.lineage {
+            return Err(StorageError::Inadmissible(Refusal::ForeignField));
+        }
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
         if self.groups.is_empty() {
             let engine = Engine::new(&group.epoch, &[root_container(kind)])
-                .map_err(|error| engine_error(&error))?;
+                .map_err(|error| engine_error(&error))?
+                .scoped(self.lineage);
             *self.engine.get_mut() = Some((kind, engine));
         } else {
             self.materialized(kind)?;
@@ -403,6 +423,7 @@ impl MergeField {
         let epoch = self.authoring_epoch(epoch)?;
         let (context_root, context) = self.author_context(kind, epoch)?;
         let header = GroupHeader {
+            lineage: self.lineage,
             actor,
             counter,
             epoch,
@@ -541,8 +562,9 @@ impl MergeField {
             .groups
             .front()
             .map_or("0", |group| group.epoch.as_str());
-        let mut engine =
-            Engine::new(epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
+        let mut engine = Engine::new(epoch, &[root_container(kind)])
+            .map_err(|error| engine_error(&error))?
+            .scoped(self.lineage);
         for (at, group) in self.groups.iter().enumerate() {
             if self.unverified.borrow().contains(&at) {
                 engine.deliver(group)
@@ -642,6 +664,9 @@ impl MergeField {
             StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
         })?;
         self.validate_epoch(&group)?;
+        if group.lineage != self.lineage {
+            return Err(StorageError::Inadmissible(Refusal::ForeignField));
+        }
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
@@ -663,7 +688,8 @@ impl MergeField {
         if self.groups.is_empty() {
             return judge(
                 Engine::new(&group.epoch, &[root_container(kind)])
-                    .map_err(|error| engine_error(&error))?,
+                    .map_err(|error| engine_error(&error))?
+                    .scoped(self.lineage),
             );
         }
         self.with_materialized_engine(kind, |engine| judge(engine.clone()))
@@ -940,6 +966,7 @@ mod tests {
         let map = published_map(&mut field, [1; 16], "page");
         let stranger = encode_group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
                 epoch: 1,
@@ -999,6 +1026,7 @@ mod tests {
             .expect("the field's clock");
         let received = encode_group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
                 epoch: 1,
@@ -1037,6 +1065,7 @@ mod tests {
         scalar[..24].copy_from_slice(&text[4..28]);
         let stranger = encode_group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
                 epoch: 1,
@@ -1084,6 +1113,7 @@ mod tests {
             .expect("the field's clock");
         let forged = encode_group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor: [2; 16],
                 counter: 0,
                 epoch: 1,
@@ -1109,6 +1139,7 @@ mod tests {
     #[test]
     fn a_malformed_frame_is_refused_as_a_frame_not_reparsed_as_a_checkpoint() {
         let header = GroupHeader {
+            lineage: [0; 32],
             actor: [7; 16],
             counter: 0,
             epoch: 0,
@@ -1116,7 +1147,7 @@ mod tests {
             context: Vec::new(),
         };
         let mut frame = group(&header, "x");
-        frame[70] = 0xff;
+        frame[merge::Prelude::BYTES] = 0xff;
         let admitted = MergeField::default()
             .admit(MergeFieldKind::Text, &frame)
             .err()
@@ -1255,6 +1286,7 @@ mod tests {
                 epoch: 0,
             };
             let header = GroupHeader {
+                lineage: [0; 32],
                 actor: a,
                 counter: 1,
                 epoch: 0,
@@ -1314,6 +1346,7 @@ mod tests {
     #[test]
     fn conflicting_group_id_after_checkpoint_is_rejected() {
         let header = GroupHeader {
+            lineage: [0; 32],
             actor: [1; 16],
             counter: 0,
             epoch: 7,
@@ -1348,6 +1381,7 @@ mod tests {
     #[test]
     fn conflicting_group_id_checkpoint_is_rejected_without_admitting_its_prefix() {
         let header = GroupHeader {
+            lineage: [0; 32],
             actor: [1; 16],
             counter: 0,
             epoch: 7,
@@ -1377,6 +1411,7 @@ mod tests {
     fn root_kind_validation_rejects_a_wrong_root_replay() {
         let frame = group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor: [1; 16],
                 counter: 0,
                 epoch: 7,

@@ -9,6 +9,7 @@ import { unhex } from "../../../src/merge/identity";
 import { commitContext, commitRequest, type CommitEffect } from "../../testkit/commit";
 import { database } from "../../testkit/database";
 import { GroupAuthor } from "../../testkit/merge/author";
+import { finalLineage } from "../../testkit/merge/lineage";
 import * as fn from "../../testkit/registered";
 import { at, text } from "../../testkit/value";
 
@@ -22,7 +23,13 @@ const ALICE = "000000000000000000000000000000a1";
 const BOB = "000000000000000000000000000000b2";
 type Leaf = { actorId: string; counter: bigint; height: bigint };
 
+const LINEAGE: Record<string, Uint8Array> = {
+  "documents:1": await finalLineage("documents", "documents:1", "body"),
+  "documents:2": await finalLineage("documents", "documents:2", "body"),
+};
+
 const frame = (input: {
+  rowId?: string;
   actorId: string;
   counter: bigint;
   context?: readonly Leaf[];
@@ -44,6 +51,7 @@ const frame = (input: {
       groupId,
       epoch,
       authorContextRoot: unhex(new Context(context).root(epoch)),
+      lineage: LINEAGE[input.rowId ?? "documents:1"],
       authorContext: context,
     },
     "map",
@@ -248,7 +256,7 @@ describe("restore proves its snapshot against admitted history", () => {
   test("a snapshot of another row's admitted history is refused", async () => {
     const host = new Host();
     await host.push(frame({ actorId: BOB, counter: 0n, key: "mine" }));
-    const foreign = frame({ actorId: ALICE, counter: 0n, key: "theirs" });
+    const foreign = frame({ actorId: ALICE, counter: 0n, key: "theirs", rowId: "documents:2" });
     await host.push(foreign, "documents:2");
     const revId = await host.carried([foreign]);
     expect(await unchanged(host, () => host.restore(revId))).toEqual({ refusal: "unadmitted" });

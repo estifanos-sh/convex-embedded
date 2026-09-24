@@ -69,6 +69,7 @@ fn scalar(raw: &RawScalar) -> ScalarId {
 fn author(text: &AuthorText) -> Author {
     Author::new(
         GroupHeader {
+            lineage: [0; 32],
             actor: [1; 16],
             counter: 0,
             epoch: 1,
@@ -211,6 +212,7 @@ fn move_visits(kind: ContainerKind, count: usize) -> usize {
     let order: Vec<RawPosition> = (0..count).map(operation).collect();
     let mut author = Author::new(
         GroupHeader {
+            lineage: [0; 32],
             actor: [1; 16],
             counter: 0,
             epoch: 1,

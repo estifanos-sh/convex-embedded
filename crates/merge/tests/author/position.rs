@@ -9,6 +9,7 @@ use merge::{
 fn author(counter: u64, observed: author::Observed) -> Author {
     Author::new(
         GroupHeader {
+            lineage: [0; 32],
             actor: [0x11; 16],
             counter,
             epoch: 1,

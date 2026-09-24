@@ -255,6 +255,7 @@ impl Visibility<'_> {
                 let (context_root, context) = doc.author_context(field.kind, epoch)?;
                 let authored = merge::AuthoredGroup::visibility(
                     &merge::GroupHeader {
+                        lineage: doc.lineage(),
                         actor,
                         counter: reservation.counter,
                         epoch,

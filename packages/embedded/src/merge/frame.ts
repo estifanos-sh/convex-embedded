@@ -25,12 +25,15 @@ const ACTOR_BYTES = 16;
 const GROUP_ID_BYTES = 24;
 const OPERATION_ID_BYTES = 25;
 const SCALAR_ID_BYTES = 27;
-/** declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || count 2 */
-export const GROUP_PRELUDE_BYTES = 70;
+/** declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2 */
+export const GROUP_PRELUDE_BYTES = 102;
 const GROUP_ID_AT = 4;
 const EPOCH_AT = GROUP_ID_AT + GROUP_ID_BYTES;
 const ROOT_AT = EPOCH_AT + 8;
-const COUNT_AT = ROOT_AT + 32;
+const LINEAGE_AT = ROOT_AT + 32;
+const COUNT_AT = LINEAGE_AT + 32;
+/** The lineage key of an unscoped field, which no field derives. */
+export const UNSCOPED_LINEAGE: Uint8Array = new Uint8Array(32);
 /** An operation ordinal is a `u8`, so a group carries 1..256 of them. */
 const MAX_OPERATIONS = 256;
 
@@ -38,7 +41,7 @@ const MAX_OPERATIONS = 256;
 export const ROOT = "";
 
 /**
- * The group prelude: the first 70 bytes of an authored group.
+ * The group prelude: the first 102 bytes of an authored group.
  *
  * Reading it is how a group is classified before its body is allocated, which is why
  * `declaredBytes` keeps its whole structural `u32` domain here. The 262,144-byte ceiling is
@@ -58,6 +61,7 @@ export type Prelude = {
   readonly groupIdHex: string;
   readonly epoch: string;
   readonly authorContextRootHex: string;
+  readonly fieldLineageHex: string;
   readonly operationCount: number;
 };
 
@@ -73,6 +77,7 @@ export type PreludeParts = {
   readonly groupId: Uint8Array;
   readonly epoch: bigint;
   readonly authorContextRoot: Uint8Array;
+  readonly fieldLineage: Uint8Array;
   readonly operationCount: number;
 };
 
@@ -83,6 +88,7 @@ export function encodePrelude(parts: PreludeParts): Uint8Array {
     parts.groupId,
     u64be(parts.epoch),
     parts.authorContextRoot,
+    parts.fieldLineage,
     u16be(parts.operationCount),
   );
 }
@@ -123,7 +129,8 @@ export function decodePrelude(bytes: Uint8Array, enclosingFrameBytes: number): P
     declaredBytes,
     groupIdHex: hex(groupId),
     epoch: view.getBigUint64(EPOCH_AT).toString(10),
-    authorContextRootHex: hex(bytes.subarray(ROOT_AT, COUNT_AT)),
+    authorContextRootHex: hex(bytes.subarray(ROOT_AT, LINEAGE_AT)),
+    fieldLineageHex: hex(bytes.subarray(LINEAGE_AT, COUNT_AT)),
     operationCount,
   };
 }
@@ -477,9 +484,11 @@ export type GroupHeader = {
   readonly groupId: Uint8Array;
   readonly epoch: bigint;
   readonly authorContextRoot: Uint8Array;
+  /** The canonical lineage key of the field the group is authored for; unscoped when absent. */
+  readonly lineage?: Uint8Array;
   /**
    * The leaves the root digests, sorted by actor; empty for the empty clock. They follow the
-   * operations on the wire so the 70-byte prelude and every zero-leaf frame keep their spelling.
+   * operations on the wire so the prelude and every zero-leaf frame keep their spelling.
    */
   readonly authorContext?: readonly ContextLeaf[];
   /** What admission must confirm before the group lands; on the wire they trail the operations. */
@@ -509,6 +518,8 @@ export class Frame {
   readonly epoch: bigint;
   /** The context root digest, as the prelude carries it. */
   readonly root: string;
+  /** The canonical lineage key of the field the group was authored for. */
+  readonly lineage: Uint8Array;
   readonly context: Context;
   readonly operations: readonly AuthoredOperation[];
   readonly requirements: readonly Requirement[];
@@ -530,6 +541,7 @@ export class Frame {
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
     this.epoch = header.epoch;
     this.root = hex(header.authorContextRoot);
+    this.lineage = header.lineage ?? UNSCOPED_LINEAGE;
     this.operations = operations;
     const id = groupText(header.groupId);
     this.group = {
@@ -576,6 +588,7 @@ export class Frame {
         groupId: bytes.subarray(GROUP_ID_AT, GROUP_ID_AT + GROUP_ID_BYTES),
         epoch: BigInt(prelude.epoch),
         authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
+        lineage: bytes.subarray(LINEAGE_AT, LINEAGE_AT + 32),
         authorContext: context.leaves,
         requirements,
       },
@@ -602,6 +615,7 @@ export class Frame {
         groupId: header.groupId,
         epoch: header.epoch,
         authorContextRoot: header.authorContextRoot,
+        fieldLineage: header.lineage ?? UNSCOPED_LINEAGE,
         operationCount: operations.length + requirements.length,
       }),
       body,
@@ -631,6 +645,7 @@ export class Frame {
         groupId: this.groupId,
         epoch,
         authorContextRoot: root,
+        lineage: this.lineage,
         authorContext: this.context.leaves,
         requirements: this.requirements,
       },

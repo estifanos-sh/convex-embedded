@@ -26,6 +26,7 @@ fn engine(kind: ContainerKind) -> Engine {
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> String {
     let frame = encode_group(
         &GroupHeader {
+            lineage: [0; 32],
             actor: [0x55; 16],
             counter,
             epoch: 1,

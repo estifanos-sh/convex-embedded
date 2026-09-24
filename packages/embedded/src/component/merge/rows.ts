@@ -35,23 +35,31 @@ const known = (row: Doc<"groups">): Held | undefined => {
  */
 export class Rows implements History {
   readonly epoch: string;
+  readonly lineage: string;
   readonly #heights: ReadonlyMap<string, bigint | undefined>;
   readonly #held: ReadonlyMap<string, Held | undefined | Unanswerable>;
   readonly #cuts: ReadonlyMap<string, Context | Unanswerable>;
 
   private constructor(
     epoch: string,
+    lineage: string,
     heights: ReadonlyMap<string, bigint | undefined>,
     held: ReadonlyMap<string, Held | undefined | Unanswerable>,
     cuts: ReadonlyMap<string, Context | Unanswerable>,
   ) {
     this.epoch = epoch;
+    this.lineage = lineage;
     this.#heights = heights;
     this.#held = held;
     this.#cuts = cuts;
   }
 
-  static async open(ctx: QueryCtx, field: Field, frames: readonly Frame[]): Promise<Rows> {
+  static async open(
+    ctx: QueryCtx,
+    field: Field,
+    lineage: string,
+    frames: readonly Frame[],
+  ): Promise<Rows> {
     const carried = new Set(frames.map(({ group }) => group.id));
     const read = new Set<string>();
     const placed = new Set<string>();
@@ -88,7 +96,7 @@ export class Rows implements History {
       }),
     ]);
     const cuts = await Rows.#heads(ctx, field, frames, heights, roots);
-    return new Rows(String(field.epoch), heights, held, cuts);
+    return new Rows(String(field.epoch), lineage, heights, held, cuts);
   }
 
   /**

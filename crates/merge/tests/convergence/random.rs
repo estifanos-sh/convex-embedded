@@ -227,6 +227,7 @@ impl Builder {
         builder.seek = true;
         builder.admissible = true;
         builder.scenario.groups.push(Group {
+            lineage: [0; 32],
             id: "alice:1".to_owned(),
             actor_id: "alice".to_owned(),
             counter: "1".to_owned(),
@@ -302,6 +303,7 @@ impl Builder {
             self.ordinary(&id, &view)
         };
         self.scenario.groups.push(Group {
+            lineage: [0; 32],
             id,
             actor_id: actor,
             counter: counter.to_string(),

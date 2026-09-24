@@ -20,9 +20,10 @@ use crate::protocol::{
     ValuePathSegment,
 };
 
-/// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || count 2`, then `count`
+/// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || fieldLineage 32 || count 2`,
+/// then `count`
 /// operations — contributions, then any requirements — then the context leaves the root digests, which run to the end of the frame.
-pub(crate) const PRELUDE_BYTES: usize = 70;
+pub(crate) const PRELUDE_BYTES: usize = 102;
 /// `actor 16 || throughCounter 8 || terminalHeight 8`.
 pub(crate) const LEAF_BYTES: usize = 32;
 pub(crate) const MAX_CONTEXT_LEAVES: usize = 4096;
@@ -563,7 +564,10 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>), WireError> {
     // the digest structurally; whether any clock digests to it is the engine's question, and the
     // all-zero bytes are simply a root no clock produces.
     let context_root = Some(bytes[36..68].try_into().map_err(|_| WireError::Truncated)?);
-    let operation_count = usize::from(u16::from_be_bytes([bytes[68], bytes[69]]));
+    let lineage = bytes[68..100]
+        .try_into()
+        .map_err(|_| WireError::Truncated)?;
+    let operation_count = usize::from(u16::from_be_bytes([bytes[100], bytes[101]]));
     if operation_count == 0 {
         return Err(WireError::EmptyGroup);
     }
@@ -638,6 +642,7 @@ fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>), WireError> {
             // reachability is the root below, which the engine resolves against its own actor clock.
             dependency_group_ids: Vec::new(),
             context_root,
+            lineage,
             context,
             operations,
         },

@@ -1006,7 +1006,7 @@ impl Txn<'_> {
             })
             .and_then(|row| row.after_image.as_deref());
         let after = if let Some(image) = image {
-            let mut after = crate::field::MergeField::default();
+            let mut after = crate::field::MergeField::default().scoped(self.merge_lineage_key(at)?);
             after.admit_checkpoint(manifest.kind, image)?;
             after
         } else {
@@ -1380,6 +1380,7 @@ mod tests {
     fn map_frame_with_key(actor: [u8; 16], key: &str, value: &str) -> Vec<u8> {
         merge::encode_group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor,
                 counter: 0,
                 epoch: 0,
@@ -1441,22 +1442,6 @@ mod tests {
     #[test]
     fn change_page_starts_from_a_versioned_baseline() {
         let store = store();
-        apply(
-            &store,
-            &MergeRepositoryIntent {
-                effect_id: "baseline".to_owned(),
-                actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
-                table: "issues".to_owned(),
-                row_id: "one".to_owned(),
-                field: "body".to_owned(),
-                kind: MergeFieldKind::Doc,
-                intent: MergeRepositoryIntentKind::Initializer {
-                    value: serde_json::json!({ "body": "first", "title": "hello" }),
-                },
-                created_time: 1,
-            },
-        )
-        .expect("write field state");
         store
             .read(|txn| {
                 txn.atomic(|| {
@@ -1476,6 +1461,22 @@ mod tests {
                 txn.atomic(|| txn.merge_lineage_ensure(&FieldAt::new("issues", "one", "body")))
             })
             .expect("ensure lineage");
+        apply(
+            &store,
+            &MergeRepositoryIntent {
+                effect_id: "baseline".to_owned(),
+                actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
+                table: "issues".to_owned(),
+                row_id: "one".to_owned(),
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Doc,
+                intent: MergeRepositoryIntentKind::Initializer {
+                    value: serde_json::json!({ "body": "first", "title": "hello" }),
+                },
+                created_time: 1,
+            },
+        )
+        .expect("write field state");
 
         let first = store
             .read(|txn| txn.merge_change_page_read(&FieldAt::new("issues", "one", "body"), 1, None))
@@ -1487,6 +1488,12 @@ mod tests {
         };
         assert_eq!(item.version, "2");
         assert!(matches!(item.origin, ChangeOrigin::Baseline(_)));
+        let lineage = store
+            .read(|txn| txn.merge_lineage_key(&FieldAt::new("issues", "one", "body")))
+            .expect("read lineage");
+        let mut later = map_frame_with_key(ACTOR, "later", "later");
+        let at = merge::Prelude::offset("fieldLineage").expect("a lineage part");
+        later[at..at + 32].copy_from_slice(&lineage);
         apply(
             &store,
             &MergeRepositoryIntent {
@@ -1497,9 +1504,7 @@ mod tests {
                 field: "body".to_owned(),
                 kind: MergeFieldKind::Doc,
                 intent: MergeRepositoryIntentKind::Operation(
-                    crate::types::MergeOperation::FieldMerge {
-                        update: map_frame_with_key(ACTOR, "later", "later"),
-                    },
+                    crate::types::MergeOperation::FieldMerge { update: later },
                 ),
                 created_time: 2,
             },

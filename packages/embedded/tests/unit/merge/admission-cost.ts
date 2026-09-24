@@ -17,6 +17,7 @@ import { concat, hex, unhex } from "../../../src/merge/identity";
 import type { AuthoredOperation } from "../../../src/merge/operation";
 import { commitContext, commitRequest, type CommitEffect } from "../../testkit/commit";
 import { database } from "../../testkit/database";
+import { finalLineage, relineage } from "../../testkit/merge/lineage";
 import { frame, operationId } from "../../testkit/merge/requirement";
 import * as fn from "../../testkit/registered";
 import { forged } from "../../testkit/value";
@@ -145,8 +146,11 @@ function shaped(shape: Shape, groups: number, pushIndex = 0): Case {
   };
 }
 
+/** The field every push lands in, whose lineage each frame is carried to. */
+const LINEAGE = await finalLineage("documents", "documents:1", "body");
+
 async function effect(bytes: Uint8Array, kind: MergeKind, effectId: string): Promise<CommitEffect> {
-  const payload = bytes.slice().buffer;
+  const payload = relineage(bytes, LINEAGE).buffer;
   const hash = await bytesHash(payload);
   return {
     effectId,
@@ -174,9 +178,9 @@ async function seeded({ kind, history }: Case) {
     kind,
     0,
   );
-  const engine = new FieldEngine(0n);
+  const engine = new FieldEngine(0n, LINEAGE);
   for (const [index, group] of history.entries()) {
-    engine.replay(group.bytes.slice().buffer);
+    engine.replay(relineage(group.bytes, LINEAGE).buffer);
     await effects.write(field, forged(await effect(group.bytes, kind, `seed:${index}`)), 0, [
       {
         groupId: group.group.id,
@@ -261,6 +265,7 @@ function examined(shape: Shape, groups: number): number {
   for (const group of history) engine.replay(group.bytes.slice().buffer);
   let reads = 0;
   const counting: History = {
+    lineage: engine.lineage,
     get epoch() {
       reads += 1;
       return engine.epoch;

@@ -114,7 +114,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const bytes =
       (checkpoint?.bytes ?? 0) + tail.reduce((total, effect) => total + effect.bytes.byteLength, 0);
     if (bytes > MAX_SOURCE_BYTES) throw new Error("merge field bytes exceed its bounded source.");
-    const engine = new FieldEngine(BigInt(field.epoch));
+    const engine = new FieldEngine(BigInt(field.epoch), unhex(await this.canonical(field)));
     if (checkpoint !== undefined) engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
     for (const effect of tail) engine.replay(effect.bytes);
     return { engine, checkpoint, tail: tail.length, bytes };

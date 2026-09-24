@@ -27,6 +27,7 @@ impl Doc {
         let id = format!("actor:{}", self.counter);
         self.engine
             .deliver(&Group {
+                lineage: [0; 32],
                 id: id.clone(),
                 actor_id: "actor".to_owned(),
                 counter: self.counter.to_string(),

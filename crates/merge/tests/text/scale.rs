@@ -36,6 +36,7 @@ impl Doc {
         let id = format!("actor:{}", self.counter);
         let operations = operations(&id);
         let group = Group {
+            lineage: [0; 32],
             id: id.clone(),
             actor_id: "actor".to_owned(),
             counter: self.counter.to_string(),
@@ -366,6 +367,7 @@ fn hidden_bulk_resurrects_between_affinity_marked_ends_exactly() {
 fn group(id: &str, dependencies: &[&str], operations: Vec<Operation>) -> Group {
     let (actor, counter) = id.split_once(':').expect("group id");
     Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: actor.to_owned(),
         counter: counter.to_owned(),

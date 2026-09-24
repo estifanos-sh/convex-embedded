@@ -61,6 +61,7 @@ fn groups(tc: &TestCase) -> Vec<Group> {
                 epoch: u64::from(foreign),
             };
             let header = GroupHeader {
+                lineage: [0; 32],
                 actor: ACTORS[who],
                 counter: counters[who],
                 epoch: 0,

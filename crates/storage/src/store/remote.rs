@@ -271,12 +271,13 @@ fn validate_pull_merge_change(
             "remote pull accepted cursor does not cover its causal page".to_owned(),
         ));
     }
-    pull_groups_in_epoch(change)
+    pull_groups_in_scope(change)
 }
 
-/// Every group a pulled checkpoint or tail carries names the change's epoch; one naming another
-/// would stand on a generation this manifest is not.
-fn pull_groups_in_epoch(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
+/// Every group a pulled checkpoint or tail carries names the change's epoch and lineage; one
+/// naming another epoch would stand on a generation this manifest is not, and one naming another
+/// lineage was authored for another field.
+fn pull_groups_in_scope(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
     let epoch = change.epoch.to_string();
     let malformed =
         || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
@@ -297,8 +298,12 @@ fn pull_groups_in_epoch(change: &crate::types::RemoteMergeChange) -> Result<(), 
         .flat_map(|checkpoint| checkpoint.frames().iter().copied())
         .chain(effects.iter().flat_map(merge::Update::frames));
     for frame in frames {
-        if merge::decode_group(frame).map_err(|_| malformed())?.epoch != epoch {
+        let group = merge::decode_group(frame).map_err(|_| malformed())?;
+        if group.epoch != epoch {
             return Err(StorageError::Inadmissible(merge::Refusal::ForeignEpoch));
+        }
+        if group.lineage != change.lineage {
+            return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
         }
     }
     Ok(())
@@ -481,7 +486,7 @@ impl Txn<'_> {
             .filter(|value| value.epoch == change.epoch)
             .map(|value| self.merge_field_current(value).map(|(field, _)| field))
             .transpose()?
-            .unwrap_or_default();
+            .unwrap_or_else(|| crate::field::MergeField::default().scoped(change.lineage));
         let mut manifest = existing.unwrap_or(crate::types::MergeFieldManifest {
             table: change.table.clone(),
             row_id: local_id.to_owned(),

@@ -248,10 +248,10 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
       const field = await ctx.db.get(await host.fieldIdIn(ctx, counter));
       if (field === null) throw new Error("field missing");
       const frames = [Frame.decode(new Uint8Array(stale))];
-      return new Admission(await Rows.open(ctx, field, frames), rootKind("count")).judge(
-        frames,
-        new Set(),
-      );
+      return new Admission(
+        await Rows.open(ctx, field, await new Fields(ctx).canonical(field), frames),
+        rootKind("count"),
+      ).judge(frames, new Set());
     });
     expect(judged).toEqual({ refused: "duplicateIdentity" });
     const retried = await author(host, counter, "count", "job:b", { op: "add", delta: 7 });

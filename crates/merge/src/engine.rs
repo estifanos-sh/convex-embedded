@@ -403,6 +403,7 @@ struct CreateRecord {
 #[derive(Clone)]
 pub struct Engine {
     epoch: String,
+    lineage: [u8; 32],
     roots: Vec<Container>,
     root_kinds: PersistentMap<String, ContainerKind>,
     withheld: PersistentMap<String, Group>,
@@ -466,6 +467,7 @@ impl Engine {
     pub fn new(epoch: &str, containers: &[Container]) -> Result<Self, EngineError> {
         let mut engine = Self {
             epoch: epoch.to_owned(),
+            lineage: [0; 32],
             roots: containers.to_vec(),
             root_kinds: containers
                 .iter()
@@ -512,6 +514,21 @@ impl Engine {
             engine.active.insert(container.id.clone());
         }
         Ok(engine)
+    }
+
+    /// The same field scoped to the canonical lineage key `lineage`: a group whose frame names
+    /// another field's key is refused as `foreignField`. A new engine is scoped to the all-zero
+    /// key, which no field derives.
+    #[must_use]
+    pub const fn scoped(mut self, lineage: [u8; 32]) -> Self {
+        self.lineage = lineage;
+        self
+    }
+
+    /// The canonical lineage key this field is scoped to, which a group authored for it carries.
+    #[must_use]
+    pub const fn lineage(&self) -> [u8; 32] {
+        self.lineage
     }
 
     #[must_use]
@@ -639,6 +656,10 @@ impl Engine {
         self.refused.remove(&group.id);
         if group.epoch != self.epoch {
             self.refused.insert(group.id.clone(), Refusal::ForeignEpoch);
+            return;
+        }
+        if group.lineage != self.lineage {
+            self.refused.insert(group.id.clone(), Refusal::ForeignField);
             return;
         }
         if let Err(refusal) = self.judge_delivery(group, later) {

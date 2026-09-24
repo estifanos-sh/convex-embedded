@@ -230,8 +230,10 @@ rejects.
   to it. A token minted under a superseded key is `scopeMismatch`; there are no aliases. A field
   no pull has disclosed is `EMBEDDED_LINEAGE_PENDING`.
 - Field scope: a group belongs to one field and epoch, and an actor writes one field at one epoch.
-  A token from another field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`,
-  and every ingest path refuses a group authored for another field as `foreignField`.
+  Every group frame names its field's canonical lineage key beside its epoch. A token from another
+  field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`, and every ingest path
+  refuses a frame whose lineage key is not its field's canonical key as `foreignField`, including a
+  group delivered to the wrong field before its own.
 - Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
   can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
   Values in other rows that name it are application data and never cascade.

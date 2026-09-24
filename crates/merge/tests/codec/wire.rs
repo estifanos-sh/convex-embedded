@@ -14,6 +14,7 @@ mod authoring {
 
     fn header() -> GroupHeader {
         GroupHeader {
+            lineage: [0; 32],
             actor: [0x11; 16],
             counter: 7,
             epoch: 3,

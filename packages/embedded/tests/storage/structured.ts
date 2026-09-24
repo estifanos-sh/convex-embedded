@@ -2,7 +2,7 @@ import { getFunctionName, makeFunctionReference, type FunctionReference } from "
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { FieldEngine } from "../../src/component/merge/engine";
+import { hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
 import type { FieldValue, GroupId, TextRun, TreeEntry } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
@@ -117,8 +117,9 @@ class World {
   }
 
   component(field: FieldName = "doc"): unknown {
-    const engine = new FieldEngine(0n);
-    for (const entry of this.log) if (entry.field === field) engine.replay(entry.update);
+    const log = this.log.filter((entry) => entry.field === field).map(({ update }) => update);
+    const engine = hostedOf(log);
+    for (const update of log) engine.replay(update);
     return engine.materialize("doc");
   }
 

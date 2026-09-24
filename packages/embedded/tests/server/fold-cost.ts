@@ -6,10 +6,10 @@ import { Clock } from "../../src/merge/clock";
 import { Checkpoint, Frame } from "../../src/merge/frame";
 import { unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
+import { finalLineage, hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
 import { sha256Bytes } from "../../src/lib/sha";
 import { Arena } from "../../src/component/merge/arena";
-import { FieldEngine } from "../../src/component/merge/engine";
 
 const FOLD_EVERY_HEIGHT = 32;
 type MutationRun = Parameters<Parameters<Host["convex"]["run"]>[0]>[0];
@@ -49,6 +49,7 @@ class Author {
         groupId,
         epoch: this.epoch,
         authorContextRoot: unhex(this.#clock.root),
+        lineage: await finalLineage(this.at.table, this.at.rowId, this.at.field),
         authorContext: this.#clock.context.leaves,
       },
       [
@@ -167,7 +168,10 @@ async function stored(host: Host, at: Address, epoch = 0) {
         q.eq("fieldId", fieldId).eq("epoch", epoch),
       )
       .collect();
-    const canonical = new FieldEngine(BigInt(epoch));
+    const canonical = hostedOf(
+      effects.map((effect) => effect.bytes),
+      BigInt(epoch),
+    );
     for (const effect of effects) canonical.replay(effect.bytes);
     const root = await ctx.db
       .query("arenaRoots")
@@ -397,7 +401,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   );
   expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
   // A fresh process restores the stored checkpoint to the same field.
-  const restored = new FieldEngine(0n);
+  const restored = hostedOf([folded.bytes]);
   restored.importCheckpoint(folded.bytes, folded.checkpoint.clock);
   expect(new Uint8Array(restored.snapshot() ?? new ArrayBuffer(0))).toEqual(
     new Uint8Array(folded.bytes),
@@ -710,8 +714,9 @@ test("a restore opens an epoch whose arena its first fold rebuilds; collection t
   expect(folded.arena.root?.groups).toBe(
     (await Arena.insert("", expected, async () => undefined)).groups,
   );
-  const engine = new FieldEngine(1n);
-  engine.import(new Checkpoint([...restored, ...later.frames]).encode().slice().buffer);
+  const all = new Checkpoint([...restored, ...later.frames]).encode().slice().buffer;
+  const engine = hostedOf([all], 1n);
+  engine.import(all);
   expect(folded.arena.values).toEqual(engine.materialized("doc").table);
 
   // The epoch-0 arena is dead: collection deletes its root and pages in bounded steps, then

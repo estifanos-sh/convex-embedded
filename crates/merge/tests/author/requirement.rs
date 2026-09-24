@@ -28,6 +28,7 @@ fn require(key: Option<&str>, evidence: Option<[u8; 25]>) -> AuthoredOperation {
 #[test]
 fn the_encoder_refuses_a_requirement_the_decoder_would_refuse() {
     let header = GroupHeader {
+        lineage: [0; 32],
         actor: [0x0a; 16],
         counter: 3,
         epoch: 7,
@@ -55,6 +56,7 @@ fn the_encoder_refuses_a_requirement_the_decoder_would_refuse() {
 #[test]
 fn a_requirement_spends_an_ordinal_after_every_contribution() {
     let header = GroupHeader {
+        lineage: [0; 32],
         actor: [0x0a; 16],
         counter: 3,
         epoch: 7,
@@ -88,6 +90,7 @@ fn text(value: &str) -> CanonicalValue {
 #[test]
 fn a_slot_is_its_address_tag_and_selector_bytes() {
     let header = GroupHeader {
+        lineage: [0; 32],
         actor: [0x0a; 16],
         counter: 3,
         epoch: 7,
@@ -145,6 +148,7 @@ fn scalar(operation: [u8; 25], offset: u16) -> [u8; 27] {
 fn the_encoder_refuses_a_range_the_decoder_would_refuse() {
     use PositionAffinity::{Left, Right};
     let header = GroupHeader {
+        lineage: [0; 32],
         actor: [0x0a; 16],
         counter: 3,
         epoch: 7,

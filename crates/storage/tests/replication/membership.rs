@@ -555,10 +555,13 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
         .expect("the source row holds the body field");
     // The pulls below install it at epoch 1, and a checkpoint stands only on the epoch its groups
     // name, so it is carried into that epoch as a deployment's fold at epoch 1 would be.
-    let bytes = merge::checkpoint::Checkpoint::decode(&materialized.bytes)
-        .unwrap()
-        .rekey(1)
-        .unwrap();
+    let bytes = storage::testkit::relineage(
+        &merge::checkpoint::Checkpoint::decode(&materialized.bytes)
+            .unwrap()
+            .rekey(1)
+            .unwrap(),
+        [0x1c; 32],
+    );
     RemoteMergeCheckpoint {
         hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
         bytes,

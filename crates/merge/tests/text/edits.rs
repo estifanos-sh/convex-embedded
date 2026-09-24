@@ -7,6 +7,7 @@ use merge::{
 
 fn group(counter: usize, after: Option<String>, text: String) -> Group {
     Group {
+        lineage: [0; 32],
         id: format!("scale:{counter}"),
         actor_id: "scale".to_owned(),
         counter: counter.to_string(),
@@ -80,6 +81,7 @@ fn text_fork_and_one_edit_scale() {
             let mut fork = base.clone();
             forks.push(start.elapsed().as_micros());
             let edit = Group {
+                lineage: [0; 32],
                 id: format!("edit-{scalars}-{run}:1"),
                 actor_id: format!("edit-{scalars}-{run}"),
                 counter: "1".to_owned(),

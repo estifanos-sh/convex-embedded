@@ -45,6 +45,7 @@ impl Replica {
     fn author(&mut self, operations: &[AuthoredOperation]) -> (Group, [u8; 25]) {
         let frame = encode_group(
             &GroupHeader {
+                lineage: [0; 32],
                 actor: [self.actor; 16],
                 counter: self.counter,
                 epoch: 1,

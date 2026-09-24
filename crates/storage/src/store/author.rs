@@ -346,12 +346,13 @@ impl Txn<'_> {
         let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
             StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
         })?;
-        let (source, epoch, (context_root, context)) =
+        let (source, epoch, lineage, (context_root, context)) =
             self.merge_field_current_read(&manifest, |doc| {
                 let epoch = doc.authoring_epoch(reservation_epoch)?;
                 Ok((
                     doc.author_source(),
                     epoch,
+                    doc.lineage(),
                     doc.author_context(field.kind, epoch)?,
                 ))
             })?;
@@ -360,6 +361,7 @@ impl Txn<'_> {
         })?;
         let author = merge::Author::new(
             merge::GroupHeader {
+                lineage,
                 actor,
                 counter: reservation.counter,
                 epoch,

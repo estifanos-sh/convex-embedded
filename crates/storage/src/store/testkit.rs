@@ -264,6 +264,43 @@ pub fn semantic_attempt(
     crate::field::corpus::attempt(kind, path, accepted, attempt)
 }
 
+/// The canonical lineage key of a field on a row the deployment created: its final key.
+#[must_use]
+pub fn final_lineage(table: &str, hosted_row_id: &str, field: &str) -> [u8; 32] {
+    merge::checkpoint::FieldLineage::Final {
+        table: table.to_owned(),
+        hosted_row_id: hosted_row_id.to_owned(),
+        field: field.to_owned(),
+    }
+    .key()
+}
+
+/// `update` with every frame naming `lineage` as its field's: history authored into an unscoped
+/// field, carried to the field a test pulls it into, as its author would have authored it there.
+#[must_use]
+pub fn relineage(update: &[u8], lineage: [u8; 32]) -> Vec<u8> {
+    let at = merge::Prelude::offset("fieldLineage").unwrap_or(merge::Prelude::BYTES);
+    let scoped = |frame: &[u8]| {
+        let mut frame = frame.to_vec();
+        if let Some(part) = frame.get_mut(at..at + 32) {
+            part.copy_from_slice(&lineage);
+        }
+        frame
+    };
+    match merge::Update::decode(update) {
+        Ok(merge::Update::Frame(frame)) => scoped(frame),
+        Ok(merge::Update::Checkpoint(checkpoint)) => {
+            let frames: Vec<Vec<u8>> = checkpoint
+                .frames()
+                .iter()
+                .map(|frame| scoped(frame))
+                .collect();
+            merge::checkpoint::Checkpoint::new(frames.iter().map(Vec::as_slice).collect()).encode()
+        }
+        Err(_) => update.to_vec(),
+    }
+}
+
 /// A device restore of `bytes`, named by `hash`, into `epoch`, exactly as a mutation's restore
 /// performs it before it writes: the carried checkpoint's hash, the field's frontier, and the
 /// value it reads as. A refusal is the restore's own error.
@@ -284,7 +321,7 @@ pub fn merge_restore_field(
         bytes: Some(bytes),
         hash: Some(hash),
     };
-    let (_, hash, field) = super::documents::restore_field(&restore, epoch)?;
+    let (_, hash, field) = super::documents::restore_field(&restore, epoch, [0; 32])?;
     let value = if field.frame_bytes() == 0 {
         serde_json::Value::Null
     } else {

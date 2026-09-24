@@ -65,6 +65,16 @@ fn splice(field: &str, row: &str, index: i64, insert: &str) -> MergeOp {
     }
 }
 
+/// The canonical lineage of `row`'s body: the deployment projected the row, so its final key.
+fn lineage(row: &str) -> [u8; 32] {
+    merge::checkpoint::FieldLineage::Final {
+        table: "issues".into(),
+        hosted_row_id: format!("server-{row}"),
+        field: "body".into(),
+    }
+    .key()
+}
+
 /// A row the deployment projected, so a restore has the durable provenance it requires; with a
 /// checkpoint, its body arrives as canonical history.
 fn pulled(store: &EmbeddedStore, row: &str, checkpoint: Option<&RemoteMergeCheckpoint>) -> String {
@@ -113,7 +123,7 @@ fn pull(
                 field: "body".into(),
                 kind: MergeFieldKind::Text,
                 epoch: 1,
-                lineage: [0x1c; 32],
+                lineage: lineage(row),
                 checkpoint: Some(checkpoint.clone()),
                 effects: effects.to_vec(),
                 accepted_cursor: None,
@@ -147,10 +157,13 @@ fn folded(text: &str) -> RemoteMergeCheckpoint {
         .into_iter()
         .find(|value| value.field == "body")
         .unwrap();
-    let bytes = merge::checkpoint::Checkpoint::decode(&body.bytes)
-        .unwrap()
-        .rekey(1)
-        .unwrap();
+    let bytes = storage::testkit::relineage(
+        &merge::checkpoint::Checkpoint::decode(&body.bytes)
+            .unwrap()
+            .rekey(1)
+            .unwrap(),
+        lineage("a"),
+    );
     RemoteMergeCheckpoint {
         hash: merge::bytes::hex(&Sha256::digest(&bytes)),
         bytes,
@@ -598,7 +611,7 @@ fn an_unheld_field_survives_reopen_inventoried_and_refuses_an_export_it_cannot_m
             field: "body".into(),
             kind: MergeFieldKind::Text,
             epoch: 1,
-            lineage: [0x1c; 32],
+            lineage: lineage("a"),
             checkpoint: None,
             effects: Vec::new(),
             accepted_cursor: None,

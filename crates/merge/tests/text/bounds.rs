@@ -20,6 +20,7 @@ fn engine() -> Engine {
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 25] {
     let frame = encode_group(
         &GroupHeader {
+            lineage: [0; 32],
             actor: [0x55; 16],
             counter,
             epoch: 1,
@@ -78,6 +79,7 @@ fn symbolic_fixture_names_keep_their_wire_identity_lookup() {
     let mut text = engine();
     let actor = merge::bytes::hex(&[0x55; 16]);
     text.deliver(&merge::protocol::Group {
+        lineage: [0; 32],
         id: "symbolic-group".to_owned(),
         actor_id: actor,
         counter: "0".to_owned(),

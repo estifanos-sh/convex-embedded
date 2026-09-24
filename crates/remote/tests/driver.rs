@@ -701,7 +701,7 @@ fn documents_merge_effect_pull(
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
             epoch: 0,
-            lineage: [0x1c; 32],
+            lineage: canonical(server_id),
             checkpoint: None,
             accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
             effects,
@@ -714,7 +714,28 @@ fn documents_merge_effect_pull(
     }
 }
 
-fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteMergeEffect {
+/// The canonical lineage of `server_id`'s body, a row the deployment created.
+fn canonical(server_id: &str) -> [u8; 32] {
+    storage::testkit::final_lineage("documents", server_id, "body")
+}
+
+fn canonical_hex(server_id: &str) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    canonical(server_id)
+        .iter()
+        .flat_map(|byte| {
+            [
+                DIGITS[usize::from(byte >> 4)],
+                DIGITS[usize::from(byte & 15)],
+            ]
+        })
+        .map(char::from)
+        .collect()
+}
+
+/// An effect the deployment serves for `srv1`'s body, authored for that field.
+fn remote_effect(effect_id: &str, cursor: &str, payload: &[u8]) -> storage::RemoteMergeEffect {
+    let payload = storage::testkit::relineage(payload, canonical("srv1"));
     storage::RemoteMergeEffect {
         effect_id: effect_id.to_owned(),
         hash: remote::codec::sha256_hex(&payload),
@@ -865,7 +886,7 @@ fn documents_checkpoint_result(
                 "rowId": server_id,
                 "field": "body",
                 "kind": "text",
-                "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+                "lineage": canonical_hex(server_id),
                 "epoch": epoch,
                 "checkpoint": {
                     "id": checkpoint_id,
@@ -985,7 +1006,7 @@ fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
                 "rowId": server_id,
                 "field": "body",
                 "kind": "text",
-                "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+                "lineage": canonical_hex(server_id),
                 "epoch": 0,
                 "latestCursor": cursor,
             }],
@@ -1020,7 +1041,7 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
         .page()
         .write(&documents_merge_effect_pull(
             "srv1",
-            vec![remote_effect("remote:initial", "cursor-1", payload)],
+            vec![remote_effect("remote:initial", "cursor-1", &payload)],
         ))
         .unwrap();
     store
@@ -1043,7 +1064,7 @@ fn documents_many_merge_result(fields: usize) -> Value {
                 "rowId": format!("srv{index}"),
                 "field": "body",
                 "kind": "text",
-                "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
+                "lineage": canonical_hex(&format!("srv{index}")),
                 "epoch": 0,
                 "latestCursor": format!("cursor-{index}"),
             }))

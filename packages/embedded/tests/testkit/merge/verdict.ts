@@ -11,6 +11,7 @@ import { commitContext, commitRequest, type CommitEffect } from "../commit";
 import { database } from "../database";
 import * as fn from "../registered";
 import { at, first, text } from "../value";
+import { finalLineage, relineage } from "./lineage";
 
 /**
  * The hosted ingest paths — structural commit, fold import, checkpoint import, and restore — each
@@ -110,13 +111,16 @@ async function structuralEffect(frame: Uint8Array, kind: Kind, index: number) {
 
 const rows = [{ table: "documents", rowId: "documents:1", fields: ["body"] }];
 
+/** The canonical lineage of the hosted field the structural and restore paths push into. */
+const HOSTED = await finalLineage("documents", "documents:1", "body");
+
 /** A prefix and an attempt pushed through the real structural commit. */
 async function pushed(
   store: ReturnType<typeof database>,
   { field, accepted, attempt }: Production,
 ) {
   const ctx = commitContext(store);
-  const shifted = carried({ field, accepted, attempt });
+  const shifted = carried({ field, accepted, attempt }, HOSTED);
   let sequence = 0;
   for (const frame of shifted.accepted) {
     sequence += 1;
@@ -154,9 +158,14 @@ async function pushed(
 
 /**
  * The frames carried to epoch zero, where a fresh hosted or device field opens, as a restore
- * would carry them; a frame too short to name an epoch travels as it is.
+ * would carry them, and from the unscoped field they were drawn in to `lineage`, the field the
+ * path delivers them to; a frame too short to name an epoch travels as it is, and a frame
+ * authored for another field keeps naming it.
  */
-export function carried({ accepted, attempt }: Production): {
+export function carried(
+  { accepted, attempt }: Production,
+  lineage: Uint8Array,
+): {
   accepted: Uint8Array[];
   attempt: Uint8Array[];
 } {
@@ -164,7 +173,7 @@ export function carried({ accepted, attempt }: Production): {
     new DataView(frame.buffer, frame.byteOffset).getBigUint64(28);
   const base = accepted.length > 0 ? epoch(unhex(first(accepted))) : 1n;
   const shift = (frame: Uint8Array) =>
-    frame.length >= 36 ? rekeyed(frame, epoch(frame) - base) : frame;
+    frame.length >= 36 ? relineage(rekeyed(frame, epoch(frame) - base), lineage) : frame;
   return { accepted: bytes(accepted).map(shift), attempt: bytes(attempt).map(shift) };
 }
 

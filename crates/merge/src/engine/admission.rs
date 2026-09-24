@@ -174,6 +174,13 @@ impl Engine {
     /// Only a group committed on the wire is judged: its identities are the operations that
     /// created them, which is what admission resolves. A group in the readable model's notation
     /// names containers and elements freely and is the oracle's to check.
+    #[cfg_attr(
+        not(any(test, feature = "testkit")),
+        expect(
+            clippy::unused_self,
+            reason = "only the testkit examined counter reads self"
+        )
+    )]
     pub(super) fn judge_delivery(
         &self,
         group: &Group,

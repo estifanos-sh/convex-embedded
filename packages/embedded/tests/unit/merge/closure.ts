@@ -6,9 +6,9 @@ import { FieldEngine } from "../../../src/component/merge/engine";
 import { Fields } from "../../../src/component/merge/field";
 import { Rows } from "../../../src/component/merge/rows";
 import type { MutationCtx } from "../../../src/component/server";
-import { Frame } from "../../../src/merge/frame";
+import { Frame, UNSCOPED_LINEAGE } from "../../../src/merge/frame";
 import { Clock, Context } from "../../../src/merge/clock";
-import { unhex } from "../../../src/merge/identity";
+import { hex, unhex } from "../../../src/merge/identity";
 import { commitContext } from "../../testkit/commit";
 import { database } from "../../testkit/database";
 import { GroupAuthor } from "../../testkit/merge/author";
@@ -122,10 +122,10 @@ describe("a group row without a root", () => {
       ]),
     );
     for (const each of [a0, b0]) {
-      const judged = new Admission(await Rows.open(ctx, field, [each]), "map").judge(
-        [each],
-        new Set(),
-      );
+      const judged = new Admission(
+        await Rows.open(ctx, field, hex(UNSCOPED_LINEAGE), [each]),
+        "map",
+      ).judge([each], new Set());
       if (!("placed" in judged)) throw new Error("the seed was not placed");
       await effects.append(field, `effect:${each.group.id}`, judged.placed);
     }
@@ -137,7 +137,10 @@ describe("a group row without a root", () => {
       .unique();
     if (row === null) throw new Error("the group row was written");
     await ctx.db.patch("groups", row._id, { root: undefined });
-    const judged = new Admission(await Rows.open(ctx, field, [c0]), "map").judge([c0], new Set());
+    const judged = new Admission(
+      await Rows.open(ctx, field, hex(UNSCOPED_LINEAGE), [c0]),
+      "map",
+    ).judge([c0], new Set());
     expect(judged).toEqual({ unknown: true });
   });
 });
@@ -218,17 +221,17 @@ describe("a re-offered group beside its successor", () => {
     const a1 = Frame.decode(frame(ALICE, 1n, [{ actorId: ALICE, counter: 0n, height: 1n }]));
     const a2 = Frame.decode(frame(ALICE, 2n, [{ actorId: ALICE, counter: 1n, height: 2n }]));
     for (const each of [a0, a1]) {
-      const judged = new Admission(await Rows.open(ctx, field, [each]), "map").judge(
-        [each],
-        new Set(),
-      );
+      const judged = new Admission(
+        await Rows.open(ctx, field, hex(UNSCOPED_LINEAGE), [each]),
+        "map",
+      ).judge([each], new Set());
       if (!("placed" in judged)) throw new Error("the history was not placed");
       await effects.append(field, `effect:${each.group.id}`, judged.placed);
     }
-    const judged = new Admission(await Rows.open(ctx, field, [a1, a2]), "map").judge(
-      [a1, a2],
-      new Set(),
-    );
+    const judged = new Admission(
+      await Rows.open(ctx, field, hex(UNSCOPED_LINEAGE), [a1, a2]),
+      "map",
+    ).judge([a1, a2], new Set());
     expect(judged).toMatchObject({ placed: [{ groupId: a2.group.id, height: 3n }] });
   });
 });

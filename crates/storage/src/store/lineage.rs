@@ -293,36 +293,7 @@ impl Txn<'_> {
             }
             return Ok(record.scope);
         }
-        let lineage = if let Some(bytes) =
-            self.bootstrap_read(&self.store().lineage_key("merge_insert:", at))?
-        {
-            let provenance: InsertProvenance = serde_json::from_slice(&bytes).map_err(|error| {
-                StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
-            })?;
-            FieldLineage::from_insert_provenance(
-                &provenance.identity_key,
-                &provenance.mutation_id,
-                provenance.insert_ordinal,
-                at.table,
-                at.field,
-            )
-            .map_err(|error| {
-                StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
-            })?
-        } else {
-            // A row this replica did not insert is known only through a pull, and a pull that
-            // disclosed the field recorded its canonical lineage above. A pulled row whose field
-            // the deployment has never recorded is canonical under its final key.
-            let pending =
-                || StorageError::LineagePending(format!("{}.{}:{}", at.table, at.field, at.row_id));
-            let mapping = self.id_read(at.table, at.row_id)?.ok_or_else(pending)?;
-            let hosted_row_id = mapping.convex_id().ok_or_else(pending)?;
-            FieldLineage::Final {
-                table: at.table.to_owned(),
-                hosted_row_id: hosted_row_id.to_owned(),
-                field: at.field.to_owned(),
-            }
-        };
+        let lineage = self.lineage_derive(at)?;
         let epoch = self.merge_manifest_read(at)?.map_or(Ok(0), |manifest| {
             u64::try_from(manifest.epoch)
                 .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))
@@ -333,6 +304,59 @@ impl Txn<'_> {
         };
         self.lineage_record_write(at, &record)?;
         Ok(record.scope)
+    }
+
+    /// The canonical lineage key every group of the field names: the recorded one, else the one
+    /// its first write will record, derived without recording it. A field whose lineage no pull
+    /// has disclosed is unscoped: what it holds names no field, and no deployment admits it.
+    pub(super) fn merge_lineage_key(&self, at: &FieldAt<'_>) -> Result<[u8; 32], StorageError> {
+        if let Some(record) = self.lineage_record_read(at)? {
+            return Ok(record.scope.lineage_key);
+        }
+        match self.lineage_derive(at) {
+            Ok(lineage) => Ok(lineage.key()),
+            Err(StorageError::LineagePending(_)) => Ok([0; 32]),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lineage_derive(&self, at: &FieldAt<'_>) -> Result<FieldLineage, StorageError> {
+        Ok(
+            if let Some(bytes) =
+                self.bootstrap_read(&self.store().lineage_key("merge_insert:", at))?
+            {
+                let provenance: InsertProvenance =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        StorageError::Unsatisfiable(format!(
+                            "invalid merge insert provenance: {error}"
+                        ))
+                    })?;
+                FieldLineage::from_insert_provenance(
+                    &provenance.identity_key,
+                    &provenance.mutation_id,
+                    provenance.insert_ordinal,
+                    at.table,
+                    at.field,
+                )
+                .map_err(|error| {
+                    StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
+                })?
+            } else {
+                // A row this replica did not insert is known only through a pull, and a pull that
+                // disclosed the field recorded its canonical lineage above. A pulled row whose field
+                // the deployment has never recorded is canonical under its final key.
+                let pending = || {
+                    StorageError::LineagePending(format!("{}.{}:{}", at.table, at.field, at.row_id))
+                };
+                let mapping = self.id_read(at.table, at.row_id)?.ok_or_else(pending)?;
+                let hosted_row_id = mapping.convex_id().ok_or_else(pending)?;
+                FieldLineage::Final {
+                    table: at.table.to_owned(),
+                    hosted_row_id: hosted_row_id.to_owned(),
+                    field: at.field.to_owned(),
+                }
+            },
+        )
     }
 
     /// Adopt the canonical lineage a pull disclosed for the field, replacing a key this replica

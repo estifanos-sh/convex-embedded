@@ -4,6 +4,7 @@ use serde_json::json;
 
 fn counter(id: &str, delta: &str) -> Group {
     Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: "1".to_owned(),
@@ -28,6 +29,7 @@ fn owner_publication(
 ) -> Group {
     let owner = format!("{id}:1");
     Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: counter.to_owned(),
@@ -65,6 +67,7 @@ fn visibility(
     visible: bool,
 ) -> Group {
     Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: counter.to_owned(),
@@ -201,6 +204,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
         kind: ContainerKind::Cell,
     }];
     let assign = |id: &str, counter: &str, value: &str, dependencies: Vec<String>| Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: counter.to_owned(),
@@ -240,6 +244,7 @@ fn a_group_delivered_before_its_dependency_is_held_and_then_folded() {
 
 fn group(id: &str, counter: &str, dependencies: Vec<String>, operations: Vec<Operation>) -> Group {
     Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: "alice".to_owned(),
         counter: counter.to_owned(),

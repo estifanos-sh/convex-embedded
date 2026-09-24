@@ -18,6 +18,7 @@ fn measure(run: impl FnOnce()) -> (usize, usize) {
 fn group(actor: u8, dependencies: &[String], operations: Vec<Operation>) -> Group {
     let actor_id = format!("{actor:02x}").repeat(16);
     Group {
+        lineage: [0; 32],
         id: format!("{actor_id}:1"),
         actor_id,
         counter: "1".into(),

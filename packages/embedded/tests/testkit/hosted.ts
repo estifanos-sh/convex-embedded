@@ -9,7 +9,8 @@ import { Effects } from "../../src/component/merge/effect";
 import schema from "../../src/component/schema";
 import type { DataModel } from "../../src/component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { hashValue } from "../../src/lib/hash";
+import { bytesHash, hashValue } from "../../src/lib/hash";
+import { finalLineage, relineage } from "./merge/lineage";
 
 export type Request = Infer<typeof commitRequestValidator>;
 export type MergeEffect = Infer<typeof mergeEffectValidator>;
@@ -38,6 +39,22 @@ const runtime = {
   contractId: CURRENT_WIRE_CONTRACT_ID,
 };
 
+/**
+ * `effect` with an unscoped payload carried to the field it is pushed to, a row the deployment
+ * created, as its author would have authored it there; a payload naming a field keeps it.
+ */
+async function scoped(effect: MergeEffect): Promise<MergeEffect> {
+  const lineage = await finalLineage(effect.table, effect.rowId, effect.field);
+  const payload = relineage(new Uint8Array(effect.payload), lineage).buffer;
+  const hash = await bytesHash(payload);
+  if (hash === effect.hash) return effect;
+  const intent =
+    effect.intent.op === "merge" && effect.intent.updateHash === effect.hash
+      ? { ...effect.intent, updateHash: hash }
+      : effect.intent;
+  return { ...effect, payload, hash, intent };
+}
+
 /** The embedded component under convex-test, pushed one commit request at a time. */
 export class Host {
   readonly convex: TestConvex<typeof schema> = convexTest({
@@ -65,6 +82,7 @@ export class Host {
   }
 
   async request(effects: readonly MergeEffect[], witnesses: Witnesses = []): Promise<Request> {
+    const merge = await Promise.all(effects.map(scoped));
     this.#sequence += 1n;
     const mutationId = `mutation-${this.#sequence}`;
     return {
@@ -88,7 +106,7 @@ export class Host {
         uploads: [],
         revisions: [],
       },
-      merge: [...effects],
+      merge,
     };
   }
 

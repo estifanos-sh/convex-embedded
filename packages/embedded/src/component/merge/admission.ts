@@ -225,6 +225,7 @@ export class Admission {
     if (group.epoch !== history.epoch) {
       return { refused: "foreignEpoch" };
     }
+    if (hex(frame.lineage) !== history.lineage) return { refused: "foreignField" };
     const existing = history.held(group.id);
     if (existing !== undefined) {
       const same = existing.known.digest === knownOf(frame).digest;

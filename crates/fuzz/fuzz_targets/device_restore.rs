@@ -20,6 +20,8 @@ fn canonical(frames: &[&[u8]]) -> Option<merge::Engine> {
         .iter()
         .map(|frame| merge::decode_group(frame).ok())
         .collect::<Option<_>>()?;
+    // Unscoped, as the device restore it is compared with is: a frame naming a field lineage is
+    // refused by both.
     let mut engine = merge::Engine::new(&groups.first()?.epoch, &ROOT).ok()?;
     for group in &groups {
         engine.deliver(group).ok()?;

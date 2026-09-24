@@ -20,6 +20,7 @@ fn one(kind: ContainerKind, operation: AuthoredOperation) -> (Engine, String) {
     .unwrap();
     let frame = encode_group(
         &GroupHeader {
+            lineage: [0; 32],
             actor: [0x55; 16],
             counter: 0,
             epoch: 1,

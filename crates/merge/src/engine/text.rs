@@ -1092,6 +1092,7 @@ mod tests {
             let id = format!("actor:{counter}");
             let operation = format!("{id}:0");
             let group = Group {
+                lineage: [0; 32],
                 id: id.clone(),
                 actor_id: "actor".to_owned(),
                 counter: counter.to_string(),
@@ -1149,6 +1150,7 @@ mod tests {
         // One insertion, so a page entered at its middle has to reach its start inside it.
         engine
             .deliver(&Group {
+                lineage: [0; 32],
                 id: "actor:1".to_owned(),
                 actor_id: "actor".to_owned(),
                 counter: "1".to_owned(),
@@ -1173,6 +1175,7 @@ mod tests {
             let id = format!("actor:{counter}");
             engine
                 .deliver(&Group {
+                    lineage: [0; 32],
                     id: id.clone(),
                     actor_id: "actor".to_owned(),
                     counter: counter.to_string(),

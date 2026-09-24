@@ -120,10 +120,13 @@ fn author(store: &EmbeddedStore, row: &str, commands: &Value) -> Vec<MergeWireOp
 }
 
 fn carried(bytes: &[u8]) -> RemoteMergeCheckpoint {
-    let bytes = merge::checkpoint::Checkpoint::decode(bytes)
-        .unwrap()
-        .rekey(1)
-        .unwrap();
+    let bytes = storage::testkit::relineage(
+        &merge::checkpoint::Checkpoint::decode(bytes)
+            .unwrap()
+            .rekey(1)
+            .unwrap(),
+        [0x1c; 32],
+    );
     RemoteMergeCheckpoint {
         hash: merge::bytes::hex(&Sha256::digest(&bytes)),
         bytes,

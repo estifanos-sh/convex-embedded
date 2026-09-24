@@ -284,6 +284,7 @@ fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
                 .collect();
             engine
                 .deliver(&Group {
+                    lineage: [0; 32],
                     id: id.clone(),
                     actor_id: actor.clone(),
                     counter: counter.to_string(),
@@ -353,6 +354,7 @@ fn rooted_tree(size: usize, actor: &str) -> (Engine, Option<String>) {
             .collect();
         engine
             .deliver(&Group {
+                lineage: [0; 32],
                 id: id.clone(),
                 actor_id: actor.to_owned(),
                 counter: counter.to_string(),
@@ -375,6 +377,7 @@ fn change_work(size: usize) -> (usize, usize) {
     let (engine, previous) = rooted_tree(size, &actor);
     let counter = size.div_ceil(128) + 1;
     let edit = Group {
+        lineage: [0; 32],
         id: format!("{actor}:{counter}"),
         actor_id: actor.clone(),
         counter: counter.to_string(),

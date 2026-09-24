@@ -2,7 +2,7 @@ import { getFunctionName, makeFunctionReference, type FunctionReference } from "
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { FieldEngine } from "../../src/component/merge/engine";
+import { hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
 import type { FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
@@ -120,7 +120,12 @@ class World {
 
   /** Each field's value as the component's engine folds the whole log. */
   component(): Record<FieldName, unknown> {
-    const engines = Object.fromEntries(FIELDS.map((field) => [field, new FieldEngine(0n)]));
+    const engines = Object.fromEntries(
+      FIELDS.map((field) => [
+        field,
+        hostedOf(this.log.filter((entry) => entry.field === field).map(({ update }) => update)),
+      ]),
+    );
     for (const { field, update } of this.log) engines[field]?.replay(update);
     return Object.fromEntries(
       FIELDS.map((field) => [field, engines[field]?.materialize(KIND[field])]),

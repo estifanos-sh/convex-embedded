@@ -14,6 +14,7 @@ fn root() -> Container {
 
 fn authored(engine: &Engine, actor: u8, counter: u64, epoch: u64, key: &str) -> Vec<u8> {
     let header = GroupHeader {
+        lineage: [0; 32],
         actor: [actor; 16],
         counter,
         epoch,

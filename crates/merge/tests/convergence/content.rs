@@ -92,6 +92,7 @@ fn normalized(program: &Program) -> Normalized<'_> {
 
 fn group(actor: &str, dependencies: Vec<String>, operations: Vec<Operation>) -> Group {
     Group {
+        lineage: [0; 32],
         id: format!("{actor}:1"),
         actor_id: actor.to_owned(),
         counter: "1".to_owned(),

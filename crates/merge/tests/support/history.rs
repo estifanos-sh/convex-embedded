@@ -94,7 +94,13 @@ pub(crate) fn steps(tc: &TestCase) -> Vec<Step> {
 
 /// The frames a drawn history authors into a field whose root is `root`, in authored order.
 pub(crate) fn frames(tc: &TestCase, root: ContainerKind) -> Vec<Vec<u8>> {
+    frames_in(tc, root, [0; 32])
+}
+
+/// The frames a drawn history authors into the field of canonical lineage `lineage`.
+pub(crate) fn frames_in(tc: &TestCase, root: ContainerKind, lineage: [u8; 32]) -> Vec<Vec<u8>> {
     History::new(root)
+        .scoped(lineage)
         .author(&steps(tc))
         .into_iter()
         .flatten()

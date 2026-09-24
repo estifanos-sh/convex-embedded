@@ -271,10 +271,11 @@ fn restore_carried(bytes: &[u8], epoch: i64) -> Result<Vec<u8>, StorageError> {
 pub(super) fn restore_field(
     restore: &crate::types::MergeRestore,
     epoch: i64,
+    lineage: [u8; 32],
 ) -> Result<(Vec<u8>, String, MergeField), StorageError> {
     let bytes = restore_carried(restore_checkpoint(restore)?, epoch)?;
     let hash = hex(&Sha256::digest(&bytes));
-    let mut doc = MergeField::default();
+    let mut doc = MergeField::default().scoped(lineage);
     doc.admit_checkpoint(restore.kind, &bytes)?;
     Ok((bytes, hash, doc))
 }
@@ -720,7 +721,8 @@ impl Txn<'_> {
                 StorageError::Unsatisfiable("merge restore manifest version overflow".to_owned())
             })
         })?;
-        let (bytes, hash, doc) = restore_field(restore, epoch)?;
+        let (bytes, hash, doc) =
+            restore_field(restore, epoch, self.merge_lineage_key(&restore.at())?)?;
         let checkpoint = crate::types::MergeCheckpoint {
             table: restore.row.table.clone(),
             row_id: restore.row.document_id.clone(),

@@ -34,6 +34,7 @@ impl Writer {
     fn group(&mut self, engine: &Engine, operations: Vec<Operation>) -> Group {
         let id = format!("{}:{}", merge::bytes::hex(&self.actor), self.counter);
         let group = Group {
+            lineage: [0; 32],
             id: id.clone(),
             actor_id: merge::bytes::hex(&self.actor),
             counter: self.counter.to_string(),
@@ -429,6 +430,7 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
         written += 1;
         if written % per_group == 0 || written == blocks {
             let group = Group {
+                lineage: [0; 32],
                 id: group_id.clone(),
                 actor_id: actor.clone(),
                 counter: a.counter.to_string(),

@@ -2,7 +2,7 @@ import { getFunctionName, makeFunctionReference, type FunctionReference } from "
 
 import { describe, expect, test } from "vitest";
 
-import { FieldEngine } from "../../src/component/merge/engine";
+import { hostedOf } from "../testkit/merge/lineage";
 import { bytesHash } from "../../src/lib/hash";
 import type { ContainerRef, FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
@@ -99,7 +99,12 @@ class World {
   }
 
   component(): Record<FieldName, unknown> {
-    const engines = Object.fromEntries(FIELDS.map((field) => [field, new FieldEngine(0n)]));
+    const engines = Object.fromEntries(
+      FIELDS.map((field) => [
+        field,
+        hostedOf(this.log.filter((entry) => entry.field === field).map(({ update }) => update)),
+      ]),
+    );
     for (const { field, update } of this.log) engines[field]?.replay(update);
     return Object.fromEntries(
       FIELDS.map((field) => [field, engines[field]?.materialize("doc")]),

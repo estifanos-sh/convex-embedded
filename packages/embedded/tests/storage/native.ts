@@ -41,6 +41,7 @@ import {
 import { ClockTrie } from "../../src/merge/clock";
 import { hex, unhex } from "../../src/merge/identity";
 import { ADMISSION_CODES } from "../../src/merge/refusal";
+import { finalLineage, hostedOf, relineage } from "../testkit/merge/lineage";
 import type { MergeValue } from "../../src/merge/value";
 import { at, bytes, fields, first, forged, last } from "../testkit/value";
 
@@ -433,7 +434,7 @@ describe("native storage details", () => {
     );
     expect(first(stale).requirements).toHaveLength(1);
     expect(first(unrelated).requirements).toHaveLength(2);
-    const component = new FieldEngine(0n);
+    const component = hostedOf(published);
     component.replay(first(published));
     // The stale group stands on the reassignment, so it waits for it rather than being judged.
     expect(component.admit("doc", stale)).toEqual({ deferred: true });
@@ -506,7 +507,7 @@ describe("native storage details", () => {
     if (stale === undefined || unrelated === undefined) throw new Error("five groups published");
     const [firstAdd, secondAdd, reAdded] = published;
     if (!firstAdd || !secondAdd || !reAdded) throw new Error("adds published");
-    const component = new FieldEngine(0n);
+    const component = hostedOf([firstAdd]);
     component.replay(firstAdd);
     component.replay(secondAdd);
     expect(component.admit("set", stale)).toEqual({ deferred: true });
@@ -677,7 +678,7 @@ describe("native storage details", () => {
     const [, , , stale, current] = published.map(
       (bytes) => Update.decode(new Uint8Array(bytes)).frames,
     );
-    const component = new FieldEngine(0n);
+    const component = hostedOf(published);
     for (const update of published.slice(0, 3)) component.replay(update);
     expect(holds(component, "doc", stale)).toBe(false);
     component.replay(last(published.slice(0, 4)));
@@ -777,7 +778,7 @@ describe("native storage details", () => {
     const judged = async (observation: typeof seen | typeof letters) => {
       const before = published.length;
       await guarded(observation);
-      const component = new FieldEngine(0n);
+      const component = hostedOf(published);
       for (const update of published.slice(0, before)) component.replay(update);
       const candidate = published[before];
       if (candidate === undefined) throw new Error("the requiring group was published");
@@ -952,7 +953,7 @@ describe("native storage details", () => {
       return null;
     });
 
-    const component = new FieldEngine(0n);
+    const component = hostedOf(published);
     for (const update of published) component.import(update);
     expect(await store.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual(
       component.materialize("doc"),
@@ -1008,7 +1009,7 @@ describe("native storage details", () => {
         group.map.assign({ target: group.root, key: "probe", value: before });
         return null;
       });
-      const component = new FieldEngine(0n);
+      const component = hostedOf(published);
       for (const update of published.slice(0, before)) component.import(update);
       const frames = Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))).frames;
       return holds(component, "doc", frames);
@@ -1098,7 +1099,7 @@ describe("native storage details", () => {
     await expect(guarded({ ...there, target: first })).rejects.toThrow(/InvalidReference/);
     const before = published.length;
     await guarded(here);
-    const component = new FieldEngine(0n);
+    const component = hostedOf(published);
     for (const update of published.slice(0, before)) component.import(update);
     const frames = Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))).frames;
     expect(holds(component, "doc", frames)).toBe(false);
@@ -1124,7 +1125,10 @@ describe("native storage details", () => {
         await store.commit(staged.batch());
       },
     );
-    const component = new FieldEngine(0n);
+    const component = new FieldEngine(
+      0n,
+      await finalLineage("roots", "roots:tree-requirement", "doc"),
+    );
     const admitted = () => {
       for (const update of published.splice(0)) component.replay(update);
     };
@@ -1243,11 +1247,12 @@ describe("native storage details", () => {
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000009";
     await commitRoot(store, rowId, "roots:inert");
+    const lineage = await finalLineage("roots", "roots:inert", "doc");
     const merge = async (update: Uint8Array) => {
       const staged = new Staged();
       const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
       await writer.field.merge("roots", branded("roots", rowId), "doc", {
-        update: update.slice().buffer,
+        update: relineage(update, lineage).buffer,
       });
       await store.commit(staged.batch());
     };
@@ -1444,7 +1449,7 @@ describe("native storage details", () => {
     });
     const [effect] = result.mergeOps ?? [];
     if (effect === undefined) throw new Error("the splice wrote no merge effect");
-    const engine = new FieldEngine(0n);
+    const engine = new FieldEngine(0n, await finalLineage("roots", "roots:long-seed", "text"));
     await expect(
       engine.verify(
         {
@@ -1567,7 +1572,7 @@ describe("native storage details", () => {
     expect(committed.map((payload) => Uint8Array.from(Buffer.from(payload, "base64")))).toEqual(
       published.map((update) => new Uint8Array(update)),
     );
-    const component = new FieldEngine(0n);
+    const component = hostedOf(published);
     component.import(first(published));
     expect(component.materialize("doc")).toEqual({ body: "abc" });
     component.import(last(published));
@@ -1750,7 +1755,7 @@ describe("native storage details", () => {
     expect(Uint8Array.from(Buffer.from(first(committed), "base64"))).toEqual(
       new Uint8Array(first(published)),
     );
-    const component = new FieldEngine(0n);
+    const component = hostedOf(published);
     component.import(first(published));
     expect(component.materialize("doc")).toEqual({
       cell: "registered",
@@ -2659,6 +2664,10 @@ function resultEntry(key: string): ResultEntry {
 
 type FieldKind = "count" | "doc" | "set" | "text";
 
+/** The canonical lineage of `deviceField(name, kind)`: a row the deployment knows as `roots:name`. */
+const deviceLineage = (name: string, kind: FieldKind) =>
+  finalLineage("roots", `roots:${name}`, kind);
+
 /** A device field on one fresh row, and the path that merges an update into it as a push does. */
 const deviceField = async <K extends "map" | "text" = "map">(name: string, kind: FieldKind) => {
   const store = await open(tmp(`native_protocol_${name}.db`));
@@ -2706,11 +2715,12 @@ const deliverEverywhere = async (
   epoch?: bigint,
 ) => {
   const device = await deviceField(name, kind);
-  const hosted = new FieldEngine(0n);
+  const lineage = await deviceLineage(name, kind);
+  const hosted = new FieldEngine(0n, lineage);
   const refused: { device: string[]; hosted: string[] } = { device: [], hosted: [] };
   const code = (error: unknown) => /(\w+)$/.exec(String(error))?.[1] ?? String(error);
   for (const hex of groups) {
-    const raw = Uint8Array.from(Buffer.from(hex, "hex"));
+    const raw = relineage(Uint8Array.from(Buffer.from(hex, "hex")), lineage);
     const update =
       epoch === undefined || Frame.decode(raw).epoch === epoch
         ? Update.decode(raw).rekey(0n).buffer
@@ -2780,11 +2790,12 @@ const devicePaths: readonly Path[] = [
   {
     name: "device merge",
     async run(production) {
-      const { accepted, attempt } = carried(production);
-      const { store, handle, merge, rowId } = await deviceField(
-        `verdict_${Math.random().toString(36).slice(2)}`,
-        production.field,
+      const name = `verdict_${Math.random().toString(36).slice(2)}`;
+      const { accepted, attempt } = carried(
+        production,
+        await deviceLineage(name, production.field),
       );
+      const { store, handle, merge, rowId } = await deviceField(name, production.field);
       const read = async () =>
         ((await store.doc.read("roots", rowId)) as Record<string, unknown>)[production.field] ??
         emptyMergeValue(production.field);
@@ -2835,7 +2846,7 @@ const devicePaths: readonly Path[] = [
 
 /**
  * Any drawn history's authored prefix, then the next authored group or a forgery of it (another
- * epoch, counter or actor, a context no clock digests to, a reference no group holds, a replay, a
+ * field, epoch, counter or actor, a context no clock digests to, a reference no group holds, a replay, a
  * truncation) through every ingest path — the hosted component's structural commit, fold import,
  * checkpoint import and restore, and the device's merge, pull, checkpoint and hydrate. Every path
  * keeps the field readable, a refusal changes nothing and names an admission code, every path
@@ -2903,6 +2914,48 @@ describe("ingest verdicts", () => {
         ).toEqual([...hostedPaths, ...devicePaths].map(({ name }) => name));
       }
     }, settings(24));
+    expect(cases).toBeGreaterThan(0);
+  }, 600_000);
+});
+
+/**
+ * The next group of any drawn history, authored for another field, is refused as `foreignField`
+ * by every ingest path, though its actor already wrote this field and nothing else about it
+ * differs: the group names its field, so no path binds it to the first field it reaches.
+ */
+describe("field scope", () => {
+  test("every ingest path refuses a group authored for another field", async () => {
+    let cases = 0;
+    await hegel.testAsync(async (tc) => {
+      const { kind, frames } = history(tc);
+      if (frames.length === 0) return;
+      const split = tc.draw(gs.integers({ minValue: 1, maxValue: frames.length }));
+      const byte = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
+      const accepted = frames.slice(0, split);
+      const next = frames[split] ?? frames[frames.length - 1]!;
+      const production = {
+        field: kind,
+        accepted: accepted.map((frame) => hex(frame)),
+        attempt: [hex(forge(next, accepted, "field", byte))],
+      };
+      const verdicts: Record<string, string | undefined> = {};
+      for (const path of [...hostedPaths, ...devicePaths]) {
+        const outcome = await path.run(production);
+        if (typeof outcome === "string" && outcome.startsWith("accepted prefix refused")) return;
+        verdicts[path.name] =
+          typeof outcome === "string"
+            ? outcome
+            : outcome.admission === "refused"
+              ? outcome.code
+              : outcome.admission;
+      }
+      cases += 1;
+      expect(verdicts).toEqual(
+        Object.fromEntries(
+          [...hostedPaths, ...devicePaths].map(({ name }) => [name, "foreignField"]),
+        ),
+      );
+    }, settings(12));
     expect(cases).toBeGreaterThan(0);
   }, 600_000);
 });
@@ -3019,12 +3072,15 @@ describe("inert operations", () => {
     "a group nesting %i maps below the root is %s on the device and the component alike",
     async (levels, expected) => {
       const { store, handle, merge } = await deviceField(`ladder${levels}`, "doc");
-      const bytes = ladder(levels).bytes;
+      const lineage = await deviceLineage(`ladder${levels}`, "doc");
+      const bytes = relineage(ladder(levels).bytes, lineage);
       const device = await merge(bytes.slice().buffer).then(
         () => "admitted",
         (error: unknown) => /refused (\w+)/.exec(String(error))?.[1] ?? String(error),
       );
-      const judged = new FieldEngine(0n).admit("doc", [first(Update.decode(bytes).frames)]);
+      const judged = new FieldEngine(0n, lineage).admit("doc", [
+        first(Update.decode(bytes).frames),
+      ]);
       const hosted = "refused" in judged ? judged.refused : "admitted";
       expect([device, hosted]).toEqual([expected, expected]);
       await handle.close();
@@ -3050,7 +3106,8 @@ describe("inert operations", () => {
         [0, 0, [[0, 0, 0, 0, 0]]],
       ]),
     );
-    for (const frame of retired) await depth.merge(unhex(frame).slice().buffer);
+    const scope = await deviceLineage("depth", "doc");
+    for (const frame of retired) await depth.merge(relineage(unhex(frame), scope).buffer);
     for (const numItems of [0, 65]) {
       await expect(
         empty.handle.inert.list({ paginationOpts: { numItems, cursor: null } }),
@@ -3088,19 +3145,22 @@ describe("inert operations", () => {
     const raw = new Uint8Array(created.id.bytes).slice(44);
     const actor = raw.slice(0, 16);
     await merge(
-      frame(
-        OTHER,
-        0n,
-        [{ actor, counter: 0n, height: 1n }],
-        [
-          {
-            type: "mapAssign",
-            address: null,
-            key: new TextEncoder().encode("m"),
-            value: { kind: "string", value: "replaced" },
-          },
-        ],
-      ).bytes.slice().buffer,
+      relineage(
+        frame(
+          OTHER,
+          0n,
+          [{ actor, counter: 0n, height: 1n }],
+          [
+            {
+              type: "mapAssign",
+              address: null,
+              key: new TextEncoder().encode("m"),
+              value: { kind: "string", value: "replaced" },
+            },
+          ],
+        ).bytes,
+        await deviceLineage("author", "doc"),
+      ).buffer,
     );
     const inert = await listed(handle);
     expect(inert.map((each) => [each.operationId.key, each.reason])).toEqual([

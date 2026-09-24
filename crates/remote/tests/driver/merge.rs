@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn receipt_digest_covers_prepared_merge_bytes_and_distinguishes_equal_cursors() {
     let page =
-        documents_merge_effect_pull("srv1", vec![remote_effect("effect", "same", vec![1, 2, 3])]);
+        documents_merge_effect_pull("srv1", vec![remote_effect("effect", "same", &[1, 2, 3])]);
     let first = WriteQueue::receipt(&page).unwrap();
     let mut changed = page.clone();
     changed.merge[0].effects[0].payload[0] = 9;
@@ -482,7 +482,11 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
 
     let page = documents_merge_effect_pull(
         "srv1",
-        vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
+        vec![remote_effect(
+            "remote:initial",
+            "cursor-1",
+            &initial_payload,
+        )],
     );
     let receipt = WriteQueue::receipt(&page).unwrap();
     driver.subscriptions.writes.stage(PendingRemoteWrite {
@@ -626,7 +630,11 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
         .page()
         .write(&documents_merge_effect_pull(
             "srv1",
-            vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
+            vec![remote_effect(
+                "remote:initial",
+                "cursor-1",
+                &initial_payload,
+            )],
         ))
         .unwrap();
     let pending = storage::testkit::intent_apply(
@@ -665,7 +673,7 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
         .page()
         .write(&documents_merge_effect_pull(
             "srv1",
-            vec![remote_effect("edit:effect", "cursor-2", pending.payload)],
+            vec![remote_effect("edit:effect", "cursor-2", &pending.payload)],
         ))
         .unwrap();
 

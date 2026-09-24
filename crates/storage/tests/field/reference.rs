@@ -229,11 +229,16 @@ fn pulled(row: &str, update: &[u8], cursor: &str) -> RemotePageWrite {
         }],
         merge: vec![RemoteMergeChange {
             table: "lists".into(),
-            document_id: hosted,
+            document_id: hosted.clone(),
             field: "body".into(),
             kind: MergeFieldKind::Doc,
             epoch: 0,
-            lineage: [0x1c; 32],
+            lineage: merge::checkpoint::FieldLineage::Final {
+                table: "lists".into(),
+                hosted_row_id: hosted,
+                field: "body".into(),
+            }
+            .key(),
             checkpoint: None,
             effects: vec![RemoteMergeEffect {
                 effect_id: format!("pulled:{row}"),
@@ -289,6 +294,40 @@ fn a_pull_refuses_a_group_this_store_bound_to_another_field() {
         ),
         "a pull imported a group received for list-1 into list-2",
     );
+}
+
+/// A group names its field's canonical lineage, so a store that has never seen its actor refuses
+/// it in any other field, by forward and by pull alike, and still admits it in its own afterwards.
+#[test]
+fn a_group_delivered_to_another_field_before_its_own_is_refused() {
+    let origin = store("reference_first_origin.db");
+    let update = author(&origin, "list-1", &published("text")).unwrap();
+
+    let forwarded = store("reference_first_forward.db");
+    assert!(
+        matches!(
+            apply(&forwarded, "list-2", update.clone(), "cross"),
+            Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
+        ),
+        "a group for list-1 forwarded first into list-2 was admitted",
+    );
+    apply(&forwarded, "list-1", update.clone(), "own").unwrap();
+
+    let pulled_first = store("reference_first_pull.db");
+    assert!(
+        foreign(
+            &pulled_first
+                .remote()
+                .page()
+                .write(&pulled("list-2", &update, "c1"))
+        ),
+        "a group for list-1 pulled first into list-2 was admitted",
+    );
+    pulled_first
+        .remote()
+        .page()
+        .write(&pulled("list-1", &update, "c2"))
+        .unwrap();
 }
 
 fn store_named(name: &str) -> EmbeddedStore {

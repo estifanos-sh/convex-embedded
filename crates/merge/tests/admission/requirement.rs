@@ -468,6 +468,7 @@ fn root(kind: &str) -> ContainerKind {
 
 fn authored(engine: &Engine, index: u8, counter: u64, operations: &[AuthoredOperation]) -> Vec<u8> {
     let header = GroupHeader {
+        lineage: [0; 32],
         actor: actor(index),
         counter,
         epoch: 0,

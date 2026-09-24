@@ -255,6 +255,7 @@ fn text_journal_neighbour_allocations_do_not_materialize_history() {
 
     let actor = "a1".repeat(16);
     let edit = |counter: usize| Group {
+        lineage: [0; 32],
         id: format!("{actor}:{counter}"),
         actor_id: actor.clone(),
         counter: counter.to_string(),

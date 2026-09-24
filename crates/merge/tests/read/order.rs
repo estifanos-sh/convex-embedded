@@ -40,6 +40,7 @@ impl Sequence {
 
     fn push(&mut self, operations: &[AuthoredOperation]) -> String {
         let header = GroupHeader {
+            lineage: [0; 32],
             actor: [0x55; 16],
             counter: self.counter,
             epoch: 1,
@@ -264,6 +265,7 @@ fn fork(size: usize) -> Sequence {
             .collect::<Vec<_>>();
         sequence.deliver(
             &GroupHeader {
+                lineage: [0; 32],
                 actor,
                 counter: 0,
                 epoch: 1,

@@ -21,7 +21,10 @@ const engines = vi.hoisted(() => {
    * admission: bytes a plumbing test invents never decode, and only real frames reach it.
    */
   const real: {
-    engine?: new (epoch: bigint) => {
+    engine?: new (
+      epoch: bigint,
+      lineage?: Uint8Array,
+    ) => {
       admit: Function;
       replay: Function;
       import: Function;
@@ -29,11 +32,11 @@ const engines = vi.hoisted(() => {
       snapshot: () => Uint8Array | null;
     };
   } = {};
-  function FieldEngine(epoch: bigint) {
+  function FieldEngine(epoch: bigint, lineage?: Uint8Array) {
     created.push("field");
     let sources = 0;
     let bytes = 0;
-    const inner = real.engine === undefined ? undefined : new real.engine(epoch);
+    const inner = real.engine === undefined ? undefined : new real.engine(epoch, lineage);
     const shadow = (feed: () => void) => {
       try {
         feed();
@@ -113,6 +116,7 @@ import {
   materialize,
   pull,
 } from "../../src/component/protocol";
+import { finalLineage } from "../testkit/merge/lineage";
 import { GroupAuthor } from "../testkit/merge/author";
 import { database, EMPTY_CLOCK, type Row } from "../testkit/database";
 import {
@@ -1085,6 +1089,7 @@ async function structuralEffect(input: {
       groupId,
       epoch,
       authorContextRoot: unhex(new Context(context).root(epoch)),
+      lineage: await finalLineage("documents", "documents:1", input.field ?? "body"),
       authorContext: context,
       requirements: input.requirements,
     },

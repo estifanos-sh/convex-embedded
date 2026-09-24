@@ -10,6 +10,7 @@ use crate::HEAP;
 fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
     let (actor, counter) = id.split_once(':').expect("group id");
     Group {
+        lineage: [0; 32],
         id: id.to_owned(),
         actor_id: actor.to_owned(),
         counter: counter.to_owned(),

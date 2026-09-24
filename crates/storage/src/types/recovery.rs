@@ -185,7 +185,17 @@ impl FieldCut {
         checkpoint: Option<&CutCheckpoint>,
         tail: &[CutGroup],
     ) -> Result<Vec<u8>, StorageError> {
-        let mut field = MergeField::default();
+        // A cut is one field's history, so its first group names the lineage every other must.
+        let lineage = checkpoint
+            .map(|checkpoint| checkpoint.bytes.as_slice())
+            .into_iter()
+            .chain(tail.iter().map(|group| group.payload.as_slice()))
+            .find_map(|bytes| {
+                let update = merge::Update::decode(bytes).ok()?;
+                merge::decode_group(update.frames().first()?).ok()
+            })
+            .map_or([0; 32], |group| group.lineage);
+        let mut field = MergeField::default().scoped(lineage);
         if let Some(checkpoint) = checkpoint {
             field.admit_checkpoint(kind, &checkpoint.bytes)?;
         }

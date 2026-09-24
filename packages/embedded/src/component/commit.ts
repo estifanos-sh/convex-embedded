@@ -234,7 +234,9 @@ export class Commit {
       const { group } = Frame.decode(new Uint8Array(prior.bytes));
       return { groupId: group.id, actorId, counter: group.counter, applied: false };
     }
-    const engine = found ? (await this.#fields.fold(found)).engine : new FieldEngine(BigInt(epoch));
+    const engine = found
+      ? (await this.#fields.fold(found)).engine
+      : new FieldEngine(BigInt(epoch), unhex(await this.#fields.canonical(at)));
     let authored: Frame | undefined;
     try {
       authored = await engine.author(request.kind, unhex(actorId), request.intent);
@@ -554,10 +556,10 @@ export class Commit {
     const quick =
       required && !slots.answerable
         ? { unknown: true as const }
-        : new Admission(await Rows.open(this.ctx, field, frames), rootKind(kind)).judge(
-            frames,
-            following,
-          );
+        : new Admission(
+            await Rows.open(this.ctx, field, await this.#fields.canonical(field), frames),
+            rootKind(kind),
+          ).judge(frames, following);
     if (required && "placed" in quick) {
       const verdict = await slots.judge(rootKind(kind), frames, quick.placed);
       if (verdict === "notHeld") throw this.#inadmissible("requirementNotHeld");

@@ -23,6 +23,7 @@ use merge::{checkpoint::Checkpoint, protocol::CanonicalValue, AuthoredOperation}
 /// that names different bytes everywhere else.
 pub(crate) fn hydrate_field(
     manifest: &MergeFieldManifest,
+    lineage: [u8; 32],
     checkpoint: Option<&MergeCheckpoint>,
     effects: &[MergeEffectRecord],
     max_effects: usize,
@@ -34,7 +35,7 @@ pub(crate) fn hydrate_field(
         ));
     }
     let mut bytes = 0usize;
-    let mut field = MergeField::default();
+    let mut field = MergeField::default().scoped(lineage);
     if let Some(checkpoint) = checkpoint {
         if hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
             return Err(StorageError::Unsatisfiable(

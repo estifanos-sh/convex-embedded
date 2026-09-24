@@ -5,6 +5,7 @@ import { paginator } from "convex-helpers/server/pagination";
 import { bytesHash, hashValue } from "../lib/hash";
 import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
 import type { Frame } from "../merge/frame";
+import { unhex } from "../merge/identity";
 import { Blobs } from "./blob";
 import { Retention } from "./retention";
 import { Effects } from "./merge/effect";
@@ -188,7 +189,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       const epoch = field ? field.epoch + 1 : prior === undefined ? 0 : prior + 1;
       await fields.lineage(address, epoch);
       const admitted = await this.#admitted(field, kept);
-      const engine = new FieldEngine(BigInt(epoch));
+      const engine = new FieldEngine(BigInt(epoch), unhex(await fields.canonical(address)));
       if (kept.byteLength > 0) {
         typed(() =>
           engine.import(Update.decode(new Uint8Array(kept)).rekey(BigInt(epoch)).buffer, link.kind),

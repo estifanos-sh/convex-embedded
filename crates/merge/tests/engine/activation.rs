@@ -14,6 +14,7 @@ impl Writer {
         let id = format!("{}:{}", merge::bytes::hex(&self.actor), self.counter);
         self.counter += 1;
         Group {
+            lineage: [0; 32],
             id: id.clone(),
             actor_id: merge::bytes::hex(&self.actor),
             counter: (self.counter - 1).to_string(),

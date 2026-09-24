@@ -27,6 +27,7 @@ fn group(
     operations: Vec<Operation>,
 ) -> Group {
     Group {
+        lineage: [0; 32],
         id: format!("{actor}:{counter}"),
         actor_id: actor.to_owned(),
         counter: counter.to_string(),

@@ -51,6 +51,7 @@ fn group(
         epoch: 1,
     };
     let header = GroupHeader {
+        lineage: [0; 32],
         actor,
         counter,
         epoch: 1,

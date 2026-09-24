@@ -21,12 +21,13 @@ fuzz_target!(|data: &[u8]| {
         id: String::new(),
         kind: ContainerKind::Map,
     }];
-    let (Ok(mut left), Ok(mut right)) = (
+    let (Ok(left), Ok(right)) = (
         merge::Engine::new(&first.epoch, &root),
         merge::Engine::new(&first.epoch, &root),
     ) else {
         return;
     };
+    let (mut left, mut right) = (left.scoped(first.lineage), right.scoped(first.lineage));
     for group in &groups {
         let _ = left.deliver(group);
         let _ = right.deliver(group);

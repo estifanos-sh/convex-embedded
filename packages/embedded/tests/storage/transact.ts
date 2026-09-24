@@ -2,6 +2,7 @@ import { getFunctionName, makeFunctionReference, type FunctionReference } from "
 import { describe, expect, test } from "vitest";
 
 import type { FieldValue } from "../../src/merge/binding";
+import { Frame } from "../../src/merge/frame";
 import type { PlanGroup } from "../../src/merge/plan";
 import { Transaction, type TransactionClient } from "../../src/runtime/transact";
 import { tables, Writer } from "../../src/runtime/database";
@@ -14,6 +15,7 @@ import type { StoreSchema } from "../../src/storage/types";
 import { branded } from "../testkit/id";
 import { native, nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
+import { relineage } from "../testkit/merge/lineage";
 import { ACTOR, frame } from "../testkit/merge/requirement";
 import { forged } from "../testkit/value";
 
@@ -239,10 +241,13 @@ describe("a transaction authors several fields and a row as one settlement", () 
     await created(store);
     const { text, doc } = await fields(store);
     let update: ArrayBuffer;
+    let outline: ArrayBuffer;
     {
       await using transaction = new Transaction(new Mutations(store));
       update = (await transaction.stage(text, hello("torn"))).update;
+      outline = (await transaction.stage(doc, key("torn", "yes"))).update;
     }
+    const scope = Frame.decode(new Uint8Array(outline)).lineage;
     const gap = frame(
       ACTOR,
       5n,
@@ -263,7 +268,7 @@ describe("a transaction authors several fields and a row as one settlement", () 
     await expect(
       (async () => {
         await writer.field.merge("documents", row, "outline", {
-          update: gap.bytes.slice().buffer,
+          update: relineage(gap.bytes, scope).buffer,
         });
         await store.commit(staged.batch());
       })(),

@@ -10,6 +10,7 @@ use merge::{
 fn author() -> Author {
     Author::new(
         GroupHeader {
+            lineage: [0; 32],
             actor: [0x31; 16],
             counter: 9,
             epoch: 4,
@@ -94,6 +95,7 @@ fn a_scalar_selection_travels_as_runs_and_is_bounded() {
 
 fn header(actor: [u8; 16], counter: u64) -> GroupHeader {
     GroupHeader {
+        lineage: [0; 32],
         actor,
         counter,
         epoch: 4,

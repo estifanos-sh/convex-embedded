@@ -352,7 +352,11 @@ impl Txn<'_> {
         }
         let doc = match manifest.as_ref() {
             Some(manifest) => self.merge_field_current_read(manifest, |doc| Ok(doc.fork()))?,
-            None => MergeField::default(),
+            None => MergeField::default().scoped(self.merge_lineage_key(&FieldAt::new(
+                table,
+                row_id,
+                &field.field,
+            ))?),
         };
         let mut doc = doc;
         let mut wrote = manifest.is_some();
@@ -566,6 +570,7 @@ impl Txn<'_> {
         let effects = merge_hydration_effects(checkpoint.as_ref(), effects)?;
         let doc = crate::field::hydrate_field(
             manifest,
+            self.merge_lineage_key(&manifest.at())?,
             checkpoint.as_ref(),
             &effects,
             READ_CAP,

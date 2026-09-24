@@ -99,7 +99,10 @@ function authored(tc: hegel.TestCase): {
   return { kind, frames };
 }
 
-/** What a replica or a hostile peer can send in place of the next authored group. */
+/**
+ * What a replica or a hostile peer can send in place of the next authored group; `field` is the
+ * same group authored for another field, which every path refuses as `foreignField`.
+ */
 export const FORGERIES = [
   "none",
   "epoch",
@@ -109,6 +112,7 @@ export const FORGERIES = [
   "reference",
   "replay",
   "truncate",
+  "field",
 ] as const;
 export type Forgery = (typeof FORGERIES)[number];
 
@@ -146,6 +150,7 @@ export function forge(
     groupId: decoded.groupId,
     epoch: decoded.epoch,
     authorContextRoot: unhex(decoded.root),
+    lineage: decoded.lineage,
     authorContext: decoded.context.leaves,
     requirements: decoded.requirements,
   };
@@ -189,6 +194,12 @@ export function forge(
         decoded.operations.map((operation, index) =>
           index === byte % decoded.operations.length ? dangling(operation, byte) : operation,
         ),
+      ).bytes;
+    case "field":
+      // The same group authored for another field, delivered here before it reaches its own.
+      return new Frame(
+        { ...header, lineage: new Uint8Array(32).fill(0xf0 + (byte % 15) + 1) },
+        decoded.operations,
       ).bytes;
     case "replay":
       return accepted[byte % accepted.length] ?? frame;

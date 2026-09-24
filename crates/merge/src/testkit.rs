@@ -144,6 +144,16 @@ impl History {
         }
     }
 
+    /// The same field scoped to the canonical lineage key `lineage`, which every group it authors
+    /// names; a new history's field is unscoped.
+    #[must_use]
+    pub fn scoped(mut self, lineage: [u8; 32]) -> Self {
+        for writer in &mut self.writers {
+            writer.engine = writer.engine.clone().scoped(lineage);
+        }
+        self
+    }
+
     /// Author every step in order: a frame per step, or `None` for a step that authored nothing.
     pub fn author(&mut self, steps: &[Step]) -> Vec<Option<Vec<u8>>> {
         steps.iter().map(|step| self.step(step)).collect()
@@ -187,6 +197,7 @@ impl History {
                 counter: writer.counter,
                 epoch: 0,
                 context_root: writer.engine.context_root()?,
+                lineage: writer.engine.lineage(),
                 context: writer.engine.context_leaves().unwrap_or_default(),
             },
             self.root,

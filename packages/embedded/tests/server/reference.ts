@@ -12,13 +12,29 @@ import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 
 const ACTOR = "aabbccddeeff00112233445566778899";
 
-/** The first group an actor authors for `at`: one text insert standing on nothing. */
-async function first(at: Address, effectId: string): Promise<MergeEffect> {
+/** The canonical lineage a row inserted by `mutationId` gives its field `at`. */
+async function insertedLineage(mutationId: string, at: Address): Promise<Uint8Array> {
+  const identity = await identityKeyOf(null);
+  const digest = await provisionalKey(unhex(identity.slice(3)), mutationId, 0, at.table, at.field);
+  return unhex(await lineageKey({ kind: "provisional", digest: unhex(digest.slice(3)) }));
+}
+
+/**
+ * The first group an actor authors for `at`: one text insert standing on nothing, authored under
+ * `lineage`, the field's final key unless its row was inserted by a replica.
+ */
+async function first(at: Address, effectId: string, lineage?: Uint8Array): Promise<MergeEffect> {
   const group = new Uint8Array(24);
   group.set(unhex(ACTOR));
   const clock = new Clock(0n);
   const frame = new Frame(
-    { groupId: group, epoch: 0n, authorContextRoot: unhex(clock.root), authorContext: [] },
+    {
+      groupId: group,
+      epoch: 0n,
+      authorContextRoot: unhex(clock.root),
+      lineage: lineage ?? unhex(await lineageKey({ kind: "final", ...at })),
+      authorContext: [],
+    },
     [{ type: "textInsert", address: null, after: null, text: new TextEncoder().encode("a") }],
   );
   const payload = frame.bytes.slice().buffer;
@@ -47,14 +63,27 @@ test("a group authored for one field is refused by another as foreignField", asy
   expect((await host.push([await first(own, "own:1")])).result.outcome).toBe("applied");
 });
 
+test("a group delivered to another field before its own is refused as foreignField", async () => {
+  const host = new Host();
+  const own: Address = { table: "documents", rowId: "documents:own", field: "body" };
+  const other: Address = { table: "documents", rowId: "documents:other", field: "body" };
+  const authored = await first(own, "own:1");
+  await expect(host.push([{ ...authored, ...other }])).rejects.toMatchObject({
+    data: { code: "EMBEDDED_INADMISSIBLE", refusal: "foreignField" },
+  });
+  expect((await host.push([authored])).result.outcome).toBe("applied");
+});
+
 test("a field's canonical lineage is the provisional key its creating push recorded, else its final key", async () => {
   const host = new Host();
   const created: Address = { table: "documents", rowId: "documents:created", field: "body" };
   const pulled: Address = { table: "documents", rowId: "documents:pulled", field: "body" };
-  const request = await host.request([await first(created, "created:1")]);
+  const request = await host.request([]);
   if (request.kind !== "apply") throw new Error("expected an apply request");
+  const lineage = await insertedLineage(request.settlement.mutationId, created);
   const inserted: typeof request = {
     ...request,
+    merge: [await first(created, "created:1", lineage)],
     settlement: {
       ...request.settlement,
       inserts: [{ table: created.table, id: created.rowId, ordinal: 0 }],
@@ -94,7 +123,10 @@ test("an offline creator's provisional key stays canonical when its insert push 
       },
     }),
   );
-  expect((await host.push([await first(created, "later:1")])).result.outcome).toBe("applied");
+  const lineage = await insertedLineage(insert.settlement.mutationId, created);
+  expect((await host.push([await first(created, "later:1", lineage)])).result.outcome).toBe(
+    "applied",
+  );
 
   const identity = await identityKeyOf(null);
   const provisional = await provisionalKey(

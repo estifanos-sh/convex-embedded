@@ -41,6 +41,7 @@ impl History {
         self.counter += 1;
         let counter = self.counter;
         Group {
+            lineage: [0; 32],
             id: format!("{ACTOR}:{counter}"),
             actor_id: ACTOR.to_owned(),
             counter: counter.to_string(),

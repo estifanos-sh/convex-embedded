@@ -16,6 +16,10 @@ export class Pending implements History {
     this.#base = base;
   }
 
+  get lineage(): string {
+    return this.#base.lineage;
+  }
+
   get epoch(): string {
     return this.#base.epoch;
   }

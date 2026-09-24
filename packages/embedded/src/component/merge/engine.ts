@@ -13,6 +13,7 @@ import {
   Checkpoint,
   Frame,
   ROOT,
+  UNSCOPED_LINEAGE,
   Update,
   operationText,
   scalar,
@@ -342,6 +343,7 @@ export class FieldEngine implements History {
    */
   #held = new Map<string, Entry>();
   readonly #epoch: bigint;
+  readonly #lineage: Uint8Array;
   #clock: Clock;
   #placed: Placed | undefined;
   /** The groups held withheld, so a placement retries only these. */
@@ -356,14 +358,22 @@ export class FieldEngine implements History {
     return [...this.#held.values()].flatMap(({ group, withheld }) => (withheld ? [] : [group]));
   }
 
-  /** A field is one epoch's history: every group it holds names that epoch, or is refused. */
-  constructor(epoch: bigint) {
+  /**
+   * A field is one epoch's history of one lineage: every group it holds names that epoch and the
+   * field's canonical lineage key, or is refused.
+   */
+  constructor(epoch: bigint, lineage: Uint8Array = UNSCOPED_LINEAGE) {
     this.#epoch = epoch;
+    this.#lineage = lineage;
     this.#clock = new Clock(epoch);
   }
 
   get epoch(): string {
     return this.#epoch.toString();
+  }
+
+  get lineage(): string {
+    return hex(this.#lineage);
   }
 
   held(groupId: string): Held | undefined {
@@ -407,8 +417,9 @@ export class FieldEngine implements History {
    */
   replay(bytes: ArrayBuffer): void {
     const frames = Update.decode(FieldEngine.#source(bytes)).frames;
-    for (const { group, bytes: carried } of frames) {
+    for (const { group, lineage, bytes: carried } of frames) {
       if (group.epoch !== this.epoch) refuse("foreignEpoch");
+      if (!sameBytes(lineage, this.#lineage)) refuse("foreignField");
       const existing = this.#held.get(group.id);
       if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
         throw new Error("merge group ID names different bytes.");
@@ -632,6 +643,7 @@ export class FieldEngine implements History {
       return false;
     }
     if (frame.group.epoch !== this.epoch) return false;
+    if (!sameBytes(frame.lineage, this.#lineage)) return false;
     if (this.#held.has(frame.group.id)) return false;
     // A derived group states no requirement: the server authors it, so a candidate carrying one is
     // not the group the intent authorises.
@@ -675,6 +687,7 @@ export class FieldEngine implements History {
   #admit(frame: Frame, restored?: Clock): void {
     const { group } = frame;
     if (group.epoch !== this.epoch) refuse("foreignEpoch");
+    if (!sameBytes(frame.lineage, this.#lineage)) refuse("foreignField");
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
       if (!sameBytes(existing.frame.bytes, frame.bytes)) {
@@ -728,7 +741,7 @@ export class FieldEngine implements History {
   }
 
   #fork(): FieldEngine {
-    const copy = new FieldEngine(this.#epoch);
+    const copy = new FieldEngine(this.#epoch, this.#lineage);
     copy.#held = new Map(this.#held);
     copy.#clock = this.#clock.copy();
     copy.#withheld = new Set(this.#withheld);
@@ -753,6 +766,7 @@ export class FieldEngine implements History {
         groupId: groupId(actor, this.#nextCounter(hex(actor))),
         epoch: this.#epoch,
         authorContextRoot: unhex(root),
+        lineage: this.#lineage,
         authorContext: context.leaves,
       },
       operations,
