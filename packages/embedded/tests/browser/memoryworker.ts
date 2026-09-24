@@ -1,7 +1,15 @@
+import { makeFunctionReference } from "convex/server";
+
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
+import { testkitWasm } from "./harness/testkit";
 /** Dedicated worker for release-WASM linear-memory measurements. */
-import type { WasmSource } from "../../src/browser/artifact";
+import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
+import { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
+import { WasmStore } from "../../src/browser/store";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import { record } from "../../src/lib/record";
+import { Store } from "../../src/storage/store";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";
 import { identityRowPartitions } from "../testkit/stress";
@@ -25,16 +33,155 @@ interface CandidateRequest {
   storageId: string;
 }
 
-self.onmessage = (event: MessageEvent<CandidateRequest | MemoryRequest | SeedRequest>) => {
-  const request = event.data;
-  const handler =
-    request.op === "seed"
-      ? seed(request)
-      : request.op === "candidate"
-        ? measureCandidate(request)
-        : measure(request);
-  replyToWorkerRequest(handler);
+interface CyclesRequest {
+  op: "cycles";
+  cycles: number;
+  groups: number;
+  storageId: string;
+}
+
+interface WatchRequest {
+  op: "watch";
+  cycles: number;
+  rows: number;
+  storageId: string;
+}
+
+export interface CycleSample {
+  linearBytes: number;
+  liveBytes: number;
+}
+
+export interface WatchSample {
+  baselineBytes: number;
+  liveBytes: number;
+  peakBytes: number;
+}
+
+type Request = CandidateRequest | CyclesRequest | MemoryRequest | SeedRequest | WatchRequest;
+
+const listDocuments = makeFunctionReference<"query", { limit?: number }>("documents:read");
+
+self.onmessage = (event: MessageEvent<Request>) => {
+  replyToWorkerRequest(handle(event.data));
 };
+
+function handle(request: Request): Promise<unknown> {
+  switch (request.op) {
+    case "seed":
+      return seed(request);
+    case "candidate":
+      return measureCandidate(request);
+    case "cycles":
+      return cycles(request);
+    case "watch":
+      return watch(request);
+    case "memory":
+      return measure(request);
+  }
+}
+
+/** The counting allocator's `Heap.read`, which only the `--testkit` artifact exports. */
+class Heap {
+  private constructor(private readonly reader: () => unknown) {}
+
+  static decode(module: unknown): Heap {
+    const receiver: unknown = record(module)?.Heap;
+    const reader: unknown =
+      typeof receiver === "function" ? Reflect.get(receiver, "read") : undefined;
+    if (typeof reader !== "function") {
+      throw new Error("the WASM artifact exports no Heap.read: build it with `--testkit`");
+    }
+    return new Heap(() => Reflect.apply(reader, receiver, []));
+  }
+
+  read(): { live: number; peak: number } {
+    const usage = record(this.reader());
+    const live = usage?.live;
+    const peak = usage?.peak;
+    if (typeof live !== "number" || typeof peak !== "number") {
+      throw new Error("Heap.read answered no live and peak bytes");
+    }
+    return { live, peak };
+  }
+}
+
+/**
+ * One artifact over one OPFS root opens the same store `cycles` times, writes `groups` commits,
+ * and closes it. Linear memory never shrinks, so whatever a cycle leaves behind in the instance
+ * every later cycle adds to; each sample is taken with the store closed.
+ */
+async function cycles(request: CyclesRequest): Promise<CycleSample[]> {
+  const capture = installMemoryCapture();
+  const opfs = new Opfs();
+  let artifact: WasmArtifact | undefined;
+  try {
+    const { storeSchema } = await loadWorkerFixture();
+    artifact = await WasmArtifact.open(testkitWasm(), { opfs });
+    const { memory } = capture.read();
+    const heap = Heap.decode(artifact.module);
+    const path = `convex-embedded-${request.storageId}.db`;
+    const samples: CycleSample[] = [];
+    let index = 0;
+    for (let cycle = 0; cycle < request.cycles; cycle += 1) {
+      await opfs.database(path);
+      const store = new Store(
+        await WasmStore.open(
+          artifact.module.Store,
+          path,
+          path,
+          EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        ),
+      );
+      try {
+        await store.setup(storeSchema);
+        for (let group = 0; group < request.groups; group += 1) {
+          await store.commit(
+            { deletes: [], docWrites: [remoteWrite(index)] },
+            { changes: "include", source: "remote" },
+          );
+          index += 1;
+        }
+        await store.wal.write();
+      } finally {
+        await store.close();
+      }
+      samples.push({ linearBytes: memory.buffer.byteLength, liveBytes: heap.read().live });
+    }
+    return samples;
+  } finally {
+    capture.restore();
+    artifact?.pthreads.close();
+    opfs.close();
+  }
+}
+
+/** A watched query subscribed until its first result, then stopped, `cycles` times over. */
+async function watch(request: WatchRequest): Promise<WatchSample> {
+  const { modules, storeSchema } = await loadWorkerFixture();
+  const state = await openWithSchema(request.storageId, storeSchema, modules, testkitWasm());
+  try {
+    const heap = Heap.decode(record(state.wasm)?.module);
+    await writeRows(state, request.rows);
+    const once = async (): Promise<void> => {
+      let stop: (() => void) | undefined;
+      await new Promise<void>((resolve, reject) => {
+        stop = state.runner.watch(listDocuments, { limit: 20 }, () => resolve(), reject);
+      });
+      stop?.();
+      for (let turn = 0; turn < 2; turn += 1) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    };
+    for (let warm = 0; warm < 8; warm += 1) await once();
+    const baseline = heap.read();
+    for (let cycle = 0; cycle < request.cycles; cycle += 1) await once();
+    const after = heap.read();
+    return { baselineBytes: baseline.live, liveBytes: after.live, peakBytes: after.peak };
+  } finally {
+    await close(state);
+  }
+}
 
 async function measureCandidate(request: CandidateRequest): Promise<{
   coldMs: number;

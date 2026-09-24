@@ -15,7 +15,7 @@ checkpoint paths we do run correct under faults.
 ## Divergence from upstream 0.7.0
 
 `diff -ruN` against the 0.7.0 crate (excluding `UPSTREAM.md`, `VERSION` and `target/`) touches
-76 files, +2,699 / −54,640 lines. Almost all of the removed lines are the MVCC engine, its skiplist,
+77 files, +2,778 / −54,626 lines. Almost all of the removed lines are the MVCC engine, its skiplist,
 and their tests (group B). Each group below gives its reason, its files, and the test that holds
 it. Re-apply every group when bumping the pin, then update `VERSION`.
 
@@ -101,6 +101,9 @@ Upstream loses or misreports durability under IO faults and early drops. The fix
   another owner's checkpoint.
 - Shutdown returns the checkpoint's write error.
 - The unread `syncing` flag is deleted.
+- A completion group drops its own `Completion` when its callback runs. Upstream kept it on the
+  group's inner for good, an `Arc` cycle that leaked every group built (about 1.2 KiB a
+  checkpoint), and browser linear memory never returns what leaks.
 
 The VACUUM sync-count tests in `vdbe/vacuum.rs` pin the extra syncs: page 1, and the WAL sync
 before backfill.
@@ -110,7 +113,8 @@ before backfill.
 - Tests: `crates/storage/tests/wal_checkpoint.rs` (the full-commit, fence, checkpoint-sync,
   lease, teardown, VACUUM and sibling-statement tests), `native_crash.rs` (kill at every file
   operation: fenced, FULL, VACUUM, cancelled checkpoints, VACUUM root moves, asynchronous kills),
-  `shutdown_checkpoint.rs`, `io_completion.rs`, `wal_fence.rs`, and
+  `shutdown_checkpoint.rs`, `io_completion.rs`, `wal_fence.rs`, `memory.rs` (a reopened store and
+  a repeated checkpoint leave the live heap flat), and
   `vdbe::vacuum::tests::*_syncs_*` in the vendored lib suite.
 
 ### F. One checkpoint operation

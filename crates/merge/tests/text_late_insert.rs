@@ -1,39 +1,12 @@
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-};
-
 use merge::{
     decode_group, encode_group,
     protocol::{Container, ContainerKind},
     AuthoredOperation, Engine, GroupHeader,
 };
-
-thread_local! {
-    static LIVE: Cell<usize> = const { Cell::new(0) };
-    static PEAK: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Tracking;
-
-unsafe impl GlobalAlloc for Tracking {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LIVE.with(|live| {
-            let now = live.get().wrapping_add(layout.size());
-            live.set(now);
-            PEAK.with(|peak| peak.set(peak.get().max(now)));
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        LIVE.with(|live| live.set(live.get().wrapping_sub(layout.size())));
-        unsafe { System.dealloc(pointer, layout) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Tracking = Tracking;
+static HEAP: Heap = Heap::new();
 
 #[test]
 #[cfg(feature = "testkit")]
@@ -90,13 +63,12 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
         let mut peaks = Vec::new();
         for _ in 0..9 {
             let mut trial = engine.clone();
-            let baseline = LIVE.with(Cell::get);
-            PEAK.with(|peak| peak.set(baseline));
             trial.work("").expect("text work");
-            trial.deliver(&late).expect("late insertion");
+            let (usage, delivered) = HEAP.measure(|| trial.deliver(&late));
+            delivered.expect("late insertion");
             let spent = trial.work("").expect("text work");
             samples.push(spent.visits + spent.predicates + spent.schedule);
-            peaks.push(PEAK.with(Cell::get).saturating_sub(baseline));
+            peaks.push(usage.peak);
         }
         engine.deliver(&late).expect("late insertion");
         let projection = engine.observe();

@@ -4,9 +4,6 @@
 
 mod support;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use serde_json::{json, Value};
 use storage::{
     EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
@@ -14,47 +11,20 @@ use storage::{
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 use support::terminal_options;
-
-thread_local! {
-    static LIVE: Cell<usize> = const { Cell::new(0) };
-    static PEAK: Cell<usize> = const { Cell::new(0) };
-    static COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Tracking;
-
-unsafe impl GlobalAlloc for Tracking {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNT.with(|count| count.set(count.get() + 1));
-        LIVE.with(|live| {
-            let now = live.get().wrapping_add(layout.size());
-            live.set(now);
-            PEAK.with(|peak| peak.set(peak.get().max(now)));
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.with(|live| live.set(live.get().wrapping_sub(layout.size())));
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Tracking = Tracking;
+static HEAP: Heap = Heap::new();
 
 const CHUNK: usize = 16 * 1024;
 const GROUPS: usize = 64;
 
 /// Bytes live after `f`, and its peak, both above the live bytes before it.
 fn measure<R>(f: impl FnOnce() -> R) -> (isize, usize, R) {
-    let start = LIVE.with(Cell::get);
-    PEAK.with(|peak| peak.set(start));
-    let result = f();
-    let end = LIVE.with(Cell::get);
-    let peak = PEAK.with(Cell::get);
+    let (usage, result) = HEAP.measure(f);
     (
-        end.cast_signed() - start.cast_signed(),
-        peak - start,
+        isize::try_from(usage.live).expect("net bytes"),
+        usize::try_from(usage.peak).expect("peak bytes"),
         result,
     )
 }
@@ -361,7 +331,7 @@ fn a_paged_field_retains_its_text_not_a_copy_per_character() {
 }
 
 /// Allocations one keystroke's author and commit make, after `groups` single-character groups.
-fn keystroke_allocations(groups: usize) -> (usize, usize) {
+fn keystroke_allocations(groups: usize) -> (u64, u64) {
     let store = store();
     let created = store
         .merge()
@@ -400,12 +370,10 @@ fn keystroke_allocations(groups: usize) -> (usize, usize) {
     let mut authored = Vec::new();
     let mut committed = Vec::new();
     for step in 0..8 {
-        let before = COUNT.with(Cell::get);
-        let update = keystroke(&store);
-        let between = COUNT.with(Cell::get);
-        commit(&store, update, &format!("key-{step}"));
-        authored.push(between - before);
-        committed.push(COUNT.with(Cell::get) - between);
+        let (authoring, update) = HEAP.measure(|| keystroke(&store));
+        let (committing, ()) = HEAP.measure(|| commit(&store, update, &format!("key-{step}")));
+        authored.push(authoring.blocks);
+        committed.push(committing.blocks);
     }
     // The least of eight: a commit that lands on the WAL's periodic checkpoint allocates for it,
     // and that is the log's cadence, not the field's history.

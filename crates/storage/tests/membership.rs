@@ -179,12 +179,7 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         .remote()
         .page()
         .receipt()
-        .write(
-            &first,
-            &RemotePageReceipt {
-                page_id: second_id.clone(),
-            }
-        )
+        .write(&first, &RemotePageReceipt { page_id: second_id })
         .is_err());
     assert!(reopened
         .remote()
@@ -633,7 +628,7 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
                 merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".into(),
-                        document_id: source_id.clone(),
+                        document_id: source_id,
                     },
                     field: "body".into(),
                     seed: None,
@@ -988,7 +983,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         kind: MergeFieldKind::Text,
         epoch: 1,
         lineage: [0x1c; 32],
-        checkpoint: Some(checkpoint.clone()),
+        checkpoint: Some(checkpoint),
         effects: vec![update],
         accepted_cursor: Some("cursor:incremental".to_owned()),
         lazy: false,
@@ -1006,7 +1001,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         "the disclosing page hands the field's history to this replica"
     );
 
-    let mut again = lazy.clone();
+    let mut again = lazy;
     again.cursor = Some("cursor:lazy-again".into());
     again.received_time = 30;
     store.remote().page().write(&again).unwrap();

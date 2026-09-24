@@ -263,7 +263,7 @@ fn a_corrupted_cut_refuses() {
     assert!(FieldCut::decode(&serde_json::to_vec(&digest).unwrap()).is_err());
 
     let mut state = good.clone();
-    let mut bytes = cut.state.clone();
+    let mut bytes = cut.state;
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     state["state"] = serde_json::Value::String(merge::bytes::hex(&bytes));
@@ -278,7 +278,7 @@ fn a_corrupted_cut_refuses() {
     hash["drafts"][0]["hash"] = serde_json::Value::String("0".repeat(64));
     assert!(FieldCut::decode(&resealed(hash)).is_err());
 
-    let mut settled = good.clone();
+    let mut settled = good;
     settled["drafts"][0]["status"] = serde_json::json!("applied");
     assert!(FieldCut::decode(&resealed(settled)).is_err());
 

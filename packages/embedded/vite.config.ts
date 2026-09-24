@@ -35,6 +35,13 @@ export default defineConfig({
         input: [...rust, "scripts/wasm.ts"],
         output: ["dist/wasm/**"],
       },
+      "wasm:testkit": {
+        command: "node scripts/wasm.ts --testkit",
+        dependsOn: ["build:ts"],
+        env: ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"],
+        input: [...rust, "scripts/wasm.ts"],
+        output: ["dist/wasm-testkit/**"],
+      },
     },
   },
 });

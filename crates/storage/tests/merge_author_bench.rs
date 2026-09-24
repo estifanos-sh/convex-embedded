@@ -1,8 +1,5 @@
 mod support;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use serde_json::{json, Value};
 use storage::{
     EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
@@ -11,44 +8,10 @@ use storage::{
     WriteBatch,
 };
 use support::terminal_options;
-
-thread_local! {
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-    static BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Counts what this thread allocates, so a cost gate reads work the test itself caused and not
-/// what a loaded machine or a background thread did.
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        BYTES
-            .try_with(|bytes| bytes.set(bytes.get() + layout.size() as u64))
-            .unwrap_or_default();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        BYTES
-            .try_with(|bytes| bytes.set(bytes.get() + new_size as u64))
-            .unwrap_or_default();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 /// Allocations and allocated bytes on this thread while `run` runs.
 #[derive(Clone, Copy, Debug)]
@@ -58,13 +21,11 @@ struct Cost {
 }
 
 fn counted<R>(run: impl FnOnce() -> R) -> (Cost, R) {
-    let allocations = ALLOCATIONS.with(Cell::get);
-    let bytes = BYTES.with(Cell::get);
-    let result = run();
+    let (usage, result) = HEAP.measure(run);
     (
         Cost {
-            allocations: ALLOCATIONS.with(Cell::get) - allocations,
-            bytes: BYTES.with(Cell::get) - bytes,
+            allocations: usage.blocks,
+            bytes: usage.allocated,
         },
         result,
     )

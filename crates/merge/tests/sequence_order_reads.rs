@@ -1,8 +1,4 @@
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    hint::black_box,
-};
+use std::hint::black_box;
 
 use merge::{
     decode_group, encode_group,
@@ -11,36 +7,13 @@ use merge::{
     token::{PositionAffinity, PositionKind},
     AuthoredOperation, Engine, GroupHeader,
 };
-
-thread_local! {
-    static BYTES: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        BYTES.with(|bytes| bytes.set(bytes.get() + layout.size()));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        BYTES.with(|bytes| bytes.set(bytes.get() + size));
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) };
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 fn allocated(run: impl FnOnce()) -> usize {
-    let before = BYTES.with(Cell::get);
-    run();
-    BYTES.with(Cell::get) - before
+    usize::try_from(HEAP.measure(run).0.allocated).expect("bytes")
 }
 
 const BATCH: usize = 200;

@@ -959,8 +959,10 @@ impl Membership {
 
     /// Recount demoted nodes under `node`, children first.
     fn count(&mut self, node: usize) -> usize {
-        let children: Vec<usize> = self.records[node].children.iter().copied().collect();
-        let below: usize = children.into_iter().map(|child| self.count(child)).sum();
+        // Taken rather than copied: a recount reaches only descendants, never this node's set.
+        let children = std::mem::take(&mut self.records[node].children);
+        let below: usize = children.iter().map(|&child| self.count(child)).sum();
+        self.records[node].children = children;
         let total = below + usize::from(self.records[node].demoted);
         self.records[node].demoted_below = total;
         total

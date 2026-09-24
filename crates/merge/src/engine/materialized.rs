@@ -413,7 +413,7 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
-    pub fn text(self, container_id: &str) -> Option<Arc<Vec<MaterializedTextScalar>>> {
+    pub fn text(self, container_id: &str) -> Option<Arc<[MaterializedTextScalar]>> {
         let slot = self.slot(container_id, ContainerKind::Text)?;
         let KindState::Text(state) = &slot.out else {
             unreachable!("the slot kind was checked")
@@ -422,7 +422,7 @@ impl<'a> Materialized<'a> {
     }
 
     #[must_use]
-    pub fn plain_text(self, container_id: &str) -> Option<Arc<Vec<MaterializedTextScalar>>> {
+    pub fn plain_text(self, container_id: &str) -> Option<Arc<[MaterializedTextScalar]>> {
         Some(self.text_state(container_id)?.plain_scalars())
     }
 

@@ -3,41 +3,17 @@
 mod support;
 
 use std::{
-    alloc::{GlobalAlloc, Layout, System},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
-    sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
 
 use storage::{ColValue, CommitOptions, DocWrite, EmbeddedStore, WriteBatch};
 use support::vals_schema;
-
-struct CountingAllocator;
-
-static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-static ALLOCATED_BYTES: AtomicU64 = AtomicU64::new(0);
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        ALLOCATED_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        ALLOCATED_BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static HEAP: Heap = Heap::new();
 
 fn batch(store: &EmbeddedStore, id: &str, data: String, value: i64) -> WriteBatch {
     WriteBatch {
@@ -91,24 +67,24 @@ fn checkpoint_cost_at_wal_depth() {
     let mut commit_bytes = Vec::new();
     for i in 0..20 {
         let write = batch(&store, "hot", format!(r#"{{"v":{i}}}"#), i);
-        let allocations = ALLOCATIONS.load(Ordering::Relaxed);
-        let bytes = ALLOCATED_BYTES.load(Ordering::Relaxed);
+        let allocations = HEAP.process().blocks;
+        let bytes = HEAP.process().allocated;
         let start = Instant::now();
         store
             .doc()
             .commit(write, &CommitOptions::default())
             .unwrap();
         commits.push(start.elapsed().as_micros());
-        commit_allocations.push(ALLOCATIONS.load(Ordering::Relaxed) - allocations);
-        commit_bytes.push(ALLOCATED_BYTES.load(Ordering::Relaxed) - bytes);
+        commit_allocations.push(HEAP.process().blocks - allocations);
+        commit_bytes.push(HEAP.process().allocated - bytes);
     }
-    let checkpoint_allocations = ALLOCATIONS.load(Ordering::Relaxed);
-    let checkpoint_bytes = ALLOCATED_BYTES.load(Ordering::Relaxed);
+    let checkpoint_allocations = HEAP.process().blocks;
+    let checkpoint_bytes = HEAP.process().allocated;
     let start = Instant::now();
     store.wal().write().unwrap();
     let checkpoint_us = start.elapsed().as_micros();
-    let checkpoint_allocations = ALLOCATIONS.load(Ordering::Relaxed) - checkpoint_allocations;
-    let checkpoint_bytes = ALLOCATED_BYTES.load(Ordering::Relaxed) - checkpoint_bytes;
+    let checkpoint_allocations = HEAP.process().blocks - checkpoint_allocations;
+    let checkpoint_bytes = HEAP.process().allocated - checkpoint_bytes;
     drop(store);
     let start = Instant::now();
     let reopened = EmbeddedStore::open(p, "", "").unwrap();

@@ -7,14 +7,17 @@ import { cargoTargetDir, skipWasmOpt } from "../../../config/native.ts";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(packageDir, "../..");
-const artifact = resolve(packageDir, "dist/wasm/index.wasm");
-const memoryMetadata = resolve(packageDir, "dist/wasm/memory.json");
-const debugArtifact = resolve(packageDir, "dist/wasm/index.debug.wasm");
-const generatedTypes = resolve(packageDir, "dist/wasm/index.d.ts");
+// `--testkit` builds the memory gates' artifact: the shipped one plus the counting allocator and
+// its `Heap.read` export. It is never packed.
+const testkit = process.argv.includes("--testkit");
+const outputDir = resolve(packageDir, testkit ? "dist/wasm-testkit" : "dist/wasm");
+const artifact = resolve(outputDir, "index.wasm");
+const memoryMetadata = resolve(outputDir, "memory.json");
+const debugArtifact = resolve(outputDir, "index.debug.wasm");
+const generatedTypes = resolve(outputDir, "index.d.ts");
 const manifest = resolve(repoRoot, "crates/node/Cargo.toml");
 const targetDir = cargoTargetDir();
 const binName = (name: string) => (process.platform === "win32" ? `${name}.cmd` : name);
-const outputDir = resolve(packageDir, "dist/wasm");
 const rustc = execFileSync("rustup", ["which", "rustc"], {
   cwd: repoRoot,
   encoding: "utf8",
@@ -53,6 +56,7 @@ execFileSync(
     manifest,
     "--output-dir",
     outputDir,
+    ...(testkit ? ["--features", "testkit"] : []),
   ],
   {
     cwd: repoRoot,

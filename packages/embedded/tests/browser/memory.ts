@@ -20,6 +20,7 @@ import {
   type MemoryScenario,
 } from "../bench/harness/memory";
 import { runWorker } from "../testkit/browser/worker";
+import type { CycleSample, WatchSample } from "./memoryworker";
 
 interface MemoryResult extends MemorySample {
   rows: number;
@@ -79,6 +80,65 @@ describe("release WASM memory", () => {
     expect(failures, JSON.stringify({ failures, summaries })).toEqual([]);
   }, 180_000);
 });
+
+/**
+ * Counted gates on the `--testkit` artifact, whose counting allocator reports every thread's live
+ * heap bytes. A leak in a browser store is permanent: linear memory grows and is never returned.
+ */
+describe("testkit WASM heap", () => {
+  const CYCLES = 8;
+  const GROUPS = 50;
+  const WATCHES = 200;
+  const LIVE_SLACK = 16 * 1024;
+
+  test("a store opened and closed again in one instance leaves nothing behind", async () => {
+    const samples = await inWorker<CycleSample[]>({
+      op: "cycles",
+      cycles: CYCLES,
+      groups: GROUPS,
+      storageId: `cycles-${crypto.randomUUID()}`,
+    });
+    console.info("testkit WASM open/close cycles", JSON.stringify(samples));
+    expect(samples).toHaveLength(CYCLES);
+    const [, second] = samples;
+    const last = samples.at(-1);
+    if (second === undefined || last === undefined) throw new Error("no cycle samples");
+    expect(last.liveBytes - second.liveBytes, "live heap growth after cycle 2").toBeLessThanOrEqual(
+      LIVE_SLACK,
+    );
+    expect(last.linearBytes, "linear memory after the last cycle").toBeLessThanOrEqual(
+      second.linearBytes + 64 * 1024,
+    );
+  }, 180_000);
+
+  test("a watched query subscribed and stopped returns the heap to its baseline", async () => {
+    const sample = await inWorker<WatchSample>({
+      op: "watch",
+      cycles: WATCHES,
+      rows: 200,
+      storageId: `watch-${crypto.randomUUID()}`,
+    });
+    console.info("testkit WASM watch cycles", JSON.stringify(sample));
+    expect(sample.liveBytes - sample.baselineBytes, "live heap growth").toBeLessThanOrEqual(
+      LIVE_SLACK,
+    );
+  }, 180_000);
+});
+
+async function inWorker<T>(request: Record<string, unknown>): Promise<T> {
+  const worker = new Worker(new URL("./memoryworker.ts", import.meta.url), { type: "module" });
+  try {
+    return await runWorker<T>(
+      worker,
+      request,
+      150_000,
+      `${String(request.op)} heap sample timed out`,
+      `${String(request.op)} heap worker failed`,
+    );
+  } finally {
+    worker.terminate();
+  }
+}
 
 async function sampleMemory(
   scenario: MemoryScenario,

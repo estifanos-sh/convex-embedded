@@ -139,7 +139,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     for kind in 14..=17 {
         assert!(source.records.iter().any(|record| record.kind == kind));
     }
-    let mut target = active.clone();
+    let mut target = active;
     target.setup_hash = "setup:package-only".to_owned();
     let candidate = support::prepare_migration(&store, &target).unwrap();
     let carried = store
@@ -355,7 +355,7 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
         key: "result:projection-guard".to_owned(),
         function: "issues:read".to_owned(),
         args: "{}".to_owned(),
-        schema_hash: active.hash.clone(),
+        schema_hash: active.hash,
         module_hash: "module:guard".to_owned(),
         skeleton: br#"{"value":null}"#.to_vec(),
         paths: serde_json::to_vec(&serde_json::json!([{
@@ -466,7 +466,7 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
         key: "result:cursorless".to_owned(),
         function: "issues:read".to_owned(),
         args: "{}".to_owned(),
-        schema_hash: active.hash.clone(),
+        schema_hash: active.hash,
         module_hash: "module:cursorless".to_owned(),
         skeleton: br#"{"value":null}"#.to_vec(),
         paths: serde_json::to_vec(&serde_json::json!([{

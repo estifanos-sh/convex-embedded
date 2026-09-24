@@ -491,7 +491,7 @@ fn concurrent_seek(size: usize, anchored: bool) -> usize {
             vec![Operation::TextInsert {
                 id: "a:1:0".to_owned(),
                 container_id: "text".to_owned(),
-                after_scalar_id: anchor.clone(),
+                after_scalar_id: anchor,
                 text: "z".to_owned(),
             }],
         ))

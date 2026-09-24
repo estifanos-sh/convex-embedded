@@ -168,7 +168,7 @@ impl CompletionGroup {
 
         // Store the group completion reference for later callback
         if let CompletionType::Group(ref g) = group.get_inner().completion_type {
-            let _ = g.inner.self_completion.set(group.clone());
+            *g.inner.self_completion.lock() = Some(group.clone());
         }
 
         for mut c in self.completions {
@@ -196,6 +196,7 @@ impl CompletionGroup {
             let _ = group_inner.result.set(None);
             let result = group_inner.result.get().and_then(|error| *error);
             group.callback(result.map_or(Ok(0), Err));
+            group_inner.self_completion.lock().take();
         }
         group
     }
@@ -223,8 +224,9 @@ struct GroupCompletionInner {
     complete: Box<dyn Fn(Result<i32, CompletionError>) + Send + Sync>,
     /// Cached result after all completions finish
     result: OnceLock<Option<CompletionError>>,
-    /// Reference to the group's own Completion for notifying parents
-    self_completion: OnceLock<Completion>,
+    /// The group's own Completion, for notifying parents. It references this inner, so it is
+    /// taken when the group's callback runs; holding it past that would keep both alive forever.
+    self_completion: Mutex<Option<Completion>>,
 }
 
 impl GroupCompletion {
@@ -237,7 +239,7 @@ impl GroupCompletion {
                 outstanding: AtomicUsize::new(outstanding),
                 complete: Box::new(complete),
                 result: OnceLock::new(),
-                self_completion: OnceLock::new(),
+                self_completion: Mutex::new(None),
             }),
         }
     }
@@ -372,7 +374,8 @@ impl Completion {
     pub fn wake_progress(&self) {
         if let Some(inner) = &self.inner {
             if let Some(group) = inner.parent.get() {
-                if let Some(group_completion) = group.self_completion.get() {
+                let group_completion = group.self_completion.lock().clone();
+                if let Some(group_completion) = group_completion {
                     group_completion.wake();
                 }
             }
@@ -512,11 +515,15 @@ impl Completion {
         let previous = group.outstanding.fetch_sub(1, Ordering::SeqCst);
         if previous == 1 {
             let _ = group.result.set(None);
-            if let Some(completion) = group.self_completion.get() {
+            let completion = group.self_completion.lock().take();
+            if let Some(completion) = completion {
                 completion.callback(group.result.get().and_then(|error| *error).map_or(Ok(0), Err));
             }
-        } else if let Some(completion) = group.self_completion.get() {
-            completion.wake();
+        } else {
+            let completion = group.self_completion.lock().clone();
+            if let Some(completion) = completion {
+                completion.wake();
+            }
         }
     }
 

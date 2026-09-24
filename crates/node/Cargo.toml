@@ -24,9 +24,12 @@ serde_json = "1"
 merge = { path = "../merge", optional = true }
 storage = { path = "../storage" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
+testkit = { path = "../testkit", optional = true }
 
 [features]
-testkit = ["storage/testkit", "dep:merge"]
+# Test-only exports: the equivalence harness, and the counting allocator with its `Heap.read`
+# export for the memory gates' artifact.
+testkit = ["storage/testkit", "dep:merge", "dep:testkit"]
 
 [build-dependencies]
 napi-build = "2"

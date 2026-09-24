@@ -78,7 +78,7 @@ fn retract(actor: [u8; 16], counter: u64, scalar: &str, seen: &[ActorClockLeaf])
 fn authored(actor: [u8; 16], counter: u64, seen: &[ActorClockLeaf], operation: Operation) -> Group {
     let id = format!("{}:{counter}", actor_id(actor));
     Group {
-        id: id.clone(),
+        id,
         actor_id: actor_id(actor),
         counter: counter.to_string(),
         epoch: "1".to_owned(),

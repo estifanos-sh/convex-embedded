@@ -56,7 +56,7 @@ fn text_groups(count: usize) -> Vec<Group> {
                     Vec::new()
                 },
                 vec![Operation::TextInsert {
-                    id: operation.clone(),
+                    id: operation,
                     container_id: "text".to_owned(),
                     after_scalar_id: (counter > 1)
                         .then(|| format!("{}/0", operation_id(counter - 1, 0))),

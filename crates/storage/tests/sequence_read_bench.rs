@@ -1,8 +1,5 @@
 mod support;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use serde_json::{json, Value};
 use storage::{
     EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
@@ -10,37 +7,10 @@ use storage::{
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 use support::terminal_options;
-
-thread_local! {
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Counts what this thread allocates, so the gate reads the work a read did, not the time a
-/// loaded machine gave it.
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 const AT: FieldAt<'static> = FieldAt::new("lists", "list-1", "body");
 
@@ -216,7 +186,7 @@ fn first_read_after_an_edit(size: usize) -> u64 {
             json!({"type": "null"}),
             &format!("edit{step}"),
         );
-        let started = ALLOCATIONS.with(Cell::get);
+        let started = HEAP.thread().blocks;
         let position = read(
             &store,
             &list,
@@ -229,7 +199,7 @@ fn first_read_after_an_edit(size: usize) -> u64 {
             "list",
             json!({"position": position, "paginationOpts": {"numItems": 1, "cursor": null}}),
         );
-        samples.push(ALLOCATIONS.with(Cell::get) - started);
+        samples.push(HEAP.thread().blocks - started);
         let item = &page["page"][0]["value"];
         assert_eq!(
             item,

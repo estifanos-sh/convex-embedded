@@ -43,6 +43,7 @@ if (unhosted !== undefined) {
 }
 build(workspaceVp(), ["pack"]);
 build("node", ["scripts/wasm.ts"]);
+build("node", ["scripts/wasm.ts", "--testkit"]);
 
 for (const lane of ["browser", "webkit"] as const) {
   const hosted = unhosted === undefined ? 0 : laneHostedCounts[lane];

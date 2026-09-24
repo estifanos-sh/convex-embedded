@@ -262,8 +262,7 @@ pub struct EmbeddedStore {
     /// The last change baseline derived, by field and version: a reader pages through one
     /// baseline in several reads, and deriving it once per page would cost the whole field each
     /// time.
-    change_baseline_cache:
-        Guarded<Option<(ChangeBaselineKey, Arc<Vec<merge::change::ChangeItem>>)>>,
+    change_baseline_cache: Guarded<Option<(ChangeBaselineKey, Arc<[merge::change::ChangeItem]>)>>,
     /// Whether each field's journal holds a baseline, as the last scan of its retained versions
     /// found it. Every commit asks; scanning the window each time would charge a keystroke the
     /// window's length. An entry is dropped when the window is cut or a baseline is written.

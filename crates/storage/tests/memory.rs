@@ -5,52 +5,21 @@
 //! under `cargo test`'s default parallelism (each test measures its own thread), matching the
 //! `read.rs` allocator: `cargo test -p storage --features testkit --test memory -- --nocapture`.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 mod support;
+use ::testkit::Heap;
 use storage::*;
 use support::*;
 
-thread_local! {
-    static LIVE: Cell<usize> = const { Cell::new(0) };
-    static PEAK: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Tracking;
-
-unsafe impl GlobalAlloc for Tracking {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LIVE.with(|live| {
-            let now = live.get().wrapping_add(layout.size());
-            live.set(now);
-            PEAK.with(|peak| peak.set(peak.get().max(now)));
-        });
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.with(|live| live.set(live.get().wrapping_sub(layout.size())));
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 #[global_allocator]
-static GLOBAL: Tracking = Tracking;
-
-fn live_kb() -> usize {
-    LIVE.with(Cell::get) / 1024
-}
+static HEAP: Heap = Heap::new();
 
 /// Net live growth and peak-above-start (KiB) on this thread while `f` runs, plus its result.
 fn measure<R>(f: impl FnOnce() -> R) -> (usize, usize, R) {
-    let start = LIVE.with(Cell::get);
-    PEAK.with(|peak| peak.set(start));
-    let result = f();
-    let end = LIVE.with(Cell::get);
-    let peak = PEAK.with(Cell::get);
+    let (usage, result) = HEAP.measure(f);
+    let kib = |bytes: u64| usize::try_from(bytes / 1024).expect("KiB");
     (
-        end.saturating_sub(start) / 1024,
-        peak.saturating_sub(start) / 1024,
+        kib(usage.live.max(0).cast_unsigned()),
+        kib(usage.peak),
         result,
     )
 }
@@ -287,17 +256,12 @@ fn scenario_document_residency_flat_across_doc_count() {
     });
     record("residency_500docs", large_net, 0);
 
-    let base = live_kb();
     let (reread_net, _, ()) = measure(|| {
         for _ in 0..500 {
             read_doc(&large, "issues", "doc00000");
         }
     });
-    record(
-        "residency_reread_one_500x",
-        reread_net,
-        base.saturating_sub(base),
-    );
+    record("residency_reread_one_500x", reread_net, 0);
 
     assert!(
         reread_net <= 512,
@@ -375,4 +339,66 @@ fn text_journal_neighbour_allocations_do_not_materialize_history() {
         assert_eq!(change.len(), 1);
         assert!(peak < 8, "journal at {groups} groups allocated {peak} KiB");
     }
+}
+
+/// A store reopened on one path keeps the live heap flat: whatever one open and close leaves
+/// behind, every later one adds to, and in the browser that growth is linear memory never returned.
+#[test]
+fn reopening_a_store_leaves_the_heap_where_it_was() {
+    let path = storage::testkit::Scratch::path("mem_reopen.db");
+    let path = path.to_str().unwrap();
+    let cycle = || {
+        let store = EmbeddedStore::open(path, "", "").unwrap();
+        store.setup(&vals_schema()).unwrap();
+        seed_plain_rows(&store, 50);
+        store.wal().write().unwrap();
+        store.close().unwrap();
+    };
+    for _ in 0..2 {
+        cycle();
+    }
+    let (usage, ()) = HEAP.measure(|| {
+        for _ in 0..8 {
+            cycle();
+        }
+    });
+    eprintln!("MEMBENCH scenario=reopen_8_cycles liveBytes={}", usage.live);
+    assert!(
+        usage.live <= 0,
+        "8 open/close cycles retained {} bytes: a closed store leaves state behind",
+        usage.live
+    );
+}
+
+/// A checkpoint releases everything it built. Each one used to strand its completion group in an
+/// `Arc` cycle, about 1.2 KiB a checkpoint for the life of the process.
+#[test]
+fn a_checkpoint_leaves_the_heap_where_it_was() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("mem_checkpoint.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&vals_schema()).unwrap();
+    for _ in 0..2 {
+        seed_plain_rows(&store, 50);
+        store.wal().write().unwrap();
+    }
+    let (usage, ()) = HEAP.measure(|| {
+        for _ in 0..8 {
+            store.wal().write().unwrap();
+        }
+    });
+    eprintln!(
+        "MEMBENCH scenario=checkpoint_8_times liveBytes={}",
+        usage.live
+    );
+    assert!(
+        usage.live <= 0,
+        "8 checkpoints retained {} bytes: checkpoint IO outlives the checkpoint",
+        usage.live
+    );
 }

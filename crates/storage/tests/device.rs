@@ -428,7 +428,7 @@ fn replicated_base_rows_reject_declared_device_fields() {
 
     assert!(store
         .doc()
-        .commit(doc_writes(vec![row.clone()]), &remote_options())
+        .commit(doc_writes(vec![row]), &remote_options())
         .is_err());
     assert!(store.doc().read("issues", "i1").unwrap().is_none());
 }
@@ -440,7 +440,7 @@ fn setup_rejects_table_placement_changes_in_place() {
     let current = schema();
     store.setup(&current).unwrap();
 
-    let mut flipped = current.clone();
+    let mut flipped = current;
     flipped.tables[1].placement = TablePlacement::Replicated;
     flipped.hash = "1".repeat(64);
     assert!(store.setup(&flipped).is_err());
@@ -667,9 +667,9 @@ fn converting_an_indexed_field_to_device_only_preserves_the_store() {
     let store = EmbeddedStore::open(p, "", "").unwrap();
     let mut after = schema();
     let indexed = after.tables[0].columns[0].clone();
-    let field = indexed.field.clone().unwrap_or(indexed.name.clone());
+    let field = indexed.field.clone().unwrap_or(indexed.name);
     after.tables[0].local_fields = vec![LocalFieldDef {
-        field: field.clone(),
+        field,
         validator: None,
     }];
     after.hash = "1".repeat(64);

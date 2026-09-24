@@ -1,0 +1,13 @@
+[package]
+name = "testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Test-only instruments shared by the workspace's gates"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false

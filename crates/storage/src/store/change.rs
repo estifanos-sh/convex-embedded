@@ -969,7 +969,7 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
         manifest: &crate::types::MergeFieldManifest,
         version: i64,
-    ) -> Result<std::sync::Arc<Vec<merge::change::ChangeItem>>, StorageError> {
+    ) -> Result<std::sync::Arc<[merge::change::ChangeItem]>, StorageError> {
         let key = super::ChangeBaselineKey {
             table: at.table.to_owned(),
             row_id: at.row_id.to_owned(),
@@ -987,7 +987,7 @@ impl Txn<'_> {
         {
             return Ok(std::sync::Arc::clone(items));
         }
-        let items = std::sync::Arc::new(self.merge_change_baseline_derive(at, manifest, version)?);
+        let items = std::sync::Arc::from(self.merge_change_baseline_derive(at, manifest, version)?);
         *self.store().change_baseline_cache.lock() = Some((key, std::sync::Arc::clone(&items)));
         Ok(items)
     }

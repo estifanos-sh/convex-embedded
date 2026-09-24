@@ -4,8 +4,6 @@
 //! has already moved past. Rebuilding that view from the history is what made a bold toggle in a
 //! long document cost the whole document.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::time::Instant;
 
 use merge::{
@@ -15,57 +13,15 @@ use merge::{
         Operation, TextMarkAffinity,
     },
 };
-
-thread_local! {
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-    static BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Counts what this thread allocates, so a gate reads the work a delivery did rather than the
-/// time a loaded machine gave it.
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        BYTES
-            .try_with(|bytes| bytes.set(bytes.get() + layout.size() as u64))
-            .unwrap_or_default();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        BYTES
-            .try_with(|bytes| bytes.set(bytes.get() + new_size as u64))
-            .unwrap_or_default();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 /// Allocations and allocated bytes on this thread while `run` runs.
 fn counted<R>(run: impl FnOnce() -> R) -> ((u64, u64), R) {
-    let allocations = ALLOCATIONS.with(Cell::get);
-    let bytes = BYTES.with(Cell::get);
-    let result = run();
-    (
-        (
-            ALLOCATIONS.with(Cell::get) - allocations,
-            BYTES.with(Cell::get) - bytes,
-        ),
-        result,
-    )
+    let (usage, result) = HEAP.measure(run);
+    ((usage.blocks, usage.allocated), result)
 }
 
 const A: [u8; 16] = [0xaa; 16];
@@ -460,7 +416,7 @@ fn editor_history(blocks: usize, per_group: usize) -> Vec<Group> {
     ];
     let mut anchor: Option<String> = None;
     let mut written = 0;
-    let mut group_id = first.clone();
+    let mut group_id = first;
     while written < blocks {
         let block = editor_block(
             &group_id,

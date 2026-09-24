@@ -86,7 +86,7 @@ fn group_tokens_match_the_corpus() {
         (
             GroupTokenValue {
                 epoch: epoch(fixture, "restoredEpoch"),
-                ..source.clone()
+                ..source
             },
             "restoredBytesHex",
             "restoredKey",
@@ -232,8 +232,6 @@ fn position_tokens_match_the_corpus_and_own_their_bytes() {
         let encoded_copy = encoded.clone();
         value.field_lineage_key.fill(0);
         assert_eq!(encoded, encoded_copy);
-        let mut changed = encoded;
-        changed.fill(0);
         assert_ne!(decoded.field_lineage_key, value.field_lineage_key);
     }
 }

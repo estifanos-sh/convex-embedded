@@ -184,8 +184,8 @@ pub(super) struct TextState {
     /// Whether the order's written chunks are all a projection must rebuild: false for a text
     /// never projected, and after a mark or an order rebuild changed what any chunk renders.
     chunked: bool,
-    rendered: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
-    plain: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
+    rendered: OnceLock<Arc<[MaterializedTextScalar]>>,
+    plain: OnceLock<Arc<[MaterializedTextScalar]>>,
 }
 
 impl TextState {
@@ -777,17 +777,17 @@ impl TextState {
         json!({ "kind": "text", "text": text, "scalars": ids, "marks": marks })
     }
 
-    pub(super) fn scalars(&self) -> Arc<Vec<MaterializedTextScalar>> {
+    pub(super) fn scalars(&self) -> Arc<[MaterializedTextScalar]> {
         Arc::clone(
             self.rendered
-                .get_or_init(|| Arc::new(self.derive_scalars(true))),
+                .get_or_init(|| Arc::from(self.derive_scalars(true))),
         )
     }
 
-    pub(super) fn plain_scalars(&self) -> Arc<Vec<MaterializedTextScalar>> {
+    pub(super) fn plain_scalars(&self) -> Arc<[MaterializedTextScalar]> {
         Arc::clone(
             self.plain
-                .get_or_init(|| Arc::new(self.derive_scalars(false))),
+                .get_or_init(|| Arc::from(self.derive_scalars(false))),
         )
     }
 

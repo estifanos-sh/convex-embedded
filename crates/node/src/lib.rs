@@ -339,10 +339,22 @@ impl Store {
 
     #[napi]
     pub fn close(&self, env: Env) -> napi::Result<JsObject> {
-        let inner = self.lane.lock().take();
+        // The future runs on a runtime thread, whose OPFS imports are stubs: a store with no remote
+        // to await runs its shutdown checkpoint, and drops its files, here on the worker that
+        // owns them.
+        let (closed, inner) = match self.lane.lock().take() {
+            Some(inner) if inner.remote.is_none() => (
+                Some(inner.store.close().map_err(crate::lane::storage_error)),
+                None,
+            ),
+            inner => (None, inner),
+        };
         crate::remote::execute_boxed_future(
             env,
             futures_util::FutureExt::boxed(async move {
+                if let Some(closed) = closed {
+                    return closed;
+                }
                 if let Some(mut inner) = inner {
                     let close_result = if let Some(remote) = inner.remote.take() {
                         remote.close().await

@@ -47,6 +47,7 @@ uuid = { version = "1", features = ["rng-getrandom"] }
 [dev-dependencies]
 # Test-only: the merge engine's work counters, for cost gates in this crate's own tests.
 merge = { path = "../merge", features = ["testkit"] }
+testkit = { path = "../testkit" }
 criterion = "0.5"
 # The crate's own tests take their store paths from its testkit.
 storage = { path = ".", features = ["testkit"] }

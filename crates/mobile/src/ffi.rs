@@ -16,14 +16,13 @@ pub struct CemBuffer {
 }
 
 impl CemBuffer {
-    fn from_vec(mut bytes: Vec<u8>) -> Self {
-        let buffer = Self {
+    fn from_vec(bytes: Vec<u8>) -> Self {
+        let mut bytes = std::mem::ManuallyDrop::new(bytes);
+        Self {
             ptr: bytes.as_mut_ptr(),
             len: bytes.len(),
             capacity: bytes.capacity(),
-        };
-        std::mem::forget(bytes);
-        buffer
+        }
     }
 
     const fn empty() -> Self {

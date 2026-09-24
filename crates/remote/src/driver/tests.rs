@@ -1934,7 +1934,7 @@ fn rejected_settlement_keeps_only_its_closed_code() {
         .pushes
         .complete(
             &driver.session,
-            envelope.clone(),
+            envelope,
             &rejected_push_result("rejected", "EMBEDDED_DIVERGENCE"),
             RemoteTick::default(),
             0,
@@ -3062,6 +3062,10 @@ async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
     let actor_trace = Arc::clone(&driver.session.actor_trace);
 
     let (commands, receiver) = mpsc::channel(FRAMES + 1);
+    #[expect(
+        clippy::collection_is_never_read,
+        reason = "each receiver keeps its frame's acknowledgement channel open until the test ends"
+    )]
     let mut acknowledgements = Vec::new();
     for _ in 0..FRAMES {
         let (response, acked) = oneshot::channel();
@@ -3157,6 +3161,10 @@ async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
     }
 
     let (commands, receiver) = mpsc::channel(FRAMES + 1);
+    #[expect(
+        clippy::collection_is_never_read,
+        reason = "each receiver keeps its frame's acknowledgement channel open until the test ends"
+    )]
     let mut acknowledgements = Vec::new();
     for _ in 0..FRAMES {
         let (response, acked) = oneshot::channel();
@@ -5345,7 +5353,7 @@ fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::Remo
         .subscriptions
         .prepare_write(
             &driver.session,
-            page.clone(),
+            page,
             Vec::new(),
             FunctionResult::Value(value),
             &key,
@@ -5382,7 +5390,7 @@ async fn a_live_pull_result_writes_a_retained_entry_inside_the_page_transaction(
             paths:
                 br#"{"rows":[{"path":"/latest","rowId":"j57","table":"documents"}],"members":[]}"#
                     .to_vec(),
-            ..entry.clone()
+            ..entry
         }
     );
     assert_eq!(
@@ -5412,11 +5420,11 @@ async fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
         &serde_json::json!({ "latest": null, "total": 42 }),
         &serde_json::json!([{ "path": "/latest", "table": "documents", "rowId": "j57" }]),
     );
-    let pull = assemble_result_pull(&mut driver, value.clone());
+    let pull = assemble_result_pull(&mut driver, value);
     let entry = *pull.result.clone().unwrap();
     driver.db().remote().page().write(&pull).unwrap();
 
-    let mut replay = pull.clone();
+    let mut replay = pull;
     let mut later = entry.clone();
     later.clock = 999.0;
     replay.result = Some(Box::new(later));
@@ -6176,6 +6184,10 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
     driver.session.connected = true;
+    #[expect(
+        clippy::collection_is_never_read,
+        reason = "each sender keeps its replay's channel open until the test ends"
+    )]
     let mut senders = Vec::new();
     for index in 0..super::REPLAY_INFLIGHT_LIMIT {
         let id = format!("hosted-{index}");
@@ -6779,7 +6791,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
         .subscriptions
         .prepare_write(
             &driver.session,
-            page.clone(),
+            page,
             Vec::new(),
             FunctionResult::Value(Value::Null),
             "issues:read:{}",

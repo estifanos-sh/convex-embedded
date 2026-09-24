@@ -2,50 +2,16 @@
 //! authoring one edit into it costs work bounded by the edit, not by the groups already held. The
 //! gate counts allocations on this thread; wall time is printed, never asserted.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::time::Instant;
 
 use merge::AuthoredOperation;
 
 use super::MergeField;
 use crate::types::MergeFieldKind;
-
-thread_local! {
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-    static BYTES: Cell<u64> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        BYTES
-            .try_with(|bytes| bytes.set(bytes.get() + layout.size() as u64))
-            .unwrap_or_default();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        BYTES
-            .try_with(|bytes| bytes.set(bytes.get() + new_size as u64))
-            .unwrap_or_default();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 const ACTOR: [u8; 16] = [1; 16];
 const EPOCH: u64 = 7;
@@ -57,13 +23,11 @@ struct Cost {
 }
 
 fn counted<R>(run: impl FnOnce() -> R) -> (Cost, R) {
-    let allocations = ALLOCATIONS.with(Cell::get);
-    let bytes = BYTES.with(Cell::get);
-    let result = run();
+    let (usage, result) = HEAP.measure(run);
     (
         Cost {
-            allocations: ALLOCATIONS.with(Cell::get) - allocations,
-            bytes: BYTES.with(Cell::get) - bytes,
+            allocations: usage.blocks,
+            bytes: usage.allocated,
         },
         result,
     )

@@ -2557,7 +2557,7 @@ mod tests {
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 3, [0x55; 32]);
         let (entries, _) = contributions(&reader, false);
         let id = entries[0].operation_id.clone();
-        let mut forged = id.clone();
+        let mut forged = id;
         let last = forged.bytes.len() - 1;
         forged.bytes[last] ^= 1;
         assert!(
@@ -3423,7 +3423,7 @@ mod tests {
             kind: PositionKind::Sequence,
             affinity: PositionAffinity::Left,
             anchor: PositionAnchor::Position(operation(actor, 0, 3)),
-            ..position_value.clone()
+            ..position_value
         };
         let tree_parent_mismatch = PositionTokenValue {
             parent: Some(operation(actor, 0, 3)),
@@ -3505,7 +3505,7 @@ mod tests {
                 }
             }
         }
-        let mut wrong_scope_position = position.clone();
+        let mut wrong_scope_position = position;
         wrong_scope_position.bytes[24] ^= 1;
         wrong_scope_position.key = PositionTokenValue::key(&wrong_scope_position.bytes);
         assert!(reader
@@ -3518,7 +3518,7 @@ mod tests {
                 },
             )
             .is_err());
-        let sealed_cursor = first.continue_cursor.clone();
+        let sealed_cursor = first.continue_cursor;
         let second = reader
             .text_list(
                 &text_address,

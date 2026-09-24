@@ -2,7 +2,14 @@ cargo-features = ["panic-immediate-abort"]
 
 [workspace]
 resolver = "2"
-members = ["crates/merge", "crates/storage", "crates/remote", "crates/node", "crates/mobile"]
+members = [
+  "crates/merge",
+  "crates/storage",
+  "crates/remote",
+  "crates/node",
+  "crates/mobile",
+  "crates/testkit",
+]
 exclude = ["vendor/convex", "vendor/turso-core"]
 
 [workspace.package]
@@ -18,6 +25,20 @@ unreachable_pub = "warn"
 pedantic = { level = "warn", priority = -1 }
 perf = { level = "deny", priority = -1 }
 let_underscore_must_use = "deny"
+# Memory. `large_enum_variant`, `box_collection` and `redundant_allocation` are already denied
+# through `perf`; these promote the pedantic ones and add nursery and restriction lints that catch
+# heap, stack, or WASM linear-memory growth, which the browser never returns.
+large_types_passed_by_value = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"
+large_stack_frames = "deny"
+redundant_clone = "deny"
+needless_collect = "deny"
+iter_with_drain = "deny"
+collection_is_never_read = "deny"
+rc_buffer = "deny"
+mem_forget = "deny"
+large_include_file = "deny"
 # Pedantic noise we don't care about.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"

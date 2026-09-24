@@ -169,7 +169,7 @@ fn the_encoder_refuses_a_requirement_the_decoder_would_refuse() {
         vec![require(Some("fill"), None), fill.clone()],
         vec![require(Some("fill"), None)],
         vec![
-            fill.clone(),
+            fill,
             require(Some("fill"), None),
             require(Some("fill"), Some(operation(0x0b, 9, 0))),
         ],

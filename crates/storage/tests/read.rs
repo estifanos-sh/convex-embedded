@@ -6,37 +6,18 @@
     clippy::similar_names
 )]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 mod support;
+use ::testkit::Heap;
 use storage::*;
 use support::*;
 
-thread_local! {
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED.with(|c| c.set(c.get().wrapping_add(layout.size())));
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
 #[global_allocator]
-static GLOBAL: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 /// Bytes allocated on the current thread while running `f`.
 fn measure<R>(f: impl FnOnce() -> R) -> (usize, R) {
-    let start = ALLOCATED.with(Cell::get);
-    let result = f();
-    (ALLOCATED.with(Cell::get).wrapping_sub(start), result)
+    let (usage, result) = HEAP.measure(f);
+    (usize::try_from(usage.allocated).expect("bytes"), result)
 }
 
 #[test]
@@ -593,7 +574,7 @@ fn cursor_rejects_a_different_bound_value() {
         ..Default::default()
     };
     let page = store.doc().page().read(&open).unwrap();
-    let cursor = page.cursor.clone().expect("has next page");
+    let cursor = page.cursor.expect("has next page");
 
     let closed = store.doc().page().read(&ReadSpec {
         bounds: Some(vec![Bound::Eq {

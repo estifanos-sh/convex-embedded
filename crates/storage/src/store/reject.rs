@@ -265,7 +265,7 @@ mod tests {
         let (refused, commit_seq) = title(&store, "refused", "refused");
         let before = listing(&store);
         assert_eq!(before["total"], "2");
-        assert_eq!(groups(&before), vec![refused.clone(), kept.clone()]);
+        assert_eq!(groups(&before), vec![refused, kept.clone()]);
 
         store
             .remote()

@@ -499,7 +499,7 @@ mod authoring {
                         },
                         ObjectEntry {
                             key: "b".to_owned(),
-                            value: reference.clone(),
+                            value: reference,
                         },
                     ],
                 },
@@ -546,7 +546,7 @@ mod authoring {
                 container: None,
                 key: "body".to_owned(),
                 value: CanonicalValue::Container {
-                    container_id: container.clone(),
+                    container_id: container,
                     kind: ContainerKind::Text,
                 },
             },

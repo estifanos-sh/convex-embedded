@@ -34,7 +34,7 @@ enum KeptValue {
     SequenceEdits(SequenceKept),
     /// A map the delivery only assigns and retracts keys of: the entries of those keys alone.
     MapKeys(BTreeMap<String, Option<MaterializedMapEntry>>),
-    Text(Arc<Vec<MaterializedTextScalar>>),
+    Text(Arc<[MaterializedTextScalar]>),
     /// A text the delivery only inserts into, retracts from, and marks: the change is read off
     /// the delivery, and all the baseline keeps is which of the scalars it retracts were
     /// rendered and the marked spans as they read — the whole text would cost the keystroke the
@@ -674,6 +674,10 @@ impl ChangeCommit<'_> {
         }
     }
 
+    #[expect(
+        clippy::needless_collect,
+        reason = "the set dedups and orders the union of both key sets, as the emitted change order requires"
+    )]
     fn derive_set(
         &self,
         id: &str,
@@ -705,6 +709,10 @@ impl ChangeCommit<'_> {
         }
     }
 
+    #[expect(
+        clippy::needless_collect,
+        reason = "the set dedups and orders the union of both key sets, as the emitted change order requires"
+    )]
     fn derive_map(
         &self,
         id: &str,
@@ -1201,6 +1209,10 @@ fn keyed_marks(values: &[MaterializedTextScalar]) -> BTreeMap<(&str, &str), &Mat
         .collect()
 }
 
+#[expect(
+    clippy::needless_collect,
+    reason = "the set dedups and orders the union of both key sets, as the emitted change order requires"
+)]
 fn derive_marks(
     commit: &ChangeCommit<'_>,
     container: &ChangeAddress,

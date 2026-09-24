@@ -1470,6 +1470,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "testkit",
 ]
 
 [[package]]
@@ -1603,6 +1604,7 @@ dependencies = [
  "remote",
  "serde_json",
  "storage",
+ "testkit",
  "tokio",
 ]
 
@@ -2475,6 +2477,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "storage",
+ "testkit",
  "thiserror 2.0.18",
  "turso_core",
  "uuid",
@@ -2589,6 +2592,10 @@ dependencies = [
  "rustix",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "testkit"
+version = "0.0.0"
 
 [[package]]
 name = "thiserror"

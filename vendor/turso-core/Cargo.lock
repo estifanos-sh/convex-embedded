@@ -3206,7 +3206,6 @@ name = "turso_core"
 version = "0.7.0"
 dependencies = [
  "aegis",
- "aes",
  "aes-gcm",
  "allocator-api2 0.4.0",
  "antithesis_sdk",
@@ -3224,11 +3223,8 @@ dependencies = [
  "codspeed-divan-compat",
  "crc32c",
  "criterion",
- "crossbeam-epoch",
- "crossbeam-utils",
  "either",
  "env_logger",
- "fallible-iterator",
  "fastbloom",
  "hex",
  "icu_collator",
@@ -3243,7 +3239,6 @@ dependencies = [
  "miette",
  "mimalloc",
  "num-bigint",
- "num-traits",
  "pack1",
  "parking_lot",
  "pastey",
@@ -3275,12 +3270,10 @@ dependencies = [
  "test-log",
  "thiserror 2.0.16",
  "tracing",
- "tracing-subscriber",
  "turso_ext",
  "turso_macros",
  "turso_parser",
  "twox-hash",
- "uncased",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -3365,15 +3358,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.100",
-]
-
-[[package]]
-name = "uncased"
-version = "0.9.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1b88fcfe09e89d3866a5c11019378088af2d24c3fbd4f0543f96b479ec90697"
-dependencies = [
- "version_check",
 ]
 
 [[package]]

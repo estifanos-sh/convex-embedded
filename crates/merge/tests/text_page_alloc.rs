@@ -1,5 +1,3 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::hint::black_box;
 
 use merge::protocol::{
@@ -7,42 +5,16 @@ use merge::protocol::{
     TextMarkAffinity,
 };
 use merge::Engine;
-
-thread_local! {
-    static CALLS: Cell<usize> = const { Cell::new(0) };
-    static BYTES: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        CALLS.with(|calls| calls.set(calls.get() + 1));
-        BYTES.with(|bytes| bytes.set(bytes.get() + layout.size()));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        CALLS.with(|calls| calls.set(calls.get() + 1));
-        BYTES.with(|bytes| bytes.set(bytes.get() + size));
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) };
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 fn measure(run: impl FnOnce()) -> (usize, usize) {
-    let before_calls = CALLS.with(Cell::get);
-    let before_bytes = BYTES.with(Cell::get);
-    run();
+    let usage = HEAP.measure(run).0;
     (
-        CALLS.with(Cell::get) - before_calls,
-        BYTES.with(Cell::get) - before_bytes,
+        usize::try_from(usage.blocks).expect("blocks"),
+        usize::try_from(usage.allocated).expect("bytes"),
     )
 }
 
