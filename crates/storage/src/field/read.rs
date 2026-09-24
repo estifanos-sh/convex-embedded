@@ -1,5 +1,6 @@
 use super::project::InertReason;
 use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
+use crate::field::{PageStore, TextRoot};
 use crate::{MergeFieldKind, StorageError};
 use merge::{
     checkpoint::CausalScope,
@@ -238,6 +239,17 @@ struct TextMarkListArgs {
 pub struct MergeMaterializedReadResult(String);
 
 impl MergeMaterializedReadRequest {
+    /// Whether a paged text projection answers this request: a root text listed from its start.
+    pub(crate) fn projectable(&self) -> bool {
+        self.address.kind == ContainerKind::Text
+            && self.address.reference.is_none()
+            && self.method == "list"
+            && self
+                .args
+                .get("position")
+                .is_none_or(serde_json::Value::is_null)
+    }
+
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
         serde_json::from_str(value)
             .map_err(|error| read_error(format!("invalid read request: {error}")))
@@ -271,7 +283,11 @@ impl MergeMaterializedReadResult {
 }
 
 pub(crate) struct MergeMaterializedReader<'a> {
-    field: &'a MergeField,
+    field: Option<&'a MergeField>,
+    /// A root text's paged projection, which answers [`projectable`] requests without the field.
+    ///
+    /// [`projectable`]: MergeMaterializedReadRequest::projectable
+    pages: Option<(&'a TextRoot, &'a dyn PageStore)>,
     root_kind: MergeFieldKind,
     scope: CausalScope,
     version: i64,
@@ -287,8 +303,28 @@ impl<'a> MergeMaterializedReader<'a> {
         cursor_key: [u8; 32],
     ) -> Self {
         Self {
-            field,
+            field: Some(field),
+            pages: None,
             root_kind,
+            scope,
+            version,
+            cursor_key,
+        }
+    }
+
+    /// A reader answering from a root text's paged projection alone; any request that needs the
+    /// field refuses, and the caller hydrates instead.
+    pub(crate) fn paged(
+        root: &'a TextRoot,
+        store: &'a dyn PageStore,
+        scope: CausalScope,
+        version: i64,
+        cursor_key: [u8; 32],
+    ) -> Self {
+        Self {
+            field: None,
+            pages: Some((root, store)),
+            root_kind: MergeFieldKind::Text,
             scope,
             version,
             cursor_key,
@@ -448,7 +484,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .cell(container)
                 .ok_or_else(|| read_error("cell is not active"))?
                 .map(|entry| {
-                    let value = self.value(engine, entry.value)?;
+                    let value = self.value(Some(engine), entry.value)?;
                     if 25 + value.binding_bytes()?.len() > MAX_PAGE_BYTES {
                         return Err(read_error("materialized result exceeds its byte bound"));
                     }
@@ -507,7 +543,7 @@ impl<'a> MergeMaterializedReader<'a> {
                             entry.production_operation_id,
                             &entry.operation_id,
                         )?)?,
-                        self.value(engine, member.clone())?,
+                        self.value(Some(engine), member.clone())?,
                     ))
                 })
                 .transpose()
@@ -535,7 +571,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         .ok_or_else(|| read_error("set is not active"))?;
                     Ok(values
                         .into_iter()
-                        .map(|value| self.value(engine, value))
+                        .map(|value| self.value(Some(engine), value))
                         .collect())
                 },
             )
@@ -571,6 +607,7 @@ impl<'a> MergeMaterializedReader<'a> {
         };
         let entries = self
             .field
+            .ok_or_else(|| read_error("a paged projection answers only a root text list"))?
             .inert(self.root_kind)?
             .into_iter()
             .map(|(raw_identity, reason)| {
@@ -861,6 +898,24 @@ impl<'a> MergeMaterializedReader<'a> {
         position: Option<&MergeToken>,
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
+        if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
+            return Err(read_error("page item bound is invalid"));
+        }
+        if let (Some((root, store)), MergeReadContainer::Root { .. }, None) =
+            (self.pages, address, position)
+        {
+            let selector = "root:text.list:start";
+            let length = root.length();
+            let offset = self.page_offset(selector, pagination.cursor, length)?;
+            return self.text_page(
+                selector,
+                length,
+                offset,
+                pagination.num_items,
+                root.scalars(store, offset),
+                |marks| self.text_marks(None, marks),
+            );
+        }
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
             let position_selector = position.map_or("start", |value| value.key.as_str());
@@ -877,94 +932,115 @@ impl<'a> MergeMaterializedReader<'a> {
                 .text_length(container)
                 .ok_or_else(|| read_error("text is not active"))?
                 .saturating_sub(start);
-            if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
-                return Err(read_error("page item bound is invalid"));
-            }
             let selector = format!("{selector}:text.list:{position_selector}");
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
             let scalars = materialized
                 .text_scalars(container, start + offset)
                 .ok_or_else(|| read_error("text is not active"))?;
-            // A page holds `num_items` runs within the byte bound. The bound is kept with a
-            // running estimate that never undercounts the encoding — the text as UTF-8, a fixed
-            // width per scalar run, the marks once per run — so a long run costs its length
-            // once, not once per scalar it grows by.
-            let mut runs: Vec<MergeReadTextRun> = Vec::new();
-            let mut open: Option<MergeReadTextRun> = None;
-            let mut run_marks: Option<Vec<merge::engine::MaterializedTextMark>> = None;
-            let mut span: Option<(OperationId, u16, u32)> = None;
-            let mut bytes = 0;
-            let mut next = offset;
-            for scalar in scalars {
-                let run = match &mut open {
-                    Some(run) if run_marks.as_deref() == Some(scalar.marks.as_slice()) => run,
-                    slot => {
-                        if let Some(closed) = slot.take() {
-                            runs.push(closed);
-                        }
-                        if runs.len() == pagination.num_items {
-                            break;
-                        }
-                        span = None;
-                        let mut opened = MergeReadTextRun {
-                            text: String::new(),
-                            scalars: Vec::new(),
-                            marks: self.text_marks(engine, &scalar.marks)?,
-                        };
-                        bytes += opened.binding_bytes()?.len();
-                        opened.text.reserve(64);
-                        run_marks = Some(scalar.marks.clone());
-                        slot.insert(opened)
+            self.text_page(
+                &selector,
+                length,
+                offset,
+                pagination.num_items,
+                scalars.map(Ok),
+                |marks| self.text_marks(Some(engine), marks),
+            )
+        })
+    }
+
+    /// One page of text runs from the scalars at `offset` onward, whether the materialized engine
+    /// or a paged projection streams them: one loop, so both answer byte for byte alike.
+    fn text_page(
+        &self,
+        selector: &str,
+        length: usize,
+        offset: usize,
+        num_items: usize,
+        scalars: impl Iterator<Item = Result<merge::engine::MaterializedTextScalar, StorageError>>,
+        marks: impl Fn(
+            &[merge::engine::MaterializedTextMark],
+        ) -> Result<Vec<MergeReadTextMark>, StorageError>,
+    ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
+        // A page holds `num_items` runs within the byte bound. The bound is kept with a running
+        // estimate that never undercounts the encoding — the text as UTF-8, a fixed width per
+        // scalar run, the marks once per run — so a long run costs its length once, not once per
+        // scalar it grows by.
+        let mut runs: Vec<MergeReadTextRun> = Vec::new();
+        let mut open: Option<MergeReadTextRun> = None;
+        let mut run_marks: Option<Vec<merge::engine::MaterializedTextMark>> = None;
+        let mut span: Option<(OperationId, u16, u32)> = None;
+        let mut bytes = 0;
+        let mut next = offset;
+        for scalar in scalars {
+            let scalar = scalar?;
+            let run = match &mut open {
+                Some(run) if run_marks.as_deref() == Some(scalar.marks.as_slice()) => run,
+                slot => {
+                    if let Some(closed) = slot.take() {
+                        runs.push(closed);
                     }
-                };
-                // A scalar that continues the span before it costs its character alone; only a
-                // span's first scalar has its operation encoded as a token.
-                let id = required(scalar.production_scalar_id, &scalar.scalar_id)?;
-                let extends = span.as_ref().is_some_and(|(operation, offset, count)| {
-                    *operation == id.operation_id
-                        && u32::from(*offset) + *count == u32::from(id.scalar_offset)
-                });
-                let cost = scalar.value.len_utf8()
-                    + if extends {
-                        0
-                    } else {
-                        MergeReadScalarRun::BINDING_BYTES
+                    if runs.len() == num_items {
+                        break;
+                    }
+                    span = None;
+                    let mut opened = MergeReadTextRun {
+                        text: String::new(),
+                        scalars: Vec::new(),
+                        marks: marks(&scalar.marks)?,
                     };
-                if bytes + cost > MAX_PAGE_BYTES {
-                    break;
+                    bytes += opened.binding_bytes()?.len();
+                    opened.text.reserve(64);
+                    run_marks = Some(scalar.marks.clone());
+                    slot.insert(opened)
                 }
-                bytes += cost;
-                run.text.push(scalar.value);
-                match (&mut span, run.scalars.last_mut()) {
-                    (Some((_, _, count)), Some(last)) if extends => {
-                        *count += 1;
-                        last.count += 1;
-                    }
-                    _ => {
-                        run.scalars.push(MergeReadScalarRun {
-                            operation_id: self.operation_token(&id.operation_id)?,
-                            scalar_offset: id.scalar_offset,
-                            count: 1,
-                        });
-                        span = Some((id.operation_id, id.scalar_offset, 1));
-                    }
-                }
-                next += 1;
-            }
-            runs.extend(open.filter(|run| !run.scalars.is_empty()));
-            let is_done = next == length;
-            if !is_done && runs.is_empty() {
-                return Err(read_error("one text scalar exceeds the page byte bound"));
-            }
-            Ok(MergeReadPage {
-                page: runs,
-                is_done,
-                continue_cursor: if is_done {
-                    String::new()
+            };
+            // A scalar that continues the span before it costs its character alone; only a span's
+            // first scalar has its operation encoded as a token.
+            let id = required(scalar.production_scalar_id, &scalar.scalar_id)?;
+            let extends = span.as_ref().is_some_and(|(operation, offset, count)| {
+                *operation == id.operation_id
+                    && u32::from(*offset) + *count == u32::from(id.scalar_offset)
+            });
+            let cost = scalar.value.len_utf8()
+                + if extends {
+                    0
                 } else {
-                    self.encode_cursor(&selector, next)?
-                },
-            })
+                    MergeReadScalarRun::BINDING_BYTES
+                };
+            if bytes + cost > MAX_PAGE_BYTES {
+                break;
+            }
+            bytes += cost;
+            run.text.push(scalar.value);
+            match (&mut span, run.scalars.last_mut()) {
+                (Some((_, _, count)), Some(last)) if extends => {
+                    *count += 1;
+                    last.count += 1;
+                }
+                _ => {
+                    run.scalars.push(MergeReadScalarRun {
+                        operation_id: self.operation_token(&id.operation_id)?,
+                        scalar_offset: id.scalar_offset,
+                        count: 1,
+                    });
+                    span = Some((id.operation_id, id.scalar_offset, 1));
+                }
+            }
+            next += 1;
+        }
+        runs.extend(open.filter(|run| !run.scalars.is_empty()));
+        let is_done = next == length;
+        if !is_done && runs.is_empty() {
+            return Err(read_error("one text scalar exceeds the page byte bound"));
+        }
+        Ok(MergeReadPage {
+            page: runs,
+            is_done,
+            continue_cursor: if is_done {
+                String::new()
+            } else {
+                self.encode_cursor(selector, next)?
+            },
         })
     }
 
@@ -1151,7 +1227,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .text_marked_scalar(container, &scalar_name(&scalar)?)
                 .ok_or_else(|| read_error("text is not active"))?;
             let marks = self.text_marks(
-                engine,
+                Some(engine),
                 marked
                     .as_ref()
                     .map_or(&[][..], |entry| entry.marks.as_slice()),
@@ -1164,7 +1240,9 @@ impl<'a> MergeMaterializedReader<'a> {
         &self,
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.field.with_materialized_engine(self.root_kind, read)
+        self.field
+            .ok_or_else(|| read_error("a paged projection answers only a root text list"))?
+            .with_materialized_engine(self.root_kind, read)
     }
 
     fn resolve<'engine>(
@@ -1243,7 +1321,13 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    fn value(&self, engine: &Engine, value: CanonicalValue) -> Result<MergeValue, StorageError> {
+    /// A materialized value for the binding. A container reference needs the engine that names
+    /// it; without one the read refuses, and a projection-backed read falls back to hydrating.
+    fn value(
+        &self,
+        engine: Option<&Engine>,
+        value: CanonicalValue,
+    ) -> Result<MergeValue, StorageError> {
         let value = match value {
             CanonicalValue::Null => MergeValue::Null,
             CanonicalValue::Boolean { value } => MergeValue::Boolean { value },
@@ -1253,6 +1337,9 @@ impl<'a> MergeMaterializedReader<'a> {
             CanonicalValue::Bytes { base64 } => MergeValue::Bytes { base64 },
             CanonicalValue::Container { container_id, kind } => {
                 let id = engine
+                    .ok_or_else(|| {
+                        read_error("a container reference needs the materialized field")
+                    })?
                     .container(&container_id)
                     .identity()
                     .map_err(engine_error)?;
@@ -1357,7 +1444,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 entry.production_operation_id,
                 &entry.operation_id,
             )?)?,
-            value: self.value(engine, entry.value)?,
+            value: self.value(Some(engine), entry.value)?,
         })
     }
 
@@ -1375,7 +1462,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 IdentityKind::Position,
                 required(entry.production_position_id, &entry.position_id)?.operation(),
             )?,
-            value: self.value(engine, entry.value)?,
+            value: self.value(Some(engine), entry.value)?,
         })
     }
 
@@ -1399,13 +1486,13 @@ impl<'a> MergeMaterializedReader<'a> {
                 IdentityKind::Position,
                 required(entry.production_position_id, &entry.position_id)?.operation(),
             )?,
-            value: self.value(engine, entry.value)?,
+            value: self.value(Some(engine), entry.value)?,
         })
     }
 
     fn text_marks(
         &self,
-        engine: &Engine,
+        engine: Option<&Engine>,
         marks: &[merge::engine::MaterializedTextMark],
     ) -> Result<Vec<MergeReadTextMark>, StorageError> {
         marks

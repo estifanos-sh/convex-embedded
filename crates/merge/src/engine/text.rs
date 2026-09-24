@@ -129,11 +129,30 @@ pub(super) struct TextState {
     marks: MarkIndex,
     order: TextOrder,
     plan: OnceLock<Arc<MarkPlan>>,
+    /// The lowest visible rank any change touched since a projection of this text was last
+    /// recorded: the pages before it are unchanged. A text never projected is changed from 0.
+    unprojected: usize,
     rendered: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
     plain: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
 }
 
 impl TextState {
+    /// Note a change at `key`'s place in the order for the paged projection.
+    fn touched(&mut self, key: &ScalarKey) {
+        let rank = self.order.visible_before(key).unwrap_or(0);
+        self.unprojected = self.unprojected.min(rank);
+    }
+
+    /// The lowest visible rank changed since the projection was last recorded.
+    pub(super) fn unprojected(&self) -> usize {
+        self.unprojected
+    }
+
+    /// Record that a projection of this text as it stands has been written.
+    pub(super) fn projected(&mut self) {
+        self.unprojected = usize::MAX;
+    }
+
     fn changed(&mut self) {
         self.plan = OnceLock::new();
         self.rendered = OnceLock::new();
@@ -201,6 +220,7 @@ impl TextState {
             };
             if self.children.contains_key(&insert) {
                 self.rebuild_order();
+                self.unprojected = 0;
             } else {
                 let predecessor = self.predecessor(&first);
                 let moved = self.order.insert_after(
@@ -218,6 +238,7 @@ impl TextState {
                 self.work().schedule(moved);
                 #[cfg(not(test))]
                 let _ = moved;
+                self.touched(&first);
             }
         }
     }
@@ -271,6 +292,10 @@ impl TextState {
                 self.visible_inserts.insert(id.clone());
                 self.order
                     .refresh_insert(id, &self.visible_inserts, &self.retracted);
+                self.touched(&ScalarKey {
+                    insert: Arc::from(id.as_str()),
+                    offset: 0,
+                });
             }
             Operation::TextRetract { id, scalar_ids, .. } => {
                 let keys = scalar_ids
@@ -283,10 +308,14 @@ impl TextState {
                 let keys: Arc<[ScalarKey]> = keys.into();
                 self.retracts.insert(id.clone(), Arc::clone(&keys));
                 self.settle(&keys);
+                for key in keys.iter() {
+                    self.touched(key);
+                }
             }
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
                 let Some(window) = window else { return };
                 self.marks.add(op, key, window);
+                self.unprojected = 0;
             }
             _ => return,
         }
@@ -299,6 +328,10 @@ impl TextState {
                 self.visible_inserts.remove(id);
                 self.order
                     .refresh_insert(id, &self.visible_inserts, &self.retracted);
+                self.touched(&ScalarKey {
+                    insert: Arc::from(id.as_str()),
+                    offset: 0,
+                });
             }
             Operation::TextRetract { id, .. } => {
                 let keys = self.retracts.remove(id).unwrap_or_default();
@@ -311,11 +344,15 @@ impl TextState {
                     }
                 }
                 self.settle(&keys);
+                for key in keys.iter() {
+                    self.touched(key);
+                }
             }
             Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. } => {
                 if !self.marks.remove(op) {
                     return;
                 }
+                self.unprojected = 0;
             }
             _ => return,
         }

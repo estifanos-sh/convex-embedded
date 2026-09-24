@@ -180,3 +180,31 @@ INSERT OR IGNORE INTO __embedded_local_fields (identity_key, table_name, documen
 value_json, logical_clock) SELECT identity_key, table_name, ?, field, value_json, \
 logical_clock FROM __embedded_local_fields WHERE identity_key = ? AND table_name = ? AND \
 document_id = ?";
+pub(crate) const CREATE_PROJECTION_ROOTS: &str = "\
+CREATE TABLE IF NOT EXISTS \"__embedded_merge_projection_roots\" ( \"identity_key\" TEXT NOT \
+NULL, \"table_name\" TEXT NOT NULL, \"document_id\" TEXT NOT NULL, \"field\" TEXT NOT NULL, \
+\"container\" TEXT NOT NULL, \"epoch\" INTEGER NOT NULL, \"manifest_version\" INTEGER NOT NULL, \
+\"layout\" TEXT NOT NULL, \"cursor\" TEXT NULL, \"root\" TEXT NOT NULL, PRIMARY KEY \
+(\"identity_key\", \"table_name\", \"document_id\", \"field\", \"container\") ) STRICT";
+pub(crate) const CREATE_PROJECTION_PAGES: &str = "\
+CREATE TABLE IF NOT EXISTS \"__embedded_merge_projection_pages\" ( \"identity_key\" TEXT NOT \
+NULL, \"table_name\" TEXT NOT NULL, \"document_id\" TEXT NOT NULL, \"field\" TEXT NOT NULL, \
+\"digest\" BLOB NOT NULL, \"bytes\" BLOB NOT NULL, PRIMARY KEY (\"identity_key\", \
+\"table_name\", \"document_id\", \"field\", \"digest\") ) STRICT";
+pub(crate) const WRITE_PROJECTION_ROOT: &str = "\
+REPLACE INTO \"__embedded_merge_projection_roots\" (\"identity_key\", \"table_name\", \
+\"document_id\", \"field\", \"container\", \"epoch\", \"manifest_version\", \"layout\", \
+\"cursor\", \"root\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+pub(crate) const READ_PROJECTION_ROOT: &str = "\
+SELECT \"epoch\", \"manifest_version\", \"layout\", \"root\" FROM \
+\"__embedded_merge_projection_roots\" WHERE \"identity_key\" = ? AND \"table_name\" = ? AND \
+\"document_id\" = ? AND \"field\" = ? AND \"container\" = ?";
+pub(crate) const WRITE_PROJECTION_PAGE: &str = "\
+INSERT OR IGNORE INTO \"__embedded_merge_projection_pages\" (\"identity_key\", \"table_name\", \
+\"document_id\", \"field\", \"digest\", \"bytes\") VALUES (?, ?, ?, ?, ?, ?)";
+pub(crate) const READ_PROJECTION_PAGE: &str = "\
+SELECT \"bytes\" FROM \"__embedded_merge_projection_pages\" WHERE \"identity_key\" = ? AND \
+\"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"digest\" = ?";
+pub(crate) const DELETE_PROJECTION_PAGE: &str = "\
+DELETE FROM \"__embedded_merge_projection_pages\" WHERE \"identity_key\" = ? AND \
+\"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"digest\" = ?";

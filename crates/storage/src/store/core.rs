@@ -880,13 +880,17 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
         doc: crate::field::MergeField,
         bytes: usize,
-    ) {
+    ) -> Result<(), StorageError> {
+        // The projection is written in the same transaction as the manifest it describes, so a
+        // rollback drops both.
+        self.merge_projection_write(manifest, &doc)?;
         let key = super::merge_hydrated_field_key(manifest);
         self.store().hydrated_field_staged.lock().push(key.clone());
         self.store()
             .hydrated_field_cache
             .lock()
             .insert(key, doc, bytes);
+        Ok(())
     }
 
     pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {

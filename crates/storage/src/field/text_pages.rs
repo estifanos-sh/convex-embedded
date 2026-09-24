@@ -6,13 +6,6 @@
 //! digest its parent names is refused, never served. A read from rank `start` walks root →
 //! interior → leaf and then the leaves after it, so opening a field and reading its first page
 //! costs a constant number of pages whatever the text's length.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the read path serves from these pages once they are persisted (next slice)"
-    )
-)]
 
 use std::collections::HashMap;
 
@@ -28,7 +21,7 @@ use crate::error::StorageError;
 const LEAF: usize = 128;
 const FANOUT: usize = 64;
 
-type PageDigest = [u8; 32];
+pub(crate) type PageDigest = [u8; 32];
 
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
 pub(crate) trait PageStore {
@@ -98,45 +91,98 @@ impl TextRoot {
         scalars: impl Iterator<Item = MaterializedTextScalar>,
         pages: &mut HashMap<PageDigest, Vec<u8>>,
     ) -> Result<Self, StorageError> {
-        let mut put = |bytes: Vec<u8>| {
-            let key = digest(&bytes);
-            pages.insert(key, bytes);
-            merge::bytes::hex(&key)
-        };
-        let mut leaves: Vec<Child> = Vec::new();
-        let mut leaf: Vec<Scalar> = Vec::with_capacity(LEAF);
-        let mut length = 0;
-        let mut flush =
-            |leaf: &mut Vec<Scalar>, leaves: &mut Vec<Child>| -> Result<(), StorageError> {
-                if leaf.is_empty() {
-                    return Ok(());
+        let leaves = Self::leaves(scalars, pages)?;
+        Self::from_leaves(&leaves, pages)
+    }
+
+    /// The projection after changes at visible ranks `unprojected` and beyond: `previous`'s leaves
+    /// wholly before that rank are kept by digest, and the rest are rebuilt from `scalars`, which
+    /// answers the text from a rank. Without a previous root every page is rebuilt.
+    pub(crate) fn update<I: Iterator<Item = MaterializedTextScalar>>(
+        previous: Option<&Self>,
+        store: &dyn PageStore,
+        unprojected: usize,
+        scalars: impl FnOnce(usize) -> I,
+        pages: &mut HashMap<PageDigest, Vec<u8>>,
+    ) -> Result<Self, StorageError> {
+        let mut kept: Vec<Child> = Vec::new();
+        let mut start = 0;
+        if let Some(previous) = previous.filter(|_| unprojected > 0) {
+            'interiors: for interior in &previous.interiors {
+                if start + interior.count <= unprojected {
+                    let children: Vec<Child> = fetch(store, &interior.digest)?;
+                    start += interior.count;
+                    kept.extend(children);
+                    continue;
                 }
-                let count = leaf.len();
-                let bytes = encode(&std::mem::take(leaf))?;
-                leaves.push(Child {
-                    count,
-                    digest: put(bytes),
-                });
-                Ok(())
-            };
+                for child in fetch::<Vec<Child>>(store, &interior.digest)? {
+                    if start + child.count > unprojected {
+                        break 'interiors;
+                    }
+                    start += child.count;
+                    kept.push(child);
+                }
+                break;
+            }
+        }
+        kept.extend(Self::leaves(scalars(start), pages)?);
+        Self::from_leaves(&kept, pages)
+    }
+
+    fn leaves(
+        scalars: impl Iterator<Item = MaterializedTextScalar>,
+        pages: &mut HashMap<PageDigest, Vec<u8>>,
+    ) -> Result<Vec<Child>, StorageError> {
+        let mut leaves = Vec::new();
+        let mut leaf: Vec<Scalar> = Vec::with_capacity(LEAF);
+        let mut flush = |leaf: &mut Vec<Scalar>, leaves: &mut Vec<Child>| {
+            if leaf.is_empty() {
+                return Ok::<_, StorageError>(());
+            }
+            let count = leaf.len();
+            leaves.push(Child {
+                count,
+                digest: put(pages, encode(&std::mem::take(leaf))?),
+            });
+            Ok(())
+        };
         for scalar in scalars {
-            length += 1;
             leaf.push(Scalar::from(scalar));
             if leaf.len() == LEAF {
                 flush(&mut leaf, &mut leaves)?;
             }
         }
         flush(&mut leaf, &mut leaves)?;
+        Ok(leaves)
+    }
+
+    fn from_leaves(
+        leaves: &[Child],
+        pages: &mut HashMap<PageDigest, Vec<u8>>,
+    ) -> Result<Self, StorageError> {
+        let length = leaves.iter().map(|leaf| leaf.count).sum();
         let interiors = leaves
             .chunks(FANOUT)
             .map(|children| {
                 Ok(Child {
                     count: children.iter().map(|child| child.count).sum(),
-                    digest: put(encode(&children.to_vec())?),
+                    digest: put(pages, encode(&children)?),
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
         Ok(Self { length, interiors })
+    }
+
+    /// Every page this root names, as digests, so a sweep can keep them.
+    pub(crate) fn digests(&self, store: &dyn PageStore) -> Result<Vec<PageDigest>, StorageError> {
+        let mut out = Vec::new();
+        for interior in &self.interiors {
+            out.push(named(&interior.digest)?);
+            for child in fetch::<Vec<Child>>(store, &interior.digest)? {
+                out.push(named(&child.digest)?);
+            }
+        }
+        Ok(out)
     }
 
     pub(crate) fn length(&self) -> usize {
@@ -163,20 +209,28 @@ impl TextRoot {
     }
 }
 
+fn put(pages: &mut HashMap<PageDigest, Vec<u8>>, bytes: Vec<u8>) -> String {
+    let key = digest(&bytes);
+    pages.insert(key, bytes);
+    merge::bytes::hex(&key)
+}
+
+fn named(text: &str) -> Result<PageDigest, StorageError> {
+    unhex(text)?
+        .as_slice()
+        .try_into()
+        .map_err(|_| corrupt("a digest is not 32 bytes"))
+}
+
 fn fetch<T: for<'de> Deserialize<'de>>(
     store: &dyn PageStore,
     named: &str,
 ) -> Result<T, StorageError> {
-    let expected = unhex(named)?;
+    let expected = self::named(named)?;
     let bytes = store
-        .read(
-            &expected
-                .as_slice()
-                .try_into()
-                .map_err(|_| corrupt("a digest is not 32 bytes"))?,
-        )
+        .read(&expected)
         .ok_or_else(|| corrupt("a named page is missing"))?;
-    if digest(&bytes).as_slice() != expected.as_slice() {
+    if digest(&bytes) != expected {
         return Err(corrupt(
             "a page does not hash to the digest its parent names",
         ));

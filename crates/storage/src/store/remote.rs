@@ -1027,7 +1027,7 @@ impl Txn<'_> {
             hydrated.frontier_without(&self.merge_pending_group_ids(&manifest)?);
         manifest.frontier = hydrated.frontier();
         self.merge_manifest_write(&manifest)?;
-        self.hydrated_field_stage(&manifest, hydrated, bytes);
+        self.hydrated_field_stage(&manifest, hydrated, bytes)?;
         Ok(())
     }
 
@@ -1986,7 +1986,7 @@ impl Txn<'_> {
             self.pull_lineage(change, &local_id, epoch, manifest.epoch)?;
         }
         let bytes = materialized.frame_bytes();
-        self.hydrated_field_stage(&manifest, materialized, bytes);
+        self.hydrated_field_stage(&manifest, materialized, bytes)?;
         if pending_delete {
             return Ok(None);
         }

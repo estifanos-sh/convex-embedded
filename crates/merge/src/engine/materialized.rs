@@ -373,6 +373,13 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.plain_scalars())
     }
 
+    /// The lowest visible rank any change touched since [`Engine::text_projected`] last recorded a
+    /// projection of the text: a projection's pages wholly before it are still exact.
+    #[must_use]
+    pub fn text_unprojected(self, container_id: &str) -> Option<usize> {
+        Some(self.text_state(container_id)?.unprojected())
+    }
+
     #[must_use]
     pub fn text_length(self, container_id: &str) -> Option<usize> {
         Some(self.text_state(container_id)?.length())

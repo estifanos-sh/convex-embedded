@@ -540,6 +540,16 @@ impl Engine {
     /// names — which, for a root no delivery can produce here, is never. That is a refusal rather
     /// than a guess: placing a group whose author's view cannot be resolved would order it one way
     /// on this replica and another on one that could resolve it.
+    /// Record that a projection of the text `container_id` as it stands has been written, so
+    /// [`Materialized::text_unprojected`] reports only changes after it.
+    pub fn text_projected(&mut self, container_id: &str) {
+        if let Some(slot) = self.slots.get_mut(container_id) {
+            if let KindState::Text(state) = &mut slot.out {
+                state.projected();
+            }
+        }
+    }
+
     pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
         self.deliver_as(group, false, &HashSet::new());
         Ok(())

@@ -404,6 +404,33 @@ impl Materialized<'_> {
                     ));
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
+                // A root text listed from its start is answered from its paged projection when one
+                // describes this exact version; any refusal — a stale, missing or corrupt page, a
+                // mark naming a container — falls back to hydrating the field.
+                if crate::store::projection::paged_reads()
+                    && requests
+                        .iter()
+                        .all(crate::field::MergeMaterializedReadRequest::projectable)
+                {
+                    if let Some(root) = txn.merge_projection_root(&manifest)? {
+                        let store = crate::store::projection::StoredPages::new(txn, &manifest);
+                        let reader = crate::field::MergeMaterializedReader::paged(
+                            &root,
+                            &store,
+                            scope,
+                            manifest.version,
+                            cursor_key,
+                        );
+                        let answers = requests
+                            .iter()
+                            .cloned()
+                            .map(|request| reader.execute(request).map(Some))
+                            .collect::<Result<Vec<_>, StorageError>>();
+                        if let Ok(answers) = answers {
+                            return Ok(answers.into_iter().map(Ok).collect());
+                        }
+                    }
+                }
                 txn.merge_field_current_read(&manifest, |doc| {
                     let reader = crate::field::MergeMaterializedReader::new(
                         doc,

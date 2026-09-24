@@ -267,7 +267,7 @@ impl Txn<'_> {
             )?;
             // The apply took the field out of the cache to extend it; hand it back at the version
             // it now holds, or the next read, page, or settlement hydrates the whole history.
-            self.hydrated_field_stage(&manifest, doc, bytes);
+            self.hydrated_field_stage(&manifest, doc, bytes)?;
             let effect = effect.ok_or_else(|| {
                 StorageError::Unsatisfiable(
                     "merge repository intent produced an empty update".to_owned(),

@@ -8,7 +8,7 @@
 //! their own lengths, so a checkpoint is exactly the groups it folds rather than a second encoding
 //! that could disagree with them.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -71,6 +71,9 @@ pub(crate) struct MergeField {
     /// group was either applied live or hydrated from frames this replica or the deployment
     /// verified.
     unverified: RefCell<PersistentSet<usize>>,
+    /// The manifest version whose paged text projection this field's engine last recorded; the
+    /// engine's changes since then are all a projection update rewrites.
+    projected: Cell<Option<i64>>,
 }
 
 impl Default for MergeField {
@@ -83,6 +86,7 @@ impl Default for MergeField {
             history: RefCell::new(None),
             counters: Some(PersistentOrdMap::new()),
             unverified: RefCell::new(PersistentSet::new()),
+            projected: Cell::new(None),
         }
     }
 }
@@ -542,6 +546,30 @@ impl MergeField {
 
     /// Install the engine for `kind` on this field so every fork taken from it carries the
     /// engine along instead of replaying the groups; the cache calls this once per hydration.
+    /// The manifest version of the text projection this engine last recorded, and the lowest
+    /// visible rank of the root text changed since; `None` when it never recorded one.
+    pub(crate) fn text_unprojected(&self) -> Result<Option<(i64, usize)>, StorageError> {
+        let Some(version) = self.projected.get() else {
+            return Ok(None);
+        };
+        self.with_materialized_engine(MergeFieldKind::Text, |engine| {
+            Ok(engine
+                .materialized()
+                .text_unprojected(ROOT)
+                .map(|rank| (version, rank)))
+        })
+    }
+
+    /// Record that the root text's projection at manifest `version` is written.
+    pub(crate) fn text_projected(&self, version: i64) -> Result<(), StorageError> {
+        self.materialize(MergeFieldKind::Text)?;
+        if let Some((_, engine)) = self.engine.borrow_mut().as_mut() {
+            engine.text_projected(ROOT);
+        }
+        self.projected.set(Some(version));
+        Ok(())
+    }
+
     pub(crate) fn materialize(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
         self.materialized(kind).map(drop)
     }

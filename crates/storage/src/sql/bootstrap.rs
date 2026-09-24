@@ -240,6 +240,8 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         super::merge_state::CREATE_EFFECTS,
         super::merge_state::CREATE_CHECKPOINT,
         super::merge_state::CREATE_LOCAL_FIELDS,
+        super::merge_state::CREATE_PROJECTION_ROOTS,
+        super::merge_state::CREATE_PROJECTION_PAGES,
         super::projections::CREATE_PROJECTIONS,
         super::projections::CREATE_PROJECTIONS_SERVER_INDEX,
         super::projections::CREATE_MEMBERSHIPS,
