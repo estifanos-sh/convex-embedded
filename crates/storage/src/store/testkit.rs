@@ -181,3 +181,18 @@ pub fn intent_write(
     })?;
     Ok(effect.payload)
 }
+
+/// Records the store as written under another physical layout, as an artifact built from a
+/// rotated contract would have left it.
+pub fn active_contract_rotate(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.read(|txn| {
+        txn.atomic(|| {
+            let mut contract = txn.active_contract()?;
+            contract.bootstrap_layout_hash = "0".repeat(64);
+            let bytes = serde_json::to_vec(&contract).map_err(|error| {
+                StorageError::Unsatisfiable(format!("store contract does not encode: {error}"))
+            })?;
+            txn.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &bytes)
+        })
+    })
+}

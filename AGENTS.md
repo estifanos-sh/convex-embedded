@@ -156,7 +156,9 @@ decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIB
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
 and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A set
 member outside the field's declared member validator is refused as `memberSchemaMismatch`, by the
-device store and by the hosted mutation before its update reaches the component. Semantic
+device store and by the hosted mutation before its update reaches the component. The hosted
+mutation is the enforcement point: it alone holds the application schema, and it is the component's
+only caller, so the component judges causal and structural law and never application schema. Semantic
 applicability is not a settlement: an admitted operation that cannot render is inert with a
 typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.

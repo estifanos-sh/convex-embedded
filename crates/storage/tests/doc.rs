@@ -1214,3 +1214,25 @@ fn a_set_member_outside_the_declared_member_schema_is_refused_on_every_device_pa
         .unwrap()
         .is_none_or(|manifest| manifest.frontier.is_empty()));
 }
+
+#[test]
+fn a_store_written_under_another_layout_contract_is_refused_and_preserved() {
+    let path = tmp_path("rs_rotated_contract.db");
+    {
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+        store.setup(&schema()).unwrap();
+        commit(
+            &store,
+            doc_writes(vec![issue(&store, "i1", "First", "open")]),
+        );
+        storage::testkit::active_contract_rotate(&store).unwrap();
+    }
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "")
+        .and_then(|store| store.setup(&schema()).map(|()| store));
+    assert!(
+        matches!(reopened, Err(StorageError::IncompatibleStore(ref message)) if message.contains("preserved")),
+        "{:?}",
+        reopened.err()
+    );
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+}

@@ -129,26 +129,22 @@ class TokenSource {
 }
 
 const root = resolve(import.meta.dirname, "../../..");
-const sourceMutation = readSourceMutation();
+let sourceMutation: SourceMutation | undefined;
 let sourceMutationApplied = false;
-const descriptor = JSON.parse(sourceText("protocol/embedded.json"));
-const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor);
-wireSurface.validators = await transportValidators();
-const semanticSurfaces = new Map<string, unknown>([
-  ["hosted", hostedSurface()],
-  ["browser", browserSurface()],
-  ["mobile", mobileSurface()],
-  ["storage", storageSurface()],
-]);
-const id = contractId({ descriptor, hosted: semanticSurfaces.get("hosted") });
-if (sourceMutation && !sourceMutationApplied) {
-  // A mutation that reached no input makes "this edit did not rotate the ID" vacuously true.
-  throw new Error(`test source mutation was never applied to ${sourceMutation.file}`);
+const validators = await transportValidators();
+const batch = readSourceMutationBatch();
+if (batch !== undefined) {
+  // One process answers every case, so a test of many rotations pays the startup once and is not
+  // at the mercy of per-spawn scheduling under load.
+  const ids = [undefined, ...batch].map((mutation) => computeContract(mutation).ids);
+  writeFileSync(1, `${JSON.stringify({ baseline: ids[0], mutations: ids.slice(1) })}\n`);
+  process.exit(0);
 }
-printSemanticSurface();
-const browserId = semanticContractId("browser-coordination", semanticSurfaces.get("browser"));
-const mobileId = semanticContractId("mobile-bridge", semanticSurfaces.get("mobile"));
-const storageId = semanticContractId("storage-binding", semanticSurfaces.get("storage"));
+const {
+  checkpoint,
+  wireSurface,
+  ids: { wire: id, browser: browserId, mobile: mobileId, storage: storageId },
+} = computeContract(readSourceMutation());
 if (process.argv.includes("--print-contract-ids")) {
   writeFileSync(
     1,
@@ -248,7 +244,7 @@ if (check && changed) {
  * the only observable is the digest, which cannot distinguish "no path participates" from "the path
  * happens to be unchanged".
  */
-function printSemanticSurface(): void {
+function printSemanticSurface(semanticSurfaces: ReadonlyMap<string, unknown>): void {
   const at = process.argv.indexOf("--print-surface");
   if (at < 0) return;
   const name = process.argv[at + 1] ?? "";
@@ -875,6 +871,56 @@ function markersIn(file: string): string[] {
     values.push(match[1]!);
   }
   return values;
+}
+
+/** Every input the contract IDs are derived from, read through `mutation` when one is given. */
+function computeContract(mutation: SourceMutation | undefined) {
+  sourceMutation = mutation;
+  sourceMutationApplied = false;
+  const descriptor = JSON.parse(sourceText("protocol/embedded.json"));
+  const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor);
+  wireSurface.validators = validators;
+  const semanticSurfaces = new Map<string, unknown>([
+    ["hosted", hostedSurface()],
+    ["browser", browserSurface()],
+    ["mobile", mobileSurface()],
+    ["storage", storageSurface()],
+  ]);
+  const wire = contractId({ descriptor, hosted: semanticSurfaces.get("hosted") });
+  if (mutation && !sourceMutationApplied) {
+    // A mutation that reached no input makes "this edit did not rotate the ID" vacuously true.
+    throw new Error(`test source mutation was never applied to ${mutation.file}`);
+  }
+  printSemanticSurface(semanticSurfaces);
+  return {
+    checkpoint,
+    wireSurface,
+    ids: {
+      wire,
+      browser: semanticContractId("browser-coordination", semanticSurfaces.get("browser")),
+      mobile: semanticContractId("mobile-bridge", semanticSurfaces.get("mobile")),
+      storage: semanticContractId("storage-binding", semanticSurfaces.get("storage")),
+    },
+  };
+}
+
+/** `--test-source-mutations <json>`: a list of `{ file, before, after }` answered in one run. */
+function readSourceMutationBatch(): SourceMutation[] | undefined {
+  const index = process.argv.indexOf("--test-source-mutations");
+  if (index < 0) return undefined;
+  const parsed: unknown = JSON.parse(process.argv[index + 1] ?? "");
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every(
+      (entry: unknown) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        ["file", "before", "after"].every((key) => typeof Reflect.get(entry, key) === "string"),
+    )
+  ) {
+    throw new Error("--test-source-mutations needs a JSON array of { file, before, after }");
+  }
+  return parsed as SourceMutation[];
 }
 
 function readSourceMutation(): SourceMutation | undefined {
