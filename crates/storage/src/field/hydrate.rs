@@ -396,9 +396,15 @@ pub(crate) fn apply_repository_intent(
             } else {
                 Some(field.author(kind, SEED_ACTOR, epoch, &seeded)?)
             };
-            let operations = field_operations(field, kind, operation)?;
-            let frame =
-                author_operations(field, kind, actor, reserved_counter, epoch, &operations)?;
+            // A forwarded update is admitted as it stands, over the seed, exactly as the unseeded
+            // path admits it; only a store-authored operation is authored here.
+            let frame = if let MergeOperation::FieldMerge { update } = operation {
+                field.admit(kind, update)?;
+                update.clone()
+            } else {
+                let operations = field_operations(field, kind, operation)?;
+                author_operations(field, kind, actor, reserved_counter, epoch, &operations)?
+            };
             // Both groups travel, seed first. The operation anchors to a scalar the seed created,
             // so a peer handed only the second frame cannot place it and reads the field as empty.
             Ok(Some(match seed_frame {
@@ -696,6 +702,45 @@ mod field_tests {
                 "actor {actor_id}"
             );
         }
+    }
+
+    /// A forwarded update reaching a field this replica has never held arrives with the row's
+    /// plain value as its seed. The update is already authored: it is admitted over the seed, never
+    /// refused for not being an operation this store can author.
+    #[test]
+    fn a_forwarded_update_is_admitted_over_an_empty_seed() {
+        let mut authored = MergeField::default();
+        let update = apply_repository_intent(
+            &mut authored,
+            MergeFieldKind::Text,
+            ACTOR_A,
+            0,
+            None,
+            &MergeRepositoryIntentKind::Operation(splice(0, 0, "title")),
+        )
+        .expect("author on the leader")
+        .expect("an authored update");
+        let mut follower = MergeField::default();
+        let returned = apply_repository_intent(
+            &mut follower,
+            MergeFieldKind::Text,
+            ACTOR_B,
+            0,
+            None,
+            &MergeRepositoryIntentKind::SeededOperation {
+                operation: MergeOperation::FieldMerge {
+                    update: update.clone(),
+                },
+                seed: JsonValue::from(""),
+            },
+        )
+        .expect("admit the forwarded update")
+        .expect("the forwarded update travels");
+        assert_eq!(returned, update);
+        assert_eq!(
+            value(&follower, MergeFieldKind::Text),
+            JsonValue::from("title")
+        );
     }
 
     /// A seeded operation authors two groups, and both have to travel.

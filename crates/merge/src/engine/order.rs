@@ -12,6 +12,9 @@ use std::sync::Arc;
 pub(crate) const CHUNK_MAX: usize = 64;
 /// The smallest label range a relabel spreads over: `2^2` labels, so every step is at least two.
 const SPREAD_FROM_LEVEL: u8 = 2;
+/// How far past the last chunk a split at the end places its new chunk: an order grown only by
+/// appending gets `2^64` splits before it needs a relabel.
+const TAIL_STEP: u128 = 1 << 64;
 
 /// What one ordered entry contributes: how many visible items it stands for, and how deep it
 /// sits in its container's anchor forest.
@@ -147,11 +150,17 @@ impl<E: Item> Order<E> {
         let mut moved = 0;
         loop {
             let root = self.root.as_ref().expect("edited order has chunks");
-            let next = Self::successor(root, label).map_or(u128::MAX, |chunk| chunk.label);
-            if let Some(right) = label
-                .checked_add((next - label) / 2)
-                .filter(|at| *at > label)
-            {
+            let successor = Self::successor(root, label).map(|chunk| chunk.label);
+            // The last chunk has no neighbour to meet: halving the gap to the end of the label
+            // space would spend it in 128 appends and relabel on every split after, so a split
+            // there steps a fixed distance instead.
+            let gap = successor.map_or((u128::MAX - label) / 2, |next| (next - label) / 2);
+            let gap = if successor.is_none() {
+                gap.min(TAIL_STEP)
+            } else {
+                gap
+            };
+            if let Some(right) = label.checked_add(gap).filter(|at| *at > label) {
                 let right_entries = entries.split_off(entries.len() / 2);
                 let left = Self::chunk(label, entries);
                 let right = Self::chunk(right, right_entries);
