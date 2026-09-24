@@ -2,7 +2,7 @@ import { Value } from "../runtime/value";
 import type { Change } from "../runtime/change";
 import { extractColEntries } from "../runtime/doc";
 import { fieldValue } from "../schema/field";
-import { ColKeys } from "./keys";
+import { encodeColKeys } from "./keys";
 import { pendingColumn } from "./types";
 import type {
   Bound,
@@ -71,7 +71,7 @@ function cacheKey(value: unknown): string {
 
 /** The store's own byte collation of one index value. */
 function encoded(value: ColValue): Uint8Array {
-  return ColKeys.encode([["", value]]).subarray(8);
+  return encodeColKeys([["", value]]).subarray(8);
 }
 
 function compare(left: Uint8Array, right: Uint8Array): number {

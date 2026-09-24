@@ -22,6 +22,7 @@ import { changeValidator, mergeKindValidator, pullMergeValidator } from "../comp
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { replayRuntimeValidator } from "./replay";
+import { decodeCapability, type MergeFieldCapability } from "../schema/document";
 import { pointerPart } from "../schema/id";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import { Capture, memberKey } from "./capture";
@@ -65,7 +66,6 @@ export type QueryDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
   merge?: QueryMergeDisclosure;
-  opened?: QueryMergeDisclosure;
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
@@ -222,7 +222,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         };
         const result = await handler(appCtx, authoredArgs);
         if (transport === undefined) return result;
-        const rows = openFields(capture.read(), definition.opened);
+        const rows = openFields(capture.read(), decodeCapability(result, "docField"));
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
@@ -422,13 +422,15 @@ export function projectRevision(
     : { ...fields, value: projectWireDoc(placements, table, value) };
 }
 
-function openFields(rows: QueryRow[], opened: QueryMergeDisclosure | undefined): QueryRow[] {
+/** A query that answers a document field's capability opens that field on the rows it read. */
+function openFields(
+  rows: QueryRow[],
+  opened: MergeFieldCapability<"docField"> | undefined,
+): QueryRow[] {
   if (opened === undefined) return rows;
   return rows.map((row) => {
-    const declared = opened[row.table];
-    if (declared === undefined) return row;
-    const fields = new Set(declared);
-    const openedFields = row.mergeFields.filter((field) => fields.has(field));
+    if (row.table !== opened.table) return row;
+    const openedFields = row.mergeFields.filter((field) => field === opened.field);
     if (openedFields.length === 0) return row;
     const { disclosedFields } = row;
     if (disclosedFields === undefined) return { ...row, openedFields };

@@ -26,6 +26,7 @@ repeatable. Reach for the row below before writing a script or editing generated
 | Isolated checkout                                   | rift (copies `.git`/`.jj`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `rift create --name <name>` from a clean snapshot; `rift remove <path>`; `rift gc`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | Format                                              | oxfmt via vp; rustfmt                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `vp fmt`; `cargo fmt`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Lint and type check                                 | vp (oxlint + tsgolint); TypeScript 7 (`tsc` is the Go compiler; there is no TypeScript 6); clippy                                                                                                                                                                                                                                                                                                                                                                                                            | `vp check`; `cargo clippy -p <crate> --tests`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Shape rules                                         | ast-grep (`sgconfig.yml`, `.ast-grep/rules/`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `vp run shape` (cached; part of `vp run style`): refuses an exported PascalCase object literal with methods standing in for a class. A new structural rule is a rule file there, never a review note                                                                                                                                                                                                                                                                                                                                                                 |
 | TS tests                                            | vitest via vp                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `vp test run --config tests/vite.config.ts --project <unit\|storage\|server\|surface\|runtime\|remote>` from `packages/embedded`                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Rust tests                                          | cargo-nextest (`.config/nextest.toml`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `vp run rust:affected` runs only the crates the working-copy change (`jj diff`) touches and their dependents; `vp run rust:nextest` for the workspace; `cargo nextest run --no-fail-fast -p <crate>` for one crate. Timing and cost gates run alone by config, so do not retry or serialize them by hand; never plain `cargo test` for suites (it stops at the first failing binary). Tests build on the optimized dev profile in `Cargo.toml` (about 5x faster runs); a test that fails only there is a race or a cost bug it exposed, never a reason to deoptimize |
 | Test strength                                       | cargo-mutants                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `vp run mutants:diff` on your change; `cargo mutants -f <file>` for a module. Every missed mutant gets a law-derived test or a documented exclusion                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -101,287 +102,172 @@ release. Add a tool name to select part of the graph. For example, run
 
 ## Lexicon
 
-This is the naming and shape contract for public APIs, component functions, storage interfaces,
-and bindings. Update it in the same change as a deliberate public vocabulary change. Convex APIs,
-generated code, external protocols, and tool configuration keep their native spelling.
+The naming contract for public APIs, component functions, storage interfaces, and bindings. A
+deliberate vocabulary change updates it in the same change. Convex APIs, generated code, external
+protocols, and tool configuration keep their native spelling.
 
-Public entity APIs use `get`, `list`, `create`, `update`, `upsert`, and `remove`. Storage uses
-`read`, `write`, `delete`, `clear`, `encode`, `decode`, `has`, `push`, and `pull`. Do not rename
-native Convex primitives such as `ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, or
-`action`.
+### Patterns
 
-There are no `is*` functions. State derivable from an object we own is a getter on it
-(`core.listening`, `change.empty`). A check on untrusted or foreign input is a decoder that returns
-the typed value or `undefined` (`tableFromId`, `PageCursor.decode`, `capability`). Shared runtime state is
-built once (`Core`) and handed to executors whole; executors expose one-word receivers with
-one-word verbs (`watch.open`, `query.run`), never bags of callbacks.
+- Entity verbs: `get`, `list`, `create`, `update`, `upsert`, `remove`. The application names its
+  functions with them: `documents.body`, `documents.updateBody`.
+- Storage verbs: `read`, `write`, `delete`, `clear`, `encode`, `decode`, `has`, `push`, `pull`.
+  Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
+  their names.
+- Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,
+  `field.operation.get`). Shared runtime state is built once (`Core`) and handed to receivers
+  whole, never as a bag of callbacks.
+- Derivable state is a getter on the object that owns it (`change.empty`); there are no `is*`
+  functions.
+- A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder
+  throws a typed refusal instead. It is `X.decode` when `X` is a class (`PageCursor.decode`,
+  `Update.decode`), and `decodeX` when `X` is a record or union (`decodeCapability`,
+  `decodeRequirement`).
 
-`merge` is the subsystem that replicates one collaborative field; there is no other name for it.
-A field's container kinds are `cell`, `count`, `set`, `map`, `sequence`, `text`, and `tree`.
-A `group` is one actor-authored atomic unit. An `operation` belongs to one group. A `position` is
-a stable causal gap, never a mutable index. `epoch` is a restorable field generation.
+### Fields
 
-`field.author` is the ordinary atomic authoring boundary. It builds one synchronous typed
-plan and resolves `{ id, result }` only after `mergeFieldAuthorExecute` authors it. Plan symbols,
-identities, values, and field updates never escape as raw authoring inputs. `ctx.db.field.merge`
-forwards one already-authored opaque field update after application authorization; callers supply
-neither a root kind nor a raw import or recovery path. A `Summary` is the canonical, bounded
-authorization view of one update, decoded from the same bytes that are forwarded
-(`Summary.decode`); a finer rule reads it and never parses operations itself. `field.inert.list`
-pages the operations the field holds but cannot render, each with its typed `InertReason`,
-including tree placements the cycle law discarded (`treeCycle`), whose node renders at its next
-candidate.
-A `contribution` is one retained assignment to a slot: a cell, or one map key. A slot keeps every
-contribution, and `operation.list` pages them in the default projection's priority order, each with
-its own `disposition`, decided per contribution and never by the page it lands on: `current` (the
-projection renders it), `concurrent` (maximal: no live contribution's author saw it, and the
-projection prefers another), `replaced` (a live contribution's author saw it), or `retracted` (a
-retraction covers it). `operation.list({ maximal: true })` pages only the `current` and
-`concurrent` ones: the slot's conflict. `field.operation.get` answers one operation token of the
-field, and `field.operation.replacement.list` pages the contributions that directly replaced it:
-each saw it, and saw no other contribution that saw it. Every page carries a sealed `basis` naming
-the slot's maximal contributions, the same on every page of every listing of the slot, and `total`
-counts the listing, so a page is complete only when it holds `total` entries. A basis survives
-writes to other slots and goes stale when the slot's maximal set changes. A resolution is an
-ordinary `assign` in a later group that names the `basis` it read; authoring refuses it unless the
-slot's maximal set is still exactly that basis, and a contribution that arrives after the
-resolution was authored stays maximal beside it. The basis check is authoring-local and never a
-hosted requirement: the group's causal context already names what its author saw, and a
-contribution it did not see stays maximal by the merge law, so a host enforcing the basis would add
-nothing. A resolution never republishes an existing dynamic container: a nested value is created
-again in the resolving group. A contribution's provenance is its group: listings carry `groupId`,
-never an actor or replica identity, and whether the application authorized a group is its
-settlement, not a disposition; a rejected group's contributions leave every listing with it. The
-author of a replaced contribution reads it as every reader does: `replaced`, with its replacement
-links and unchanged payload, and `current` or `concurrent` again if its replacers are undone. A
-placement slot is one element or node: its insert and every move of it, listed by the handle's
-`operation.list({ id })`; the placement it renders at is `current`, and a tree placement the cycle
-law refused, or a move of a node no insert introduces, is `discarded`. A text-mark slot is one
-scalar and key, and is not listed yet: its conflict is the covering marks the scalar's key has,
-derived per scalar from the mark index and bounded by those marks, never kept per slot, and a
-mark's disposition is decided per scalar, so one mark can be `current` on one scalar and `replaced`
-on the next. The default projection's total priority is a separate decision, and conflict facts
-never change it.
-A `Transaction` is the atomic boundary across several fields and rows:
-`transaction.stage(field, plan)` authors one group per field without applying it, and
-`transaction.commit(mutation, args)` runs one application mutation that forwards every staged
-update beside its row writes, so they commit, push, settle, and roll back as one. Only committed
-groups exist; a refused or abandoned transaction spends no actor counter.
+`merge` is the subsystem that replicates one collaborative field. A field has one typed root and
+container kinds `cell`, `count`, `set`, `map`, `sequence`, `text`, and `tree`. A `group` is one
+actor-authored atomic unit; an `operation` belongs to one group. A `position` is a stable causal
+gap, never a mutable index. An `epoch` is a restorable field generation.
 
-A hosted job or bot has no device, so the component authors for it: `protocol.author` takes one
-field address, the same intent a device carries (`splice`, count `add`, set `add` or `delete`),
-and an `action` key the job fixes before it runs, and derives the group itself. Its actor is the
-field epoch's hosted writer, derived from the field address and epoch under a reserved prefix
-whose UUID version nibble is zero, so no device draw can equal it; one hosted actor per field epoch
-keeps actor growth to one context leaf however many jobs write. A job names no actor, counter, or
-context: the counter is one past the hosted writer's greatest held group, and the context is
-everything the field holds when the group is authored, read and written in one Convex transaction,
-so the group carries no requirement and a concurrent append retries the whole authoring under OCC.
-The group passes the same admission and settlement as a device's and is applied when the
-mutation commits; devices pull it like any other group, and a device whose witness it advances
-rebases. The action is the group's effect id: a retry with the same action and intent answers the
-group already applied and authors nothing, and the same action with another intent is refused. A
-refused group throws before anything is written, so it spends no counter. A device effect that
-names a hosted actor is refused as `actorMismatch`, like one naming the seed actor. A component
-function is reachable only from the application's own server code, so a job is authorized by
-being application code; it never runs on a client's behalf without the application's own check.
-Application server code reaches it as `ctx.db.field.author(table, id, field, { action, intent })`
-beside `ctx.db.field.merge`, in a mutation no device carried (an internal mutation, a scheduled
-function, a cron, or an action through `ctx.runMutation`), and it resolves `{ id, applied }`. A
-mutation replayed from a device and the device runtime refuse it with `EMBEDDED_UNSUPPORTED`,
-since a device authors through its own field handle.
+Authoring verbs: `assign` (cell, map, text-mark), `add` (count, set), `insert` (sequence, text,
+tree), `move` (a new ordered placement, keeping identity), `retract` (causal absence). `capture`,
+`locate`, and `subscribe` are local and never author. Text indexes count Unicode scalar values.
+Every growing read takes `paginationOpts` with a safe-integer `numItems` from 1 to 64 and an opaque
+cursor. `bigint` carries exact counts and ordered indexes.
 
-Guarantees a job's author relies on:
+`field.author` builds one synchronous typed plan and resolves `{ id, result }` once the group is
+authored; plan symbols, identities, and updates never escape as raw inputs. A `Transaction` spans
+fields and rows: `transaction.stage(field, plan)` authors one group per field without applying it,
+and `transaction.commit(mutation, args)` runs one application mutation that forwards every staged
+update beside its row writes, so they commit, settle, and roll back as one. A refused or abandoned
+transaction spends no actor counter.
+
+Authorization is ordinary code in the application's query and mutation handlers. A client opens a
+field with `client.doc({ query, mutation, args })` (`text`, `count`, and `set` alike): the query
+checks access and returns the field's capability; the mutation checks access again and forwards
+the whole update with `ctx.db.field.merge`, which takes no root kind and no import or recovery
+path. The component's admission is the one judge of what an update contains; the hosted mutation
+alone holds the application schema, so a set member outside the declared member validator is
+refused there as `memberSchemaMismatch`, and the device store refuses it the same way.
+
+A hosted job authors through `ctx.db.field.author(table, id, field, { action, intent })` in a
+mutation no device carried (an internal or scheduled mutation, a cron, or an action through
+`ctx.runMutation`), with the intent a device would carry (`splice`, count `add`, set `add` or
+`delete`). It resolves `{ id, applied }`. A replayed device mutation and the device runtime refuse
+it with `EMBEDDED_UNSUPPORTED`.
 
 | Law         | Guarantee                                                                                                                                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Identity    | A job authors as its field epoch's hosted writer; it cannot name, and no device can claim, that actor.                                                               |
+| Identity    | A job authors as its field epoch's hosted writer; it cannot name, and no device can claim, that actor (`actorMismatch`).                                             |
 | Idempotency | One `action` applies at most one group; a retry answers it with `applied: false`; another intent under it is `EMBEDDED_MUTATION_ID_REUSE`.                           |
 | Atomicity   | The group and the mutation's row writes commit or roll back together.                                                                                                |
 | Counter     | A refused or rolled-back authoring spends no counter.                                                                                                                |
 | Concurrency | Two jobs authoring one field serialize under OCC; a group derived from a stale snapshot is refused `duplicateIdentity` at placement, never forks the writer's chain. |
 | Convergence | A job's group merges with concurrent device groups exactly as a device's would.                                                                                      |
 
-Use `assign` for cell, map, and text-mark contributions; `add` for count and set
-contributions; `insert` for sequence, text, and tree content; `move` for a new ordered placement;
-and `retract` for causal absence. `capture`, `locate`, and `subscribe` are local mechanics and
-never author traffic. Text indexes count Unicode scalar values. Ordered reads use stable positions;
-every growing read is bounded by `paginationOpts`, with a positive safe-integer `numItems` no
-greater than 64 and an opaque continuation cursor.
+### Conflicts
 
-Public causal identities and container references are opaque, copy-owned, field-and-epoch scoped
-values. They are checked at runtime as well as by their TypeScript brands. A value from another
-field, epoch, container, or kind rejects. `bigint` carries exact counts and ordered indexes;
-bounded offsets and page sizes are safe integers. A dynamic container is created and published
-exactly once in its creating group, and only within its owning field. Its lifecycle laws are
-these:
+A `contribution` is one retained assignment to a slot (a cell, or one map key). `operation.list`
+pages a slot's contributions in the default projection's priority order, each with its own
+`disposition`: `current` (rendered), `concurrent` (no live contribution's author saw it, and the
+projection prefers another), `replaced` (a live contribution's author saw it), or `retracted`.
+`operation.list({ maximal: true })` pages the slot's conflict: its `current` and `concurrent`
+contributions. `field.operation.get` answers one operation token, and
+`field.operation.replacement.list` pages the contributions that directly replaced it. Every page
+carries a sealed `basis` naming the slot's maximal contributions and a `total`; a page is complete
+when it holds `total` entries. A resolution is an `assign` naming the `basis` it read; authoring
+refuses it unless the slot's maximal set is still that basis, and a contribution arriving later
+stays maximal beside it. A contribution's provenance is its `groupId`, never an actor or replica,
+and a rejected group's contributions leave every listing. A placement slot is one element or node,
+listed by `operation.list({ id })`; a tree placement the cycle law refused, or a move of a node no
+insert introduces, is `discarded`. Conflict facts never change the projection's priority.
 
-- Ownership: a container created but not published, published twice, or published under
-  another kind is refused at authoring, and on ingest as `ownerNotUnique` or
-  `referenceKindMismatch`.
-- Retirement: when a container's publishing slot is replaced or retracted, the container goes
-  dormant. An edit its author saw replaced is refused. A concurrent one is held inert as
-  `targetNotLive`, and it renders again if its owner is republished.
+`field.inert.list` pages the operations a field holds but cannot render, each with its
+`InertReason`. Inertness is not a settlement and never blocks fold, read, or recovery.
+
+### Identity and lifecycle laws
+
+Causal identities and container references are opaque, copy-owned, and scoped to one field and
+epoch, checked at runtime as well as by brand; one from another field, epoch, container, or kind
+rejects.
+
+- Ownership: a dynamic container is created and published exactly once, in its creating group and
+  field; otherwise it is refused at authoring and on ingest (`ownerNotUnique`,
+  `referenceKindMismatch`).
+- Retirement: a container whose publishing slot is replaced or retracted goes dormant. An edit its
+  author saw replaced is refused; a concurrent one is inert (`targetNotLive`) and renders again if
+  its owner is republished.
 - Dangling: an operation whose target was retracted is inert (`structuralIdentityNotLive`,
-  `unknownReference`). A retracted element still anchors its neighbours.
-- Identity: `move` keeps an element's or node's identity. Concurrent moves converge on one
-  winner, and a cycle is broken by `treeCycle`.
-- Epoch: a restore re-keys content into a new epoch. A token or group from another epoch rejects.
-- Lineage: a field's canonical lineage key is the provisional key its row's insertion derives when
-  a replica inserted the row, whenever the field is first written. That is the key its creator
-  authored under offline. Any other field's canonical key is its final key. Every pulled manifest
-  discloses the key, including a manifest with no history for a field whose key is not its final
-  one: a pull row names each merge field's kind for that. A replica adopts the key as the scope of
-  every token it mints for the field.
-  A token minted under a key the replica later superseded is refused as `scopeMismatch`. There
-  is no alias: a token proves the one scope it was minted in, and a key with two spellings would
-  make a group's lineage ambiguous once frames carry it. A field this replica neither created
-  nor pulled is `EMBEDDED_LINEAGE_PENDING`, and nothing is authored into it until a pull
-  discloses the key.
-- Row deletion: deleting a row detaches its fields. Their history is retained, on the deployment
-  and on every device that held them, for the revisions that can restore the row; nothing renders
-  or pulls it, a fold of it writes nothing, and no later pull or fold resurrects it. A group that
-  reaches a deleted row's field is refused as `targetNotLive`, whether its author authored it
-  before or after the delete, and lands nowhere. Values in other rows that name the deleted row
-  are application data: they are kept as written and never cascade. A device refuses to author
-  into a row it deleted (`targetNotLive`) before it reserves a writer counter. It reclaims a
-  deleted row's fields with `store.merge().manifest().clear(after, limit)`, which examines at most
-  `limit` manifests a call and answers the cursor the next call resumes from. Each field whose row
-  is gone and which holds no unsettled local group ends its epoch through the one restore-clear
-  path: the tombstone journals what readers held, the lineage advances, and the manifest goes. A
-  field still holding an unsettled group waits, since that draft's fate is its settlement.
-  Revisions keep their own snapshots, so reclamation never removes what a restore of the row
-  needs; the ended epoch's groups stay as stranded history under the recovery law.
-- Field scope: a group belongs to exactly one field and epoch. An actor writes one field at one
-  epoch, and a group names its actor. A token from another field rejects at authoring
-  (`scopeMismatch`), and a forged token names nothing (`unknownIdentity`, `unknownGroup`). Every
-  ingest path refuses a group authored for another field as `foreignField`:
-  - A device store binds each writer it mints to its field, durably once a group commits, and
-    binds every received actor to the first field its groups land in, whether forwarded through
-    a local commit or imported by a pull. A local commit, a forward, and a pull import each refuse
-    a group whose actor the store bound to another field.
-  - The hosted component binds an actor to the first field its effects land in.
-  - A pull carries only what the component admitted, and the device checks it again on import.
-  - A group's bytes do not name its field, so the first field any ingest path sees an actor in
-    decides its binding there. A group delivered to the wrong field before its own is bound to
-    the wrong field on that path; closing that needs the field's lineage in the frame.
+  `unknownReference`); a retracted element still anchors its neighbours.
+- Identity: concurrent moves converge on one winner; a tree cycle is broken as `treeCycle`.
+- Epoch: a restore re-keys content into a new epoch; a token or group from another epoch rejects
+  (`foreignEpoch`), and a device behind installs the new checkpoint and settles as
+  `EMBEDDED_REBASE`.
+- Lineage: a field's lineage key is the provisional key of the insertion that created its row
+  offline, else its final key. Every pull discloses it, and a replica scopes every token it mints
+  to it. A token minted under a superseded key is `scopeMismatch`; there are no aliases. A field
+  no pull has disclosed is `EMBEDDED_LINEAGE_PENDING`.
+- Field scope: a group belongs to one field and epoch, and an actor writes one field at one epoch.
+  A token from another field is `scopeMismatch`, a forged one `unknownIdentity` or `unknownGroup`,
+  and every ingest path refuses a group authored for another field as `foreignField`.
+- Row deletion: deleting a row detaches its fields; their history is kept for the revisions that
+  can restore the row, nothing renders or pulls it, and a group that reaches it is `targetNotLive`.
+  Values in other rows that name it are application data and never cascade.
+- Bounds: a field's projection holds at most 1024 fields per object, 8192 items per array, and
+  1 MiB of JSON; an update that would cross one is `limitExceeded` and lands nothing.
 
-Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
-terminal for the handle; a store's close fences every deferred commit and runs its shutdown
-checkpoint before it resolves, and rejects with either failure instead of dropping it. Field
-status describes local lifecycle, draft work, and the current error; it is separate from
-connection status. A rejected group is a `settled` event with
-`outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
-decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
-`refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
-and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A set
-member outside the field's declared member validator is refused as `memberSchemaMismatch`, by the
-device store and by the hosted mutation before its update reaches the component. The hosted
-mutation is the enforcement point: it alone holds the application schema, and it is the component's
-only caller, so the component judges causal and structural law and never application schema. A
-field projects into its row as a Convex value, so its projection alone holds at most 1024 fields
-per object, 8192 items per array, and 1 MiB of JSON; an update that would cross one is refused as
-`limitExceeded` by the component, and lands nothing. The component bounds
-the projection from its slot rows and measures it exactly only when the bounds cannot clear it; a
-field whose epoch predates slot rows is not bounded yet. A map or cell requirement is
-judged from the slot rows it names; any other requirement, or a slot a retraction or a nested
-container reached, is judged on the folded field. A
-write's `Disposition` is its durable lifecycle after any restart: `absent`, `failed`, `queued`
-(committed, its envelope replayed under its `replayId`), `committed` (applied or never
-replicated), or `rejected` with its closed `Rejection` code, which a same-id retry answers instead
-of the local result. A rejected field group moves its field's writer to a fresh actor.
-`docs/content/features/guarantees/+page.md` is the normative matrix for the lifecycle. A pulled
-checkpoint and tail are admitted only if every group names the change's epoch; any other is
-refused `foreignEpoch` before anything lands. Semantic
-applicability is not a settlement: an admitted operation that cannot render is inert with a
-typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
-runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.
-Diagnostics are spans: named, attributed, timed, and published to `trace.subscribe` when they open
-and when they close. Connection state is never derived from a span. A listener observes an already
-committed local transition and cannot change it by throwing.
+### Settlement and durability
 
-A failed durable sync — a FULL commit's or a WAL fence's — ends the store instance, since the
-pages it covered may already be gone from the OS cache; it is never retried in place. The call
-whose sync failed answers `EMBEDDED_COMMIT_INDETERMINATE`, whose outcome only the reopened store
-decides. Every later call on the ended instance — read, mutation, fence, or checkpoint — answers
-`EMBEDDED_STORE_ENDED` and did nothing. Both codes ask the owner to reopen the same path; nothing
-is deleted, and a retry under the same mutation id lands at most once.
+A settlement keeps three decisions apart: applied (a durable append); `EMBEDDED_INADMISSIBLE` with
+its `refusal` (the field refused the append, in the one refusal vocabulary both languages share);
+and `EMBEDDED_REJECTED` (the application's own decision). A rejected group is a `settled` event with
+`outcome: "rejected"` on the `remote.tick` span, and moves its field's writer to a fresh actor. A
+write's `Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `committed`, or
+`rejected` with its `Rejection` code, which a same-id retry answers.
+`docs/content/features/guarantees/+page.md` is the normative matrix.
 
-Retention keeps what anyone can still need and nothing forever. A field's canonical history is its
-current epoch: every effect and group row of it, and its latest checkpoint. That history is never
-collected, because pulls page it, replays deduplicate against its effect ids, a hosted action
-answers from it, and admission judges against its groups. A checkpoint a later fold superseded,
-and every row of an earlier epoch, are collectable, except an epoch's groups while a retained
-revision's snapshot was admitted there: restoring it proves its bytes against them, so removing
-the revision schedules the field's pass. A retention `hold` names one field epoch, or
-one checkpoint of it, for a `reason` — `restore`, `export`, or `read` (a pending reader paging a
-checkpoint) — and lapses at its `expiresAt`, so an abandoned reader pins nothing. A fold deletes
-the checkpoint it supersedes only when no unexpired hold names it; otherwise collection takes it
-after the hold ends. `protocol.collect(fieldId, limit)` deletes at most `limit` rows a call, never
-anything an unexpired hold names, and answers `{ deleted, isDone, held, invalidated }`: every hold that
-kept rows back, and every checkpoint it deleted, in epoch order. It derives each step from what is left, so a pass stopped anywhere
-resumes by calling again. A reader whose checkpoint was collected is answered `stale` and starts
-again from the latest checkpoint; that answer is the same on every read. An epoch rotates only
-through a restore, which republishes the field at a new epoch: the old epoch's groups can no
-longer be admitted (`foreignEpoch`), a device behind installs the new epoch's checkpoint, and its
-witness at the old epoch settles as `EMBEDDED_REBASE`. Blobs and chunks go with the last
-checkpoint or snapshot that holds them. Collection is scheduled, never left to a caller: a fold that
-kept a held checkpoint, a restore that closed an epoch, and the release of a hold each schedule
-their field's pass, which collects `COLLECT_SLICE` rows a step and reschedules itself until nothing
-is left. A field has at most one pass in flight; its `passes` marker is read and written in the
-scheduling transaction, so racing schedules serialize and the loser starts nothing. Holds exist for work that spans transactions, such as an export paging a field; a restore or
-fold runs in one serializable Convex transaction, so what it reads cannot be collected under it and
-it takes no hold. `protocol.orphans(cursor, limit)` sweeps
-blobs no checkpoint or snapshot names, then chunks whose blob row is gone, at most `limit` rows a
-call from a cursor that resumes it; a blob a hold protects is named by its checkpoint and is never
-an orphan.
+`flush` fences local durability only. `close` is idempotent and terminal; a store's close fences
+every deferred commit and runs its shutdown checkpoint, and rejects rather than drops a failure. A
+failed durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`,
+every later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path.
 
-Inventory and cut never mutate. `store.recovery().inventory().list` pages every merge field,
-at most 64 per page after an `InventoryCursor`, as its epoch, version, held flag, group counts
-by settlement (`pending`, `accepted`, `applied`, `rejected`), `stranded` and `expired` counts,
-inert count, and one `FieldDisposition` — `unheld`, `rejected`, `stranded`, `expired`,
-`pending`, or `settled`, the first that applies. Each draft class has one policy, in every
-fresh process alike: `rejected` (the deployment refused the group) is terminal — retained,
-never hydrated or pushed again; `stranded` (a group held at an epoch other than its field's,
-left behind when the field's epoch moved on) is terminal the same way; `expired` (a pending group
-whose push was queued longer than the deployment's replay window, `replay.windowMs` in `protocol/embedded.json`) continues —
-the next push carries it as a fresh request, and its group identity makes a second delivery one
-contribution; `unheld` holds no history and exports nothing. A store whose active contract names
-another physical layout is `incompatible`: open refuses it with `IncompatibleStore` and leaves
-its files byte for byte, which are its export for the build whose layout it names.
-`store.recovery().cut().read(at)` takes one `FieldCut` of a held field inside one read
-transaction: the stored checkpoint, the acknowledged tail after it, the pending and rejected
-drafts beside them, the accepted clock, the `state` checkpoint the history folds to, and a
-`digest` over the rest; groups at an ended epoch travel beside it as `stranded`. A cut lists its
-history in canonical order — causal height, one past the deepest group a group's context reaches,
-then group id — and carries nothing replica-local, so replicas that hold the same history export
-byte-identical cuts, and a restored cut exports byte-identically again. `FieldCut::decode` refuses a cut whose digest, hashes, settlements, group
-epochs, or state disagree with the history it carries. `store.recovery().cut().restore(at, cut)`
-reinstates only the cut's own field, only while that field is absent or still at the cut's epoch,
-through the ordinary `MergeRestore` commit and its checks; drafts are carried, never restored.
+Field status (lifecycle, draft work, current error) is separate from connection status, one cell
+read by `connection.get` and observed by `connection.subscribe`. Diagnostics are spans published to
+`trace.subscribe` when they open and close; connection state is never derived from one. A listener
+observes a committed transition and cannot change it by throwing.
 
-Identity names are not interchangeable. `runnerId` addresses transient local browser or process
-routing. `replicaId` is a durable, internal, nonzero 16-byte delivery identity scoped by the local
-store identity partition. `actorId` is the field-epoch writer identity and owns that actor's group
-counter. `convexClientHeader` is only the value sent in Convex's `Convex-Client` transport header.
-Applications do not create, persist, or authorize with any of these identities.
+### Retention and recovery
 
-Hosted mutation reclamation is scoped by the server identity and `replicaId`. The replica reports
-monotonic `seenSeq` and `consumedSeq`; a mutation's `consumedSeq` is strictly below its own
-`commitSeq`. Accepted progress prunes only that replica's eligible retained mutations. Replay
-deduplication is keyed by its token hash and validates its fingerprint before reuse; past the
-token's TTL a replay is recognized by its `replayId` and logical fingerprint, and a push at or
-below the replica's `consumedSeq` is refused as `EMBEDDED_REPLAY_RECLAIMED`, never run again.
-The refusal names that `consumedSeq`. Only a replica restored from an older copy of its store
-receives it. That replica settles every queued envelope at or below it as rejected
-`EMBEDDED_REPLAY_RECLAIMED`, keeping its local after-images as revisions for the next pull to
-re-root. It then takes a fresh `replicaId` and pushes the rest of its queue under that id. It
-never retries into the refusal.
+A field's current epoch — every effect and group row, and its latest checkpoint — is never
+collected. A superseded checkpoint and every row of an earlier epoch are collectable, except while
+a retained revision needs them. A `hold` names a field epoch or checkpoint for a `reason`
+(`restore`, `export`, `read`) until its `expiresAt`. `protocol.collect(fieldId, limit)` and
+`protocol.orphans(cursor, limit)` each delete a bounded, resumable slice and never touch what an
+unexpired hold names; collection is scheduled by the component, never left to a caller. A reader
+whose checkpoint was collected is answered `stale`.
+
+`store.recovery().inventory().list` pages every merge field with its settlement counts and one
+`FieldDisposition` (`unheld`, `rejected`, `stranded`, `expired`, `pending`, `settled`). `rejected`
+and `stranded` drafts are terminal and retained; `expired` ones are pushed again as fresh requests.
+A store whose contract names another layout is `incompatible` and is left untouched.
+`store.recovery().cut().read(at)` takes a `FieldCut`: a field's history in canonical order with a
+`digest`, byte-identical across replicas that hold the same history; `cut().restore(at, cut)`
+reinstates only that field, through the ordinary restore commit.
+
+A replica restored from an older copy of its store can push below its reclaimed sequence; that push
+is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those envelopes as rejected, takes
+a fresh `replicaId`, and pushes the rest.
+
+### Identities
+
+`runnerId` routes a transient local browser or process. `replicaId` is a durable internal delivery
+identity. `actorId` is a field epoch's writer and owns its group counter. `convexClientHeader` is
+only the `Convex-Client` header value. Applications never create, persist, or authorize with any of
+them.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
-translation paths for retired layouts. The current contract digest and physical layout identity
-reject an incompatible artifact or store; regenerate or rebuild it instead. External versioned
-spellings remain external where their protocol requires them.
+translation paths for retired layouts; an incompatible artifact or store is rebuilt.
 
 ## Shape
 
@@ -406,7 +292,7 @@ that same typed table, never as a hand-maintained command table per transport. W
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
-returns a registered thing to export — `replicated.query(def)`, `replicated.doc(table, field)`,
+returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`,
 `revisions(table)`. A builder keeps no state and is never a free `buildX`.
 
 A long-lived process is an explicit state machine: a class with a `state` union and transition

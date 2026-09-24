@@ -1,4 +1,5 @@
-import { type GenericId, type Infer, v } from "convex/values";
+import { docField } from "@estifanos-sh/convex-embedded/server";
+import { type GenericId, type Infer, type Value, v } from "convex/values";
 
 import { replicated } from "./embedded";
 import { read as readTime } from "./time";
@@ -12,6 +13,13 @@ const summaryValidator = v.object({
 });
 
 export type DocumentSummary = Infer<typeof summaryValidator>;
+
+const docFieldValidator = v.object({
+  field: v.string(),
+  kind: v.literal("docField"),
+  rowId: v.string(),
+  table: v.string(),
+});
 
 const textSpliceValidator = v.object({
   base: v.optional(v.string()),
@@ -111,7 +119,7 @@ function documentLimit(value: number | undefined): number {
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
  * an `id` that names no intent throws too. `title` is create-only once a document exists — an
  * existing title changes only through `splices` — and `body` never travels here at all; it moves
- * through {@link body} and {@link bodyApply}.
+ * through {@link body} and {@link updateBody}.
  */
 export const write = replicated.mutation({
   // A title splice is checked against the title it was written over; the body never shapes it.
@@ -173,11 +181,28 @@ export const write = replicated.mutation({
 });
 
 /**
- * The open editor holds `body` live and sends its updates through `bodyApply`; both check the
+ * The open editor holds `body` live and sends its updates through `updateBody`; both check the
  * document exists first. This demo has no accounts, so that is the whole authorization.
  */
-export const { body, bodyApply } = replicated.doc("documents", "body", {
-  authorize: async (ctx, id) => requireCanEdit(await ctx.db.get(id)),
+export const body = replicated.query({
+  merge: { documents: [] },
+  args: { id: v.id("documents") },
+  returns: docFieldValidator,
+  handler: async (ctx, args) => {
+    requireCanEdit(await ctx.db.get(args.id));
+    return docField<Record<string, Value>>("documents", args.id, "body");
+  },
+});
+
+export const updateBody = replicated.mutation({
+  merge: { documents: [] },
+  args: { id: v.id("documents"), update: v.bytes() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    requireCanEdit(await ctx.db.get(args.id));
+    await ctx.db.field.merge("documents", args.id, "body", { update: args.update });
+    return null;
+  },
 });
 
 export const del = replicated.mutation({

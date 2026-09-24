@@ -405,7 +405,7 @@ describe("remote tick activity", () => {
       tick({
         settlements: [
           {
-            functionName: "documents:bodyApply",
+            functionName: "documents:updateBody",
             mutationId: "mutation",
             outcome: "applied",
             retainedRevisions: [],
@@ -433,7 +433,7 @@ describe("remote tick activity", () => {
       tick({
         settlements: [
           {
-            functionName: "documents:bodyApply",
+            functionName: "documents:updateBody",
             mutationId: "mutation",
             outcome: "rejected",
             code: "EMBEDDED_REJECTED",

@@ -18,11 +18,6 @@ import { Scratch } from "./scratch";
 
 let counter = 0;
 
-export function uniqueName(prefix: string): string {
-  counter += 1;
-  return `${prefix}_${getTimerTime()}_${counter}`;
-}
-
 export function temporaryPath(prefix = "embedded-test"): string {
   return Scratch.path(`${prefix}.sqlite`);
 }

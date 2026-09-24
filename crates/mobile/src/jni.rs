@@ -1,4 +1,4 @@
-#![allow(
+#![expect(
     unreachable_pub,
     reason = "Android resolves these exported JNI entry points by their stable symbol names"
 )]

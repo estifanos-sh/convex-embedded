@@ -11,8 +11,7 @@ import { shape } from "../testkit/wire";
 import { queryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
-import { Summary } from "../../src/merge/summary";
-import { ACTOR, frame, operationId } from "../testkit/merge/requirement";
+import { ACTOR, frame } from "../testkit/merge/requirement";
 import type { MergeValue } from "../../src/merge/value";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
@@ -505,9 +504,12 @@ describe("server surface", () => {
     ]);
     expect(at(result, "rows", 0)).not.toHaveProperty("openedFields");
 
-    const { body: open } = embedded.replicated.doc("documents", "body", {
-      authorize: async (ctx, id) => {
-        if ((await ctx.db.get("documents", id)) === null) throw new Error("missing");
+    const open = embedded.replicated.query({
+      merge: { documents: [] },
+      args: { id: v.id("documents") },
+      handler: async (ctx, args) => {
+        if ((await ctx.db.get("documents", args.id)) === null) throw new Error("missing");
+        return docField("documents", args.id, "body");
       },
     });
     const opened = await fn.invoke(
@@ -1655,90 +1657,6 @@ describe("server surface", () => {
     );
     const { commits } = await member({ kind: "string", value: "ok" });
     expect(commits).toHaveLength(1);
-  });
-
-  describe("a doc field's apply authorizes by the summary of the bytes it forwards", () => {
-    const encoder = new TextEncoder();
-    const update = frame(
-      ACTOR,
-      0n,
-      [],
-      [
-        { type: "containerCreate", kind: 5 },
-        {
-          type: "mapAssign",
-          address: null,
-          key: encoder.encode("body"),
-          value: { kind: "container", operationId: operationId(ACTOR, 0n, 0) },
-        },
-        {
-          type: "textInsert",
-          address: operationId(ACTOR, 0n, 0),
-          after: null,
-          text: encoder.encode("hi"),
-        },
-      ],
-    ).bytes;
-    const rowId = "roots:1";
-    const row = { _id: rowId, _creationTime: 1, owner: "o", doc: {}, text: "", count: 0, set: [] };
-    const replay = async (
-      authorize: (summary: Summary | undefined) => void,
-      bytes: Uint8Array = update,
-    ) => {
-      const seen: Array<Summary | undefined> = [];
-      const effect = await opaqueApplyEffect("roots", rowId, "doc", "doc", bytes);
-      const run = replayHarness(
-        [effect],
-        async () => null,
-        null,
-        [row],
-        [],
-        [],
-        opaqueRootSchema,
-        undefined,
-        (embedded) => ({
-          mutation: embedded.replicated.doc(forged<never>("roots"), "doc", {
-            authorize: (_ctx, _id, summary) => {
-              seen.push(summary);
-              authorize(summary);
-            },
-          }).docApply,
-          args: { id: rowId, update: bytes.slice().buffer },
-        }),
-      );
-      return { run, seen };
-    };
-
-    test("the summary it reads is the summary of the payload it commits", async () => {
-      const { run, seen } = await replay(() => undefined);
-      const { commits } = await run;
-      const committed = at(commits, 0, "request", "merge", 0, "payload");
-      expect(seen).toEqual([Summary.decode(bytes(committed))]);
-      expect(seen[0]?.containers.map(({ kind }) => kind)).toEqual(["map", "text"]);
-    });
-
-    test("a rule over the summary refuses before anything is committed", async () => {
-      const { run } = await replay((summary) => {
-        if (summary?.containers.some(({ kind }) => kind === "text")) throw new Error("no text");
-      });
-      await expect(run).rejects.toThrow("no text");
-    });
-
-    test("bytes with no bounded canonical summary never reach the rule", async () => {
-      const { run, seen } = await replay(() => undefined, Uint8Array.of(0, 0, 0, 9, 1, 2, 3));
-      await expect(run).rejects.toThrow("not a bounded canonical field update");
-      expect(seen).toEqual([]);
-    });
-
-    test("a client can pass the update, never a summary", () => {
-      const embedded = defineEmbedded({ component, schema: opaqueRootSchema });
-      const { docApply } = embedded.replicated.doc(forged<never>("roots"), "doc", {
-        authorize: () => undefined,
-      });
-      expect(Object.keys(fields(at(fn.args(docApply), "value")))).toEqual(
-        expect.not.arrayContaining(["summary"]),
-      );
-    });
   });
 
   test("a mutation replayed from a device cannot author as the hosted writer", async () => {

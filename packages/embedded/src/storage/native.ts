@@ -1,26 +1,32 @@
 import { Value as RuntimeValue } from "../runtime/value";
 import { storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
-import { ColKeys } from "./keys";
+import { EMPTY_COL_KEYS, encodeColKeys } from "./keys";
 import {
-  Batch,
-  Candidate,
-  Commit,
-  Doc,
-  Execution,
-  Json,
-  Mapping,
-  Materialization,
-  Op,
-  Options,
-  Page,
-  Spec,
   type CommitOptionsShape,
   type BindingIdMapping,
   type CountSpecShape,
   type MergeOpShape,
   type ReadSpecShape,
   type WriteBatchShape,
+  decodeJson,
+  decodeJsonValue,
+  decodeDoc,
+  decodeDocFields,
+  encodeDocData,
+  decodePage,
+  encodeSpec,
+  encodeCountSpec,
+  encodeOp,
+  encodeBatch,
+  encodeOptions,
+  decodeCommit,
+  encodeMapping,
+  decodeMapping,
+  mutationOptions,
+  decodeMaterialization,
+  decodeExecution,
+  decodeCandidate,
 } from "./shape";
 import type {
   CommitOptions,
@@ -328,19 +334,19 @@ export class NativeStore implements StoreBinding {
 
     this.clock = native.clock();
     this.identity = {
-      read: async () => Json.decode(await identity.read()),
+      read: async () => decodeJson(await identity.read()),
       write: async (identityKey) => identity.write(identityKey),
     };
     this.migration = {
-      prepare: async (schema) => Candidate.decode(await migration.prepare(schema)),
-      copy: async (generation) => Json.decode(await migration.copy(generation)),
+      prepare: async (schema) => decodeCandidate(await migration.prepare(schema)),
+      copy: async (generation) => decodeJson(await migration.copy(generation)),
       bind: async (schema, generation) => migration.bind(schema, generation),
-      materialize: async (generation) => Json.decode(await migration.materialize(generation)),
+      materialize: async (generation) => decodeJson(await migration.materialize(generation)),
       unbind: async () => migration.unbind(),
       complete: async (generation) => migration.complete(generation),
       finalize: async (schema, generation) => migration.finalize(schema, generation),
       cutover: async (schema, generation) => migration.cutover(schema, generation),
-      delete: async (generation) => Json.decode(await migration.delete(generation)),
+      delete: async (generation) => decodeJson(await migration.delete(generation)),
       policy: {
         read: async (generation) => migration.policyRead(generation),
         write: async (generation, policyJson) => migration.policyWrite(generation, policyJson),
@@ -359,15 +365,15 @@ export class NativeStore implements StoreBinding {
       fail: async (mutationId, error) => mutation.fail(mutationId, error),
     };
     this.doc = {
-      read: async (table, id, merge) => Doc.decode(await doc.read(table, id, merge)),
+      read: async (table, id, merge) => decodeDoc(await doc.read(table, id, merge)),
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
-      page: { read: async (spec) => Page.decode(await doc.pageRead(Spec.encode(spec))) },
-      count: { read: async (spec) => doc.countRead(Spec.count(spec)) },
-      base: { read: async (table, id) => Doc.decode(await doc.baseRead(table, id)) },
+      page: { read: async (spec) => decodePage(await doc.pageRead(encodeSpec(spec))) },
+      count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
+      base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
       commit: (commit, options) => this.commitOne(doc, commit, options),
     };
     this.local = {
-      fields: { read: async (table, id) => Doc.fields(await doc.localFieldsRead(table, id)) },
+      fields: { read: async (table, id) => decodeDocFields(await doc.localFieldsRead(table, id)) },
     };
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
@@ -379,20 +385,20 @@ export class NativeStore implements StoreBinding {
       manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
       materialize: {
         read: async (table, rowId, ops) =>
-          Materialization.decode(
+          decodeMaterialization(
             await merge.materializationRead(
               table,
               rowId,
-              ops?.map((op) => Op.encode(op)),
+              ops?.map((op) => encodeOp(op)),
             ),
           ),
       },
       value: {
         read: async (at, ops) =>
-          Json.value(
+          decodeJsonValue(
             await merge.valueRead(
               at,
-              ops?.map((op) => Op.encode(op)),
+              ops?.map((op) => encodeOp(op)),
             ),
           ),
       },
@@ -411,12 +417,12 @@ export class NativeStore implements StoreBinding {
       delete: async (key) => result.delete(key),
     };
     this.id = {
-      write: async (mapping) => id.write(Mapping.encode(mapping)),
+      write: async (mapping) => id.write(encodeMapping(mapping)),
       read: async (table, localId) => {
         const mapping = await id.read(table, localId);
-        return mapping === null ? undefined : Mapping.decode(mapping);
+        return mapping === null ? undefined : decodeMapping(mapping);
       },
-      page: { read: async (table) => (await id.list(table)).map((entry) => Mapping.decode(entry)) },
+      page: { read: async (table) => (await id.list(table)).map((entry) => decodeMapping(entry)) },
     };
     this.file = {
       write: async (input) => file.write(input),
@@ -445,7 +451,7 @@ export class NativeStore implements StoreBinding {
       },
       close: async () => remote.close(),
       pull: async (localProgress) => remote.pull(localProgress),
-      identity: async () => Json.decode(await remote.identity()),
+      identity: async () => decodeJson(await remote.identity()),
       scope: { write: (scope) => Promise.resolve(remote.scopeWrite(JSON.stringify(scope))) },
     };
     this.leader = { fence: native.fence() };
@@ -469,8 +475,8 @@ export class NativeStore implements StoreBinding {
   }
 
   async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
-    const { shape, pendingCommitTs } = Batch.encode(batch);
-    return Commit.decode(await this.native.commit(shape, Options.encode(options, pendingCommitTs)));
+    const { shape, pendingCommitTs } = encodeBatch(batch);
+    return decodeCommit(await this.native.commit(shape, encodeOptions(options, pendingCommitTs)));
   }
 
   async clear(): Promise<void> {
@@ -508,15 +514,15 @@ export class NativeStore implements StoreBinding {
       );
     }
     if (options?.changes !== "omit") throw new Error("one-doc commit requires changes: omit");
-    const encodedCols = commit.dataOnly ? ColKeys.empty : ColKeys.encode(docWrite.cols);
+    const encodedCols = commit.dataOnly ? EMPTY_COL_KEYS : encodeColKeys(docWrite.cols);
     const commitSeq = await doc.commit({
       table: docWrite.table,
       id: docWrite.id,
-      data: Doc.data(docWrite.data),
+      data: encodeDocData(docWrite.data),
       encodedCols,
       creationTime: docWrite.creationTime,
       source: options.source,
-      ...Options.mutation(options),
+      ...mutationOptions(options),
       fresh: commit.fresh,
       dataOnly: commit.dataOnly,
     });
@@ -543,7 +549,7 @@ export class NativeMergeField implements MergeField {
   }
 
   async author(kind: MergeFieldKind, plan: MergeAuthorPlan) {
-    return Execution.decode(await this.merge.fieldAuthor({ ...this.at, kind }, plan));
+    return decodeExecution(await this.merge.fieldAuthor({ ...this.at, kind }, plan));
   }
 
   visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {

@@ -1,5 +1,5 @@
 import type { Observation, PointObservation, RangeObservation } from "./binding";
-import { ContainerKind } from "./operation";
+import { type ContainerKind } from "./operation";
 import { base64 } from "../lib/base64";
 
 declare const planBrand: unique symbol;

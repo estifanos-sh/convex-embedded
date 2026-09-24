@@ -7,7 +7,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
-import { Lineage, unhex } from "../../src/merge/identity";
+import { unhex, identityKeyOf, provisionalKey, lineageKey } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 
 const ACTOR = "aabbccddeeff00112233445566778899";
@@ -62,8 +62,8 @@ test("a field's canonical lineage is the provisional key its creating push recor
   };
   await host.measure((ctx) => ctx.runMutation(api.protocol.commit, { request: inserted }));
 
-  const identity = await Lineage.identity(null);
-  const provisional = await Lineage.provisional(
+  const identity = await identityKeyOf(null);
+  const provisional = await provisionalKey(
     unhex(identity.slice(3)),
     request.settlement.mutationId,
     0,
@@ -73,9 +73,9 @@ test("a field's canonical lineage is the provisional key its creating push recor
   const canonical = (at: Address) =>
     host.convex.run(async (ctx) => await new Fields(ctx).canonical(at));
   expect(await canonical(created)).toBe(
-    await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+    await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
   );
-  expect(await canonical(pulled)).toBe(await Lineage.key({ kind: "final", ...pulled }));
+  expect(await canonical(pulled)).toBe(await lineageKey({ kind: "final", ...pulled }));
 });
 
 test("an offline creator's provisional key stays canonical when its insert push did not write the field", async () => {
@@ -96,8 +96,8 @@ test("an offline creator's provisional key stays canonical when its insert push 
   );
   expect((await host.push([await first(created, "later:1")])).result.outcome).toBe("applied");
 
-  const identity = await Lineage.identity(null);
-  const provisional = await Lineage.provisional(
+  const identity = await identityKeyOf(null);
+  const provisional = await provisionalKey(
     unhex(identity.slice(3)),
     insert.settlement.mutationId,
     0,
@@ -105,7 +105,7 @@ test("an offline creator's provisional key stays canonical when its insert push 
     created.field,
   );
   expect(await host.convex.run(async (ctx) => await new Fields(ctx).canonical(created))).toBe(
-    await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+    await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
   );
 });
 
@@ -140,8 +140,8 @@ test("a pull discloses a replica-inserted row's canonical key for a field with n
       mergeKinds: ["text" as const],
     })),
   });
-  const identity = await Lineage.identity(null);
-  const provisional = await Lineage.provisional(
+  const identity = await identityKeyOf(null);
+  const provisional = await provisionalKey(
     unhex(identity.slice(3)),
     insert.settlement.mutationId,
     0,
@@ -153,7 +153,7 @@ test("a pull discloses a replica-inserted row's canonical key for a field with n
       ...created,
       kind: "text",
       epoch: 0,
-      lineage: await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+      lineage: await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
     },
   ]);
 });

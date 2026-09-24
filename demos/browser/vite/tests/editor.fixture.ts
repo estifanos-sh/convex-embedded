@@ -422,7 +422,7 @@ export function createEditorField(): EditorFieldFixture {
     }
     publications++;
     committed();
-    const group = wire.Identity.encode(id());
+    const group = wire.encodeIdentity(id());
     return {
       groupId: { bytes: Uint8Array.from(group.bytes), key: group.key },
       result: projected(plan.result, slots),
@@ -440,7 +440,7 @@ export function createEditorField(): EditorFieldFixture {
       case "array":
         return input.items.map((item: any) => projected(item, slots));
       case "slot":
-        return wire.Identity.encode(
+        return wire.encodeIdentity(
           input.output === "position"
             ? slots.get(input.slot)?.positionId
             : slots.get(input.slot)?.id,
@@ -453,17 +453,17 @@ export function createEditorField(): EditorFieldFixture {
   };
   // Reads leave the model in the reader's wire encoding: identities as byte arrays with their
   // key, values tagged, so the field decodes them exactly as it decodes the native store's.
-  const encodeToken = (token: any) => wire.Identity.encode(token);
+  const encodeToken = (token: any) => wire.encodeIdentity(token);
   const encodeEntry = (entry: any) => ({
     key: entry.key,
     operationId: encodeToken(entry.operationId),
-    value: wire.FieldValue.encode(entry.value),
+    value: wire.encodeFieldValue(entry.value),
   });
   const encodeNode = (node: any) => ({
     id: encodeToken(node.id),
     parentNodeId: node.parentNodeId ? encodeToken(node.parentNodeId) : null,
     positionId: encodeToken(node.positionId),
-    value: wire.FieldValue.encode(node.value),
+    value: wire.encodeFieldValue(node.value),
   });
   const encodeRun = (run: any) => ({
     text: run.text,

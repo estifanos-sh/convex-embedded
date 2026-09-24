@@ -8,7 +8,7 @@ import { Admission } from "../../../src/component/merge/admission";
 import { FieldEngine, rootKind, type MergeKind } from "../../../src/component/merge/engine";
 import { Effects } from "../../../src/component/merge/effect";
 import { Fields } from "../../../src/component/merge/field";
-import { Known, type History } from "../../../src/component/merge/history";
+import { type History, knownOf } from "../../../src/component/merge/history";
 import type { MutationCtx } from "../../../src/component/server";
 import { bytesHash } from "../../../src/lib/hash";
 import type { ContextLeaf } from "../../../src/merge/clock";
@@ -181,7 +181,7 @@ async function seeded({ kind, history }: Case) {
       {
         groupId: group.group.id,
         height: BigInt(index + 1),
-        known: Known.of(group),
+        known: knownOf(group),
         root: group.root,
         context: group.context,
       },

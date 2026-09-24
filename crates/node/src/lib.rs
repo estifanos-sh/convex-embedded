@@ -267,12 +267,6 @@ impl Store {
 
     /// Close the store. Jobs already posted drain first, then the storage thread is joined.
     #[napi]
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "async keeps close() a Promise like every other method, and the body runs (and \
-                  joins the storage thread) on the async runtime rather than the JS thread"
-    )]
     pub async fn close(&self) -> napi::Result<()> {
         let inner = { self.lane.lock().take() };
         if let Some(mut inner) = inner {

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { Lineage } from "../../../src/merge/identity";
+import { identityKeyOf, provisionalKey } from "../../../src/merge/identity";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -11,14 +11,14 @@ const corpus = JSON.parse(
 
 test("canonical identity derives from the accepted identity snapshot, never the namespace", async () => {
   const baseline = corpus.identityKeys.find((entry: { name: string }) => entry.name === "baseline");
-  expect(await Lineage.identity({ tokenIdentifier: baseline.tokenIdentifier })).toBe(
+  expect(await identityKeyOf({ tokenIdentifier: baseline.tokenIdentifier })).toBe(
     baseline.expected,
   );
-  expect(await Lineage.identity(null)).toBe(corpus.unauthenticatedIdentity.expected);
-  await expect(Lineage.identity({ identityKey: baseline.rawHex } as never)).rejects.toThrow();
+  expect(await identityKeyOf(null)).toBe(corpus.unauthenticatedIdentity.expected);
+  await expect(identityKeyOf({ identityKey: baseline.rawHex } as never)).rejects.toThrow();
   const lineages = new Set<string>();
   for (const entry of corpus.unauthenticatedIdentity.provisionalLineages) {
-    const value = await Lineage.provisional(
+    const value = await provisionalKey(
       Uint8Array.from(corpus.unauthenticatedIdentity.rawHex.match(/../g), (pair: string) =>
         Number.parseInt(pair, 16),
       ),

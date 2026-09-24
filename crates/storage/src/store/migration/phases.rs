@@ -1,5 +1,3 @@
-#![allow(clippy::wildcard_imports)]
-
 use crate::sql::bootstrap::{
     ACTIVE_CONTRACT_KEY, ACTIVE_GENERATION_KEY, ACTIVE_SETUP_HASH_KEY, BOOTSTRAP,
     CANDIDATE_CONTRACT_KEY, CANDIDATE_COPY_CURSOR_KEY, CANDIDATE_COPY_STATE_KEY,
@@ -10,7 +8,10 @@ use crate::sql::bootstrap::{
     NEXT_GENERATION_KEY, ROLLBACK,
 };
 use crate::store::documents::TableRuntime;
-use crate::store::*;
+use crate::store::{
+    contract_matches_current_layout, text_value, Arc, EmbeddedStore, MigrationCandidate,
+    StorageError, StoreContract, StoreSchema, Txn, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+};
 
 /// The active generation as every prepared candidate reports it.
 pub(crate) struct MigrationSource {

@@ -289,7 +289,10 @@ impl RemoteTick {
             || self.store_writes > 0
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "its callers are native-only")
+    )]
     pub(crate) fn merge(&mut self, other: Self) {
         for table in other.changed_tables {
             if !self.changed_tables.contains(&table) {

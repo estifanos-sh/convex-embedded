@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import { api } from "../../src/component/_generated/api";
-import { HostedActor } from "../../src/merge/identity";
+import { hostedWriter } from "../../src/merge/identity";
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
@@ -69,7 +69,7 @@ describe("field.author from application server code", () => {
     expect(first).toMatchObject({ applied: true });
     const retry = await fn.invoke(tally, jobCtx(host), { action: "nightly:1", delta: 4 });
     expect(retry).toEqual({ ...(first as object), applied: false });
-    const hosted = await HostedActor.of({ table: "counters", rowId: row._id, field: "value" }, 0);
+    const hosted = await hostedWriter({ table: "counters", rowId: row._id, field: "value" }, 0);
     expect(String((first as { id: string }).id).startsWith(hosted)).toBe(true);
   });
 

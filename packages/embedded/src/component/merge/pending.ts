@@ -1,6 +1,6 @@
 import type { Context } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
-import { Known, type Held, type History } from "./history.js";
+import { type Known, type Held, type History, knownOf } from "./history.js";
 
 /**
  * One update's groups laid over a history while it is judged: each frame stands on the ones
@@ -26,7 +26,7 @@ export class Pending implements History {
     height: bigint | undefined,
     depths: ReadonlyMap<string, number> = new Map(),
   ): Known {
-    const known = Known.of(frame, depths);
+    const known = knownOf(frame, depths);
     this.#held.set(frame.group.id, { known, withheld: height === undefined });
     if (height !== undefined) {
       this.#heights.set(frame.group.id, height);

@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { expect, test } from "vitest";
 
 import { causalBench } from "../config/bench-options.js";
-import { hostedRemoteUrl } from "../config/environment.js";
+import { fixtureRemoteUrl } from "../config/environment.js";
 import { CAUSAL_TIMER_CONTRACT, runCausalBench } from "./harness/causal.js";
 import type { CausalBenchReport } from "./harness/causal.js";
 import { packageRoot } from "../config/paths.js";
@@ -14,10 +14,7 @@ const options = causalBench();
 test.skipIf(process.env.EMBEDDED_BENCH_CAUSAL !== "1")(
   "causal benchmark measures merge settlement latency, rebases, and seeded edit history cost",
   async () => {
-    const remoteUrl = hostedRemoteUrl();
-    if (!remoteUrl) {
-      throw new Error("Set VITE_CONVEX_URL in the root .env.local before the causal benchmark.");
-    }
+    const remoteUrl = fixtureRemoteUrl();
     const report = await runCausalBench(remoteUrl, {
       backlogDepths: options.backlogDepths,
       hardLimitMs: options.hardLimitMs,

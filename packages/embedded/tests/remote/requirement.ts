@@ -62,9 +62,9 @@ test("a refused requirement publishes nothing and every device converges without
         );
         if (!row) throw new Error("Missing replicated document");
         return await client.doc<{ id: Id<"documents"> }, Record<string, Value>, null>({
-          apply: api.documents.bodyApply,
+          mutation: api.documents.updateBody,
           args: { id: row._id },
-          capability: api.documents.body,
+          query: api.documents.body,
         });
       }),
     );
@@ -165,9 +165,9 @@ test("a rejected group's contributions leave every listing on every device", asy
         );
         if (!row) throw new Error("Missing replicated document");
         return await client.doc<{ id: Id<"documents"> }, Record<string, Value>, null>({
-          apply: api.documents.bodyApply,
+          mutation: api.documents.updateBody,
           args: { id: row._id },
-          capability: api.documents.body,
+          query: api.documents.body,
         });
       }),
     );

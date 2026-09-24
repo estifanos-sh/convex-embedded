@@ -16,11 +16,11 @@ const documentBody = makeFunctionReference<
   { id: string },
   DocFieldCapability<{ opened?: boolean; body?: string }>
 >("documents:body");
-const documentBodyApply = makeFunctionReference<
+const documentUpdateBody = makeFunctionReference<
   "mutation",
   { id: string; update: ArrayBuffer },
   null
->("documents:bodyApply");
+>("documents:updateBody");
 
 function step<T>(label: string, promise: Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -50,9 +50,9 @@ test("authors and reopens a document field through the packaged browser runtime"
     field = await step(
       "first field open",
       client.doc({
-        apply: documentBodyApply,
+        mutation: documentUpdateBody,
         args: { id: document._id },
-        capability: documentBody,
+        query: documentBody,
       }),
     );
     expect(await step("initial field read", field.root.get({ key: "opened" }))).toBeNull();
@@ -94,9 +94,9 @@ test("authors and reopens a document field through the packaged browser runtime"
     field = await step(
       "reopened field open",
       client.doc({
-        apply: documentBodyApply,
+        mutation: documentUpdateBody,
         args: { id: document._id },
-        capability: documentBody,
+        query: documentBody,
       }),
     );
     expect(await step("reopened field read", field.root.get({ key: "opened" }))).toMatchObject({

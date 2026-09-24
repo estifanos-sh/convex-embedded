@@ -194,9 +194,9 @@ export async function installHostedDevicePage(
         open(): Promise<void>;
         mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
         doc(options: {
-          apply: string;
+          mutation: string;
           args: { id: string };
-          capability: string;
+          query: string;
         }): Promise<HostedBodyField>;
         query(name: string, args: Record<string, unknown>): Promise<unknown>;
         watch(
@@ -334,9 +334,9 @@ export async function installHostedDevicePage(
         const cached = bodyFields.get(id);
         if (cached) return cached;
         const field = await currentClient().doc({
-          apply: "documents:bodyApply",
+          mutation: "documents:updateBody",
           args: { id },
-          capability: "documents:body",
+          query: "documents:body",
         });
         bodyFields.set(id, field);
         return field;

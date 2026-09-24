@@ -493,7 +493,7 @@ function fail(): never {
 }
 
 async function effect(field: FieldName, update: ArrayBuffer, id: string): Promise<MergeEffect> {
-  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
   return {

@@ -1,6 +1,6 @@
 import { Value as RuntimeValue } from "./value";
 import type { Value } from "convex/values";
-import { getFunctionName, makeFunctionReference } from "convex/server";
+import { makeFunctionReference } from "convex/server";
 import type { StorageBackend } from "../storage/binding";
 import type {
   FunctionReference,
@@ -34,7 +34,6 @@ import {
   validateLocalSetup,
 } from "../local/internal";
 import { storeReopen, remoteDeploymentMismatch } from "../lib/error";
-import type { DocFieldCapability } from "../schema/document";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
@@ -78,7 +77,7 @@ import type {
   TextHandle,
   TextOptions,
 } from "./field";
-import { capability as fieldCapability, type MergeFieldCapabilityKind } from "../schema/document";
+import { decodeCapability, type MergeFieldCapabilityKind } from "../schema/document";
 
 /**
  * One traced unit of client or runtime work.
@@ -342,49 +341,26 @@ export class EmbeddedClient {
   /**
    * Opens a collaborative document field through its authorized capability query.
    *
-   * A capability query the server built with `replicated.doc` is served by the mutation exported
-   * beside it under the field's name with `Apply` appended — `documents:body` by
-   * `documents:bodyApply` — so the query and its arguments are all a caller names. An app that
-   * wrote the pair itself passes both in `options`.
-   *
    * @typeParam Args Shared capability-query and update-mutation arguments.
    * @typeParam Projection Materialized document projection.
    * @typeParam MutationResult App mutation return type.
-   * @param capability The authorized capability query, or the capability, forwarding mutation,
-   * and address arguments for one field.
-   * @param args The query's arguments, when the query alone is named.
+   * @param options Field query, forwarding mutation, and address arguments for one field.
    * @returns The open map-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened, or an error when the
    * configured runtime has no native collaborative-field support.
    * @example
    * ```ts
-   * const body = await client.doc(api.documents.body, { id });
+   * const body = await client.doc({
+   *   query: api.documents.body,
+   *   mutation: api.documents.updateBody,
+   *   args: { id },
+   * });
    * ```
    */
-  doc<Args extends Record<string, Value>, Projection extends Value>(
-    capability: FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>,
-    args: Args,
-  ): Promise<DocHandle<Projection>>;
   doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
     options: DocOptions<Args, Projection, MutationResult>,
-  ): Promise<DocHandle<Projection>>;
-  doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
-    capability:
-      | FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>
-      | DocOptions<Args, Projection, MutationResult>,
-    args?: Args,
   ): Promise<DocHandle<Projection>> {
-    if ("capability" in capability) {
-      return this.field<MergeDocScope<Projection>, "map">("doc", "map", capability);
-    }
-    if (args === undefined) throw new Error("A capability reference needs its arguments.");
-    return this.field<MergeDocScope<Projection>, "map">("doc", "map", {
-      capability,
-      apply: makeFunctionReference<"mutation", Args & { update: ArrayBuffer }, null>(
-        `${getFunctionName(capability)}Apply`,
-      ),
-      args,
-    });
+    return this.field<MergeDocScope<Projection>, "map">("doc", "map", options);
   }
 
   /**
@@ -392,7 +368,7 @@ export class EmbeddedClient {
    *
    * @typeParam Args Shared capability-query and update-mutation arguments.
    * @typeParam MutationResult App mutation return type.
-   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @param options Field query, forwarding mutation, and address arguments for one field.
    * @returns The open text-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
@@ -407,7 +383,7 @@ export class EmbeddedClient {
    *
    * @typeParam Args Shared capability-query and update-mutation arguments.
    * @typeParam MutationResult App mutation return type.
-   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @param options Field query, forwarding mutation, and address arguments for one field.
    * @returns The open count-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
@@ -423,7 +399,7 @@ export class EmbeddedClient {
    * @typeParam Args Shared capability-query and update-mutation arguments.
    * @typeParam Member Value category admitted by the set.
    * @typeParam MutationResult App mutation return type.
-   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @param options Field query, forwarding mutation, and address arguments for one field.
    * @returns The open set-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
@@ -719,10 +695,10 @@ export class EmbeddedClient {
       throw new Error("This embedded runtime does not expose native collaborative fields.");
     }
     const args = structuredClone(options.args);
-    const query: FunctionReference<"query"> = options.capability;
-    const apply: FunctionReference<"mutation"> = options.apply;
+    const query: FunctionReference<"query"> = options.query;
+    const mutation: FunctionReference<"mutation"> = options.mutation;
     const capabilityKind: MergeFieldCapabilityKind = kind === "doc" ? "docField" : `${kind}Field`;
-    const capability = fieldCapability(await this.query(query, args), capabilityKind);
+    const capability = decodeCapability(await this.query(query, args), capabilityKind);
     if (capability === undefined) {
       throw new Error(
         `Authorized ${capabilityKind} query did not return a collaborative field capability.`,
@@ -742,7 +718,7 @@ export class EmbeddedClient {
       return await runner.field.open<S, K, Member>(
         address,
         async (update) => {
-          await this.mutation(apply, { ...args, update: update.slice(0) });
+          await this.mutation(mutation, { ...args, update: update.slice(0) });
         },
         release,
       );

@@ -363,7 +363,7 @@ fn refusing() -> CommitOptions {
     )
 }
 
-#[allow(clippy::too_many_lines, reason = "one workload, read top to bottom")]
+#[expect(clippy::too_many_lines, reason = "one workload, read top to bottom")]
 fn diverge(devices: usize, commits: usize) -> Report {
     let base = base();
     let stores: Vec<EmbeddedStore> = (0..devices)

@@ -416,7 +416,10 @@ pub fn live_args(
     request("live", runtime, pull_fn, pull_args, [])
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the flat record the caller passes"
+)]
 pub fn checkpoint_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
@@ -444,7 +447,10 @@ pub fn checkpoint_args(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the flat record the caller passes"
+)]
 pub fn causal_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,

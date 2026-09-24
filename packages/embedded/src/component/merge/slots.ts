@@ -370,7 +370,7 @@ export class Slots {
     if (field.slotsEpoch !== field.epoch) return undefined;
     let frames: readonly Frame[];
     try {
-      frames = Update.frames(Update.decode(new Uint8Array(payload)));
+      frames = Update.decode(new Uint8Array(payload)).frames;
     } catch (error) {
       if (error instanceof Refusal) return "unrecorded";
       throw error;

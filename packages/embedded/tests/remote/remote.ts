@@ -9,7 +9,7 @@ import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../fixture/convex/documents";
 import * as rev from "../fixture/convex/rev";
 import * as schedule from "../fixture/convex/schedule";
-import * as upload from "../fixture/convex/upload";
+import * as files from "../fixture/convex/files";
 import schema from "../../../../convex/schema";
 import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
@@ -36,7 +36,7 @@ async function createHostedText(prefix: string) {
 
 async function openRemoteClient(directory: string): Promise<ConvexEmbeddedClient> {
   const client = new ConvexEmbeddedClient({
-    modules: { documents, rev, schedule, upload },
+    modules: { documents, files, rev, schedule },
     path: join(directory, "embedded.sqlite3"),
     schema,
     url: remoteUrl,
@@ -197,7 +197,7 @@ describe("current real Convex vertical slice", () => {
   test("routes actions and hosted-only functions through Convex", async () => {
     const offlineDirectory = await Promise.resolve(Scratch.directory("embedded-offline-"));
     const offline = new ConvexEmbeddedClient({
-      modules: { documents, rev, schedule, upload },
+      modules: { documents, files, rev, schedule },
       path: join(offlineDirectory, "embedded.sqlite3"),
       schema,
     });
@@ -232,7 +232,7 @@ describe("current real Convex vertical slice", () => {
   test("dispatches a single documents:write intent and rejects ambiguous combinations", async () => {
     const directory = await Promise.resolve(Scratch.directory("embedded-write-intent-"));
     const client = new ConvexEmbeddedClient({
-      modules: { documents, rev, schedule, upload },
+      modules: { documents, files, rev, schedule },
       path: join(directory, "embedded.sqlite3"),
       schema,
     });
@@ -962,6 +962,40 @@ describe("current real Convex vertical slice", () => {
     }
   }, 25_000);
 
+  test("a scheduled run authors a merge group as the hosted writer", async () => {
+    const hosted = new ConvexHttpClient(remoteUrl);
+    const slug = `schedule-author-${crypto.randomUUID()}`;
+    const created = await seedDocument({ slug, title: slug, updatedAt: readTime() });
+    const directory = await Promise.resolve(Scratch.directory("embedded-schedule-author-"));
+    const client = await openRemoteClient(directory);
+    const watch = client.watch(api.documents.read, { prefix: slug });
+    const stop = watch.onUpdate(() => undefined);
+    try {
+      const local = await waitForLocalDocument(client, slug, "scheduled author document");
+      await client.mutation(api.schedule.retitle, { id: local._id, action: slug });
+
+      const remote = await waitUntil(
+        () => hosted.query(api.documents.read, { id: created._id }).then((rows) => rows[0]),
+        (value) => value?.title === `!${slug}`,
+        "the scheduled author on the deployment",
+        15_000,
+      );
+      expect(remote).toMatchObject({ slug, title: `!${slug}` });
+      const converged = await waitUntil(
+        () => client.query(api.documents.read, { prefix: slug }).then((rows) => rows[0]),
+        (value) => value?.title === `!${slug}`,
+        "the scheduled author on the device",
+        15_000,
+      );
+      expect(converged).toMatchObject({ title: `!${slug}` });
+    } finally {
+      stop();
+      await client.close();
+      await hosted.mutation(api.documents.del, { id: created._id });
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 25_000);
+
   test("maps and cancels a hosted schedule through its local ID", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const slug = `schedule-cancel-${crypto.randomUUID()}`;
@@ -1035,7 +1069,7 @@ describe("current real Convex vertical slice", () => {
       if (span.error) remoteErrors.push(span.error);
     });
     try {
-      const url = await client.mutation(api.upload.url, {});
+      const url = await client.mutation(api.files.generateUploadUrl, {});
       expect(url).toContain("upload");
       const deadline = getTimerTime() + 15_000;
       while (acceptedPushes < 1 && getTimerTime() < deadline) {

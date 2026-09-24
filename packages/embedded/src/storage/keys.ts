@@ -7,12 +7,11 @@ const FLOAT_SCRATCH = new ArrayBuffer(8);
 const FLOAT_VIEW = new DataView(FLOAT_SCRATCH);
 
 /** Index column values in the store's own byte collation, framed as one length-prefixed key set. */
-export const ColKeys = {
-  empty: new Uint8Array([0, 0, 0, 0]),
-  encode(cols: ColValues): Uint8Array {
-    return frame((Array.isArray(cols) ? cols : Object.entries(cols)).map(([, value]) => value));
-  },
-};
+export const EMPTY_COL_KEYS = new Uint8Array([0, 0, 0, 0]);
+
+export function encodeColKeys(cols: ColValues): Uint8Array {
+  return frame((Array.isArray(cols) ? cols : Object.entries(cols)).map(([, value]) => value));
+}
 
 function frame(values: ColValue[]): Uint8Array {
   const keys = values.map(encodeColKey);

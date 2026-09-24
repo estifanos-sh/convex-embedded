@@ -43,21 +43,21 @@ interface Progress {
 
 type Scope = MergeDocScope<{ body?: string }>;
 
-const documentBodyApply = makeFunctionReference<
+const documentUpdateBody = makeFunctionReference<
   "mutation",
   { id: string; update: ArrayBuffer },
   null
->("documents:bodyApply");
-const documentTitleApply = makeFunctionReference<
+>("documents:updateBody");
+const documentUpdateTitle = makeFunctionReference<
   "mutation",
   { id: string; update: ArrayBuffer },
   null
->("documents:titleApply");
-const documentTransactionApply = makeFunctionReference<
+>("documents:updateTitle");
+const documentUpdate = makeFunctionReference<
   "mutation",
   { id: string; body: ArrayBuffer; title: ArrayBuffer },
   null
->("documents:transactionApply");
+>("documents:update");
 const CHUNK_BYTES = 16 * 1024;
 const MAX_PEAK_KIB = 256 * 1024;
 const TITLE = "paged field";
@@ -147,12 +147,12 @@ async function measure(request: Request): Promise<Result> {
       beforeApplyKiB = leader.buffer.byteLength / 1024;
       // A refused apply is the application's own mutation throwing inside its transaction: the
       // store commits nothing, so the authored group must not exist afterwards.
-      await mutate(documentBodyApply, { id: refuse ? missing : id, update });
+      await mutate(documentUpdateBody, { id: refuse ? missing : id, update });
       applied.push({ kind: "body", update: update.slice(0) });
       afterApplyKiB = leader.buffer.byteLength / 1024;
     });
     title = await openTitle(state, id, async (update) => {
-      await mutate(documentTitleApply, { id, update });
+      await mutate(documentUpdateTitle, { id, update });
       applied.push({ kind: "title", update: update.slice(0) });
     });
     phase = "container create";
@@ -247,7 +247,7 @@ async function measure(request: Request): Promise<Result> {
       group.text.insert({ target: group.root, at: { type: "end" }, text: TITLE });
       return null;
     });
-    await transaction.commit(documentTransactionApply, {
+    await transaction.commit(documentUpdate, {
       id,
       body: (await bodyStaged).update,
       title: (await titleStaged).update,
@@ -281,7 +281,7 @@ async function measure(request: Request): Promise<Result> {
     if (reopened === undefined || constructions() !== 2)
       throw new Error("fresh reopen did not construct a new WASM memory");
     body = await openBody(state, id, async (update) => {
-      await mutate(documentBodyApply, { id, update });
+      await mutate(documentUpdateBody, { id, update });
     });
     title = await openTitle(state, id, async () => undefined);
     if ((await readBytes(body, ref)) !== total) throw new Error("reopened field length changed");
@@ -314,10 +314,10 @@ async function measure(request: Request): Promise<Result> {
     const followerStarted = performance.now();
     for (const [index, entry] of applied.entries()) {
       phase = `follower apply ${index} ${entry.kind}`;
-      if (entry.kind === "body") await mutate(documentBodyApply, { id, update: entry.update });
+      if (entry.kind === "body") await mutate(documentUpdateBody, { id, update: entry.update });
       else if (entry.kind === "title")
-        await mutate(documentTitleApply, { id, update: entry.update });
-      else await mutate(documentTransactionApply, { id, body: entry.body, title: entry.title });
+        await mutate(documentUpdateTitle, { id, update: entry.update });
+      else await mutate(documentUpdate, { id, body: entry.body, title: entry.title });
       followerPeakKiB = Math.max(followerPeakKiB, follower.buffer.byteLength / 1024);
     }
     const followerApplyMs = performance.now() - followerStarted;

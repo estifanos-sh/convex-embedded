@@ -434,7 +434,7 @@ fn reverse_delivered_engine(root: Container, groups: &[Group]) -> Engine {
     engine
 }
 
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "all engine workloads share one Criterion matrix for comparable output"
 )]

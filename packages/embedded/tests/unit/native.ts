@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { FieldEngine, type Request } from "../../src/component/merge/engine";
-import { Known } from "../../src/component/merge/history";
+import { knownOf } from "../../src/component/merge/history";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { ClockTrie, type ContextLeaf as ClockEntry } from "../../src/merge/clock";
@@ -268,7 +268,7 @@ describe("native merge verification", () => {
         {
           groupId: candidate.group.id,
           height: 1n,
-          known: Known.of(candidate),
+          known: knownOf(candidate),
           root: candidate.root,
           context: candidate.context,
         },
@@ -329,7 +329,7 @@ describe("native merge verification", () => {
         {
           groupId: first.group.id,
           height: 1n,
-          known: Known.of(first),
+          known: knownOf(first),
           root: first.root,
           context: first.context,
         },

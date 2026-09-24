@@ -20,9 +20,3 @@ export {
   revisionValidator,
   type EmbeddedRevision,
 } from "./contract/revision";
-export {
-  Summary,
-  type SummaryContainer,
-  type SummaryOperation,
-  type SummaryRequirement,
-} from "./merge/summary";

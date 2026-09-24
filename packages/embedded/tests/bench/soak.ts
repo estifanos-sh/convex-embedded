@@ -269,7 +269,7 @@ describe("soak", () => {
       const hosted = (await Promise.all(pages.map((page) => readDemoProbe(page)))).flatMap(
         (probe) =>
           probe.settlements
-            .filter((settlement) => settlement.functionName === "documents:bodyApply")
+            .filter((settlement) => settlement.functionName === "documents:updateBody")
             .map((settlement) => settlement.hostedMs ?? 0),
       );
       log(

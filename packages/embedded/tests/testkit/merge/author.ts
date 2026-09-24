@@ -2,9 +2,10 @@ import { Frame, type GroupHeader } from "../../../src/merge/frame.js";
 import { compareBytes, concat, unhex, hex } from "../../../src/merge/identity.js";
 import {
   CONTAINER_KINDS,
-  Authored,
   type AuthoredOperation,
   type ContainerKind,
+  decodeAuthored,
+  encodeAuthored,
 } from "../../../src/merge/operation.js";
 import { ByteReader } from "../../../src/merge/bytes.js";
 import { refuse } from "../../../src/merge/refusal.js";
@@ -296,8 +297,8 @@ export class GroupAuthor {
 
   private push(operation: AuthoredOperation): Uint8Array {
     if (this.operations.length >= 256) refuse("limitExceeded");
-    const reader = new ByteReader(Authored.encode(operation));
-    const copied = Authored.decode(reader);
+    const reader = new ByteReader(encodeAuthored(operation));
+    const copied = decodeAuthored(reader);
     if (reader.rest.length > 0) refuse("trailingBytes");
     const id = concat(this.header.groupId, Uint8Array.of(this.operations.length));
     this.operations.push(copied);

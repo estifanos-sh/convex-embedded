@@ -25,6 +25,9 @@ unreachable_pub = "warn"
 pedantic = { level = "warn", priority = -1 }
 perf = { level = "deny", priority = -1 }
 let_underscore_must_use = "deny"
+# Every waiver says why, and one that stops applying fails the build.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
 # Memory. `large_enum_variant`, `box_collection` and `redundant_allocation` are already denied
 # through `perf`; these promote the pedantic ones and add nursery and restriction lints that catch
 # heap, stack, or WASM linear-memory growth, which the browser never returns.

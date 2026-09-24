@@ -9,8 +9,17 @@ import type {
   OperationOf,
 } from "../../merge/model.js";
 import type { AdmissionCode } from "../../merge/refusal.js";
-import { Depth } from "./depth.js";
-import { Fact, Known, Unanswerable, groupOf, ordinalOf, type History } from "./history.js";
+import { nestingOf } from "./depth.js";
+import {
+  type Fact,
+  type Known,
+  Unanswerable,
+  groupOf,
+  ordinalOf,
+  type History,
+  factOf,
+  knownOf,
+} from "./history.js";
 import { Pending } from "./pending.js";
 
 /**
@@ -218,7 +227,7 @@ export class Admission {
     }
     const existing = history.held(group.id);
     if (existing !== undefined) {
-      const same = existing.known.digest === Known.of(frame).digest;
+      const same = existing.known.digest === knownOf(frame).digest;
       return same ? { placed: null } : { refused: "duplicateIdentity" };
     }
     const chain = this.#chain(frame, later);
@@ -237,7 +246,7 @@ export class Admission {
     const clock = new Map(frame.context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
     const law = this.#laws({ group: candidate, clock }, later);
     if (law !== undefined) return { refused: law };
-    const known = pending.place(frame, context.height, Depth.of(candidate, pending).creates);
+    const known = pending.place(frame, context.height, nestingOf(candidate, pending).creates);
     return {
       placed: {
         groupId: group.id,
@@ -289,7 +298,7 @@ export class Admission {
     }
     const code = this.#publications(group);
     if (code !== undefined) return code;
-    const nesting = Depth.of(group, this.#history);
+    const nesting = nestingOf(group, this.#history);
     if (nesting.unknown) throw new Unanswerable();
     return nesting.exceeds ? "limitExceeded" : undefined;
   }
@@ -326,7 +335,7 @@ export class Admission {
     const own = from.group.operations[inside];
     const placed = own === undefined ? this.#placed(groupOf(id)) : undefined;
     const ordinal = own === undefined ? ordinalOf(id) : inside;
-    const fact = own === undefined ? placed?.operations[ordinal] : Fact.of(own);
+    const fact = own === undefined ? placed?.operations[ordinal] : factOf(own);
     const group: Named | undefined = own === undefined ? placed : from.group;
     if (group === undefined || fact === undefined) {
       return anchor ? "noncausalReference" : "unknownReference";

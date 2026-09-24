@@ -475,7 +475,10 @@ impl JsCommitOptions {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the flat record the caller passes"
+)]
 pub(crate) fn commit_options(
     source: Option<&str>,
     mutation_id: Option<String>,

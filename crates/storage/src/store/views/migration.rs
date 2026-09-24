@@ -354,7 +354,10 @@ impl DeletePhase<'_> {
 }
 
 impl RecordDisposition<'_> {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per column of the disposition row the binding passes flat"
+    )]
     pub fn write(
         &self,
         generation: i64,

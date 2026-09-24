@@ -1978,7 +1978,7 @@ mod tests {
     /// the text after — the same text the whole-engine comparison reaches — except for marks on
     /// scalars the delivery itself inserts, which the edits path leaves to a read.
     #[test]
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
         reason = "one generated history loop: draw, derive both ways, compare"
     )]

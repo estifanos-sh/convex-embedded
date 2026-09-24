@@ -19,7 +19,7 @@ const body = makeFunctionReference<"query", { id: string }, DocFieldCapability<{
   "documents:body",
 );
 const apply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
-  "documents:bodyApply",
+  "documents:updateBody",
 );
 const refuse = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
   "documents:bodyRefuse",
@@ -68,14 +68,17 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
       await until(() => row.localQueryResult() !== undefined);
       const before = rowUpdates;
 
-      const field = await step("field open", client.doc({ apply, args: { id }, capability: body }));
+      const field = await step(
+        "field open",
+        client.doc({ mutation: apply, args: { id }, query: body }),
+      );
       resources.push(field);
       const follower = new ConvexEmbeddedClient();
       resources.push(follower);
       await step("follower open", follower.open());
       const reading = await step(
         "follower field",
-        follower.doc({ apply, args: { id }, capability: body }),
+        follower.doc({ mutation: apply, args: { id }, query: body }),
       );
       resources.push(reading);
       let changes = 0;
@@ -122,7 +125,7 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
       });
       expect(JSON.stringify(ordinary).length).toBeLessThan(1024);
 
-      const refusing = await client.doc({ apply: refuse, args: { id }, capability: body });
+      const refusing = await client.doc({ mutation: refuse, args: { id }, query: body });
       resources.push(refusing);
       await expect(
         refusing.author((group) => {
@@ -153,7 +156,7 @@ for (const bytes of [32 * 1024, 1024 * 1024, 4 * 1024 * 1024]) {
       resources.push(client);
       const reopenedAt = performance.now();
       await client.open();
-      const reopened = await client.doc({ apply, args: { id }, capability: body });
+      const reopened = await client.doc({ mutation: apply, args: { id }, query: body });
       resources.push(reopened);
       const reopenedRead = await read(reopened, `${expected}!`);
       const reopenMs = performance.now() - reopenedAt;

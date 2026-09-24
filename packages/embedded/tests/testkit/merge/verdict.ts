@@ -84,7 +84,7 @@ export const update = (frames: readonly Uint8Array[]): ArrayBuffer =>
 /** The frame carried into `epoch`, or unchanged when it is not a frame a restore could rekey. */
 const rekeyed = (frame: Uint8Array, epoch: bigint): Uint8Array => {
   try {
-    return Update.rekey(frame, epoch);
+    return Update.decode(frame).rekey(epoch);
   } catch {
     return frame;
   }

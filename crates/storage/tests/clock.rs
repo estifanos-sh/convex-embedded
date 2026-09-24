@@ -1,10 +1,5 @@
 //! clock — migrated from the former inline `src/tests.rs`, reaching private internals only
 //! through `storage::testkit`. Run with `--features testkit`.
-#![allow(
-    clippy::too_many_lines,
-    clippy::unreadable_literal,
-    clippy::similar_names
-)]
 
 // The durable creation-time watermark. `EmbeddedStore` persists its high-water mark instead of
 // recovering it with `MAX(creation_time_ms)` per doc table, because no doc index leads with that

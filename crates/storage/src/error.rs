@@ -1,5 +1,3 @@
-#![allow(clippy::items_after_test_module)]
-
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -157,6 +155,19 @@ impl StorageError {
     }
 }
 
+/// The turso error is boxed to keep `StorageError` (and every `Result` in the crate) small.
+impl From<turso_core::LimboError> for StorageError {
+    fn from(source: turso_core::LimboError) -> Self {
+        Self::Turso(Box::new(source))
+    }
+}
+
+impl From<merge::EncodeError> for StorageError {
+    fn from(source: merge::EncodeError) -> Self {
+        Self::Unsatisfiable(format!("merge group cannot be authored: {source:?}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::StorageError;
@@ -264,18 +275,5 @@ mod tests {
         }
         .is_transient());
         assert!(!StorageError::Unsatisfiable("bad manifest".to_owned()).is_transient());
-    }
-}
-
-/// The turso error is boxed to keep `StorageError` (and every `Result` in the crate) small.
-impl From<turso_core::LimboError> for StorageError {
-    fn from(source: turso_core::LimboError) -> Self {
-        Self::Turso(Box::new(source))
-    }
-}
-
-impl From<merge::EncodeError> for StorageError {
-    fn from(source: merge::EncodeError) -> Self {
-        Self::Unsatisfiable(format!("merge group cannot be authored: {source:?}"))
     }
 }

@@ -1523,7 +1523,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear scenario reads best unsplit"
+    )]
     fn imported_groups_get_distinct_versions_and_losing_groups_leave_a_gap() {
         let store = store();
         let mut manifest = crate::types::MergeFieldManifest {

@@ -35,7 +35,10 @@ fn visited() -> usize {
     VISITED.with(std::cell::Cell::get)
 }
 
-#[cfg_attr(not(test), allow(unused_variables, reason = "counted only under test"))]
+#[cfg_attr(
+    not(test),
+    expect(unused_variables, reason = "counted only under test")
+)]
 pub(crate) fn visit(entries: usize) {
     #[cfg(test)]
     VISITED.with(|visited| visited.set(visited.get() + entries));

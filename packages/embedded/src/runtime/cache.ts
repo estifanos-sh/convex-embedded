@@ -1,7 +1,7 @@
 import { record, text } from "../lib/record";
 import { Pointer } from "../lib/pointer";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
-import { capability } from "../schema/document";
+import { decodeCapability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { Value } from "./value";
@@ -220,7 +220,7 @@ function idPositions(root: unknown): Set<string> {
       return;
     }
     const fields = record(value) ?? {};
-    if (capability(fields, "docField")) positions.add(`${pointer}/rowId`);
+    if (decodeCapability(fields, "docField")) positions.add(`${pointer}/rowId`);
     if (typeof fields._id === "string") positions.add(`${pointer}/_id`);
     for (const [key, child] of Object.entries(fields)) {
       walk(child, `${pointer}/${pointerPart(key)}`);

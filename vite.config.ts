@@ -49,6 +49,11 @@ export default defineConfig({
           "node packages/embedded/scripts/contract.ts && convex codegen --component-dir packages/embedded/src/component --typecheck disable && vp run @estifanos-sh/convex-embedded#build:ts",
         input: [{ auto: true }, "!packages/embedded/dist/**"],
       },
+      // The Shape rules `vp check` cannot express: `sgconfig.yml` lists them.
+      shape: {
+        command: "ast-grep scan",
+        input: ["sgconfig.yml", ".ast-grep/**", "packages/*/src/**/*.ts"],
+      },
       // `convex dev` resolves the component through `dist/` and only rebundles when its config
       // changes, so the touch runs on every invocation, cache hit or not.
       bindings: {

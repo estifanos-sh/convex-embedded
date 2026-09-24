@@ -967,9 +967,6 @@ describe("embedded module diagnostics", () => {
         "documents.ts",
         `import { replicated } from "./embedded";
 export const read = replicated.query({ merge: { documents: ["title"] } });
-export const { body, bodyApply } = replicated.doc("documents", "body", {
-  authorize: async () => undefined,
-});
 `,
       );
       await file(
@@ -984,18 +981,6 @@ export const { create, get, list, restore, remove } = revisions("documents");
 
       expect(bundle.diagnostics).toEqual([]);
       expect(bundle.manifest.documents).toEqual({
-        body: {
-          kind: "query",
-          placement: "replicated",
-          visibility: "public",
-          merge: { documents: [] },
-        },
-        bodyApply: {
-          kind: "mutation",
-          placement: "replicated",
-          visibility: "public",
-          merge: { documents: [] },
-        },
         read: {
           kind: "query",
           placement: "replicated",

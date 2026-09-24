@@ -32,71 +32,67 @@ export interface Known {
   readonly digest: string;
 }
 
-export const Fact = {
-  /** The fact a stored row spells, or `undefined` when it names no operation type or kind. */
-  decode(input: {
-    readonly type: string;
-    readonly containerId?: string;
-    readonly kind?: string;
-    readonly parentNodeId?: string | null;
-    readonly scalars?: number;
-    readonly depth?: number;
-  }): Fact | undefined {
-    const type = OPERATION_TYPES.find((each) => each === input.type);
-    const kind = CONTAINER_KINDS.find((each) => each === input.kind);
-    if (type === undefined || (input.kind !== undefined && kind === undefined)) return undefined;
-    return {
-      type,
-      ...(input.containerId === undefined ? {} : { containerId: input.containerId }),
-      ...(kind === undefined ? {} : { kind }),
-      ...(input.parentNodeId === undefined ? {} : { parentNodeId: input.parentNodeId }),
-      ...(input.scalars === undefined ? {} : { scalars: input.scalars }),
-      ...(input.depth === undefined ? {} : { depth: input.depth }),
-    };
-  },
+/** The fact a stored row spells, or `undefined` when it names no operation type or kind. */
+export function storedFact(input: {
+  readonly type: string;
+  readonly containerId?: string;
+  readonly kind?: string;
+  readonly parentNodeId?: string | null;
+  readonly scalars?: number;
+  readonly depth?: number;
+}): Fact | undefined {
+  const type = OPERATION_TYPES.find((each) => each === input.type);
+  const kind = CONTAINER_KINDS.find((each) => each === input.kind);
+  if (type === undefined || (input.kind !== undefined && kind === undefined)) return undefined;
+  return {
+    type,
+    ...(input.containerId === undefined ? {} : { containerId: input.containerId }),
+    ...(kind === undefined ? {} : { kind }),
+    ...(input.parentNodeId === undefined ? {} : { parentNodeId: input.parentNodeId }),
+    ...(input.scalars === undefined ? {} : { scalars: input.scalars }),
+    ...(input.depth === undefined ? {} : { depth: input.depth }),
+  };
+}
 
-  of(operation: Operation): Fact {
-    switch (operation.type) {
-      case "containerCreate":
-        return { type: operation.type, kind: operation.kind };
-      case "groupVisibilityAssign":
-        return { type: operation.type };
-      case "treeInsert":
-      case "treeMove":
-        return {
-          type: operation.type,
-          containerId: operation.containerId,
-          parentNodeId: operation.parentNodeId,
-        };
-      case "textInsert":
-        return {
-          type: operation.type,
-          containerId: operation.containerId,
-          scalars: Array.from(operation.text).length,
-        };
-      default:
-        return { type: operation.type, containerId: operation.containerId };
-    }
-  },
-};
+export function factOf(operation: Operation): Fact {
+  switch (operation.type) {
+    case "containerCreate":
+      return { type: operation.type, kind: operation.kind };
+    case "groupVisibilityAssign":
+      return { type: operation.type };
+    case "treeInsert":
+    case "treeMove":
+      return {
+        type: operation.type,
+        containerId: operation.containerId,
+        parentNodeId: operation.parentNodeId,
+      };
+    case "textInsert":
+      return {
+        type: operation.type,
+        containerId: operation.containerId,
+        scalars: Array.from(operation.text).length,
+      };
+    default:
+      return { type: operation.type, containerId: operation.containerId };
+  }
+}
 
-export const Known = {
-  /** A group as admission reads it; `depths` gives each container it creates its render depth. */
-  of(frame: Frame, depths: ReadonlyMap<string, number> = new Map()): Known {
-    const { group } = frame;
-    return {
-      id: group.id,
-      actorId: group.actorId,
-      counter: group.counter,
-      operations: group.operations.map((operation) => {
-        const fact = Fact.of(operation);
-        const depth = depths.get(operation.id);
-        return depth === undefined ? fact : { ...fact, depth };
-      }),
-      digest: hex(sha256Sync(frame.bytes)),
-    };
-  },
-};
+/** A group as admission reads it; `depths` gives each container it creates its render depth. */
+export function knownOf(frame: Frame, depths: ReadonlyMap<string, number> = new Map()): Known {
+  const { group } = frame;
+  return {
+    id: group.id,
+    actorId: group.actorId,
+    counter: group.counter,
+    operations: group.operations.map((operation) => {
+      const fact = factOf(operation);
+      const depth = depths.get(operation.id);
+      return depth === undefined ? fact : { ...fact, depth };
+    }),
+    digest: hex(sha256Sync(frame.bytes)),
+  };
+}
 
 /** The group an operation identity belongs to. */
 export const groupOf = (operation: string): string =>

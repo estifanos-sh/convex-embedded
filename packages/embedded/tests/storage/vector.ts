@@ -8,7 +8,6 @@ import type { FieldValue, GroupId, SequenceEntry, TreeEntry } from "../../src/me
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { Summary } from "../../src/merge/summary";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
@@ -68,13 +67,12 @@ type Group = PlanGroup<"map", FieldValue<unknown>>;
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
 const select = makeFunctionReference<"mutation", Forwarded, null>("drawings:select");
 
-/** An editor may change anything; a viewer nothing. The rule reads only each update's `Summary`. */
+/** An editor may change anything; a viewer nothing. The rule authorizes each whole field update. */
 type Role = "editor" | "viewer";
 function authorize(role: Role, updates: Forwarded): void {
   for (const field of FIELDS) {
     const update = updates[field];
     if (update === undefined) continue;
-    if (Summary.decode(update) === undefined) throw new Error("unreadable update");
     if (role === "viewer") throw new Error(`a viewer may not change ${field}`);
   }
 }
@@ -644,7 +642,7 @@ describe("vector-editor workload", () => {
     await b.close();
   });
 
-  test("the Summary rule refuses a viewer's selection edit and lands nothing; an editor's lands", async () => {
+  test("the role rule refuses a viewer's selection edit and lands nothing; an editor's lands", async () => {
     const world = new World();
     const device = await Device.open("authorize", world);
     await seed(device, 4, 2);
@@ -753,7 +751,7 @@ function fail(): never {
 }
 
 async function effect(field: FieldName, update: ArrayBuffer, id: string): Promise<MergeEffect> {
-  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
   return {

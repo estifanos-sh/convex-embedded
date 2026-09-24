@@ -99,18 +99,18 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
     if (!leftDocument || !rightDocument) throw new Error("Missing replicated editor document");
 
     const leftField: EditorField = await left.doc<{ id: Id<"documents"> }, EditorProjection, null>({
-      apply: api.documents.bodyApply,
+      mutation: api.documents.updateBody,
       args: { id: leftDocument._id },
-      capability: api.documents.body,
+      query: api.documents.body,
     });
     const rightField: EditorField = await right.doc<
       { id: Id<"documents"> },
       EditorProjection,
       null
     >({
-      apply: api.documents.bodyApply,
+      mutation: api.documents.updateBody,
       args: { id: rightDocument._id },
-      capability: api.documents.body,
+      query: api.documents.body,
     });
     try {
       const leftEditor = BlockNoteEditor.create({ initialContent: initial });

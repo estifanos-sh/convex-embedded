@@ -119,10 +119,6 @@ fn commit_authored(store: &EmbeddedStore, update: Vec<u8>, mutation_id: String) 
         .expect("commit benchmark authored update");
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "the seed performs the complete public author, commit, and cursor lifecycle outside timed reads"
-)]
 fn request(method: &str, args: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "address": {"kind": "text", "ref": null},
@@ -143,10 +139,6 @@ fn materialized_json(store: &EmbeddedStore, request: &serde_json::Value) -> Stri
         .into_json()
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one benchmark matrix keeps comparable public text operations beside their shared fixtures"
-)]
 fn ordered_text_author_and_materialize(c: &mut Criterion) {
     const INSERTED: &str = "The quick brown fox jumps over the lazy dog. ";
     let plan = serde_json::json!({

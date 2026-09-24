@@ -1,10 +1,5 @@
 //! ledger — migrated from the former inline `src/tests.rs`, reaching private internals only
 //! through `storage::testkit`. Run with `--features testkit`.
-#![allow(
-    clippy::too_many_lines,
-    clippy::unreadable_literal,
-    clippy::similar_names
-)]
 
 mod support;
 use storage::*;

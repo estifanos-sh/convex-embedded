@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { Authored } from "../../../src/merge/operation.js";
+import { decodeAuthored } from "../../../src/merge/operation.js";
 import { ByteReader } from "../../../src/merge/bytes.js";
 import { Refusal } from "../../../src/merge/refusal.js";
 
@@ -37,7 +37,7 @@ describe("refusing before allocating", () => {
             meter = result.meter;
           }
         } else {
-          Authored.decode(new ByteReader(bytes));
+          decodeAuthored(new ByteReader(bytes));
         }
       } catch (error) {
         if (!(error instanceof Refusal)) throw error;

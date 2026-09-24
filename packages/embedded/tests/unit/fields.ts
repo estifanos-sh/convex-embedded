@@ -1,6 +1,6 @@
 import { commitTsPlaceholder } from "../../src/runtime/value";
 import { Frame, Update } from "../../src/merge/frame";
-import { Known } from "../../src/component/merge/history";
+import { knownOf } from "../../src/component/merge/history";
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 
@@ -127,7 +127,7 @@ import * as fn from "../testkit/registered";
 import { at, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import type { Requirement } from "../../src/merge/requirement";
-import { Lineage, SEED_ACTOR, unhex } from "../../src/merge/identity";
+import { SEED_ACTOR, unhex, lineageKey } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -411,7 +411,7 @@ describe("merge maintenance", () => {
     ).payload;
     const bytes = checkpointOf(kept);
     const hash = await bytesHash(bytes);
-    const carried = Update.rekey(new Uint8Array(bytes), 2n).buffer;
+    const carried = Update.decode(new Uint8Array(bytes)).rekey(2n).buffer;
     const carriedHash = await bytesHash(carried);
     expect(carriedHash).not.toBe(hash);
     const revision = {
@@ -458,7 +458,7 @@ describe("merge maintenance", () => {
           groupId: `${"aa".repeat(16)}:0`,
           effectId: "kept",
           height: 1n,
-          digest: Known.of(Frame.decode(new Uint8Array(kept))).digest,
+          digest: knownOf(Frame.decode(new Uint8Array(kept))).digest,
         },
       ],
     });
@@ -915,7 +915,7 @@ describe("merge maintenance", () => {
     // A tail that fits the listed bound travels whole; past it, the newest commit's run is what
     // overflows the recent window, so only the cursor is carried.
     const run = Array.from({ length: 33 }, (_, index) => effect(index, 2n, index));
-    const lineage = await Lineage.key({
+    const lineage = await lineageKey({
       kind: "final",
       table: "documents",
       rowId: "documents:1",

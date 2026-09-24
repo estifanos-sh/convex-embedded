@@ -115,24 +115,24 @@ export type DocStatus = FieldStatus;
 /**
  * Connects a field's capability query to the mutation that persists authored updates.
  *
- * @typeParam Args Arguments shared by the capability query and apply mutation.
+ * @typeParam Args Arguments shared by the field query and its mutation.
  * @typeParam Capability The capability the query answers, naming one authorized field.
- * @typeParam MutationResult Result returned by the app's apply mutation.
+ * @typeParam MutationResult Result returned by the app's mutation.
  * @remarks The update bytes are opaque to the application and must be forwarded unchanged by
- * `apply`.
+ * `mutation`.
  */
 export interface FieldOptions<Args extends Record<string, Value>, Capability, MutationResult> {
-  capability: FunctionReference<"query", "public", Args, Capability>;
-  apply: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
+  query: FunctionReference<"query", "public", Args, Capability>;
+  mutation: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
   args: Args;
 }
 
 /**
  * Connects a document-field capability query to its update mutation.
  *
- * @typeParam Args Arguments shared by the capability query and apply mutation.
+ * @typeParam Args Arguments shared by the field query and its mutation.
  * @typeParam Projection Document projection materialized by the field.
- * @typeParam MutationResult Result returned by the app's apply mutation.
+ * @typeParam MutationResult Result returned by the app's mutation.
  */
 export type DocOptions<
   Args extends Record<string, Value>,
@@ -143,8 +143,8 @@ export type DocOptions<
 /**
  * Connects a text-field capability query to its update mutation.
  *
- * @typeParam Args Arguments shared by the capability query and apply mutation.
- * @typeParam MutationResult Result returned by the app's apply mutation.
+ * @typeParam Args Arguments shared by the field query and its mutation.
+ * @typeParam MutationResult Result returned by the app's mutation.
  */
 export type TextOptions<Args extends Record<string, Value>, MutationResult> = FieldOptions<
   Args,
@@ -155,8 +155,8 @@ export type TextOptions<Args extends Record<string, Value>, MutationResult> = Fi
 /**
  * Connects a count-field capability query to its update mutation.
  *
- * @typeParam Args Arguments shared by the capability query and apply mutation.
- * @typeParam MutationResult Result returned by the app's apply mutation.
+ * @typeParam Args Arguments shared by the field query and its mutation.
+ * @typeParam MutationResult Result returned by the app's mutation.
  */
 export type CountOptions<Args extends Record<string, Value>, MutationResult> = FieldOptions<
   Args,
@@ -167,9 +167,9 @@ export type CountOptions<Args extends Record<string, Value>, MutationResult> = F
 /**
  * Connects a set-field capability query to its update mutation.
  *
- * @typeParam Args Arguments shared by the capability query and apply mutation.
+ * @typeParam Args Arguments shared by the field query and its mutation.
  * @typeParam Member Value category admitted by the set field.
- * @typeParam MutationResult Result returned by the app's apply mutation.
+ * @typeParam MutationResult Result returned by the app's mutation.
  */
 export type SetOptions<Args extends Record<string, Value>, Member, MutationResult> = FieldOptions<
   Args,
@@ -207,7 +207,7 @@ function nativeAuthorResult(value: unknown): unknown {
     typeof fields.key === "string" &&
     (typeof fields.bytes === "string" || Array.isArray(fields.bytes))
   )
-    return wire.Identity.decode(fields);
+    return wire.decodeIdentity(fields);
   return Object.fromEntries(
     Object.entries(fields).map(([key, item]) => [key, nativeAuthorResult(item)]),
   );
@@ -226,7 +226,7 @@ function manifestEpoch(value: MergeManifest | undefined): bigint {
 
 /** An application-supplied identity, checked and copied before it names anything. */
 const copied = <S, K>(value: unknown): Identity<S, K> =>
-  wire.Identity.decode<S, K>(wire.Identity.encode(value));
+  wire.decodeIdentity<S, K>(wire.encodeIdentity(value));
 
 /**
  * One authorized collaborative field over a store's merge port: read handles over its root and
@@ -366,9 +366,9 @@ export class Field<
         JSON.stringify(plan.commands(result)),
       );
       const authored = Object.freeze({
-        id: wire.Identity.decode<S, "group">(executed.groupId),
+        id: wire.decodeIdentity<S, "group">(executed.groupId),
         result: plan.resolve(result, {
-          id: wire.Identity.decode(executed.groupId),
+          id: wire.decodeIdentity(executed.groupId),
           result: nativeAuthorResult(
             typeof executed.result === "string" ? JSON.parse(executed.result) : executed.result,
           ),
@@ -384,7 +384,7 @@ export class Field<
       assign: ({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) =>
         this.#publish(async () => {
           if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
-          const id = wire.Identity.encode(targetGroupId);
+          const id = wire.encodeIdentity(targetGroupId);
           const encoded = await this.#field.visibility(
             this.address.kind,
             { bytes: Uint8Array.from(id.bytes), key: id.key },
@@ -392,8 +392,8 @@ export class Field<
           );
           await this.apply(encoded.update.buffer);
           return {
-            id: wire.Identity.decode<S, "group">(encoded.groupId),
-            operationId: wire.Identity.decode<S, "operation">(encoded.operationId),
+            id: wire.decodeIdentity<S, "group">(encoded.groupId),
+            operationId: wire.decodeIdentity<S, "operation">(encoded.operationId),
           };
         }),
     }),
@@ -474,12 +474,12 @@ export class Field<
       paginationOpts: PaginationOpts;
     }): Promise<Page<MaterializedChange<S>>> => {
       this.#ready();
-      const page = wire.Pagination.encode(paginationOpts);
+      const page = wire.pagination(paginationOpts);
       const request: MergeChangePageRequest = {
         limit: page.numItems,
         ...(page.cursor === null ? {} : { cursor: page.cursor }),
       };
-      return wire.Changes.decode<S>(await this.port.change.list(this.#at, request));
+      return wire.changes<S>(await this.port.change.list(this.#at, request));
     },
     subscribe: ({ listener }: { listener: () => void }) => {
       this.#ready();
@@ -548,10 +548,10 @@ export class Field<
     request: wire.Request<S, Kind, M>,
   ): Promise<wire.Result<S, Kind, M>> {
     this.#ready();
-    const answer = await this.#queue(JSON.stringify(wire.Request.encode(request)));
+    const answer = await this.#queue(JSON.stringify(wire.request(request)));
     if ("error" in answer) throw new Error(answer.error);
     if (answer.value === null) throw new Error("Authorized merge field has no materialized state");
-    return wire.Result.decode(request, JSON.parse(answer.value));
+    return wire.result(request, JSON.parse(answer.value));
   }
 
   /**

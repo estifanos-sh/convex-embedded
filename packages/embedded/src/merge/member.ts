@@ -17,7 +17,7 @@ export class MemberSchema {
 
   /** Refuses the whole update with `memberSchemaMismatch` when any member it adds does not match. */
   check(update: Uint8Array): void {
-    for (const frame of Update.frames(Update.decode(update))) {
+    for (const frame of Update.decode(update).frames) {
       for (const operation of frame.operations) {
         if (operation.type === "setAdd" && !admits(this.#validator, operation.value)) {
           refuse("memberSchemaMismatch");

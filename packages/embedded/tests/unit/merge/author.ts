@@ -4,11 +4,11 @@ import { bytesFromHex } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
-import { Frame, Prelude } from "../../../src/merge/frame.js";
+import { Frame, decodePrelude } from "../../../src/merge/frame.js";
 import { hex } from "../../../src/merge/identity.js";
-import { Authored, OPERATION_TYPES } from "../../../src/merge/operation.js";
+import { OPERATION_TYPES, decodeAuthored, encodeAuthored } from "../../../src/merge/operation.js";
 import { ByteReader } from "../../../src/merge/bytes.js";
-import { Value } from "../../../src/merge/value.js";
+import { encodeValue } from "../../../src/merge/value.js";
 
 const operations = readMergeFixture<{
   cases: { name: string; inputHex: string; expected: { status: string; type?: string } }[];
@@ -22,9 +22,9 @@ const valid = <T extends { expected: { status: string } }>(all: T[]): T[] =>
 describe("the operation encoder is the decoder's own grammar", () => {
   for (const scenario of valid(operations.cases)) {
     it(`re-encodes ${scenario.name} byte for byte`, () => {
-      const decoded = Authored.decode(new ByteReader(bytesFromHex(scenario.inputHex)));
+      const decoded = decodeAuthored(new ByteReader(bytesFromHex(scenario.inputHex)));
       expect(decoded.type).toBe(scenario.expected.type);
-      expect(hex(Authored.encode(decoded))).toBe(scenario.inputHex);
+      expect(hex(encodeAuthored(decoded))).toBe(scenario.inputHex);
     });
   }
 
@@ -46,7 +46,7 @@ describe("the value encoder is the decoder's own grammar", () => {
       const decoded = decodeValue(bytesFromHex(scenario.inputHex));
       expect(decoded.status).toBe("valid");
       if (decoded.status !== "valid") return;
-      expect(hex(Value.encode(decoded.value))).toBe(scenario.inputHex);
+      expect(hex(encodeValue(decoded.value))).toBe(scenario.inputHex);
     });
   }
 });
@@ -62,7 +62,7 @@ describe("authoring one atomic group", () => {
     const frame = new Frame(header, [
       { type: "cellAssign", address: null, value: { kind: "string", value: "hi" } },
     ]).bytes;
-    const prelude = Prelude.decode(frame, frame.length);
+    const prelude = decodePrelude(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", declaredBytes: frame.length });
   });
 
@@ -83,7 +83,7 @@ describe("authoring a visibility control", () => {
     const frame = new Frame(header, [
       { type: "groupVisibilityAssign", groupId: target, visible: false },
     ]).bytes;
-    const prelude = Prelude.decode(frame, frame.length);
+    const prelude = decodePrelude(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", operationCount: 1 });
 
     const [operation] = Frame.decode(frame).operations;

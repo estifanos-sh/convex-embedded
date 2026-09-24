@@ -244,7 +244,7 @@ const mergeModules = {
     args: { id: v.id("documents") },
     handler: (_ctx, { id }) => textField("documents", id, "body"),
   }),
-  bodyApply: mergeFunctions.mutation({
+  updateBody: mergeFunctions.mutation({
     merge: { documents: [] },
     args: { id: v.id("documents"), update: v.bytes() },
     handler: async (ctx, { id, update }) => {
@@ -256,9 +256,11 @@ const mergeModules = {
 const mergeBody = makeFunctionReference<"query", { id: string }, TextFieldCapability>(
   "documents:body",
 );
-const mergeBodyApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
-  "documents:bodyApply",
-);
+const mergeUpdateBody = makeFunctionReference<
+  "mutation",
+  { id: string; update: ArrayBuffer },
+  null
+>("documents:updateBody");
 const createMergeDocument = makeFunctionReference<
   "mutation",
   { body: string; title: string },
@@ -303,7 +305,7 @@ const pagedModules = {
     args: { id: v.id("documents") },
     handler: (_ctx, { id }) => docField("documents", id, "body"),
   }),
-  bodyApply: pagedFunctions.mutation({
+  updateBody: pagedFunctions.mutation({
     merge: { documents: [] },
     args: { id: v.id("documents"), update: v.bytes() },
     handler: async (ctx, { id, update }) => {
@@ -335,9 +337,11 @@ const getPagedDocument = makeFunctionReference<
   { id: string },
   { body: DocFieldCapability<{ body?: Value }>; title: string }
 >("documents:get");
-const pagedBodyApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
-  "documents:bodyApply",
-);
+const pagedUpdateBody = makeFunctionReference<
+  "mutation",
+  { id: string; update: ArrayBuffer },
+  null
+>("documents:updateBody");
 
 describe("current embedded client", () => {
   test("devtools resets only a failed local store before reopening the client", async () => {
@@ -536,9 +540,9 @@ describe("current embedded client", () => {
       await client.open();
       const id = await client.mutation(createMergeDocument, { body: "abc", title: "one" });
       const field = await client.text({
-        apply: mergeBodyApply,
+        mutation: mergeUpdateBody,
         args: { id },
-        capability: mergeBody,
+        query: mergeBody,
       });
       expect(field.status.get()).toMatchObject({ lifecycle: "ready", error: null });
       const statuses: string[] = [];
@@ -645,9 +649,9 @@ describe("current embedded client", () => {
       const beforeContent = rowUpdates;
 
       const field = await client.doc({
-        apply: pagedBodyApply,
+        mutation: pagedUpdateBody,
         args: { id },
-        capability: pagedBody,
+        query: pagedBody,
       });
       closeField = () => field.close();
       let fieldChanges = 0;
@@ -692,9 +696,9 @@ describe("current embedded client", () => {
       });
       await client.open();
       const reopenedField = await client.doc({
-        apply: pagedBodyApply,
+        mutation: pagedUpdateBody,
         args: { id },
-        capability: pagedBody,
+        query: pagedBody,
       });
       closeField = () => reopenedField.close();
       const body = await reopenedField.root.get({ key: "body" });

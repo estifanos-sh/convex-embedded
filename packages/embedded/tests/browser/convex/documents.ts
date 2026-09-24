@@ -3,7 +3,7 @@ import { v, type Infer } from "convex/values";
 import { replicated } from "./embedded";
 import {
   body as documentsBody,
-  bodyApply as documentsBodyApply,
+  updateBody as documentsUpdateBody,
   del as documentsDel,
   read as documentsRead,
   write as documentsWrite,
@@ -89,19 +89,19 @@ export const body = replicated.query({
     delegate(documentsBody, ctx, args),
 });
 
-export const bodyApply = replicated.mutation({
-  // Mirrors `replicated.doc`: the apply discloses no merge field, so the body is never rendered.
+export const updateBody = replicated.mutation({
+  // The apply discloses no merge field, so the body is never rendered.
   merge: { documents: [] },
   args: { id: v.id("documents"), update: v.bytes() },
   returns: v.null(),
-  handler: (ctx, args): Promise<null> => delegate(documentsBodyApply, ctx, args),
+  handler: (ctx, args): Promise<null> => delegate(documentsUpdateBody, ctx, args),
 });
 
 /**
  * The title's own apply, and one mutation forwarding a body and a title update together: the
  * atomic boundary a multi-field `Transaction` commits through. Neither discloses a merge field.
  */
-export const titleApply = replicated.mutation({
+export const updateTitle = replicated.mutation({
   merge: { documents: [] },
   args: { id: v.id("documents"), update: v.bytes() },
   returns: v.null(),
@@ -111,7 +111,7 @@ export const titleApply = replicated.mutation({
   },
 });
 
-export const transactionApply = replicated.mutation({
+export const update = replicated.mutation({
   merge: { documents: [] },
   args: { id: v.id("documents"), body: v.bytes(), title: v.bytes() },
   returns: v.null(),

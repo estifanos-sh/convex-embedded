@@ -21,7 +21,7 @@ import type {
 import { hashDocument } from "../lib/hash";
 import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
-import { capability, docField } from "../schema/document";
+import { decodeCapability, docField } from "../schema/document";
 import { disclosedFields, type DisclosureMap } from "../schema/disclosure";
 import {
   type EmbeddedDatabaseWriter,
@@ -864,7 +864,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
     if (
       meta.kind === "doc" &&
       meta.paged === true &&
-      capability(initial, "docField") === undefined
+      decodeCapability(initial, "docField") === undefined
     ) {
       throw new Error(
         `insert: ${def.name}.${meta.field} paged document must be its docField capability`,
@@ -954,9 +954,9 @@ function assignFieldPath(value: Record<string, unknown>, field: string, next: un
   if (last === undefined) return;
   let cursor = value;
   for (const segment of segments) {
-    const child = Value.plain(cursor[segment]);
-    cursor[segment] = child ?? {};
-    cursor = cursor[segment] as Record<string, unknown>;
+    const child: Record<string, unknown> = Value.plain(cursor[segment]) ?? {};
+    cursor[segment] = child;
+    cursor = child;
   }
   cursor[last] = Value.clone(next);
 }

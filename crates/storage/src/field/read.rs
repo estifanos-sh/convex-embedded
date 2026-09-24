@@ -2942,7 +2942,7 @@ mod tests {
     }
 
     #[test]
-    #[allow(
+    #[expect(
         clippy::too_many_lines,
         reason = "the mark, hidden-anchor, and pagination assertions share one materialized field"
     )]

@@ -2,14 +2,14 @@ import { Closure, Context } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import type { Doc, QueryCtx } from "../server";
 import { Admission } from "./admission.js";
-import { Fact, Unanswerable, type Held, type History } from "./history.js";
+import { Unanswerable, type Held, type History, storedFact } from "./history.js";
 
 type Field = Doc<"fields">;
 
 /** A group row's own facts, or `undefined` for a row written before rows carried them. */
 const known = (row: Doc<"groups">): Held | undefined => {
   if (row.operations === undefined || row.digest === undefined) return undefined;
-  const operations = row.operations.map((operation) => Fact.decode(operation));
+  const operations = row.operations.map((operation) => storedFact(operation));
   const facts = operations.flatMap((fact) => (fact === undefined ? [] : [fact]));
   if (facts.length !== operations.length) return undefined;
   const split = row.groupId.lastIndexOf(":");

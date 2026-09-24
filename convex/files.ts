@@ -60,18 +60,3 @@ export const resolve = replicated.query({
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
-
-export const metadata = replicated.query({
-  args: { storageId: v.id("_storage") },
-  returns: v.union(v.object({ contentType: v.optional(v.string()), size: v.number() }), v.null()),
-  handler: async (ctx, args) => {
-    const file = await ctx.db.system.get(args.storageId);
-    return file ? { contentType: file.contentType, size: file.size } : null;
-  },
-});
-
-export const url = replicated.query({
-  args: { storageId: v.id("_storage") },
-  returns: v.union(v.string(), v.null()),
-  handler: async (ctx, args) => await ctx.storage.getUrl(args.storageId),
-});

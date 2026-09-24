@@ -38,7 +38,7 @@ const CAPABILITY_KINDS: ReadonlySet<string> = new Set<MergeFieldCapabilityKind>(
 ]);
 
 /** The value as a capability of `kind` (any kind when omitted), or `undefined`. */
-export function capability<Kind extends MergeFieldCapabilityKind = MergeFieldCapabilityKind>(
+export function decodeCapability<Kind extends MergeFieldCapabilityKind = MergeFieldCapabilityKind>(
   value: unknown,
   kind?: Kind,
 ): MergeFieldCapability<Kind> | undefined {

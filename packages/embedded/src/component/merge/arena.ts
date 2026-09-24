@@ -1,7 +1,7 @@
 import { sha256Digest } from "../../lib/sha";
 import { compareBytes, hex, unhex } from "../../merge/identity";
 import type { MergeScalar } from "../../merge/model";
-import { ContainerKind } from "../../merge/operation";
+import { containerKind } from "../../merge/operation";
 import { record } from "../../lib/record";
 import { comparePriority } from "../../merge/state";
 import type { Frame } from "../../merge/frame";
@@ -16,6 +16,15 @@ const LEVELS = 3;
 const DIGEST = 32;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+/** One clock leaf as the clock stores it: three strings, or `undefined`. */
+const leaf = (value: unknown): readonly [string, string, string] | undefined => {
+  if (!Array.isArray(value) || value.length !== 3) return undefined;
+  const [actor, counter, digest]: unknown[] = value;
+  return typeof actor === "string" && typeof counter === "string" && typeof digest === "string"
+    ? [actor, counter, digest]
+    : undefined;
+};
 
 /** One group as the arena indexes it: every field is a function of the group's frame alone. */
 export interface ArenaRecord {
@@ -102,7 +111,7 @@ const scalar = (value: unknown): MergeScalar | undefined => {
     }
     case "container": {
       const containerId = text("containerId");
-      const kind = ContainerKind.decode(fields.kind);
+      const kind = containerKind(fields.kind);
       if (containerId === undefined || kind === undefined) return undefined;
       return { type: "container", containerId, kind };
     }
@@ -233,10 +242,13 @@ export class Arena<Ctx extends QueryCtx = QueryCtx> {
 
   /** The causal page: the clock's leaves in actor order beside the root they digest to. */
   static causal(clock: ArrayBuffer): ArenaPage {
-    const { root, leaves } = JSON.parse(decoder.decode(clock)) as {
-      root: string;
-      leaves: [string, string, string][];
-    };
+    const parsed = record(JSON.parse(decoder.decode(clock)));
+    const root = parsed?.root;
+    const stored: unknown[] | undefined = Array.isArray(parsed?.leaves) ? parsed.leaves : undefined;
+    const leaves = (stored ?? []).map(leaf).filter((each) => each !== undefined);
+    if (typeof root !== "string" || stored === undefined || leaves.length !== stored.length) {
+      throw new Error("A stored clock is not a root and its leaves.");
+    }
     const bytes = encoder.encode(
       JSON.stringify([root, leaves.toSorted(([left], [right]) => (left < right ? -1 : 1))]),
     );

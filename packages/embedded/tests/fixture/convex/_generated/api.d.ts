@@ -9,9 +9,11 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as benchmark from "../benchmark.js";
 import type * as contract from "../contract.js";
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
+import type * as files from "../files.js";
 import type * as hosted from "../hosted.js";
 import type * as invalid from "../invalid.js";
 import type * as migrations from "../migrations.js";
@@ -21,7 +23,6 @@ import type * as rev from "../rev.js";
 import type * as schedule from "../schedule.js";
 import type * as seed from "../seed.js";
 import type * as time from "../time.js";
-import type * as upload from "../upload.js";
 
 import type {
   ApiFromModules,
@@ -31,9 +32,11 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  benchmark: typeof benchmark;
   contract: typeof contract;
   documents: typeof documents;
   embedded: typeof embedded;
+  files: typeof files;
   hosted: typeof hosted;
   invalid: typeof invalid;
   migrations: typeof migrations;
@@ -43,7 +46,6 @@ declare const fullApi: ApiFromModules<{
   schedule: typeof schedule;
   seed: typeof seed;
   time: typeof time;
-  upload: typeof upload;
 }>;
 
 /**

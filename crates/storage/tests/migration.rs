@@ -343,7 +343,10 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear scenario reads best unsplit"
+)]
 fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
     let path = storage::testkit::Scratch::path("migration_result_projection_guard.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { ClockTrie, type ContextLeaf as ClockEntry } from "../../../src/merge/clock.js";
-import { Lineage, unhex } from "../../../src/merge/identity.js";
+import { unhex, lineageKey } from "../../../src/merge/identity.js";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -30,10 +30,10 @@ const corpus = JSON.parse(
 };
 
 /** The corpus names lineages by label; the key is derived from the parts, as production does. */
-const lineageKey = async (label: string): Promise<Uint8Array> => {
+const labelKey = async (label: string): Promise<Uint8Array> => {
   const lineage = corpus.lineages.find((candidate) => candidate.label === label)!;
   return unhex(
-    await Lineage.key({
+    await lineageKey({
       kind: "final",
       table: lineage.table,
       rowId: lineage.hostedRowId,
@@ -57,7 +57,7 @@ describe("sparse causal-context clock", () => {
   it("reproduces every published context root", async () => {
     expect(corpus.contexts.length).toBeGreaterThan(0);
     for (const context of corpus.contexts) {
-      const key = await lineageKey(context.lineage);
+      const key = await labelKey(context.lineage);
       expect(
         ClockTrie.of(expand(context.entryRuns)).root(key, BigInt(context.epoch)),
         context.name,
@@ -67,7 +67,7 @@ describe("sparse causal-context clock", () => {
 
   it("reaches every published root one entry at a time through the persistent trie", async () => {
     for (const context of corpus.contexts) {
-      const key = await lineageKey(context.lineage);
+      const key = await labelKey(context.lineage);
       const entries = expand(context.entryRuns);
       // Insert in an order unrelated to the sorted trie order, replacing some actors on the way,
       // so the incremental path covers what the batch build derives from the final set alone.

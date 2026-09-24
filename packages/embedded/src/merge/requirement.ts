@@ -17,7 +17,7 @@
 import { framed, optional, u8, vu32, type ByteReader } from "./bytes.js";
 import { concat, hex } from "./identity.js";
 import { refuse } from "./refusal.js";
-import { Value, type MergeValue } from "./value.js";
+import { type MergeValue, decodeValue, encodeValue } from "./value.js";
 
 const OPERATION_ID_BYTES = 25;
 const SCALAR_ID_BYTES = 27;
@@ -134,7 +134,7 @@ const readSelector = (reader: ByteReader): RequirementSelector => {
     });
   }
   if (tag === 0x00) return Object.freeze({ kind: "cell" });
-  if (tag === 0x02) return Object.freeze({ kind: "set", member: Value.decode(reader) });
+  if (tag === 0x02) return Object.freeze({ kind: "set", member: decodeValue(reader) });
   if (tag === 0x03) return Object.freeze({ kind: "node", node: identity(reader) });
   if (tag === 0x04) return Object.freeze({ kind: "element", element: identity(reader) });
   if (tag !== 0x01) refuse("unknownTag");
@@ -155,7 +155,7 @@ const selector = (selection: RequirementSelector): Uint8Array => {
     case "map":
       return concat(u8(0x01), framed(encoder.encode(selection.key)));
     case "set":
-      return concat(u8(0x02), Value.encode(selection.member));
+      return concat(u8(0x02), encodeValue(selection.member));
     case "node":
       return concat(u8(0x03), selection.node);
     case "element":
@@ -170,49 +170,47 @@ const selector = (selection: RequirementSelector): Uint8Array => {
   }
 };
 
-export const Requirement = {
-  /** One record whose tag the caller has already consumed. */
-  decode(reader: ByteReader): Requirement {
-    const marker = reader.byte();
-    if (marker !== 0x00 && marker !== 0x01) refuse("unknownTag");
-    const address = marker === 0x00 ? null : identity(reader);
-    const selection = readSelector(reader);
-    const holds = reader.byte();
-    if (holds !== 0x00 && holds !== 0x01) refuse("unknownTag");
-    if (selection.kind === "sequenceRange" || selection.kind === "textRange") {
-      if (holds !== 0x01) refuse("nonCanonical");
-      return Object.freeze({
-        address,
-        selector: selection,
-        holds: "members",
-        members: readMembers(reader, selection.kind),
-      });
-    }
-    if (holds !== 0x00) refuse("nonCanonical");
-    const present = reader.byte();
-    if (present !== 0x00 && present !== 0x01) refuse("nonCanonical");
+/** One record whose tag the caller has already consumed. */
+export function decodeRequirement(reader: ByteReader): Requirement {
+  const marker = reader.byte();
+  if (marker !== 0x00 && marker !== 0x01) refuse("unknownTag");
+  const address = marker === 0x00 ? null : identity(reader);
+  const selection = readSelector(reader);
+  const holds = reader.byte();
+  if (holds !== 0x00 && holds !== 0x01) refuse("unknownTag");
+  if (selection.kind === "sequenceRange" || selection.kind === "textRange") {
+    if (holds !== 0x01) refuse("nonCanonical");
     return Object.freeze({
       address,
       selector: selection,
-      holds: "operation",
-      operation: present === 0x00 ? null : identity(reader),
+      holds: "members",
+      members: readMembers(reader, selection.kind),
     });
-  },
+  }
+  if (holds !== 0x00) refuse("nonCanonical");
+  const present = reader.byte();
+  if (present !== 0x00 && present !== 0x01) refuse("nonCanonical");
+  return Object.freeze({
+    address,
+    selector: selection,
+    holds: "operation",
+    operation: present === 0x00 ? null : identity(reader),
+  });
+}
 
-  encode(requirement: Requirement): Uint8Array {
-    return concat(
-      u8(REQUIREMENT_TAG),
-      optional(requirement.address),
-      selector(requirement.selector),
-      requirement.holds === "members"
-        ? concat(u8(0x01), vu32(requirement.members.length), ...requirement.members)
-        : concat(u8(0x00), optional(requirement.operation)),
-    );
-  },
+export function encodeRequirement(requirement: Requirement): Uint8Array {
+  return concat(
+    u8(REQUIREMENT_TAG),
+    optional(requirement.address),
+    selector(requirement.selector),
+    requirement.holds === "members"
+      ? concat(u8(0x01), vu32(requirement.members.length), ...requirement.members)
+      : concat(u8(0x00), optional(requirement.operation)),
+  );
+}
 
-  /** What a requirement selects, spelled so two requirements on one selection spell it alike. */
-  target(requirement: Requirement): string {
-    const address = requirement.address === null ? "" : hex(requirement.address);
-    return `${address}/${hex(selector(requirement.selector))}`;
-  },
-};
+/** What a requirement selects, spelled so two requirements on one selection spell it alike. */
+export function requirementTarget(requirement: Requirement): string {
+  const address = requirement.address === null ? "" : hex(requirement.address);
+  return `${address}/${hex(selector(requirement.selector))}`;
+}

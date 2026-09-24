@@ -135,7 +135,7 @@ fn options(source: &str) -> CommitOptions {
     }
 }
 
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "all commit cases share one benchmark group and setup for comparable output"
 )]

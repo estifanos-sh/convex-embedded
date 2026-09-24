@@ -55,7 +55,7 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   const origin = new FieldEngine(3n);
   origin.import(checkpoint([first, second, third]).buffer);
 
-  const carried = Update.rekey(checkpoint([first, second, third]), 7n);
+  const carried = Update.decode(checkpoint([first, second, third])).rekey(7n);
   const restored = new FieldEngine(7n);
   restored.import(carried.buffer);
 
@@ -70,10 +70,10 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   expect(clock(restored).root).not.toBe(clock(origin).root);
   expect(restored.materialize("doc")).toEqual(origin.materialize("doc"));
 
-  const lone = Update.rekey(first, 7n);
+  const lone = Update.decode(first).rekey(7n);
   expect(lone.length).toBe(first.length);
   expect(Frame.decode(lone).group.epoch).toBe("7");
-  expect(Update.rekey(lone, 3n)).toEqual(first);
+  expect(Update.decode(lone).rekey(3n)).toEqual(first);
 });
 
 describe("hostile rekey cases", () => {

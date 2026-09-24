@@ -10,7 +10,13 @@
 import { framed, optional, u8, vu32, type ByteReader } from "./bytes.js";
 import { compareBytes, concat } from "./identity.js";
 import { refuse } from "./refusal.js";
-import { Magnitude, Value, type MergeValue } from "./value.js";
+import {
+  type MergeValue,
+  decodeMagnitude,
+  encodeMagnitude,
+  decodeValue,
+  encodeValue,
+} from "./value.js";
 
 const OPERATION_ID_BYTES = 25;
 const GROUP_ID_BYTES = 24;
@@ -23,12 +29,10 @@ export const CONTAINER_KINDS = ["cell", "count", "set", "map", "sequence", "text
 
 export type ContainerKind = (typeof CONTAINER_KINDS)[number];
 
-export const ContainerKind = {
-  /** The container kind a value names, or `undefined`. */
-  decode(value: unknown): ContainerKind | undefined {
-    return CONTAINER_KINDS.find((kind) => kind === value);
-  },
-};
+/** The container kind a value names, or `undefined`. */
+export function containerKind(value: unknown): ContainerKind | undefined {
+  return CONTAINER_KINDS.find((kind) => kind === value);
+}
 
 export type OperationType = (typeof OPERATION_TYPES)[number];
 
@@ -244,18 +248,18 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
     case "cellAssign":
     case "setAdd":
     case "setRetract":
-      return { type, address, value: Value.decode(reader) };
+      return { type, address, value: decodeValue(reader) };
     case "countAdd":
-      return { type, address, delta: Magnitude.decode(reader) };
+      return { type, address, delta: decodeMagnitude(reader) };
     case "mapAssign": {
       const key = readString(reader);
-      return { type, address, key, value: Value.decode(reader) };
+      return { type, address, key, value: decodeValue(reader) };
     }
     case "mapRetract":
       return { type, address, key: readString(reader) };
     case "sequenceInsert": {
       const after = readOptional(reader, operationId);
-      return { type, address, after, value: Value.decode(reader) };
+      return { type, address, after, value: decodeValue(reader) };
     }
     case "sequenceMove": {
       const elementId = operationId();
@@ -285,7 +289,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
     case "textMarkAssign": {
       const scalarIds = readScalarIds(reader);
       const key = readString(reader);
-      const value = Value.decode(reader);
+      const value = decodeValue(reader);
       return { type, address, scalarIds, key, value, affinity: readAffinity(reader) };
     }
     case "textMarkRetract": {
@@ -296,7 +300,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
     case "treeInsert": {
       const parent = readOptional(reader, operationId);
       const after = readOptional(reader, operationId);
-      return { type, address, parent, after, value: Value.decode(reader) };
+      return { type, address, parent, after, value: decodeValue(reader) };
     }
     case "treeMove": {
       const nodeId = operationId();
@@ -340,128 +344,94 @@ const scalarIds = (ids: readonly Uint8Array[]): Uint8Array => {
   );
 };
 
-export const Authored = {
-  decode(reader: ByteReader): AuthoredOperation {
-    const tag = reader.byte();
-    const type = OPERATION_TYPES[tag];
-    if (type === undefined) refuse("unknownTag");
-    return readPayload(reader, type);
-  },
+export function decodeAuthored(reader: ByteReader): AuthoredOperation {
+  const tag = reader.byte();
+  const type = OPERATION_TYPES[tag];
+  if (type === undefined) refuse("unknownTag");
+  return readPayload(reader, type);
+}
 
-  encode(operation: AuthoredOperation): Uint8Array {
-    const tag = u8(OPERATION_TYPES.indexOf(operation.type));
-    switch (operation.type) {
-      case "containerCreate":
-        return concat(tag, u8(operation.kind));
-      case "groupVisibilityAssign":
-        return concat(tag, operation.groupId, u8(operation.visible ? 0x01 : 0x00));
-      case "cellAssign":
-      case "setAdd":
-      case "setRetract":
-        return concat(tag, optional(operation.address), Value.encode(operation.value));
-      case "countAdd":
-        return concat(tag, optional(operation.address), Magnitude.encode(operation.delta));
-      case "mapAssign":
-        return concat(
-          tag,
-          optional(operation.address),
-          framed(operation.key),
-          Value.encode(operation.value),
-        );
-      case "mapRetract":
-        return concat(tag, optional(operation.address), framed(operation.key));
-      case "sequenceInsert":
-        return concat(
-          tag,
-          optional(operation.address),
-          optional(operation.after),
-          Value.encode(operation.value),
-        );
-      case "sequenceMove":
-        return concat(
-          tag,
-          optional(operation.address),
-          operation.elementId,
-          optional(operation.after),
-        );
-      case "sequenceRetract":
-        return concat(tag, optional(operation.address), operation.elementId);
-      case "textInsert":
-        return concat(
-          tag,
-          optional(operation.address),
-          optional(operation.after),
-          framed(operation.text),
-        );
-      case "textRetract":
-        return concat(tag, optional(operation.address), scalarIds(operation.scalarIds));
-      case "textMarkAssign":
-        return concat(
-          tag,
-          optional(operation.address),
-          scalarIds(operation.scalarIds),
-          framed(operation.key),
-          Value.encode(operation.value),
-          u8(operation.affinity),
-        );
-      case "textMarkRetract":
-        return concat(
-          tag,
-          optional(operation.address),
-          scalarIds(operation.scalarIds),
-          framed(operation.key),
-          u8(operation.affinity),
-        );
-      case "treeInsert":
-        return concat(
-          tag,
-          optional(operation.address),
-          optional(operation.parent),
-          optional(operation.after),
-          Value.encode(operation.value),
-        );
-      case "treeMove":
-        return concat(
-          tag,
-          optional(operation.address),
-          operation.nodeId,
-          optional(operation.parent),
-          optional(operation.after),
-        );
-      case "treeRetract":
-        return concat(tag, optional(operation.address), operation.nodeId);
-    }
-  },
-
-  /** The container kind an operation contributes to; a control operation contributes to none. */
-  kind(operation: AuthoredOperation): ContainerKind | null {
-    switch (operation.type) {
-      case "cellAssign":
-        return "cell";
-      case "countAdd":
-        return "count";
-      case "setAdd":
-      case "setRetract":
-        return "set";
-      case "mapAssign":
-      case "mapRetract":
-        return "map";
-      case "sequenceInsert":
-      case "sequenceMove":
-      case "sequenceRetract":
-        return "sequence";
-      case "textInsert":
-      case "textRetract":
-      case "textMarkAssign":
-      case "textMarkRetract":
-        return "text";
-      case "treeInsert":
-      case "treeMove":
-      case "treeRetract":
-        return "tree";
-      case "containerCreate":
-      case "groupVisibilityAssign":
-        return null;
-    }
-  },
-};
+export function encodeAuthored(this: void, operation: AuthoredOperation): Uint8Array {
+  const tag = u8(OPERATION_TYPES.indexOf(operation.type));
+  switch (operation.type) {
+    case "containerCreate":
+      return concat(tag, u8(operation.kind));
+    case "groupVisibilityAssign":
+      return concat(tag, operation.groupId, u8(operation.visible ? 0x01 : 0x00));
+    case "cellAssign":
+    case "setAdd":
+    case "setRetract":
+      return concat(tag, optional(operation.address), encodeValue(operation.value));
+    case "countAdd":
+      return concat(tag, optional(operation.address), encodeMagnitude(operation.delta));
+    case "mapAssign":
+      return concat(
+        tag,
+        optional(operation.address),
+        framed(operation.key),
+        encodeValue(operation.value),
+      );
+    case "mapRetract":
+      return concat(tag, optional(operation.address), framed(operation.key));
+    case "sequenceInsert":
+      return concat(
+        tag,
+        optional(operation.address),
+        optional(operation.after),
+        encodeValue(operation.value),
+      );
+    case "sequenceMove":
+      return concat(
+        tag,
+        optional(operation.address),
+        operation.elementId,
+        optional(operation.after),
+      );
+    case "sequenceRetract":
+      return concat(tag, optional(operation.address), operation.elementId);
+    case "textInsert":
+      return concat(
+        tag,
+        optional(operation.address),
+        optional(operation.after),
+        framed(operation.text),
+      );
+    case "textRetract":
+      return concat(tag, optional(operation.address), scalarIds(operation.scalarIds));
+    case "textMarkAssign":
+      return concat(
+        tag,
+        optional(operation.address),
+        scalarIds(operation.scalarIds),
+        framed(operation.key),
+        encodeValue(operation.value),
+        u8(operation.affinity),
+      );
+    case "textMarkRetract":
+      return concat(
+        tag,
+        optional(operation.address),
+        scalarIds(operation.scalarIds),
+        framed(operation.key),
+        u8(operation.affinity),
+      );
+    case "treeInsert":
+      return concat(
+        tag,
+        optional(operation.address),
+        optional(operation.parent),
+        optional(operation.after),
+        encodeValue(operation.value),
+      );
+    case "treeMove":
+      return concat(
+        tag,
+        optional(operation.address),
+        operation.nodeId,
+        optional(operation.parent),
+        optional(operation.after),
+      );
+    case "treeRetract":
+      return concat(tag, optional(operation.address), operation.nodeId);
+  }
+}

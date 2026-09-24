@@ -4,7 +4,7 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { HostedActor, SEED_ACTOR, unhex } from "../merge/identity";
+import { SEED_ACTOR, unhex, hostedWriter, hostedActor } from "../merge/identity";
 import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
@@ -51,7 +51,7 @@ const MAX_MERGE_WITNESSES = 8192;
 /** The groups an effect's payload carries, or none when it does not decode. */
 const groupIds = (payload: ArrayBuffer): readonly string[] => {
   try {
-    return Update.frames(Update.decode(new Uint8Array(payload))).map((frame) => frame.group.id);
+    return Update.decode(new Uint8Array(payload)).frames.map((frame) => frame.group.id);
   } catch {
     return [];
   }
@@ -150,7 +150,7 @@ export class Commit {
       const ordinals = new Map<string, number>();
       const carried = request.merge.map(({ payload }) => groupIds(payload));
       for (const [index, effect] of request.merge.entries()) {
-        if (HostedActor.decode(effect.actorId) !== undefined) {
+        if (hostedActor(effect.actorId) !== undefined) {
           throw this.#inadmissible("actorMismatch");
         }
         const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
@@ -220,7 +220,7 @@ export class Commit {
       throw new Error("merge field kind or epoch does not match the active field.");
     }
     const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
-    const actorId = await HostedActor.of(at, epoch);
+    const actorId = await hostedWriter(at, epoch);
     const effectId = `hosted:${request.action}`;
     const prior = found ? await this.#effects.read(found, effectId) : null;
     if (prior) {
@@ -524,7 +524,7 @@ export class Commit {
     if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
     let frames;
     try {
-      frames = Update.frames(Update.decode(new Uint8Array(effect.payload)));
+      frames = Update.decode(new Uint8Array(effect.payload)).frames;
     } catch (error) {
       const code = ADMISSION_CODES.find(
         (known) => error instanceof Refusal && known === error.code,

@@ -1,7 +1,7 @@
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { Clock } from "../../merge/clock";
 import { Checkpoint as Frames, Update } from "../../merge/frame";
-import { hex, Lineage as lineage, unhex } from "../../merge/identity";
+import { hex, identityKeyOf, lineageKey, provisionalKey, unhex } from "../../merge/identity";
 import { bytesHash } from "../../lib/hash";
 import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
@@ -284,7 +284,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const joined = new Set<string>();
     const again: string[] = [];
     const frames = tail.flatMap((effect) =>
-      Update.frames(Update.decode(new Uint8Array(effect.bytes))).filter((frame) => {
+      Update.decode(new Uint8Array(effect.bytes)).frames.filter((frame) => {
         const id = frame.group.id;
         if (placed.get(id) !== effect.effectId) {
           if (!joined.has(id)) again.push(id);
@@ -439,7 +439,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   /** The field's lineage row, keyed by its final identity; `null` for a field never seen. */
   async #lineage(at: Address) {
     const { table, rowId, field } = at;
-    const finalKey = await lineage.key({ kind: "final", table, rowId, field });
+    const finalKey = await lineageKey({ kind: "final", table, rowId, field });
     const prior = await this.ctx.db
       .query("lineages")
       .withIndex("by_finalkey", (q) => q.eq("finalKey", finalKey))
@@ -460,7 +460,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
 
   /** The final key the field's address derives, which a replica can derive itself. */
   final(at: Address): Promise<string> {
-    return lineage.key({ kind: "final", ...at });
+    return lineageKey({ kind: "final", ...at });
   }
 
   /** Record who inserted a row, once, so each of its fields derives its provisional key. */
@@ -474,7 +474,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.id))
       .unique();
     if (existing !== null) return;
-    const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
+    const identity = await identityKeyOf(await this.ctx.auth.getUserIdentity());
     await this.ctx.db.insert("insertions", {
       table: row.table,
       rowId: row.id,
@@ -491,14 +491,14 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       .withIndex("by_table_and_rowid", (q) => q.eq("table", at.table).eq("rowId", at.rowId))
       .unique();
     if (insertion === null) return undefined;
-    const provisional = await lineage.provisional(
+    const provisional = await provisionalKey(
       unhex(insertion.identityKey),
       insertion.mutationId,
       insertion.ordinal,
       at.table,
       at.field,
     );
-    return await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
+    return await lineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
   }
 
   /** The epoch a field's lineage stands at, or `undefined` for a field never seen. */

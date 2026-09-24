@@ -53,6 +53,7 @@ catalog:
   prosemirror-model: 1.25.9
   prosemirror-state: ^1.4.4
   oxc-parser: 0.146.0
+  "@ast-grep/cli": ^0.45.3
 overrides:
   prosemirror-model: 1.25.9
   vite: "catalog:"
@@ -69,6 +70,8 @@ peerDependencyRules:
     vite: "*"
     vitest: "*"
 allowBuilds:
+  # Its postinstall swaps the bin shim for the native binary, which pnpm then runs under node.
+  "@ast-grep/cli": false
   "@convex-dev/static-hosting": true
   # esbuild is a transitive dep of `convex` (its CLI bundler); we build with tsdown and never run
   # esbuild, so don't build its native binary.

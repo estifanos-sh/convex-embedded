@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { ConvexHttpClient } from "convex/browser";
 
 import * as documents from "../../../../../convex/documents";
-import { api } from "../../../../../convex/_generated/api";
+import { api } from "../../fixture/convex/_generated/api";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import schema from "../../../../../convex/schema";
 import { getTimerTime } from "../../../src/lib/time";

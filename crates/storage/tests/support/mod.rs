@@ -1,4 +1,7 @@
-#![allow(dead_code, clippy::must_use_candidate, clippy::missing_panics_doc)]
+#![expect(
+    dead_code,
+    reason = "shared by several test crates, each using a subset"
+)]
 
 use storage::{
     ColValue, ColumnDef, CommitOptions, CommitResult, DocWrite, EmbeddedStore, IndexDef,

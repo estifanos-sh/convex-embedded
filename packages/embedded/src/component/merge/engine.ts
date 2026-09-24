@@ -13,21 +13,22 @@ import {
   Checkpoint,
   Frame,
   ROOT,
-  ScalarText,
   Update,
   operationText,
   scalar,
+  decodeScalarText,
+  encodeScalarText,
 } from "../../merge/frame.js";
 import type { Materialized } from "../../merge/materialize.js";
 import type { InertReason } from "../../merge/binding.js";
 import type { ContainerKind, Group } from "../../merge/model.js";
-import { Authored, type AuthoredOperation } from "../../merge/operation.js";
+import { type AuthoredOperation, encodeAuthored } from "../../merge/operation.js";
 import { Refusal, refuse } from "../../merge/refusal.js";
 import type { Boundary, Requirement, RequirementSelector } from "../../merge/requirement.js";
 import { State, type Slot, type SlotBoundary } from "../../merge/state.js";
-import { Depth } from "./depth.js";
+import { nestingOf } from "./depth.js";
 import { Admission, type Judged, type Placed } from "./admission.js";
-import { Known, type Held, type History } from "./history.js";
+import { type Held, type History, knownOf } from "./history.js";
 
 /** A group this field holds: the history entry, and the frame and group it renders from. */
 type Entry = Held & { readonly frame: Frame; readonly group: Group };
@@ -118,7 +119,7 @@ const exact = (value: MergeValue): MergeValue => {
 /** Whether the candidate is the derived operation, up to the integral-float latitude of `exact`. */
 const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperation): boolean => {
   const canonical = (operation: AuthoredOperation): Uint8Array =>
-    Authored.encode(
+    encodeAuthored(
       "value" in operation ? { ...operation, value: exact(operation.value) } : operation,
     );
   return sameBytes(canonical(derived), canonical(candidate));
@@ -224,7 +225,7 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
   if (remove > 0) {
     const retracted = scalars
       .slice(index, index + remove)
-      .flatMap((scalar) => ScalarText.decode(scalar) ?? [])
+      .flatMap((scalar) => decodeScalarText(scalar) ?? [])
       // The encoder writes a retraction's identities ascending and refuses a repeat, so the
       // derivation has to name them the same way to be comparable with what arrived.
       .sort(compareBytes);
@@ -233,7 +234,7 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
   }
   if (insert.length > 0) {
     const before = index === 0 ? undefined : scalars[index - 1];
-    const anchor = before === undefined ? null : ScalarText.decode(before);
+    const anchor = before === undefined ? null : decodeScalarText(before);
     if (anchor === undefined) return null;
     operations.push({
       type: "textInsert",
@@ -259,7 +260,7 @@ class DeferredContext extends Error {}
 
 /** How a range's members and anchors are spelled: placements for a sequence, scalars for text. */
 const spelling = (kind: "sequenceRange" | "textRange") =>
-  kind === "sequenceRange" ? operationText : (bytes: Uint8Array) => ScalarText.encode(bytes);
+  kind === "sequenceRange" ? operationText : (bytes: Uint8Array) => encodeScalarText(bytes);
 
 const slot = (selector: RequirementSelector): Slot => {
   switch (selector.kind) {
@@ -378,7 +379,7 @@ export class FieldEngine implements History {
    * order. A refusal throws its code and holds nothing.
    */
   import(bytes: ArrayBuffer, kind?: MergeKind): void {
-    const frames = Update.frames(Update.decode(FieldEngine.#source(bytes)));
+    const frames = Update.decode(FieldEngine.#source(bytes)).frames;
     const judged = this.#judged(
       new Admission(this, kind === undefined ? undefined : rootKind(kind)).judge(
         frames,
@@ -395,7 +396,7 @@ export class FieldEngine implements History {
    * admitted when it was appended, and rendering holds inert whatever cannot apply.
    */
   replay(bytes: ArrayBuffer): void {
-    const frames = Update.frames(Update.decode(FieldEngine.#source(bytes)));
+    const frames = Update.decode(FieldEngine.#source(bytes)).frames;
     for (const { group, bytes: carried } of frames) {
       if (group.epoch !== this.epoch) refuse("foreignEpoch");
       const existing = this.#held.get(group.id);
@@ -678,7 +679,7 @@ export class FieldEngine implements History {
           ? undefined
           : frame.context.groupIds;
     this.#held.set(group.id, {
-      known: Known.of(frame, Depth.of(group, this).creates),
+      known: knownOf(frame, nestingOf(group, this).creates),
       frame,
       group: dependencies === undefined ? group : { ...group, dependencyGroupIds: dependencies },
       withheld: dependencies === undefined,
@@ -702,7 +703,7 @@ export class FieldEngine implements History {
             : this.#clock.advance(frame.group, frame.root, frame.context);
         if (frame === undefined || context === undefined) continue;
         const group = { ...frame.group, dependencyGroupIds: context.dependencies };
-        const known = Known.of(frame, Depth.of(frame.group, this).creates);
+        const known = knownOf(frame, nestingOf(frame.group, this).creates);
         this.#held.set(id, { known, frame, group, withheld: false });
         this.#withheld.delete(id);
         released = true;
@@ -763,7 +764,7 @@ export class FieldEngine implements History {
     if (!authored) return false;
     const context = this.#clock.resolve(frame.root, frame.context);
     if (context !== undefined) {
-      const known = Known.of(frame, Depth.of(frame.group, this).creates);
+      const known = knownOf(frame, nestingOf(frame.group, this).creates);
       this.#placed = {
         groupId: frame.group.id,
         height: context.height,

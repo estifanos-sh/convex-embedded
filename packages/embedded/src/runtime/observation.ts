@@ -24,7 +24,7 @@ const captured = <S, K extends ContainerKind>(
 ): ContainerRef<S, K> => {
   if (ref?.kind !== kind) throw new Error(`An observed ${kind} requires a ${kind} ref`);
   return Object.freeze({
-    id: wire.Identity.decode<S, `container:${K}`>(wire.Identity.encode(ref.id)),
+    id: wire.decodeIdentity<S, `container:${K}`>(wire.encodeIdentity(ref.id)),
     kind,
   });
 };
@@ -68,8 +68,8 @@ export class Observations<S> {
   }): Promise<TextRangeObservation<S>>;
   async get(selector: ObservationSelector<S>): Promise<Observation<S>> {
     if ("range" in selector) {
-      const from = wire.Identity.decode<S, never>(wire.Identity.encode(selector.range.from));
-      const to = wire.Identity.decode<S, never>(wire.Identity.encode(selector.range.to));
+      const from = wire.decodeIdentity<S, never>(wire.encodeIdentity(selector.range.from));
+      const to = wire.decodeIdentity<S, never>(wire.encodeIdentity(selector.range.to));
       if ("text" in selector) {
         const target = selector.text === null ? null : captured(selector.text, "text");
         const members = await this.field.read({
@@ -117,7 +117,7 @@ export class Observations<S> {
     }
     if ("tree" in selector) {
       const target = selector.tree === null ? null : captured(selector.tree, "tree");
-      const node = wire.Identity.decode<S, "node">(wire.Identity.encode(selector.node));
+      const node = wire.decodeIdentity<S, "node">(wire.encodeIdentity(selector.node));
       const entry = await this.field.read({
         address: { kind: "tree", ref: target },
         method: "get",
@@ -127,7 +127,7 @@ export class Observations<S> {
     }
     if ("sequence" in selector) {
       const target = selector.sequence === null ? null : captured(selector.sequence, "sequence");
-      const element = wire.Identity.decode<S, "element">(wire.Identity.encode(selector.element));
+      const element = wire.decodeIdentity<S, "element">(wire.encodeIdentity(selector.element));
       const entry = await this.field.read({
         address: { kind: "sequence", ref: target },
         method: "get",

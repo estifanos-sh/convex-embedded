@@ -39,7 +39,7 @@ export const body = replicated.query({
   handler: (_ctx, { id }) => docField("documents", id, "body"),
 });
 
-export const bodyApply = replicated.mutation({
+export const updateBody = replicated.mutation({
   merge: { documents: [] },
   args: { id: v.id("documents"), update: v.bytes() },
   returns: v.null(),

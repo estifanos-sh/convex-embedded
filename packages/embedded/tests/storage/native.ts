@@ -381,7 +381,7 @@ describe("native storage details", () => {
       return null;
     });
     expect(published).toHaveLength(1);
-    expect(first(Update.frames(Update.decode(first(published)))).group.counter).toBe("0");
+    expect(first(Update.decode(first(published)).frames).group.counter).toBe("0");
 
     await doc.close();
     await store.close();
@@ -433,8 +433,8 @@ describe("native storage details", () => {
       return null;
     });
 
-    const [, , stale, unrelated] = published.map((bytes) =>
-      Update.frames(Update.decode(new Uint8Array(bytes))),
+    const [, , stale, unrelated] = published.map(
+      (bytes) => Update.decode(new Uint8Array(bytes)).frames,
     );
     expect(first(stale).requirements).toHaveLength(1);
     expect(first(unrelated).requirements).toHaveLength(2);
@@ -506,7 +506,7 @@ describe("native storage details", () => {
       group.set.add({ target: group.root, value: "y" });
       return null;
     });
-    const frames = published.map((bytes) => Update.frames(Update.decode(new Uint8Array(bytes))));
+    const frames = published.map((bytes) => Update.decode(new Uint8Array(bytes)).frames);
     const [, , , stale, unrelated] = frames;
     if (stale === undefined || unrelated === undefined) throw new Error("five groups published");
     const [firstAdd, secondAdd, reAdded] = published;
@@ -679,8 +679,8 @@ describe("native storage details", () => {
       });
     await guarded(seen);
     await guarded(fresh);
-    const [, , , stale, current] = published.map((bytes) =>
-      Update.frames(Update.decode(new Uint8Array(bytes))),
+    const [, , , stale, current] = published.map(
+      (bytes) => Update.decode(new Uint8Array(bytes)).frames,
     );
     const component = new FieldEngine(0n);
     for (const update of published.slice(0, 3)) component.replay(update);
@@ -786,7 +786,7 @@ describe("native storage details", () => {
       for (const update of published.slice(0, before)) component.replay(update);
       const candidate = published[before];
       if (candidate === undefined) throw new Error("the requiring group was published");
-      return holds(component, "doc", Update.frames(Update.decode(new Uint8Array(candidate))));
+      return holds(component, "doc", Update.decode(new Uint8Array(candidate)).frames);
     };
     expect(await judged(seen)).toBe(true);
     expect(await judged(letters)).toBe(true);
@@ -1015,9 +1015,7 @@ describe("native storage details", () => {
       });
       const component = new FieldEngine(0n);
       for (const update of published.slice(0, before)) component.import(update);
-      const frames = Update.frames(
-        Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))),
-      );
+      const frames = Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))).frames;
       return holds(component, "doc", frames);
     };
 
@@ -1107,9 +1105,7 @@ describe("native storage details", () => {
     await guarded(here);
     const component = new FieldEngine(0n);
     for (const update of published.slice(0, before)) component.import(update);
-    const frames = Update.frames(
-      Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))),
-    );
+    const frames = Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))).frames;
     expect(holds(component, "doc", frames)).toBe(false);
 
     await doc.close();
@@ -1146,11 +1142,7 @@ describe("native storage details", () => {
       });
       const [candidate] = published.splice(0);
       if (candidate === undefined) throw new Error("the requiring group was published");
-      const verdict = holds(
-        component,
-        "doc",
-        Update.frames(Update.decode(new Uint8Array(candidate))),
-      );
+      const verdict = holds(component, "doc", Update.decode(new Uint8Array(candidate)).frames);
       // The device holds what it authored, and its next groups stand on it.
       component.replay(candidate);
       return verdict;
@@ -2738,7 +2730,7 @@ const deliverEverywhere = async (
     const raw = Uint8Array.from(Buffer.from(hex, "hex"));
     const update =
       epoch === undefined || Frame.decode(raw).epoch === epoch
-        ? Update.rekey(raw, 0n).buffer
+        ? Update.decode(raw).rekey(0n).buffer
         : raw.buffer;
     await device.merge(update.slice(0)).catch((error) => refused.device.push(code(error)));
     try {
@@ -3164,7 +3156,7 @@ describe("inert operations", () => {
         () => "admitted",
         (error: unknown) => /refused (\w+)/.exec(String(error))?.[1] ?? String(error),
       );
-      const judged = new FieldEngine(0n).admit("doc", [first(Update.frames(Update.decode(bytes)))]);
+      const judged = new FieldEngine(0n).admit("doc", [first(Update.decode(bytes).frames)]);
       const hosted = "refused" in judged ? judged.refused : "admitted";
       expect([device, hosted]).toEqual([expected, expected]);
       await handle.close();
@@ -3179,7 +3171,7 @@ describe("inert operations", () => {
     ).toEqual({ page: [], isDone: true, continueCursor: "" });
     const depth = await deviceField("depth", "doc");
     for (const hex of at(frames, "dormant-target.json", "groups") as string[]) {
-      await depth.merge(Update.rekey(Uint8Array.from(Buffer.from(hex, "hex")), 0n).buffer);
+      await depth.merge(Update.decode(Uint8Array.from(Buffer.from(hex, "hex"))).rekey(0n).buffer);
     }
     for (const numItems of [0, 65]) {
       await expect(

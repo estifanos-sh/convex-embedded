@@ -916,7 +916,10 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear scenario reads best unsplit"
+)]
 async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscription() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {
@@ -4110,7 +4113,10 @@ async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear scenario reads best unsplit"
+)]
 async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {
@@ -4306,7 +4312,10 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear scenario reads best unsplit"
+)]
 async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {

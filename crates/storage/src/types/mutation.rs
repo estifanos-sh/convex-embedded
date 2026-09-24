@@ -445,7 +445,10 @@ impl Default for CommitOptions {
 }
 
 impl CommitOptions {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per field of the flat commit options the binding passes"
+    )]
     #[must_use]
     pub fn decode(
         source: Option<&str>,

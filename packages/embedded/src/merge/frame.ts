@@ -2,9 +2,20 @@ import { ByteReader, u16be, u32be, u64be } from "./bytes.js";
 import { Context, type ContextLeaf } from "./clock.js";
 import { concat, hex, unhex } from "./identity.js";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
-import { Authored, CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
+import {
+  CONTAINER_KINDS,
+  type AuthoredOperation,
+  decodeAuthored,
+  encodeAuthored,
+} from "./operation.js";
 import { refuse } from "./refusal.js";
-import { REQUIREMENT_TAG, Requirement } from "./requirement.js";
+import {
+  REQUIREMENT_TAG,
+  type Requirement,
+  decodeRequirement,
+  encodeRequirement,
+  requirementTarget,
+} from "./requirement.js";
 import type { MergeValue } from "./value.js";
 import { base64 } from "../lib/base64";
 
@@ -65,59 +76,57 @@ export type PreludeParts = {
   readonly operationCount: number;
 };
 
-export const Prelude = {
-  /** The prelude's bytes, in wire order; the one place this language writes its layout. */
-  encode(parts: PreludeParts): Uint8Array {
-    return concat(
-      u32be(parts.declaredBytes),
-      parts.groupId,
-      u64be(parts.epoch),
-      parts.authorContextRoot,
-      u16be(parts.operationCount),
-    );
-  },
+/** The prelude's bytes, in wire order; the one place this language writes its layout. */
+export function encodePrelude(parts: PreludeParts): Uint8Array {
+  return concat(
+    u32be(parts.declaredBytes),
+    parts.groupId,
+    u64be(parts.epoch),
+    parts.authorContextRoot,
+    u16be(parts.operationCount),
+  );
+}
 
-  /**
-   * The order of the checks is itself the contract, not an implementation detail: the corpus pins
-   * a zero actor ahead of both a truncated epoch and a declared-length mismatch, and that mismatch
-   * ahead of an out-of-range operation count. Reordering them reports a different fault for the
-   * same bytes.
-   *
-   * `enclosingFrameBytes` is what the carrier says this group occupies. It is compared rather than
-   * trusted, so a group cannot declare one length and be framed at another.
-   */
-  decode(bytes: Uint8Array, enclosingFrameBytes: number): PreludeResult {
-    if (bytes.length < EPOCH_AT) return rejected("truncated");
+/**
+ * The order of the checks is itself the contract, not an implementation detail: the corpus pins
+ * a zero actor ahead of both a truncated epoch and a declared-length mismatch, and that mismatch
+ * ahead of an out-of-range operation count. Reordering them reports a different fault for the
+ * same bytes.
+ *
+ * `enclosingFrameBytes` is what the carrier says this group occupies. It is compared rather than
+ * trusted, so a group cannot declare one length and be framed at another.
+ */
+export function decodePrelude(bytes: Uint8Array, enclosingFrameBytes: number): PreludeResult {
+  if (bytes.length < EPOCH_AT) return rejected("truncated");
 
-    // The actor is judged as soon as its bytes are complete, ahead of the rest of the prelude: the
-    // corpus puts a zero actor before both a truncated epoch and a declared-length mismatch.
-    const groupId = bytes.subarray(GROUP_ID_AT, EPOCH_AT);
-    if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) return rejected("zeroActor");
+  // The actor is judged as soon as its bytes are complete, ahead of the rest of the prelude: the
+  // corpus puts a zero actor before both a truncated epoch and a declared-length mismatch.
+  const groupId = bytes.subarray(GROUP_ID_AT, EPOCH_AT);
+  if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) return rejected("zeroActor");
 
-    if (bytes.length < GROUP_PRELUDE_BYTES) return rejected("truncated");
+  if (bytes.length < GROUP_PRELUDE_BYTES) return rejected("truncated");
 
-    // Length is judged only once the whole prelude is present, so incomplete bytes are reported as
-    // the truncation they are rather than as a length the sender never finished stating.
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const declaredBytes = view.getUint32(0);
-    if (declaredBytes < GROUP_PRELUDE_BYTES || declaredBytes !== enclosingFrameBytes) {
-      return rejected("declaredLengthMismatch");
-    }
+  // Length is judged only once the whole prelude is present, so incomplete bytes are reported as
+  // the truncation they are rather than as a length the sender never finished stating.
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const declaredBytes = view.getUint32(0);
+  if (declaredBytes < GROUP_PRELUDE_BYTES || declaredBytes !== enclosingFrameBytes) {
+    return rejected("declaredLengthMismatch");
+  }
 
-    const operationCount = view.getUint16(COUNT_AT);
-    if (operationCount === 0) return rejected("emptyGroup");
-    if (operationCount > MAX_OPERATIONS) return rejected("limitExceeded");
+  const operationCount = view.getUint16(COUNT_AT);
+  if (operationCount === 0) return rejected("emptyGroup");
+  if (operationCount > MAX_OPERATIONS) return rejected("limitExceeded");
 
-    return {
-      status: "valid",
-      declaredBytes,
-      groupIdHex: hex(groupId),
-      epoch: view.getBigUint64(EPOCH_AT).toString(10),
-      authorContextRootHex: hex(bytes.subarray(ROOT_AT, COUNT_AT)),
-      operationCount,
-    };
-  },
-};
+  return {
+    status: "valid",
+    declaredBytes,
+    groupIdHex: hex(groupId),
+    epoch: view.getBigUint64(EPOCH_AT).toString(10),
+    authorContextRootHex: hex(bytes.subarray(ROOT_AT, COUNT_AT)),
+    operationCount,
+  };
+}
 
 const u64 = (bytes: Uint8Array): bigint => {
   let value = 0n;
@@ -139,31 +148,30 @@ export const operationText = (bytes: Uint8Array): string =>
  * A materialized read reports a scalar by that name, and an author that means "after this scalar"
  * has to put the identity back on the wire.
  */
-export const ScalarText = {
-  encode(bytes: Uint8Array): string {
-    const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
-    return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
-  },
-  decode(text: string): Uint8Array | undefined {
-    const slash = text.lastIndexOf("/");
-    if (slash < 0) return undefined;
-    const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
-    if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return undefined;
-    const counter = Number(counterText);
-    const ordinal = Number(ordinalText);
-    const offset = Number(text.slice(slash + 1));
-    if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
-      return undefined;
-    }
-    const out = new Uint8Array(SCALAR_ID_BYTES);
-    out.set(unhex(actor));
-    new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
-    out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
-    out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
-    out[OPERATION_ID_BYTES + 1] = offset & 0xff;
-    return out;
-  },
-};
+export function encodeScalarText(bytes: Uint8Array): string {
+  const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
+  return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
+}
+
+export function decodeScalarText(text: string): Uint8Array | undefined {
+  const slash = text.lastIndexOf("/");
+  if (slash < 0) return undefined;
+  const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
+  if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return undefined;
+  const counter = Number(counterText);
+  const ordinal = Number(ordinalText);
+  const offset = Number(text.slice(slash + 1));
+  if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
+    return undefined;
+  }
+  const out = new Uint8Array(SCALAR_ID_BYTES);
+  out.set(unhex(actor));
+  new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
+  out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
+  out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;
+  out[OPERATION_ID_BYTES + 1] = offset & 0xff;
+  return out;
+}
 
 const address = (container: Uint8Array | null): string =>
   container === null ? ROOT : operationText(container);
@@ -407,7 +415,7 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "textInsert",
         id,
         containerId: address(authored.address),
-        afterScalarId: authored.after === null ? null : ScalarText.encode(authored.after),
+        afterScalarId: authored.after === null ? null : encodeScalarText(authored.after),
         text: text(authored.text),
       };
     case "textRetract":
@@ -415,14 +423,14 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "textRetract",
         id,
         containerId: address(authored.address),
-        scalarIds: authored.scalarIds.map(ScalarText.encode),
+        scalarIds: authored.scalarIds.map(encodeScalarText),
       };
     case "textMarkAssign":
       return {
         type: "textMarkAssign",
         id,
         containerId: address(authored.address),
-        scalarIds: authored.scalarIds.map(ScalarText.encode),
+        scalarIds: authored.scalarIds.map(encodeScalarText),
         key: text(authored.key),
         value: scalar(authored.value),
         affinity: affinity(authored.affinity),
@@ -432,7 +440,7 @@ const readable = (authored: AuthoredOperation, id: string): Operation => {
         type: "textMarkRetract",
         id,
         containerId: address(authored.address),
-        scalarIds: authored.scalarIds.map(ScalarText.encode),
+        scalarIds: authored.scalarIds.map(encodeScalarText),
         key: text(authored.key),
         affinity: affinity(authored.affinity),
       };
@@ -512,7 +520,7 @@ export class Frame {
     if (operations.length === 0 || operations.length + requirements.length > MAX_OPERATIONS) {
       refuse("limitExceeded");
     }
-    const targets = new Set(requirements.map((each) => Requirement.target(each)));
+    const targets = new Set(requirements.map((each) => requirementTarget(each)));
     if (targets.size !== requirements.length) refuse("nonCanonical");
     this.context = new Context(header.authorContext ?? []);
     this.requirements = requirements;
@@ -537,7 +545,7 @@ export class Frame {
   }
 
   static decode(bytes: Uint8Array): Frame {
-    const prelude = Prelude.decode(bytes, bytes.length);
+    const prelude = decodePrelude(bytes, bytes.length);
     if (prelude.status === "rejected") {
       refuse(prelude.code);
     }
@@ -551,15 +559,15 @@ export class Frame {
       if (reader.rest[0] === REQUIREMENT_TAG) {
         if (operations.length === 0) refuse("nonCanonical");
         reader.byte();
-        const requirement = Requirement.decode(reader);
-        const target = Requirement.target(requirement);
+        const requirement = decodeRequirement(reader);
+        const target = requirementTarget(requirement);
         if (targets.has(target)) refuse("nonCanonical");
         targets.add(target);
         requirements.push(requirement);
       } else if (requirements.length > 0) {
         refuse("nonCanonical");
       } else {
-        operations.push(Authored.decode(reader));
+        operations.push(decodeAuthored(reader));
       }
     }
     const context = Context.decode(reader.rest);
@@ -584,12 +592,12 @@ export class Frame {
     requirements: readonly Requirement[],
   ): Uint8Array {
     const body = concat(
-      ...operations.map(Authored.encode),
-      ...requirements.map((each) => Requirement.encode(each)),
+      ...operations.map(encodeAuthored),
+      ...requirements.map((each) => encodeRequirement(each)),
     );
     const leaves = context.encode();
     return concat(
-      Prelude.encode({
+      encodePrelude({
         declaredBytes: GROUP_PRELUDE_BYTES + body.length + leaves.length,
         groupId: header.groupId,
         epoch: header.epoch,
@@ -688,29 +696,39 @@ export class Checkpoint {
  * become one without changing their identities, so the alternative to accepting a container is
  * losing one of them.
  */
-export const Update = {
+export class Update {
+  readonly bytes: Uint8Array;
+  readonly #update: Frame | Checkpoint;
+
+  private constructor(bytes: Uint8Array, update: Frame | Checkpoint) {
+    this.bytes = bytes;
+    this.#update = update;
+  }
+
   /**
    * A frame's first four bytes are its own length; a checkpoint's are its first frame's, four less
    * than the whole. That prefix alone picks the grammar, so a malformed frame is refused as a frame.
    */
-  decode(bytes: Uint8Array): Frame | Checkpoint {
-    return bytes.length >= 4 && length(bytes, 0) === bytes.length
-      ? Frame.decode(bytes)
-      : Checkpoint.decode(bytes);
-  },
+  static decode(bytes: Uint8Array): Update {
+    return new Update(
+      bytes,
+      bytes.length >= 4 && length(bytes, 0) === bytes.length
+        ? Frame.decode(bytes)
+        : Checkpoint.decode(bytes),
+    );
+  }
 
-  frames(update: Frame | Checkpoint): readonly Frame[] {
-    return update instanceof Frame ? [update] : update.frames;
-  },
+  get frames(): readonly Frame[] {
+    return this.#update instanceof Frame ? [this.#update] : this.#update.frames;
+  }
 
   /** The same update in another epoch, framed as it arrived. */
-  rekey(bytes: Uint8Array, epoch: bigint): Uint8Array<ArrayBuffer> {
-    const update = Update.decode(bytes);
-    if (update instanceof Frame) {
-      const out = new Uint8Array(new ArrayBuffer(bytes.length));
-      out.set(update.rekey(epoch).bytes);
+  rekey(epoch: bigint): Uint8Array<ArrayBuffer> {
+    if (this.#update instanceof Frame) {
+      const out = new Uint8Array(new ArrayBuffer(this.bytes.length));
+      out.set(this.#update.rekey(epoch).bytes);
       return out;
     }
-    return update.rekey(epoch).encode();
-  },
-};
+    return this.#update.rekey(epoch).encode();
+  }
+}

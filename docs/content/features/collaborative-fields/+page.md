@@ -35,7 +35,7 @@ export const body = replicated.query({
   },
 });
 
-export const bodyApply = replicated.mutation({
+export const updateBody = replicated.mutation({
   args: { id: v.id("documents"), update: v.bytes() },
   returns: v.null(),
   handler: async (ctx, { id, update }) => {
@@ -51,8 +51,8 @@ Open the field with those generated references:
 ```ts
 const body = await client.doc({
   args: { id },
-  capability: api.documents.body,
-  apply: api.documents.bodyApply,
+  query: api.documents.body,
+  mutation: api.documents.updateBody,
 });
 
 await body.author((group) => {

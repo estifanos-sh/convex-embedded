@@ -10,7 +10,7 @@ import { Retention } from "./retention";
 import { Effects } from "./merge/effect";
 import { FieldEngine, Update, type MergeKind } from "./merge/engine";
 import { Fields } from "./merge/field";
-import { Known } from "./merge/history";
+import { knownOf } from "./merge/history";
 import schema from "./schema";
 import { MAX_MERGE_FIELDS_PER_ROW, type Doc, type MutationCtx, type QueryCtx } from "./server";
 import { read as readTime } from "./time";
@@ -191,7 +191,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       const engine = new FieldEngine(BigInt(epoch));
       if (kept.byteLength > 0) {
         typed(() =>
-          engine.import(Update.rekey(new Uint8Array(kept), BigInt(epoch)).buffer, link.kind),
+          engine.import(Update.decode(new Uint8Array(kept)).rekey(BigInt(epoch)).buffer, link.kind),
         );
       }
       const placed = engine.groupHeights();
@@ -239,9 +239,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   ): Promise<ReadonlyMap<string, bigint>> {
     const admitted = new Map<string, bigint>();
     if (kept.byteLength === 0) return admitted;
-    const frames: readonly Frame[] = typed(() =>
-      Update.frames(Update.decode(new Uint8Array(kept))),
-    );
+    const frames: readonly Frame[] = typed(() => Update.decode(new Uint8Array(kept)).frames);
     const epochs = new Set(frames.map((frame) => frame.epoch));
     if (epochs.size > 1) throw inadmissible("foreignEpoch");
     for (const frame of frames) {
@@ -254,7 +252,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         .unique();
       // A row written before digests were recorded cannot vouch for bytes; the store is rebuilt.
       if (row === null || row.digest === undefined) throw inadmissible("unadmitted");
-      if (row.digest !== Known.of(frame).digest) throw inadmissible("duplicateIdentity");
+      if (row.digest !== knownOf(frame).digest) throw inadmissible("duplicateIdentity");
       admitted.set(frame.group.id, row.height);
     }
     return admitted;

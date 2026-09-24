@@ -11,7 +11,6 @@ import type { PlanGroup, PlanScalarRun } from "../../src/merge/plan";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
-import { Summary } from "../../src/merge/summary";
 import { Transaction, type TransactionClient } from "../../src/runtime/transact";
 import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
@@ -55,13 +54,12 @@ type FieldName = (typeof FIELDS)[number];
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
 const action = makeFunctionReference<"mutation", Forwarded, null>("documents:action");
 
-/** An editor may change anything; a viewer nothing. The rule reads only each update's `Summary`. */
+/** An editor may change anything; a viewer nothing. The rule authorizes each whole field update. */
 type Role = "editor" | "viewer";
 function authorize(role: Role, updates: Forwarded): void {
   for (const field of FIELDS) {
     const update = updates[field];
     if (update === undefined) continue;
-    if (Summary.decode(update) === undefined) throw new Error("unreadable update");
     if (role === "viewer") throw new Error(`a viewer may not change ${field}`);
   }
 }
@@ -637,7 +635,7 @@ describe("structured-editor workload", () => {
     await a.close();
   });
 
-  test("the Summary rule refuses a viewer's edit and lands nothing; an editor's lands", async () => {
+  test("the role rule refuses a viewer's edit and lands nothing; an editor's lands", async () => {
     const world = new World();
     const device = await Device.open("authorize", world);
     await seed(device, 4);
@@ -753,7 +751,7 @@ function fail(): never {
 }
 
 async function effect(field: FieldName, update: ArrayBuffer, id: string): Promise<MergeEffect> {
-  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
   return {

@@ -4,9 +4,9 @@ import { bytesFromHex as bytes } from "../../testkit/bytes.js";
 
 import { describe, expect, it } from "vitest";
 
-import { GROUP_PRELUDE_BYTES, Prelude } from "../../../src/merge/frame.js";
+import { GROUP_PRELUDE_BYTES, decodePrelude, encodePrelude } from "../../../src/merge/frame.js";
 import { decodeBundle } from "../../testkit/merge/bundle.js";
-import { Value } from "../../../src/merge/value.js";
+import { encodeValue } from "../../../src/merge/value.js";
 import { compareBytes } from "../../../src/merge/identity.js";
 
 /**
@@ -35,7 +35,7 @@ describe("group group prelude", () => {
     expect(corpus.cases.length).toBeGreaterThan(0);
     for (const testCase of corpus.cases) {
       expect(
-        Prelude.decode(bytes(testCase.preludeHex), testCase.enclosingFrameBytes),
+        decodePrelude(bytes(testCase.preludeHex), testCase.enclosingFrameBytes),
         testCase.name,
       ).toEqual(testCase.expected);
     }
@@ -69,7 +69,7 @@ describe("production value body codec", () => {
       const equal =
         left.status === "valid" &&
         right.status === "valid" &&
-        compareBytes(Value.encode(left.value), Value.encode(right.value)) === 0;
+        compareBytes(encodeValue(left.value), encodeValue(right.value)) === 0;
       expect(equal, vector.name).toBe(vector.equal);
     }
   });
@@ -131,7 +131,7 @@ const boundaryFrame = (groupBytes: number, counter: bigint): Uint8Array => {
   groupId[15] = 1;
   new DataView(groupId.buffer).setBigUint64(16, counter);
   const group = Uint8Array.from([
-    ...Prelude.encode({
+    ...encodePrelude({
       declaredBytes: GROUP_PRELUDE_BYTES + body.length,
       groupId,
       epoch: 0n,

@@ -245,7 +245,10 @@ fn pull(projections: Vec<AuthoritativeRow>, received_time: i64) -> storage::Remo
 /// archive, and hosted rev receipt commit together before the resulting conflict crosses the
 /// `JsRemoteTick::encode` -> `JsReroot` boundary.
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear scenario reads best unsplit"
+)]
 fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
     let path = storage::testkit::Scratch::path("node_real_pull_reroot.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();

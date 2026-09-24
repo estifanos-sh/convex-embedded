@@ -685,7 +685,7 @@ fn a_store_under_a_rotated_layout_contract_is_refused_and_preserved_across_reope
 }
 
 fn wall() -> i64 {
-    #[allow(
+    #[expect(
         clippy::cast_possible_truncation,
         reason = "a wall time in ms fits an i64"
     )]

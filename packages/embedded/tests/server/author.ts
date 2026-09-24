@@ -8,7 +8,7 @@ import { Rows } from "../../src/component/merge/rows";
 import { Fields } from "../../src/component/merge/field";
 import { bytesHash } from "../../src/lib/hash";
 import { Frame } from "../../src/merge/frame";
-import { HostedActor, hex, unhex } from "../../src/merge/identity";
+import { hex, unhex, hostedWriter, hostedActor } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { ACTOR, frame } from "../testkit/merge/requirement";
 
@@ -185,10 +185,10 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
   test("a job authors only as its field's hosted writer, which no device can claim", async () => {
     const host = new Host();
     const authored = await author(host, counter, "count", "digest:1", { op: "add", delta: 5 });
-    const hosted = await HostedActor.of(counter, 0);
+    const hosted = await hostedWriter(counter, 0);
     expect(authored.actorId).toBe(hosted);
-    expect(HostedActor.decode(authored.actorId)).toBe(hosted);
-    expect(HostedActor.decode(hex(ACTOR))).toBeUndefined();
+    expect(hostedActor(authored.actorId)).toBe(hosted);
+    expect(hostedActor(hex(ACTOR))).toBeUndefined();
     expect(authored.actorId).not.toBe(hex(ACTOR));
     // A UUIDv4 device draw has version nibble 4 where a hosted writer has 0.
     expect(authored.actorId[12]).toBe("0");
@@ -225,7 +225,7 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
       expect(authored.counter).toBe(String(run));
     }
     expect(actors.size).toBe(1);
-    expect(await HostedActor.of(tags, 0)).not.toBe([...actors][0]);
+    expect(await hostedWriter(tags, 0)).not.toBe([...actors][0]);
   });
 
   test("of two jobs authored from one snapshot, the later placement is refused and its retry lands next", async () => {
@@ -234,7 +234,7 @@ describe("a hosted job authors merge groups under the field's hosted writer", ()
     // A commits first, and B's stale group then reaches placement.
     const host = new Host();
     await author(host, counter, "count", "seed", { op: "add", delta: 1 });
-    const hosted = unhex(await HostedActor.of(counter, 0));
+    const hosted = unhex(await hostedWriter(counter, 0));
     const stale = await host.convex.run(async (ctx) => {
       const field = await ctx.db.get(await host.fieldIdIn(ctx, counter));
       if (field === null) throw new Error("field missing");

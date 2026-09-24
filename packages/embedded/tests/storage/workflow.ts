@@ -8,7 +8,6 @@ import type { FieldValue } from "../../src/merge/binding";
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
-import { Summary } from "../../src/merge/summary";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
@@ -29,7 +28,7 @@ import { forged } from "../testkit/value";
  * whose `board` holds a status cell and an assignee entry per task, and whose `notes` is the
  * comment text. Devices edit it concurrently; a job moves a task between lists as one
  * transaction; a status transition requires the status it saw; the application authorizes each
- * forwarded update by its `Summary`.
+ * forwarded field update whole.
  */
 const schema: StoreSchema = {
   hash: "e".repeat(64),
@@ -63,18 +62,15 @@ const move = makeFunctionReference<"mutation", Forwarded, null>("projects:move")
 type MapGroup = PlanGroup<"map", FieldValue<unknown>>;
 type TextGroup = PlanGroup<"text", FieldValue<unknown>>;
 
-/** Who may author what: a viewer may only comment. The rule reads the canonical `Summary`. */
+/** Who may author what: a viewer may only comment. The rule authorizes each whole field update. */
 type Role = "member" | "viewer";
-function authorize(role: Role, field: FieldName, update: ArrayBuffer): void {
-  const summary = Summary.decode(update);
-  if (summary === undefined) throw new Error("unreadable update");
-  if (role === "viewer" && (field !== "notes" || summary.containers.some((c) => c.kind !== "text")))
-    throw new Error(`a viewer may not change ${field}`);
+function authorize(role: Role, field: FieldName): void {
+  if (role === "viewer" && field !== "notes") throw new Error(`a viewer may not change ${field}`);
 }
 
 /**
- * The application mutation a device or job commits through: every forwarded update is authorized
- * by its summary, then all of them land in one store commit or none does.
+ * The application mutation a device or job commits through: every forwarded update is authorized,
+ * then all of them land in one store commit or none does.
  */
 class Mutations implements TransactionClient {
   constructor(
@@ -90,7 +86,7 @@ class Mutations implements TransactionClient {
     const updates = forged<Forwarded>(args);
     for (const field of FIELDS) {
       const update = updates[field];
-      if (update !== undefined) authorize(this.role, field, update);
+      if (update !== undefined) authorize(this.role, field);
     }
     await this.device.world.publish(this.device, updates);
     await this.device.land(updates);
@@ -490,7 +486,7 @@ describe("workflow/project workload", () => {
     await b.close();
   });
 
-  test("the Summary rule refuses a viewer's status change and lands nothing, but admits a comment", async () => {
+  test("the role rule refuses a viewer's status change and lands nothing, but admits a comment", async () => {
     const world = new World();
     const viewer = await Device.open("viewer", world);
     await seed(viewer, 4);
@@ -552,7 +548,7 @@ function fail(): never {
 }
 
 async function effect(field: FieldName, update: ArrayBuffer, id: string): Promise<MergeEffect> {
-  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
   return {

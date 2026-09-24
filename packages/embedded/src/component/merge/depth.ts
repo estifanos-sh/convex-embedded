@@ -44,79 +44,76 @@ const nests = (value: MergeScalar & { type: "container" }): boolean =>
  * creating group, so the depth is where that publication's reference sits. Each create's fact
  * carries it, and a later group reads it by the container's identity alone.
  */
-export const Depth = {
-  of(group: Group, history: History): Nesting {
-    const own = new Map(group.operations.map((operation) => [operation.id, operation]));
-    const creates = new Map<string, number>();
-    let unknown = false;
-    let exceeds = false;
-    const offsets = new Map<string, { readonly publisher: Operation; readonly offset: number }>();
-    for (const operation of group.operations) {
-      const value = written(operation);
-      if (value === undefined) continue;
-      const walk = (scalar: MergeScalar, offset: number): void => {
-        if (scalar.type === "container") {
-          if (!offsets.has(scalar.containerId)) {
-            offsets.set(scalar.containerId, { publisher: operation, offset });
-          }
-          return;
+export function nestingOf(group: Group, history: History): Nesting {
+  const own = new Map(group.operations.map((operation) => [operation.id, operation]));
+  const creates = new Map<string, number>();
+  let unknown = false;
+  let exceeds = false;
+  const offsets = new Map<string, { readonly publisher: Operation; readonly offset: number }>();
+  for (const operation of group.operations) {
+    const value = written(operation);
+    if (value === undefined) continue;
+    const walk = (scalar: MergeScalar, offset: number): void => {
+      if (scalar.type === "container") {
+        if (!offsets.has(scalar.containerId)) {
+          offsets.set(scalar.containerId, { publisher: operation, offset });
         }
-        if (scalar.type === "array") for (const each of scalar.items) walk(each, offset + 1);
-        if (scalar.type === "object")
-          for (const each of scalar.entries) walk(each.value, offset + 1);
-      };
-      walk(value, 0);
-    }
-    const resolving = new Set<string>();
-    const depth = (container: string): number | undefined => {
-      if (container === ROOT) return 1;
-      const created = own.get(container);
-      if (created?.type === "containerCreate") {
-        const known = creates.get(container);
-        if (known !== undefined) return known;
-        const publication = offsets.get(container);
-        if (publication === undefined || resolving.has(container)) return undefined;
-        resolving.add(container);
-        const base =
-          "containerId" in publication.publisher
-            ? depth(publication.publisher.containerId)
-            : undefined;
-        resolving.delete(container);
-        const at = base === undefined ? undefined : item(publication.publisher, base);
-        if (at === undefined) return undefined;
-        creates.set(container, at + publication.offset);
-        return at + publication.offset;
+        return;
       }
-      const fact = history.held(groupOf(container))?.known.operations[ordinalOf(container)];
-      return fact?.type === "containerCreate" ? fact.depth : undefined;
+      if (scalar.type === "array") for (const each of scalar.items) walk(each, offset + 1);
+      if (scalar.type === "object") for (const each of scalar.entries) walk(each.value, offset + 1);
     };
-    for (const operation of group.operations) {
-      if (operation.type === "containerCreate") depth(operation.id);
+    walk(value, 0);
+  }
+  const resolving = new Set<string>();
+  const depth = (container: string): number | undefined => {
+    if (container === ROOT) return 1;
+    const created = own.get(container);
+    if (created?.type === "containerCreate") {
+      const known = creates.get(container);
+      if (known !== undefined) return known;
+      const publication = offsets.get(container);
+      if (publication === undefined || resolving.has(container)) return undefined;
+      resolving.add(container);
+      const base =
+        "containerId" in publication.publisher
+          ? depth(publication.publisher.containerId)
+          : undefined;
+      resolving.delete(container);
+      const at = base === undefined ? undefined : item(publication.publisher, base);
+      if (at === undefined) return undefined;
+      creates.set(container, at + publication.offset);
+      return at + publication.offset;
     }
-    for (const operation of group.operations) {
-      const value = written(operation);
-      if (value === undefined || !("containerId" in operation)) continue;
-      const base = depth(operation.containerId);
-      const at = base === undefined ? undefined : item(operation, base);
-      if (at === undefined) {
-        unknown = true;
-        continue;
+    const fact = history.held(groupOf(container))?.known.operations[ordinalOf(container)];
+    return fact?.type === "containerCreate" ? fact.depth : undefined;
+  };
+  for (const operation of group.operations) {
+    if (operation.type === "containerCreate") depth(operation.id);
+  }
+  for (const operation of group.operations) {
+    const value = written(operation);
+    if (value === undefined || !("containerId" in operation)) continue;
+    const base = depth(operation.containerId);
+    const at = base === undefined ? undefined : item(operation, base);
+    if (at === undefined) {
+      unknown = true;
+      continue;
+    }
+    const check = (scalar: MergeScalar, level: number): void => {
+      if (scalar.type === "container") {
+        if (nests(scalar) && level > FIELD_DEPTH) exceeds = true;
+        return;
       }
-      const check = (scalar: MergeScalar, level: number): void => {
-        if (scalar.type === "container") {
-          if (nests(scalar) && level > FIELD_DEPTH) exceeds = true;
-          return;
-        }
-        if (scalar.type !== "array" && scalar.type !== "object") return;
-        if (level > FIELD_DEPTH) {
-          exceeds = true;
-          return;
-        }
-        if (scalar.type === "array") for (const each of scalar.items) check(each, level + 1);
-        else for (const each of scalar.entries) check(each.value, level + 1);
-      };
-      check(value, at);
-    }
-    return { creates, exceeds, unknown };
-  },
-};
+      if (scalar.type !== "array" && scalar.type !== "object") return;
+      if (level > FIELD_DEPTH) {
+        exceeds = true;
+        return;
+      }
+      if (scalar.type === "array") for (const each of scalar.items) check(each, level + 1);
+      else for (const each of scalar.entries) check(each.value, level + 1);
+    };
+    check(value, at);
+  }
+  return { creates, exceeds, unknown };
+}

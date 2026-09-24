@@ -229,7 +229,7 @@ describe("multi-row graph: row deletion against live references", () => {
 });
 
 async function effect(id: string, update: ArrayBuffer, effectId: string): Promise<MergeEffect> {
-  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const frames = Update.decode(new Uint8Array(update)).frames;
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
   return {

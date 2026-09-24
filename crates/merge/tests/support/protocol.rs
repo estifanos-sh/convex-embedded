@@ -1,4 +1,8 @@
-#![allow(dead_code, unused_imports)]
+#![expect(
+    dead_code,
+    unused_imports,
+    reason = "shared by several test crates, each using a subset"
+)]
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
