@@ -11,6 +11,7 @@ import {
   type QueryCtx,
 } from "../server";
 import { read as readTime } from "../time";
+import { Retention } from "../retention";
 import { Effects } from "./effect";
 import { FieldEngine, type MergeKind } from "./engine";
 
@@ -191,7 +192,8 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       hash: args.hash,
       clock: args.clock,
     });
-    if (current) {
+    // A superseded checkpoint someone still reads stays for collection to take once released.
+    if (current && !(await new Retention(this.ctx).protects(current))) {
       const superseded = await this.ctx.db.get("blobs", current.blobId);
       await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
     }

@@ -136,6 +136,27 @@ export const authoredValidator = v.object({
   applied: v.boolean(),
 });
 
+export const retentionReasonValidator = v.union(
+  v.literal("restore"),
+  v.literal("export"),
+  v.literal("read"),
+);
+
+/** What one collection pass deleted, whether the field has more to collect, and what held it back. */
+export const collectedValidator = v.object({
+  deleted: v.number(),
+  isDone: v.boolean(),
+  /** The checkpoints this call deleted: the read tokens it invalidated, in epoch then cursor order. */
+  invalidated: v.array(v.id("checkpoints")),
+  held: v.array(
+    v.object({
+      epoch: v.number(),
+      reason: retentionReasonValidator,
+      checkpointId: v.optional(v.id("checkpoints")),
+    }),
+  ),
+});
+
 export const runtimeValidator = v.object({
   schemaHash: v.string(),
   moduleGraphHash: v.string(),

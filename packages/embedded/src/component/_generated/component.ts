@@ -100,6 +100,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
+      collect: FunctionReference<
+        "mutation",
+        "internal",
+        { fieldId: string; limit: number },
+        {
+          deleted: number;
+          held: Array<{
+            checkpointId?: string;
+            epoch: number;
+            reason: "restore" | "export" | "read";
+          }>;
+          invalidated: Array<string>;
+          isDone: boolean;
+        },
+        Name
+      >;
       commit: FunctionReference<
         "mutation",
         "internal",
@@ -152,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:12db59f1d4dfb17bc22e0e5479449e26f2f90302a3d4e472460891cb58725916";
+                  contractId: "sha256:b5f9512c9719518b99369be81fcd758fae04d164f92c9d151a79ed3e97cb4035";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -227,7 +243,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:12db59f1d4dfb17bc22e0e5479449e26f2f90302a3d4e472460891cb58725916";
+                  contractId: "sha256:b5f9512c9719518b99369be81fcd758fae04d164f92c9d151a79ed3e97cb4035";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -489,6 +505,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      hold: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          checkpointId?: string;
+          epoch: number;
+          fieldId: string;
+          reason: "restore" | "export" | "read";
+          ttlMs: number;
+        },
+        string,
+        Name
+      >;
       materialize: FunctionReference<
         "query",
         "internal",
@@ -518,7 +547,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:12db59f1d4dfb17bc22e0e5479449e26f2f90302a3d4e472460891cb58725916";
+            contractId: "sha256:b5f9512c9719518b99369be81fcd758fae04d164f92c9d151a79ed3e97cb4035";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -561,6 +590,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
         },
+        Name
+      >;
+      release: FunctionReference<
+        "mutation",
+        "internal",
+        { holdId: string },
+        null,
         Name
       >;
     };

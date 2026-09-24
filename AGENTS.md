@@ -196,6 +196,24 @@ Diagnostics are spans: named, attributed, timed, and published to `trace.subscri
 and when they close. Connection state is never derived from a span. A listener observes an already
 committed local transition and cannot change it by throwing.
 
+Retention keeps what anyone can still need and nothing forever. A field's canonical history is its
+current epoch: every effect and group row of it, and its latest checkpoint. That history is never
+collected, because pulls page it, replays deduplicate against its effect ids, a hosted action
+answers from it, and admission judges against its groups. A checkpoint a later fold superseded,
+and every row of an earlier epoch, are collectable. A retention `hold` names one field epoch, or
+one checkpoint of it, for a `reason` — `restore`, `export`, or `read` (a pending reader paging a
+checkpoint) — and lapses at its `expiresAt`, so an abandoned reader pins nothing. A fold deletes
+the checkpoint it supersedes only when no unexpired hold names it; otherwise collection takes it
+after the hold ends. `protocol.collect(fieldId, limit)` deletes at most `limit` rows a call, never
+anything an unexpired hold names, and answers `{ deleted, isDone, held, invalidated }`: every hold that
+kept rows back, and every checkpoint it deleted, in epoch order. It derives each step from what is left, so a pass stopped anywhere
+resumes by calling again. A reader whose checkpoint was collected is answered `stale` and starts
+again from the latest checkpoint; that answer is the same on every read. An epoch rotates only
+through a restore, which republishes the field at a new epoch: the old epoch's groups can no
+longer be admitted (`foreignEpoch`), a device behind installs the new epoch's checkpoint, and its
+witness at the old epoch settles as `EMBEDDED_REBASE`. Blobs and chunks go with the last
+checkpoint or snapshot that holds them.
+
 Identity names are not interchangeable. `runnerId` addresses transient local browser or process
 routing. `replicaId` is a durable, internal, nonzero 16-byte delivery identity scoped by the local
 store identity partition. `actorId` is the field-epoch writer identity and owns that actor's group

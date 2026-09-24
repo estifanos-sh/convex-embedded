@@ -2,7 +2,12 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
-import { mergeEffectValidator, mergeKindValidator, settlementValidator } from "./model";
+import {
+  mergeEffectValidator,
+  mergeKindValidator,
+  retentionReasonValidator,
+  settlementValidator,
+} from "./model";
 
 export default defineSchema({
   mutations: defineTable({
@@ -136,6 +141,21 @@ export default defineSchema({
   })
     .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
     .index("by_blobid", ["blobId"]),
+
+  /**
+   * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —
+   * that still needs one field epoch's history, or one checkpoint of it. Collection never deletes
+   * what an unexpired hold names; a hold lapses at `expiresAt`, so an abandoned one pins nothing.
+   */
+  holds: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    reason: retentionReasonValidator,
+    checkpointId: v.optional(v.id("checkpoints")),
+    expiresAt: v.number(),
+  })
+    .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
+    .index("by_checkpointid", ["checkpointId"]),
 
   blobs: defineTable({
     hash: v.string(),

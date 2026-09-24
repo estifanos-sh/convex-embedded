@@ -11,15 +11,18 @@ import {
   authorRequestValidator,
   authoredValidator,
   changeValidator,
+  collectedValidator,
   commitRequestValidator,
   effectWireValidator,
   mergeCheckpointManifestValidator,
   pullMergeValidator,
+  retentionReasonValidator,
   rowInputValidator,
   runtimeValidator,
   settlementValidator,
 } from "./model";
 import { Pull } from "./pull";
+import { Retention } from "./retention";
 import {
   MAX_ROWS,
   internalAction,
@@ -53,6 +56,33 @@ export const author = mutation({
   args: authorRequestValidator.fields,
   returns: authoredValidator,
   handler: (ctx, args) => new Commit(ctx).author(args),
+});
+
+export const hold = mutation({
+  args: {
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    reason: retentionReasonValidator,
+    checkpointId: v.optional(v.id("checkpoints")),
+    ttlMs: v.number(),
+  },
+  returns: v.id("holds"),
+  handler: (ctx, args) => new Retention(ctx).hold(args),
+});
+
+export const release = mutation({
+  args: { holdId: v.id("holds") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Retention(ctx).release(args.holdId);
+    return null;
+  },
+});
+
+export const collect = mutation({
+  args: { fieldId: v.id("fields"), limit: v.number() },
+  returns: collectedValidator,
+  handler: (ctx, args) => new Retention(ctx).collect(args.fieldId, args.limit),
 });
 
 export const pull = query({
