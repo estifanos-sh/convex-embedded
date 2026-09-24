@@ -3,7 +3,6 @@ import os
 import signal
 import subprocess
 import sys
-import textwrap
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -11,27 +10,10 @@ from pathlib import Path
 import pytest
 
 from tool.core.budget import Budget, Lease
+from tool.core.lock import Lock
 from tool.core.shell import Shell
 
-HOLD = """
-import json, os, sys, time
-from pathlib import Path
-from tool.core.budget import Budget
-from tool.core.shell import Shell
-
-shell = Shell(Path.cwd(), dict(os.environ))
-budget = Budget.open(os.environ)
-kind, seconds, record = sys.argv[1], float(sys.argv[2]), sys.argv[3]
-acquire = budget.jobserver.acquire if kind == "compile" else budget.acquire
-with acquire(shell) as leased:
-    started = time.time()
-    print("held", flush=True)
-    time.sleep(seconds)
-    ended = time.time()
-    fields = {"start": started, "end": ended, "env": dict(leased.env)}
-with open(record, "a") as out:
-    out.write(json.dumps(fields) + "\\n")
-"""
+HOLDER = Path(__file__).with_name("holder.py")
 
 
 @pytest.fixture
@@ -53,7 +35,7 @@ def env(tmp_path: Path) -> Iterator[dict[str, str]]:
 
 def _holder(env: dict[str, str], kind: str, seconds: float, record: Path) -> subprocess.Popen[str]:
     return subprocess.Popen(
-        [sys.executable, "-c", HOLD, kind, str(seconds), str(record)],
+        [sys.executable, str(HOLDER), kind, str(seconds), str(record)],
         env=env,
         cwd=record.parent,
         stdout=subprocess.PIPE,
@@ -183,18 +165,10 @@ def test_a_child_inherits_the_build_lock(env: dict[str, str], tmp_path: Path) ->
     with budget.jobserver.acquire(Shell(tmp_path, env)) as built:
         child = subprocess.Popen(["sleep", "600"], pass_fds=built.keep, start_new_session=True)
     try:
-        script = textwrap.dedent(
-            """
-            import fcntl, os, sys
-            fd = os.open(sys.argv[1], os.O_RDWR)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                sys.exit(1)
-            """
-        )
-        users = str(budget.directory / "users.lock")
-        assert subprocess.run([sys.executable, "-c", script, users], check=False).returncode == 1
+        probe = Lock.open(budget.directory / "users.lock", block=False)
+        if probe is not None:
+            probe.close()
+        assert probe is None
     finally:
         child.kill()
         child.wait()

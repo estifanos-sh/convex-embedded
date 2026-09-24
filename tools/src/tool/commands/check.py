@@ -54,7 +54,26 @@ def vp(workspace: Workspace, shell: Shell) -> None:
     shell.run(workspace.vp, "check")
 
 
-STEPS = {"contract": contract, "fmt": fmt, "vp": vp, "dead": dead, "clippy": clippy}
+def shape(workspace: Workspace, shell: Shell) -> None:
+    shell.run(workspace.vp, "run", "shape")
+
+
+def python(workspace: Workspace, shell: Shell) -> None:
+    shell.run("uv", "run", "ruff", "format", "--check", "tools")
+    shell.run("uv", "run", "ruff", "check", "tools")
+    shell.run("uv", "run", "ty", "check", "tools")
+    shell.run("uv", "run", "pytest", "-q", "tools/tests")
+
+
+STEPS = {
+    "contract": contract,
+    "fmt": fmt,
+    "vp": vp,
+    "shape": shape,
+    "python": python,
+    "dead": dead,
+    "clippy": clippy,
+}
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
@@ -69,7 +88,8 @@ def register(commands: Commands) -> None:
     parser = command(
         commands,
         "check",
-        "Static gates: generated contracts, rustfmt, vp check, dead code (fallow), clippy.",
+        "Static gates: generated contracts, rustfmt, vp check, shape rules (ast-grep), "
+        "the Python tooling (ruff, ty, pytest), dead code (fallow), clippy.",
         _run,
     )
     parser.add_argument("only", nargs="*", help=f"run only these gates: {', '.join(STEPS)}")
