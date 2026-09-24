@@ -773,7 +773,7 @@ export class Writer<DM extends GenericDataModel>
         value: Value.clone(value),
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       });
-      next[field] = value;
+      Value.put(next, field, value);
     }
     let views = writes.deviceViews.get(table);
     if (!views) writes.deviceViews.set(table, (views = new Map()));
@@ -828,11 +828,13 @@ function withValueAtPath(
   const root = Value.clone(value);
   let cursor = root;
   for (const segment of segments) {
-    const child = Value.clone(Value.plain(cursor[segment]) ?? {});
-    cursor[segment] = child;
+    const child = Value.clone(
+      Value.plain(Object.hasOwn(cursor, segment) ? cursor[segment] : {}) ?? {},
+    );
+    Value.put(cursor, segment, child);
     cursor = child;
   }
-  cursor[last] = Value.clone(next);
+  Value.put(cursor, last, Value.clone(next));
   return root;
 }
 

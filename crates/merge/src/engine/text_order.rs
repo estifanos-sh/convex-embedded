@@ -32,7 +32,7 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 /// A text's scalar runs in document order, each located by its insert and first offset.
 #[derive(Clone, Default)]
 pub(super) struct TextOrder {
-    order: Order<OrderEntry>,
+    pub(super) order: Order<OrderEntry>,
     locations: PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
     #[cfg(test)]
     pub(super) work: Arc<super::text_work::TextWork>,
@@ -143,6 +143,19 @@ impl TextOrder {
                 &mut |chunk| Self::index(locations, chunk),
             );
         }
+    }
+
+    /// Where `key` stands in document order, hidden or shown: its chunk's label, its segment's
+    /// index in the chunk, and its offset.
+    pub(super) fn place(&self, key: &ScalarKey) -> Option<(u128, usize, u16)> {
+        let label = Self::label(&self.locations, key)?;
+        let at = self
+            .order
+            .find(label)?
+            .entries
+            .iter()
+            .position(|entry| entry.segment.contains(key))?;
+        Some((label, at, key.offset))
     }
 
     pub(super) fn subtree_last(&self, key: &ScalarKey) -> Option<ScalarKey> {

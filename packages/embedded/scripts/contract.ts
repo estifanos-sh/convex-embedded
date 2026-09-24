@@ -25,6 +25,16 @@ import { API, SymbolFlags, type Symbol as CheckerSymbol } from "typescript/unsta
 import { parseSync, runnerImport } from "vite-plus";
 import { workspaceVp } from "../../../config/workspace.ts";
 
+/**
+ * Sources compiled only with the `testkit` feature, which no shipped artifact enables: test hooks
+ * the equivalence harness drives, never part of the binding a device or deployment speaks.
+ */
+const TESTKIT_SOURCES: ReadonlySet<string> = new Set([
+  "crates/node/src/testkit.rs",
+  "crates/storage/src/field/corpus.rs",
+  "crates/storage/src/store/testkit.rs",
+]);
+
 type JsonObject = Record<string, unknown>;
 
 interface SourceMutation {
@@ -559,6 +569,7 @@ function rustImplementations(directories: string[]): Array<{ file: string; sourc
     )
     .filter(
       (file) =>
+        !TESTKIT_SOURCES.has(file) &&
         file !== "crates/storage/src/contract.rs" &&
         file !== "crates/mobile/src/dispatch.rs" &&
         !file.includes("/contract/"),
@@ -629,6 +640,18 @@ function stripRustTestItems(source: string): string {
       output += source.slice(index, literalEnd);
       index = literalEnd;
       continue;
+    }
+    // A testkit-gated declaration names a module the contract leaves out; see TESTKIT_SOURCES.
+    if (source.startsWith('#[cfg(feature = "testkit")]', index)) {
+      const after = index + '#[cfg(feature = "testkit")]'.length;
+      const declaration =
+        /^\s*(?:#\[doc\(hidden\)\]\s*)?(?:pub(?:\(crate\))?\s+)?(?:mod|use)\s[^;{]*;/.exec(
+          source.slice(after),
+        );
+      if (declaration) {
+        index = after + declaration[0].length;
+        continue;
+      }
     }
     if (source.startsWith("#[cfg(test)]", index)) {
       const after = index + "#[cfg(test)]".length;
@@ -789,7 +812,7 @@ function rustSerdeShapes(files: string[]): string[] {
 /** Every napi-exported struct and method, by the receiver file that declares it. */
 function napiSurface(directory: string): string[] {
   return readdirSync(resolve(root, directory))
-    .filter((entry) => entry.endsWith(".rs") && entry !== "tests.rs")
+    .filter((entry) => entry.endsWith(".rs") && entry !== "tests.rs" && entry !== "testkit.rs")
     .sort(compareStrings)
     .flatMap((entry) =>
       [

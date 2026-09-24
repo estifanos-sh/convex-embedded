@@ -137,13 +137,13 @@
       "actorId": "alice",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:1", "carol:1"],
+      "dependencyGroupIds": ["alice:1", "carol:1", "alice:2"],
       "operations": [
         {
           "type": "textInsert",
           "id": "alice:3:0",
           "containerId": "tx",
-          "afterScalarId": "carol:1:1/0",
+          "afterScalarId": "alice:2:0/1",
           "text": "bb"
         }
       ]
@@ -159,20 +159,6 @@
     "tx": {
       "kind": "text",
       "marks": [
-        {
-          "item": "alice:3:0/0",
-          "key": "one",
-          "value": {
-            "type": "null"
-          }
-        },
-        {
-          "item": "alice:3:0/1",
-          "key": "one",
-          "value": {
-            "type": "null"
-          }
-        },
         {
           "item": "carol:1:1/1",
           "key": "one",
@@ -227,20 +213,36 @@
             "type": "integer",
             "value": "3"
           }
+        },
+        {
+          "item": "alice:3:0/0",
+          "key": "two",
+          "value": {
+            "type": "integer",
+            "value": "3"
+          }
+        },
+        {
+          "item": "alice:3:0/1",
+          "key": "two",
+          "value": {
+            "type": "integer",
+            "value": "3"
+          }
         }
       ],
       "scalars": [
         "carol:1:1/0",
-        "alice:3:0/0",
-        "alice:3:0/1",
         "carol:1:1/1",
         "carol:1:0/0",
         "alice:2:0/0",
         "alice:2:0/1",
         "carol:3:0/0",
-        "carol:3:0/1"
+        "carol:3:0/1",
+        "alice:3:0/0",
+        "alice:3:0/1"
       ],
-      "text": "bbbbbcccc"
+      "text": "bbbccccbb"
     }
   }
 }

@@ -164,12 +164,12 @@
       "actorId": "alice",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["carol:2", "alice:1"],
+      "dependencyGroupIds": ["carol:2", "alice:1", "alice:2"],
       "operations": [
         {
           "type": "groupVisibilityAssign",
           "id": "alice:3:0",
-          "groupId": "alice:1",
+          "groupId": "alice:2",
           "visible": false
         }
       ]
@@ -184,17 +184,102 @@
   "expected": {
     "tx": {
       "kind": "text",
-      "marks": [],
-      "scalars": [
-        "alice:2:2/0",
-        "alice:2:2/1",
-        "alice:2:1/0",
-        "alice:2:1/1",
-        "carol:2:1/0",
-        "carol:2:0/0",
-        "carol:2:0/1"
+      "marks": [
+        {
+          "item": "carol:1:2/0",
+          "key": "one",
+          "value": {
+            "type": "string",
+            "value": "three"
+          }
+        },
+        {
+          "item": "carol:1:2/0",
+          "key": "three",
+          "value": {
+            "type": "integer",
+            "value": "1"
+          }
+        },
+        {
+          "item": "carol:1:2/0",
+          "key": "two",
+          "value": {
+            "type": "null"
+          }
+        },
+        {
+          "item": "carol:2:1/0",
+          "key": "one",
+          "value": {
+            "type": "string",
+            "value": "three"
+          }
+        },
+        {
+          "item": "carol:2:1/0",
+          "key": "three",
+          "value": {
+            "type": "integer",
+            "value": "1"
+          }
+        },
+        {
+          "item": "carol:2:1/0",
+          "key": "two",
+          "value": {
+            "type": "null"
+          }
+        },
+        {
+          "item": "carol:2:0/0",
+          "key": "one",
+          "value": {
+            "type": "string",
+            "value": "three"
+          }
+        },
+        {
+          "item": "carol:2:0/0",
+          "key": "three",
+          "value": {
+            "type": "integer",
+            "value": "1"
+          }
+        },
+        {
+          "item": "carol:2:0/0",
+          "key": "two",
+          "value": {
+            "type": "null"
+          }
+        },
+        {
+          "item": "carol:2:0/1",
+          "key": "one",
+          "value": {
+            "type": "string",
+            "value": "three"
+          }
+        },
+        {
+          "item": "carol:2:0/1",
+          "key": "three",
+          "value": {
+            "type": "integer",
+            "value": "1"
+          }
+        },
+        {
+          "item": "carol:2:0/1",
+          "key": "two",
+          "value": {
+            "type": "null"
+          }
+        }
       ],
-      "text": "aabbccc"
+      "scalars": ["carol:1:2/0", "carol:2:1/0", "carol:2:0/0", "carol:2:0/1"],
+      "text": "éccc"
     }
   }
 }

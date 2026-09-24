@@ -744,6 +744,163 @@ fn the_inert_fixtures_carry_the_frames_their_groups_encode_to() {
     assert_eq!(recorded, expected);
 }
 
+/// Every semantic case's groups as production frames, keyed by path under `cases/`, with the
+/// state the case expects after its full delivery spelled in production identities and keyed as a
+/// field holds its root, so the hosted component and the device are held to the case itself.
+fn cases() -> Value {
+    fn walk(directory: &PathBuf, into: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).expect("case directory") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, into);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                into.push(path);
+            }
+        }
+    }
+    let root = protocol().join("cases");
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    paths.sort();
+    let mut all = serde_json::Map::new();
+    for path in paths {
+        let case: Value = serde_json::from_slice(&fs::read(&path).expect("case")).expect("json");
+        let name = path
+            .strip_prefix(&root)
+            .expect("under cases")
+            .to_string_lossy()
+            .into_owned();
+        if SYMBOLIC_ONLY.contains(&name.as_str()) {
+            all.insert(name, json!({ "inadmissible": "actorChain" }));
+            continue;
+        }
+        let mut frames = production(&case, &["groups"]);
+        if frames.get("unrepresentable").is_none() {
+            let mut rewritten = case.clone();
+            rewrite(&mut rewritten, &actors(&case), &counters(&case));
+            let fixture_root = rewritten["containers"][0]["id"]
+                .as_str()
+                .expect("root")
+                .to_owned();
+            let kind = rewritten["containers"][0]["kind"]
+                .as_str()
+                .expect("kind")
+                .to_owned();
+            let epoch = rewritten["epoch"].as_str().expect("epoch").to_owned();
+            let held = if field(&kind).1 {
+                format!("{}:0", wrapper(&kind, &epoch).id)
+            } else {
+                String::new()
+            };
+            let mut expected = rewritten["expected"]
+                .as_object()
+                .expect("expected table")
+                .clone();
+            let state = expected.remove(&fixture_root).expect("root state");
+            expected.insert(held.clone(), state);
+            let names = actors(&case);
+            let numbered = counters(&case);
+            let symbolic = case["expected"].as_object().expect("expected table");
+            let mut containers = serde_json::Map::new();
+            let expected = expected
+                .into_iter()
+                .map(|(container, state)| {
+                    let mut key = Value::String(container);
+                    rewrite(&mut key, &names, &numbered);
+                    (key.as_str().expect("key").to_owned(), state)
+                })
+                .collect::<serde_json::Map<_, _>>();
+            for id in symbolic.keys() {
+                let production = if *id == fixture_root {
+                    held.clone()
+                } else {
+                    let mut key = Value::String(id.clone());
+                    rewrite(&mut key, &names, &numbered);
+                    key.as_str().expect("key").to_owned()
+                };
+                containers.insert(id.clone(), Value::String(production));
+            }
+            frames["expected"] = Value::Object(expected);
+            frames["containers"] = Value::Object(containers);
+        }
+        all.insert(name, frames);
+    }
+    Value::Object(all)
+}
+
+#[test]
+fn the_semantic_cases_carry_the_frames_their_groups_encode_to() {
+    let path = protocol().join("cases-frames.json");
+    let expected = cases();
+    if std::env::var_os("MERGE_CORPUS_WRITE").is_some() {
+        let mut text = serde_json::to_string_pretty(&expected).expect("json");
+        text.push('\n');
+        fs::write(&path, text).expect("write frames");
+        return;
+    }
+    let recorded: Value =
+        serde_json::from_slice(&fs::read(&path).expect("cases-frames.json")).expect("json");
+    assert_eq!(recorded, expected);
+}
+
+/// Cases no replica can receive, held only by the symbolic engines. `marks-hidden-anchor` is the
+/// seed-136 history whose hidden anchor once split the frozen mark paths; its groups skip their
+/// actors' previous ones, which admission refuses (`actorChain`), and an admissible rebuild no
+/// longer reaches the split. It stays a symbolic regression pin, not an admissible history.
+const SYMBOLIC_ONLY: [&str; 1] = ["text/marks-hidden-anchor.json"];
+
+/// The Rust engine renders each semantic case from its production frames as the case expects:
+/// the translation to the wire changes no meaning.
+#[test]
+fn the_semantic_cases_render_alike_from_their_production_frames() {
+    let mut mismatched = Vec::new();
+    for (name, frames) in cases().as_object().expect("frames") {
+        if frames.get("inadmissible").is_some() {
+            continue;
+        }
+        let root = match frames["field"].as_str().expect("field") {
+            "text" => ContainerKind::Text,
+            "count" => ContainerKind::Count,
+            "set" => ContainerKind::Set,
+            _ => ContainerKind::Map,
+        };
+        let groups = frames["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|frame| {
+                let bytes = merge::bytes::decode_hex(frame.as_str().expect("hex")).expect("hex");
+                merge::decode_group(&bytes).expect("group")
+            })
+            .collect::<Vec<_>>();
+        let epoch = groups.first().map_or("1", |group| group.epoch.as_str());
+        let mut engine = merge::Engine::new(
+            epoch,
+            &[merge::protocol::Container {
+                id: String::new(),
+                kind: root,
+            }],
+        )
+        .expect("engine");
+        for group in &groups {
+            engine.deliver(group).expect("a production frame delivers");
+        }
+        let observed = engine.observe();
+        let diverges = frames["expected"]
+            .as_object()
+            .expect("expected")
+            .iter()
+            .any(|(container, state)| observed.get(container) != Some(state));
+        if diverges {
+            mismatched.push(name.clone());
+        }
+    }
+    assert!(mismatched.is_empty(), "{mismatched:#?}");
+}
+
 #[test]
 fn every_accepted_production_frame_decodes() {
     for (name, frames) in encoded().as_object().expect("frames") {

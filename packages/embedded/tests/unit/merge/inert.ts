@@ -2,50 +2,8 @@ import { describe, expect, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { concat } from "../../../src/merge/identity";
-import type { Scenario } from "../../../src/merge/model";
 import type { AuthoredOperation } from "../../../src/merge/operation";
-import { State } from "../../../src/merge/state";
-import { mergeFixtures, readMergeFixture } from "../../testkit/merge/fixture";
 import { ACTOR, OTHER, engineOf, frame, operationId } from "../../testkit/merge/requirement";
-
-interface InertCase extends Scenario {
-  readonly name: string;
-  readonly deliveries: readonly (readonly string[])[];
-  readonly expected: {
-    readonly projection: unknown;
-    readonly inert: readonly { readonly containerId: string; readonly reason: string }[];
-    readonly sameAsWithout?: readonly string[];
-    readonly table?: unknown;
-    readonly operations?: readonly { readonly operationId: string; readonly reason: string }[];
-  };
-}
-
-describe("inert corpus", () => {
-  for (const path of mergeFixtures("inert")) {
-    const scenario = readMergeFixture<InertCase>(path);
-    test(scenario.name, () => {
-      const [root] = scenario.containers;
-      if (root === undefined) throw new Error(`${path} names no root`);
-      for (const delivery of scenario.deliveries) {
-        const materialized = new State(scenario).materialize(delivery);
-        expect(materialized.project(root.id), delivery.join(",")).toEqual(
-          scenario.expected.projection,
-        );
-        expect(materialized.inert(root.id), delivery.join(",")).toEqual(scenario.expected.inert);
-        expect(new State(scenario).discarded(delivery), delivery.join(",")).toEqual(
-          scenario.expected.operations ?? [],
-        );
-        if (scenario.expected.table !== undefined) {
-          expect(materialized.table, delivery.join(",")).toEqual(scenario.expected.table);
-        }
-        const dropped = new Set(scenario.expected.sameAsWithout ?? []);
-        if (dropped.size === 0) continue;
-        const kept = delivery.filter((id) => !dropped.has(id));
-        expect(materialized.table).toEqual(new State(scenario).materialize(kept).table);
-      }
-    });
-  }
-});
 
 const encoder = new TextEncoder();
 const SEQUENCE = 4;

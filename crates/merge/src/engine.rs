@@ -71,6 +71,7 @@ use sequence::SequenceState;
 use state::{CellState, CountState, MapState, SetState};
 use text::{MarkWindow, TextSegment, TextState};
 use tree::TreeState;
+use view::{Author, Controls};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainerActivity {
@@ -405,6 +406,9 @@ pub struct Engine {
     symbolic_names: bool,
     /// The winning `GroupVisibilityAssign` per target group.
     controls: PersistentMap<String, (Priority, bool)>,
+    /// Every visibility assignment per target group, so an author's view of a group is decided by
+    /// the assignments that author had merged.
+    assignments: Controls,
     /// Groups whose operations are currently counted.
     registered: PersistentSet<String>,
     coverage: PersistentMap<String, Vec<String>>,
@@ -452,6 +456,7 @@ impl Engine {
             order: PersistentVector::new(),
             symbolic_names: false,
             controls: PersistentMap::new(),
+            assignments: Controls::new(),
             registered: PersistentSet::new(),
             coverage: PersistentMap::new(),
             windows: PersistentMap::new(),

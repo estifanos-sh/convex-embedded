@@ -1122,20 +1122,26 @@ export class State {
         "textRetract",
       ).flatMap(({ operation }) => operation.scalarIds),
     );
-    const order = State.topology(cut.operations);
+    // A mark belongs to one container: no other container's text bounds it or is skipped by it.
+    const order = State.topology(
+      ofType(cut.operations, "textInsert").filter(
+        ({ operation }) => operation.containerId === mark.operation.containerId,
+      ),
+    );
     const held = (at: number): string | undefined => {
       const scalar = order[at];
       return scalar === undefined || !cut.shown.has(scalar.contributor) || retracted.has(scalar.id)
         ? undefined
         : scalar.id;
     };
-    const { scalarIds } = mark.operation;
-    const first = order.findIndex(({ id }) => id === scalarIds[0]);
-    const last = order.findIndex(({ id }) => id === scalarIds.at(-1));
-    const named = new Set(scalarIds);
+    // A mark names a set of scalars; the wire spells it in ascending identity order, so its ends
+    // are the named scalars earliest and latest in the author's order, never the list's ends.
+    const named = new Set(mark.operation.scalarIds);
+    const first = order.findIndex(({ id }) => named.has(id));
+    const last = order.findLastIndex(({ id }) => named.has(id));
     let skips = false;
-    if (first >= 0 && last >= 0) {
-      for (let at = Math.min(first, last); at <= Math.max(first, last) && !skips; at += 1) {
+    if (first >= 0) {
+      for (let at = first; at <= last && !skips; at += 1) {
         const id = held(at);
         skips = id !== undefined && !named.has(id);
       }
@@ -1157,7 +1163,7 @@ export class State {
     // the author never held bounds nothing, so the mark covers only what it names.
     const resolved = (): { readonly start: number; readonly end: number } => {
       const { order, held, first, last } = this.#run(mark);
-      if (first < 0 || last < 0) return { start: 0, end: 0 };
+      if (first < 0) return { start: 0, end: 0 };
       let before = first - 1;
       while (before >= 0 && held(before) === undefined) before -= 1;
       let after = last + 1;
@@ -1169,13 +1175,13 @@ export class State {
       return {
         start:
           affinity.start === "fixed"
-            ? at(scalarIds[0])
+            ? at(order[first]?.id)
             : beforeId === undefined
               ? 0
               : at(beforeId) + 1,
         end:
           affinity.end === "fixed"
-            ? at(scalarIds.at(-1)) + 1
+            ? at(order[last]?.id) + 1
             : afterId === undefined
               ? topology.length
               : at(afterId),

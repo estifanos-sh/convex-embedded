@@ -50,19 +50,28 @@ pub(crate) struct Cursor<'a, E> {
 
 pub(crate) struct Order<E> {
     root: Option<Arc<Node<E>>>,
+    /// Chunks and entries a subtree seek examined, so cost gates count work rather than time.
+    #[cfg(test)]
+    pub(super) examined: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<E> Clone for Order<E> {
     fn clone(&self) -> Self {
         Self {
             root: self.root.clone(),
+            #[cfg(test)]
+            examined: Arc::clone(&self.examined),
         }
     }
 }
 
 impl<E> Default for Order<E> {
     fn default() -> Self {
-        Self { root: None }
+        Self {
+            root: None,
+            #[cfg(test)]
+            examined: Arc::default(),
+        }
     }
 }
 
@@ -263,13 +272,21 @@ impl<E: Item> Order<E> {
     ) -> Option<(u128, usize)> {
         let root = self.root.as_ref()?;
         let chunk = Self::find_in(root, label)?;
+        #[cfg(test)]
+        self.examined
+            .fetch_add(chunk.entries.len(), std::sync::atomic::Ordering::Relaxed);
         if let Some(boundary) = chunk.entries[at + 1..]
             .iter()
             .position(|entry| entry.depth() <= depth)
         {
             return Some((label, at + boundary));
         }
-        if let Some(boundary) = Self::depth_boundary(Some(root), label, depth) {
+        let mut visited = 0;
+        let boundary = Self::depth_boundary(Some(root), label, depth, &mut visited);
+        #[cfg(test)]
+        self.examined
+            .fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
+        if let Some(boundary) = boundary {
             let index = boundary
                 .entries
                 .iter()
@@ -369,21 +386,25 @@ impl<E: Item> Order<E> {
         chunks
     }
 
-    fn depth_boundary(
-        root: Option<&Arc<Node<E>>>,
+    /// The first chunk after `after` holding an entry no deeper than `depth`, counting the nodes
+    /// it visits into `visited`.
+    fn depth_boundary<'a>(
+        root: Option<&'a Arc<Node<E>>>,
         after: u128,
         depth: usize,
-    ) -> Option<&Arc<Chunk<E>>> {
+        visited: &mut usize,
+    ) -> Option<&'a Arc<Chunk<E>>> {
         let root = root?;
+        *visited += 1;
         if root.minimum_depth > depth {
             return None;
         }
         if root.chunk.label <= after {
-            return Self::depth_boundary(root.right.as_ref(), after, depth);
+            return Self::depth_boundary(root.right.as_ref(), after, depth, visited);
         }
-        Self::depth_boundary(root.left.as_ref(), after, depth)
+        Self::depth_boundary(root.left.as_ref(), after, depth, visited)
             .or_else(|| (root.chunk.minimum_depth <= depth).then_some(&root.chunk))
-            .or_else(|| Self::depth_boundary(root.right.as_ref(), after, depth))
+            .or_else(|| Self::depth_boundary(root.right.as_ref(), after, depth, visited))
     }
 
     fn chunk(label: u128, entries: Vec<E>) -> Arc<Chunk<E>> {

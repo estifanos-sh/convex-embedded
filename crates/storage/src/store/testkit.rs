@@ -181,3 +181,14 @@ pub fn intent_write(
     })?;
     Ok(effect.payload)
 }
+
+/// A semantic-corpus attempt through one device ingest path; see `field::corpus::attempt`.
+#[must_use]
+pub fn semantic_attempt(
+    kind: &str,
+    path: &str,
+    accepted: &[Vec<u8>],
+    attempt: &[Vec<u8>],
+) -> serde_json::Value {
+    crate::field::corpus::attempt(kind, path, accepted, attempt)
+}

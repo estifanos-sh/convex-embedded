@@ -180,6 +180,12 @@ struct Builder {
     dynamics: usize,
     rng: Rng,
     text_only: bool,
+    /// Text histories without marks, whose insertions crowd a few anchors so concurrent
+    /// siblings, split runs and hidden or retracted neighbours meet at the same gaps.
+    seek: bool,
+    /// Every group stands on its actor's previous one, as admission requires of production
+    /// frames, so the history is one the hosted component and the device receive whole.
+    admissible: bool,
 }
 
 impl Builder {
@@ -199,6 +205,8 @@ impl Builder {
             dynamics: 0,
             rng: Rng(seed | 1),
             text_only: false,
+            seek: false,
+            admissible: false,
         }
     }
 
@@ -210,6 +218,31 @@ impl Builder {
             kind: ContainerKind::Text,
         }];
         builder.text_only = true;
+        builder
+    }
+
+    /// Predecessor-seek histories: a first run every later insertion can split, then groups whose
+    /// insertions compete for the same few gaps across priorities, hidden and retracted siblings.
+    fn seek(seed: u64) -> Self {
+        let mut builder = Self::text(seed);
+        builder.seek = true;
+        builder.admissible = true;
+        builder.scenario.groups.push(Group {
+            id: "alice:1".to_owned(),
+            actor_id: "alice".to_owned(),
+            counter: "1".to_owned(),
+            epoch: "1".to_owned(),
+            dependency_group_ids: Vec::new(),
+            context_root: None,
+            context: Vec::new(),
+            operations: vec![Operation::TextInsert {
+                id: "alice:1:0".to_owned(),
+                container_id: "tx".to_owned(),
+                after_scalar_id: None,
+                text: "ABCDEF".to_owned(),
+            }],
+        });
+        builder.counters.insert("alice".to_owned(), 1);
         builder
     }
 
@@ -248,7 +281,14 @@ impl Builder {
             *next
         };
         let id = format!("{actor}:{counter}");
-        let dependencies = self.dependencies();
+        let mut dependencies = self.dependencies();
+        let previous = format!("{actor}:{}", counter - 1);
+        if self.admissible
+            && counter > 1
+            && !closure(&self.scenario, &dependencies).contains(&previous)
+        {
+            dependencies.push(previous);
+        }
         let view = author_view(&self.scenario, &dependencies);
         let controls = if !self.scenario.groups.is_empty() && self.rng.chance(15) {
             self.visibility(&id, &dependencies)
@@ -380,6 +420,13 @@ impl Builder {
         run: &mut Vec<String>,
         spent: &mut HashSet<String>,
     ) -> Operation {
+        if self.seek {
+            return if self.rng.below(6) == 4 {
+                self.text_retract(op_id, view, spent)
+            } else {
+                self.text_insert(op_id, view, run)
+            };
+        }
         if self.text_only {
             return match self.rng.below(8) {
                 0..=2 => self.text_insert(op_id, view, run),
@@ -560,12 +607,19 @@ impl Builder {
     }
 
     fn text_insert(&mut self, op_id: String, view: &View, run: &mut Vec<String>) -> Operation {
+        // A seek history anchors within the first run, so concurrent insertions become siblings
+        // and split it rather than spreading out.
+        let reach = if self.seek {
+            view.text.len().min(4)
+        } else {
+            view.text.len()
+        };
         let anchor = if view.text.is_empty() || self.rng.chance(20) {
             None
         } else {
-            Some(view.text[self.rng.below(view.text.len())].clone())
+            Some(view.text[self.rng.below(reach)].clone())
         };
-        let length = 1 + self.rng.below(2);
+        let length = 1 + self.rng.below(if self.seek { 4 } else { 2 });
         let text: String = ['a', 'b', 'c', 'é', '🙂'][self.rng.below(5)]
             .to_string()
             .repeat(length);
@@ -834,6 +888,7 @@ fn generated_text_mark_cases_are_what_the_engine_renders() {
     );
     for seed in seeds {
         let mut builder = Builder::text(seed * 7919);
+        builder.admissible = true;
         // Every case is checked under every delivery permutation and prefix, so a case stays at
         // the size of the hand-written ones.
         for _ in 0..6 {
@@ -858,6 +913,48 @@ fn generated_text_mark_cases_are_what_the_engine_renders() {
             );
         }
         let path = directory.join(format!("marks-generated-{seed:02}.json"));
+        let mut text = serde_json::to_string_pretty(&scenario).expect("json");
+        text.push('\n');
+        if std::env::var_os("MERGE_CASES_WRITE").is_some() {
+            std::fs::write(&path, text).expect("write case");
+        } else {
+            let recorded = std::fs::read_to_string(&path).expect("generated case");
+            assert_eq!(
+                serde_json::from_str::<Value>(&recorded).expect("json"),
+                serde_json::to_value(&scenario).expect("json"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+const GENERATED_SEEK_SEEDS: [u64; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+
+/// The predecessor-seek corpus: concurrent insertions at shared gaps across priorities, split
+/// runs, and hidden or retracted siblings, frozen as protocol cases so every engine path renders
+/// them alike. `MERGE_CASES_WRITE=1` rewrites them after a deliberate change.
+#[test]
+fn generated_text_seek_cases_are_what_the_engine_renders() {
+    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../protocol/merge/cases/text");
+    for seed in GENERATED_SEEK_SEEDS {
+        let mut builder = Builder::seek(seed * 104_729);
+        while builder.scenario.groups.len() < 6 {
+            builder.group();
+        }
+        let mut scenario = builder.scenario;
+        scenario.law = "text.order".to_owned();
+        scenario.name = format!("generated predecessor seek {seed}");
+        let ids: Vec<String> = scenario
+            .groups
+            .iter()
+            .map(|group| group.id.clone())
+            .collect();
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
+        scenario.deliveries = (0..3).map(|_| shuffled(&mut rng, &ids)).collect();
+        scenario.expected = protocol::evaluate(&scenario, &ids).expect("generated history");
+        let path = directory.join(format!("seek-generated-{seed:02}.json"));
         let mut text = serde_json::to_string_pretty(&scenario).expect("json");
         text.push('\n');
         if std::env::var_os("MERGE_CASES_WRITE").is_some() {

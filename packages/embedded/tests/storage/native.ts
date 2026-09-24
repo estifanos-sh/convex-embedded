@@ -11,7 +11,7 @@ import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
 import type { ContainerRef, PointObservation } from "../../src/merge/binding";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { Update, operationText } from "../../src/merge/frame";
+import { Frame, Update, operationText } from "../../src/merge/frame";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
@@ -25,7 +25,27 @@ import { adapter, native, nativeModule, openNativeStore } from "../testkit/nativ
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
 import { ACTOR, OTHER, frame, holds, ladder, operationId } from "../testkit/merge/requirement";
-import { readMergeFixture } from "../testkit/merge/fixture";
+import { mergeFixtures, readMergeFixture } from "../testkit/merge/fixture";
+import type { Scenario } from "../../src/merge/model";
+import { State } from "../../src/merge/state";
+import { emptyMergeValue } from "../../src/schema/field";
+import {
+  carried,
+  code as refusalCode,
+  hostedPaths,
+  miss,
+  semanticCases,
+  update as joined,
+  type Outcome,
+  type Path,
+} from "../testkit/merge/verdict";
+import { Value as RuntimeValue } from "../../src/runtime/value";
+import {
+  applicationJson,
+  treeScenario,
+  treeSummary,
+  type ProjectionCase,
+} from "../testkit/merge/projection";
 import { at, bytes, fields, first, forged, last } from "../testkit/value";
 
 const schema: StoreSchema = {
@@ -2505,6 +2525,18 @@ describe("native storage details", () => {
   });
 });
 
+interface InertCase extends Scenario {
+  readonly name: string;
+  readonly deliveries: readonly (readonly string[])[];
+  readonly expected: {
+    readonly projection: unknown;
+    readonly inert: readonly { readonly containerId: string; readonly reason: string }[];
+    readonly sameAsWithout?: readonly string[];
+    readonly table?: unknown;
+    readonly operations?: readonly { readonly operationId: string; readonly reason: string }[];
+  };
+}
+
 function resultEntry(key: string): ResultEntry {
   return {
     key,
@@ -2519,6 +2551,397 @@ function resultEntry(key: string): ResultEntry {
   };
 }
 
+type FieldKind = "count" | "doc" | "set" | "text";
+
+/** A device field on one fresh row, and the path that merges an update into it as a push does. */
+const deviceField = async <K extends "map" | "text" = "map">(name: string, kind: FieldKind) => {
+  const store = await open(tmp(`native_protocol_${name}.db`));
+  await store.setup(rootSchema);
+  const rowId = "roots|000000000000400080000000000000a1";
+  await store.commit({
+    deletes: [],
+    docWrites: [{ table: "roots", id: rowId, data: {}, cols: {}, creationTime: 1 }],
+    freshIds: [{ table: "roots", id: rowId }],
+    idMappings: [
+      {
+        table: "roots",
+        localId: rowId,
+        convexId: `roots:${name}`,
+        mapping: "mapped",
+        createdTime: 1,
+        updatedTime: 1,
+      },
+    ],
+  });
+  const merge = async (update: ArrayBuffer) => {
+    const staged = new Staged();
+    const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+    await writer.field.merge("roots", branded("roots", rowId), kind, { update });
+    await store.commit(staged.batch());
+  };
+  const handle = await Field.open<unknown, K>(
+    native(store),
+    { table: "roots", rowId, field: kind, kind },
+    merge,
+  );
+  await handle.inert.list({ paginationOpts: { numItems: 1, cursor: null } });
+  return { store, handle, merge, rowId };
+};
+
+/**
+ * Every production frame into the hosted component and the device, with the refusal code each side
+ * gave each frame it refused. Frames of `epoch` move to the device row's generation; a frame of
+ * another epoch keeps its own, so it stays foreign on both sides.
+ */
+const deliverEverywhere = async (
+  kind: FieldKind,
+  groups: readonly string[],
+  name: string,
+  epoch?: bigint,
+) => {
+  const device = await deviceField(name, kind);
+  const hosted = new FieldEngine();
+  const refused: { device: string[]; hosted: string[] } = { device: [], hosted: [] };
+  const code = (error: unknown) => /(\w+)$/.exec(String(error))?.[1] ?? String(error);
+  for (const hex of groups) {
+    const raw = Uint8Array.from(Buffer.from(hex, "hex"));
+    const update =
+      epoch === undefined || Frame.decode(raw).epoch === epoch
+        ? Update.rekey(raw, 0n).buffer
+        : raw.buffer;
+    await device.merge(update.slice(0)).catch((error) => refused.device.push(code(error)));
+    try {
+      hosted.import(update.slice(0), kind);
+    } catch (error) {
+      refused.hosted.push(code(error));
+    }
+  }
+  return { ...device, hosted, refused };
+};
+
+type CaseFrames = {
+  readonly field: FieldKind;
+  readonly groups: readonly string[];
+  readonly expected: Record<string, unknown>;
+  /** Each symbolic container's production key; the field's root is `""`. */
+  readonly containers: Record<string, string>;
+};
+
+/**
+ * The path from a field's projected value to one of its containers: the root is the value itself,
+ * and a fixture root that had to live inside a document is published at the document's `root` key.
+ */
+const containerValue = (projected: unknown, production: string): unknown =>
+  production === "" ? projected : (projected as Record<string, unknown>).root;
+
+/**
+ * One harness over every engine path. Each semantic case is rendered by the TypeScript `State` from
+ * its symbolic groups under every declared delivery and prefix, and by the hosted component and
+ * the device from the same groups' production frames; every path must reach the case's expected
+ * state. The Rust engine is held to the same cases, and to every delivery order and prefix, by
+ * `engine_differential`.
+ */
+
+describe("protocol equivalence", () => {
+  const frames = readMergeFixture<Record<string, CaseFrames>>("cases-frames.json");
+  test.each(mergeFixtures("cases"))("%s", async (path) => {
+    const scenario = readMergeFixture<
+      Scenario & {
+        deliveries: string[][];
+        prefixes?: { delivery: string[]; expected: unknown }[];
+        expected: unknown;
+      }
+    >(path);
+    for (const delivery of scenario.deliveries) {
+      expect(new State(scenario).materialize(delivery).table, delivery.join(",")).toEqual(
+        scenario.expected,
+      );
+    }
+    for (const prefix of scenario.prefixes ?? []) {
+      expect(
+        new State(scenario).materialize(prefix.delivery).table,
+        `prefix ${prefix.delivery.join(",")}`,
+      ).toEqual(prefix.expected);
+    }
+    const production = at(frames, path.slice("cases/".length)) as
+      | CaseFrames
+      | { readonly inadmissible: string };
+    // A symbolic-only regression pin: no replica can receive its groups.
+    if ("inadmissible" in production) return;
+    const name = path.replace(/[^a-z0-9]+/gi, "_");
+    const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
+      production.field,
+      production.groups,
+      name,
+      BigInt(scenario.epoch),
+    );
+    expect(refused.device, "the device refuses what the component refuses").toEqual(refused.hosted);
+    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown> | undefined;
+    expect(row?.[production.field], "device").toEqual(hosted.materialize(production.field));
+    const table = hosted.materialized(production.field).table as Record<string, unknown>;
+    for (const [container, state] of Object.entries(production.expected)) {
+      expect(table[container], `hosted ${container}`).toEqual(state);
+    }
+    await handle.close();
+    await store.close();
+  });
+});
+
+describe("projection and observation", () => {
+  const frames = readMergeFixture<Record<string, CaseFrames>>("cases-frames.json");
+  const projections = mergeFixtures("projection").flatMap(
+    (path) => readMergeFixture<{ cases: ProjectionCase[] }>(path).cases,
+  );
+
+  test.each(projections.map((projection) => [projection.name, projection] as const))(
+    "projection: %s",
+    async (_, projection) => {
+      if (projection.type === "generatedTree") {
+        const scenario = treeScenario(projection.depth, projection.operationsPerGroup);
+        const materialized = new State(scenario).materialize(scenario.deliveries[0]!);
+        const { renderedDepth, ...leaf } = projection.expected;
+        expect(treeSummary(materialized.project("generated"))).toEqual({
+          depth: renderedDepth,
+          ...leaf,
+        });
+        return;
+      }
+      const scenario = readMergeFixture<Scenario & { readonly deliveries: readonly string[][] }>(
+        projection.scenario,
+      );
+      expect(scenario.containers.map(({ id }) => id)).toEqual([projection.containerId]);
+      const encoded = (value: unknown) =>
+        projection.encoding === "convexJson" ? applicationJson(value) : value;
+      const owned = (value: unknown, where: string) => {
+        for (const key of projection.ownKeys ?? []) {
+          expect(Object.getPrototypeOf(value), where).toBe(Object.prototype);
+          expect(Object.hasOwn(value as object, key), `${where} ${key}`).toBe(true);
+        }
+      };
+      for (const delivery of scenario.deliveries) {
+        const projected = new State(scenario).materialize(delivery).project(projection.containerId);
+        owned(projected, "symbolic");
+        expect(encoded(projected), `symbolic ${delivery.join(",")}`).toEqual(projection.expected);
+      }
+      const production = at(frames, projection.scenario.slice("cases/".length)) as CaseFrames;
+      const container = at(production.containers, projection.containerId) as string;
+      const { store, handle, hosted, rowId } = await deliverEverywhere(
+        production.field,
+        production.groups,
+        `projection_${projection.containerId}`,
+        BigInt(scenario.epoch),
+      );
+      const component = containerValue(hosted.materialize(production.field), container);
+      const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
+      const device = containerValue(row[production.field], container);
+      owned(component, "hosted");
+      owned(device, "device");
+      // Tree identities travel as production identities: the actor's name as sixteen bytes and
+      // its counters numbered from zero. Spelled back, the value is the symbolic one.
+      const symbolic = (actor: string, counter: string, ordinal: string): string => {
+        const name = Buffer.from(actor, "hex").toString("latin1").replace(/\0+$/, "");
+        const counters = [
+          ...new Set(
+            scenario.groups
+              .filter((group) => group.actorId === name)
+              .map((group) => BigInt(group.counter)),
+          ),
+        ].sort((left, right) => (left < right ? -1 : 1));
+        return `${name}:${counters[Number(counter)]}:${ordinal}`;
+      };
+      const identities = (value: unknown): unknown =>
+        JSON.parse(
+          JSON.stringify(value).replaceAll(
+            /"([0-9a-f]{32}):(\d+):(\d+)"/g,
+            (_, actor: string, counter: string, ordinal: string) =>
+              `"${symbolic(actor, counter, ordinal)}"`,
+          ),
+        );
+      expect(identities(encoded(component)), "hosted").toEqual(projection.expected);
+      expect(RuntimeValue.convexJson(device), "device").toEqual(RuntimeValue.convexJson(component));
+      await handle.close();
+      await store.close();
+    },
+  );
+
+  // The observation vectors' frame is the one production encoding of a semantic group (held to it
+  // by `tests/unit/merge/observation.ts`); the component and the device must render it alike.
+  test.each(
+    readMergeFixture<{ cases: { name: string; kind: "doc"; expectedGroupHex: string }[] }>(
+      "observation/cases.json",
+    ).cases.map((vector) => [vector.name, vector] as const),
+  )("observation: %s", async (_, vector) => {
+    const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
+      vector.kind,
+      [vector.expectedGroupHex],
+      "observation",
+    );
+    // The vector's group is counter 1 with no counter 0 before it, so admission refuses it
+    // (`actorChain`); the Rust engine renders it unadmitted in `crates/merge/tests/observation.rs`.
+    expect(refused.device).toEqual(refused.hosted);
+    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
+    // Nothing was admitted, so the device row still holds no field state: this raw row was
+    // written without the empty value an insert through the runtime fills in.
+    expect(row[vector.kind] ?? emptyMergeValue(vector.kind), "device").toEqual(
+      hosted.materialize(vector.kind),
+    );
+    await handle.close();
+    await store.close();
+  });
+});
+
+/**
+ * The device's ingest paths for the semantic corpus: the structural merge an application forwards
+ * (`field.merge`), and pull, checkpoint and hydrate admission, which the native artifact reaches
+ * through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
+ */
+const devicePaths: readonly Path[] = [
+  {
+    name: "device merge",
+    async run(production) {
+      const { accepted, attempt } = carried(production);
+      const { store, handle, merge, rowId } = await deviceField(
+        `verdict_${Math.random().toString(36).slice(2)}`,
+        production.field,
+      );
+      const read = async () =>
+        ((await store.doc.read("roots", rowId)) as Record<string, unknown>)[production.field] ??
+        emptyMergeValue(production.field);
+      try {
+        for (const frame of accepted) await merge(frame.slice().buffer);
+      } catch (error) {
+        return `accepted prefix refused: ${String(error)}`;
+      }
+      const before = await read();
+      let refusal: string | undefined;
+      const admission = await merge(joined(attempt)).then(
+        () => "admitted" as const,
+        (error: unknown) => {
+          refusal = refusalCode(error) ?? /refused (\w+)$/.exec(String(error))?.[1];
+          return "refused" as const;
+        },
+      );
+      const after = await read();
+      await handle.close();
+      await store.close();
+      return { admission, before, after, code: refusal } satisfies Outcome;
+    },
+  },
+  ...(["pull", "checkpoint", "hydrate"] as const).map((name): Path => ({
+    name: `device ${name}`,
+    async run(production) {
+      const hook = (
+        nativeModule() as unknown as {
+          testkitSemanticAttempt?: (
+            kind: string,
+            path: string,
+            accepted: string[],
+            attempt: string[],
+          ) => string;
+        }
+      ).testkitSemanticAttempt;
+      if (hook === undefined) {
+        return "the native artifact has no testkit hooks: build it with CONVEX_EMBEDDED_NATIVE_FEATURES=testkit";
+      }
+      const outcome = JSON.parse(
+        hook(production.field, name, [...production.accepted], [...production.attempt]),
+      ) as { error?: string; admission: "admitted" | "refused"; code: string | null } & Outcome;
+      if (outcome.error !== undefined) return outcome.error;
+      return { ...outcome, code: outcome.code ?? undefined };
+    },
+  })),
+];
+
+/**
+ * Every semantic-invalid case through every ingest path — the hosted component's structural
+ * commit, fold import, checkpoint import and restore, and the device's merge, pull, checkpoint and
+ * hydrate — held to one judge, and every path that refuses names the same refusal.
+ */
+describe("semantic verdicts", () => {
+  test.each(semanticCases.map((entry) => [entry.key, entry] as const))(
+    "%s",
+    async (_, { verdict, production }) => {
+      const refusals = new Map<string, string | undefined>();
+      const misses: string[] = [];
+      for (const path of [...hostedPaths, ...devicePaths]) {
+        const outcome = await path.run(production);
+        const reason = miss(verdict, outcome);
+        if (reason !== undefined) misses.push(`${path.name}: ${reason}`);
+        if (typeof outcome !== "string" && outcome.admission === "refused") {
+          refusals.set(path.name, outcome.code);
+        }
+      }
+      expect(misses).toEqual([]);
+      const paths = [...hostedPaths, ...devicePaths].map(({ name }) => name);
+      expect(Object.fromEntries(refusals), "every path names the case's refusal").toEqual(
+        "refused" in verdict
+          ? Object.fromEntries(paths.map((name) => [name, verdict.refused]))
+          : {},
+      );
+    },
+  );
+});
+
+describe("object keys are data", () => {
+  // `cell/projection-values` assigns an object whose keys are `__proto__`, `constructor` and
+  // `prototype`, and one nesting an object under `__proto__`. Every path must hold them as own
+  // data, and no prototype anywhere may change.
+  test("prototype-named keys round-trip as own data on the device and the component", async () => {
+    const production = at(
+      readMergeFixture<Record<string, CaseFrames>>("cases-frames.json"),
+      "cell/projection-values.json",
+    ) as CaseFrames;
+    const { store, handle, hosted, rowId } = await deliverEverywhere(
+      production.field,
+      production.groups,
+      "own_keys",
+      1n,
+    );
+    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
+    for (const value of [row[production.field], hosted.materialize(production.field)]) {
+      const root = (value as { root: Record<string, unknown> }).root;
+      expect(Object.getPrototypeOf(root)).toBe(Object.prototype);
+      for (const key of ["__proto__", "constructor", "prototype"]) {
+        expect(Object.hasOwn(root, key), key).toBe(true);
+      }
+      expect(Object.getOwnPropertyDescriptor(root, "__proto__")?.value).toBe("data");
+      const nested = root.nested as Record<string, unknown>;
+      expect(Object.getPrototypeOf(nested)).toBe(Object.prototype);
+      expect(Object.getOwnPropertyDescriptor(nested, "__proto__")?.value).toEqual({
+        polluted: true,
+      });
+    }
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(Object.prototype).not.toHaveProperty("polluted");
+    await handle.close();
+    await store.close();
+  });
+
+  test("a stored document keeps prototype-named keys through write, reopen and read", async () => {
+    const path = tmp("native_own_keys_doc.db");
+    const writer = await open(path);
+    await writer.setup(cacheSchema);
+    const data = JSON.parse(
+      '{"title":"t","status":"s","__proto__":{"polluted":true},"constructor":"c","prototype":"p"}',
+    ) as Record<string, unknown>;
+    await writer.commit({
+      docWrites: [{ table: "issues", id: "own", data, cols: {}, creationTime: 1 }],
+      deletes: [],
+    });
+    await writer.close();
+    // A fresh store has no write cache: the read decodes the bytes storage kept.
+    const store = await open(path);
+    await store.setup(cacheSchema);
+    const read = (await store.doc.read("issues", "own")) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(read, "__proto__")?.value).toEqual({ polluted: true });
+    expect(read.constructor).toBe("c");
+    expect(read.prototype).toBe("p");
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    await store.close();
+  });
+});
+
 describe("inert operations", () => {
   const frames =
     readMergeFixture<Record<string, { field: "doc" | "text"; groups: string[] }>>(
@@ -2527,38 +2950,28 @@ describe("inert operations", () => {
   const text = (token: { bytes: ArrayBuffer }): string =>
     operationText(new Uint8Array(token.bytes).slice(41));
 
-  const field = async <K extends "map" | "text" = "map">(name: string, kind: "doc" | "text") => {
-    const store = await open(tmp(`native_inert_${name}.db`));
-    await store.setup(rootSchema);
-    const rowId = "roots|000000000000400080000000000000a1";
-    await store.commit({
-      deletes: [],
-      docWrites: [{ table: "roots", id: rowId, data: {}, cols: {}, creationTime: 1 }],
-      freshIds: [{ table: "roots", id: rowId }],
-      idMappings: [
-        {
-          table: "roots",
-          localId: rowId,
-          convexId: `roots:${name}`,
-          mapping: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        },
-      ],
-    });
-    const merge = async (update: ArrayBuffer) => {
-      const staged = new Staged();
-      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
-      await writer.field.merge("roots", branded("roots", rowId), kind, { update });
-      await store.commit(staged.batch());
-    };
-    const handle = await Field.open<unknown, K>(
-      native(store),
-      { table: "roots", rowId, field: kind, kind },
-      merge,
-    );
-    await handle.inert.list({ paginationOpts: { numItems: 1, cursor: null } });
-    return { store, handle, merge };
+  /** The fixture's own symbolic groups through the TypeScript `State`, under every delivery. */
+  const symbolic = (name: string) => {
+    const scenario = readMergeFixture<InertCase>(`inert/${name}`);
+    const [root] = scenario.containers;
+    if (root === undefined) throw new Error(`${name} names no root`);
+    for (const delivery of scenario.deliveries) {
+      const materialized = new State(scenario).materialize(delivery);
+      expect(materialized.project(root.id), delivery.join(",")).toEqual(
+        scenario.expected.projection,
+      );
+      expect(materialized.inert(root.id), delivery.join(",")).toEqual(scenario.expected.inert);
+      expect(new State(scenario).discarded(delivery), delivery.join(",")).toEqual(
+        scenario.expected.operations ?? [],
+      );
+      if (scenario.expected.table !== undefined) {
+        expect(materialized.table, delivery.join(",")).toEqual(scenario.expected.table);
+      }
+      const dropped = new Set(scenario.expected.sameAsWithout ?? []);
+      if (dropped.size === 0) continue;
+      const kept = delivery.filter((id) => !dropped.has(id));
+      expect(materialized.table).toEqual(new State(scenario).materialize(kept).table);
+    }
   };
 
   const listed = async (handle: Pick<Field<unknown, "map">, "inert">) => {
@@ -2573,18 +2986,13 @@ describe("inert operations", () => {
   };
 
   const agree = async (name: string) => {
+    symbolic(name);
     const { field: kind, groups } = at(frames, name) as { field: "doc" | "text"; groups: string[] };
-    const { store, handle, merge } = await field(name.replace(".json", ""), kind);
-    const hosted = new FieldEngine();
-    for (const hex of groups) {
-      const update = Update.rekey(Uint8Array.from(Buffer.from(hex, "hex")), 0n).buffer;
-      await merge(update.slice(0)).catch(() => undefined);
-      try {
-        hosted.import(update.slice(0), kind);
-      } catch {
-        // A refused group is refused on both sides; the listing compares what was admitted.
-      }
-    }
+    const { store, handle, hosted } = await deliverEverywhere(
+      kind,
+      groups,
+      `inert_${name.replace(".json", "")}`,
+    );
     const device = await listed(handle);
     expect(device.map((entry) => [text(entry.operationId), entry.reason])).toEqual(
       hosted.inert(kind).map((entry) => [entry.operationId, entry.reason]),
@@ -2619,7 +3027,7 @@ describe("inert operations", () => {
   ] as const)(
     "a group nesting %i maps below the root is %s on the device and the component alike",
     async (levels, expected) => {
-      const { store, handle, merge } = await field(`ladder${levels}`, "doc");
+      const { store, handle, merge } = await deviceField(`ladder${levels}`, "doc");
       const bytes = ladder(levels).bytes;
       const device = await merge(bytes.slice().buffer).then(
         () => "admitted",
@@ -2634,11 +3042,11 @@ describe("inert operations", () => {
   );
 
   test("a field with no inert operation lists none; pages are bounded; tokens name their field", async () => {
-    const empty = await field("empty", "doc");
+    const empty = await deviceField("empty", "doc");
     expect(
       await empty.handle.inert.list({ paginationOpts: { numItems: 64, cursor: null } }),
     ).toEqual({ page: [], isDone: true, continueCursor: "" });
-    const depth = await field("depth", "doc");
+    const depth = await deviceField("depth", "doc");
     for (const hex of at(frames, "dormant-target.json", "groups") as string[]) {
       await depth.merge(Update.rekey(Uint8Array.from(Buffer.from(hex, "hex")), 0n).buffer);
     }
@@ -2666,7 +3074,7 @@ describe("inert operations", () => {
   });
 
   test("an author reads that its edit became inert when a concurrent group retired the target", async () => {
-    const { store, handle, merge } = await field("author", "doc");
+    const { store, handle, merge } = await deviceField("author", "doc");
     const created = await handle.author((group) => {
       const inner = group.map();
       group.map.assign({ target: group.root, key: "m", value: inner });

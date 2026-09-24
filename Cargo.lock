@@ -1596,6 +1596,7 @@ dependencies = [
  "convex",
  "convex_sync_types",
  "futures-util",
+ "merge",
  "napi",
  "napi-build",
  "napi-derive",

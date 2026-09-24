@@ -814,18 +814,8 @@ mod tests {
     }
 
     fn engine(case: &InertCase, delivery: &[String]) -> merge::Engine {
-        let mut engine = merge::Engine::new(&case.epoch, &case.containers).expect("engine");
-        for id in delivery {
-            let group = case
-                .groups
-                .iter()
-                .find(|group| &group.id == id)
-                .unwrap_or_else(|| panic!("{}: delivery names unknown group {id}", case.name));
-            engine
-                .deliver(group)
-                .expect("the engine never refuses a delivery");
-        }
-        engine
+        protocol::engine(&case.epoch, &case.containers, &case.groups, delivery)
+            .expect("the engine never refuses a delivery")
     }
 
     #[test]

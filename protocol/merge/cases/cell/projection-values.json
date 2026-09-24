@@ -31,6 +31,21 @@
                 }
               },
               {
+                "key": "constructor",
+                "value": {
+                  "type": "object",
+                  "entries": [
+                    {
+                      "key": "polluted",
+                      "value": {
+                        "type": "boolean",
+                        "value": true
+                      }
+                    }
+                  ]
+                }
+              },
+              {
                 "key": "nan",
                 "value": {
                   "type": "float",
@@ -52,10 +67,40 @@
                 }
               },
               {
+                "key": "nested",
+                "value": {
+                  "type": "object",
+                  "entries": [
+                    {
+                      "key": "__proto__",
+                      "value": {
+                        "type": "object",
+                        "entries": [
+                          {
+                            "key": "polluted",
+                            "value": {
+                              "type": "boolean",
+                              "value": true
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
                 "key": "positiveInfinity",
                 "value": {
                   "type": "float",
                   "bits": "7ff0000000000000"
+                }
+              },
+              {
+                "key": "prototype",
+                "value": {
+                  "type": "string",
+                  "value": "data"
                 }
               }
             ]
@@ -80,6 +125,21 @@
             }
           },
           {
+            "key": "constructor",
+            "value": {
+              "type": "object",
+              "entries": [
+                {
+                  "key": "polluted",
+                  "value": {
+                    "type": "boolean",
+                    "value": true
+                  }
+                }
+              ]
+            }
+          },
+          {
             "key": "nan",
             "value": {
               "type": "float",
@@ -101,10 +161,40 @@
             }
           },
           {
+            "key": "nested",
+            "value": {
+              "type": "object",
+              "entries": [
+                {
+                  "key": "__proto__",
+                  "value": {
+                    "type": "object",
+                    "entries": [
+                      {
+                        "key": "polluted",
+                        "value": {
+                          "type": "boolean",
+                          "value": true
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
             "key": "positiveInfinity",
             "value": {
               "type": "float",
               "bits": "7ff0000000000000"
+            }
+          },
+          {
+            "key": "prototype",
+            "value": {
+              "type": "string",
+              "value": "data"
             }
           }
         ]

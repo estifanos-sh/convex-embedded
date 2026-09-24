@@ -1,0 +1,153 @@
+{
+  "law": "text.order",
+  "name": "generated predecessor seek 11",
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "tx",
+      "kind": "text"
+    }
+  ],
+  "groups": [
+    {
+      "id": "alice:1",
+      "actorId": "alice",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "alice:1:0",
+          "containerId": "tx",
+          "afterScalarId": null,
+          "text": "ABCDEF"
+        }
+      ]
+    },
+    {
+      "id": "carol:1",
+      "actorId": "carol",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textRetract",
+          "id": "carol:1:0",
+          "containerId": "tx",
+          "scalarIds": ["alice:1:0/2"]
+        }
+      ]
+    },
+    {
+      "id": "bob:1",
+      "actorId": "bob",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "bob:1:0",
+          "containerId": "tx",
+          "afterScalarId": "alice:1:0/1",
+          "text": "bbb"
+        }
+      ]
+    },
+    {
+      "id": "bob:2",
+      "actorId": "bob",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["carol:1", "bob:1"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "bob:2:0",
+          "containerId": "tx",
+          "afterScalarId": "alice:1:0/0",
+          "text": "aaa"
+        }
+      ]
+    },
+    {
+      "id": "bob:3",
+      "actorId": "bob",
+      "counter": "3",
+      "epoch": "1",
+      "dependencyGroupIds": ["alice:1", "bob:1", "bob:2"],
+      "operations": [
+        {
+          "type": "groupVisibilityAssign",
+          "id": "bob:3:0",
+          "groupId": "bob:1",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "id": "carol:2",
+      "actorId": "carol",
+      "counter": "2",
+      "epoch": "1",
+      "dependencyGroupIds": ["bob:3"],
+      "operations": [
+        {
+          "type": "textInsert",
+          "id": "carol:2:0",
+          "containerId": "tx",
+          "afterScalarId": "alice:1:0/0",
+          "text": "é"
+        },
+        {
+          "type": "textInsert",
+          "id": "carol:2:1",
+          "containerId": "tx",
+          "afterScalarId": "alice:1:0/0",
+          "text": "aa"
+        },
+        {
+          "type": "textInsert",
+          "id": "carol:2:2",
+          "containerId": "tx",
+          "afterScalarId": "bob:2:0/0",
+          "text": "🙂🙂🙂"
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["bob:3", "bob:1", "bob:2", "carol:1", "carol:2", "alice:1"],
+    ["bob:2", "carol:2", "bob:3", "carol:1", "alice:1", "bob:1"],
+    ["bob:1", "bob:2", "alice:1", "bob:3", "carol:2", "carol:1"]
+  ],
+  "prefixes": [],
+  "expected": {
+    "tx": {
+      "kind": "text",
+      "marks": [],
+      "scalars": [
+        "alice:1:0/0",
+        "carol:2:1/0",
+        "carol:2:1/1",
+        "carol:2:0/0",
+        "bob:2:0/0",
+        "carol:2:2/0",
+        "carol:2:2/1",
+        "carol:2:2/2",
+        "bob:2:0/1",
+        "bob:2:0/2",
+        "alice:1:0/1",
+        "bob:1:0/0",
+        "bob:1:0/1",
+        "bob:1:0/2",
+        "alice:1:0/3",
+        "alice:1:0/4",
+        "alice:1:0/5"
+      ],
+      "text": "Aaaéa🙂🙂🙂aaBbbbDEF"
+    }
+  }
+}

@@ -1,8 +1,8 @@
 mod author;
 mod cache;
 mod change;
-#[cfg(test)]
-mod corpus;
+#[cfg(feature = "testkit")]
+pub(crate) mod corpus;
 mod cursor;
 mod hydrate;
 mod project;

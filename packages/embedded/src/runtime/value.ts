@@ -40,7 +40,7 @@ export class Value {
   }
 
   static decode(text: string): ConvexValue {
-    return jsonToConvex(Value.parse(text));
+    return Value.convex(Value.parse(text));
   }
 
   /** Parsed JSON text: without a reviver, `JSON.parse` yields nothing outside `JSONValue`. */
@@ -54,7 +54,43 @@ export class Value {
     if (value === undefined) return null;
     const walk: Walk = new Walk();
     walk.verify(value, "value", 0);
-    return convexToJson(value);
+    return Value.convexJson(value);
+  }
+
+  /**
+   * Convex JSON as a value. Convex's own decoder assigns each object key, so a `__proto__` key
+   * would replace the object's prototype instead of arriving as data; objects are rebuilt here
+   * with every key an own property, and only tagged leaves go through Convex.
+   */
+  static convex(json: JSONValue): ConvexValue {
+    if (Array.isArray(json)) return json.map((entry) => Value.convex(entry));
+    if (json === null || typeof json !== "object") return jsonToConvex(json);
+    const keys = Object.keys(json);
+    if (keys.length === 1 && keys[0]?.startsWith("$")) return jsonToConvex(json);
+    const out: Record<string, ConvexValue> = {};
+    for (const key of keys) {
+      if (key.startsWith("$"))
+        throw new Error(`Field name ${key} starts with a '$', which is reserved.`);
+      const entry = json[key];
+      if (entry !== undefined) Value.put(out, key, Value.convex(entry));
+    }
+    return out;
+  }
+
+  /** A value's Convex JSON, every object key an own property of the result; see {@link convex}. */
+  static convexJson(value: unknown): JSONValue {
+    if (Array.isArray(value)) return value.map((entry: unknown) => Value.convexJson(entry));
+    const fields = Value.plain(value);
+    if (fields === undefined || value === null) return convexToJson(value as ConvexValue);
+    const out: Record<string, JSONValue> = {};
+    const keys = Object.keys(fields).sort((left, right) =>
+      left < right ? -1 : left > right ? 1 : 0,
+    );
+    for (const key of keys) {
+      const entry = fields[key];
+      if (entry !== undefined) Value.put(out, key, Value.convexJson(entry));
+    }
+    return out;
   }
 
   /** Whether `value` is a Convex value; the first thing that is not one is named in the throw. */
@@ -92,6 +128,19 @@ export class Value {
   }
 
   /** A deep copy of a checked tree; a view becomes its own buffer and an absent field is dropped. */
+  /**
+   * Stores `entry` under `key` as an own data property. A key read from a document is data, so an
+   * assignment must never reach the `__proto__` accessor and replace the object's prototype.
+   */
+  static put(target: Record<string, unknown>, key: string, entry: unknown): void {
+    Object.defineProperty(target, key, {
+      value: entry,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+
   static clone<T>(value: T): T;
   static clone(value: unknown): unknown {
     if (value === null || typeof value !== "object") return value;
@@ -103,7 +152,7 @@ export class Value {
     if (Array.isArray(value)) return value.map((entry: unknown) => Value.clone(entry));
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) out[key] = Value.clone(entry);
+      if (entry !== undefined) Value.put(out, key, Value.clone(entry));
     }
     return out;
   }
@@ -137,13 +186,15 @@ export class Value {
     const fields = Value.plain(value);
     if (fields === undefined) return value;
     const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(fields)) out[key] = Value.resolve(entry, timestamp);
+    for (const [key, entry] of Object.entries(fields)) {
+      Value.put(out, key, Value.resolve(entry, timestamp));
+    }
     return out;
   }
 
   /** Replaces Convex's tagged JSON encodings inside a stored document with their values, in place. */
   static revive(doc: Record<string, unknown>): void {
-    for (const key of Object.keys(doc)) doc[key] = revived(doc[key]);
+    for (const key of Object.keys(doc)) Value.put(doc, key, revived(doc[key]));
   }
 
   static equal(a: unknown, b: unknown): boolean {
@@ -194,7 +245,7 @@ function revived(value: unknown): unknown {
   if (keys.length === 1 && tag.startsWith("$") && (typeof tagged === "string" || tagged === null)) {
     return jsonToConvex({ [tag]: tagged });
   }
-  for (const key of keys) fields[key] = revived(fields[key]);
+  for (const key of keys) Value.put(fields, key, revived(fields[key]));
   return fields;
 }
 
