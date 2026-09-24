@@ -178,9 +178,9 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
         let mut unknown = raw;
         unknown[..16].fill(0x66);
         let last = usize::try_from(size - 1).unwrap();
-        let _ = text.materialized().text_length("");
+        text.materialized().text_length("").expect("text length");
         text.work("").expect("text work");
-        (|| {
+        {
             assert!(text.names().scalar(&unknown).is_none());
             assert_eq!(text.names().scalar(&raw).as_deref(), Some(name.as_str()));
             assert_eq!(
@@ -224,7 +224,7 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
                     .value,
                 'x'
             );
-        })();
+        }
         let spent = text.work("").expect("text work");
         spent.visits + spent.predicates + spent.schedule
     };

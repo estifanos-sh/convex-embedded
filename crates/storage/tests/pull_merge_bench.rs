@@ -217,8 +217,10 @@ fn a_pull_imports_merge_effects_at_a_cost_independent_of_history() {
     let small = import(100);
     let medium = import(1_000);
     let large = import(10_000);
+    // Importing a page renders the field's text into its row once, whatever the history: the
+    // per-effect cost is flat, not three times the smallest.
     assert!(
-        large <= small.max(1) * 3,
+        large <= small.max(1) * 3 / 2,
         "importing an effect grows with history: 100={small} 1k={medium} 10k={large} allocations"
     );
 }

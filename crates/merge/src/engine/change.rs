@@ -1463,6 +1463,10 @@ mod tests {
     /// the text after — the same text the whole-engine comparison reaches — except for marks on
     /// scalars the delivery itself inserts, which the edits path leaves to a read.
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one generated history loop: draw, derive both ways, compare"
+    )]
     fn mixed_edits_derive_what_the_whole_comparison_derives() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut draw = move |bound: usize| {
@@ -1494,7 +1498,7 @@ mod tests {
                     rendered[start..(start + length).min(rendered.len())].to_vec()
                 };
                 let mut operations = Vec::new();
-                for ordinal in 0..1 + draw(3) {
+                for ordinal in 0..=draw(3) {
                     let id = format!("{ACTOR}:{counter}:{ordinal}");
                     let operation = match (draw(3), rendered.is_empty()) {
                         (_, true) | (0, _) => Operation::TextInsert {
@@ -1502,7 +1506,7 @@ mod tests {
                             container_id: "field".to_owned(),
                             after_scalar_id: (!rendered.is_empty() && draw(4) > 0)
                                 .then(|| rendered[draw(rendered.len())].clone()),
-                            text: "XYZ"[..1 + draw(3)].to_owned(),
+                            text: "XYZ"[..=draw(3)].to_owned(),
                         },
                         (1, _) => Operation::TextRetract {
                             id,

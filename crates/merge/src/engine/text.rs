@@ -649,6 +649,29 @@ impl TextState {
         )
     }
 
+    /// The rendered characters alone, as one string: no scalar is named, so the cost is the
+    /// text's length in characters and a handful of allocations, not one per scalar.
+    pub(super) fn plain_string(&self) -> String {
+        let mut out = String::new();
+        for segment in self.segments() {
+            if !self.insert_visible(&segment.insert) {
+                continue;
+            }
+            for offset in segment.first..=segment.last {
+                #[cfg(any(test, feature = "testkit"))]
+                self.work().visit(1);
+                let key = ScalarKey {
+                    insert: Arc::clone(&segment.insert),
+                    offset,
+                };
+                if self.shown(&key) {
+                    out.push(self.character(&key));
+                }
+            }
+        }
+        out
+    }
+
     fn derive_scalars(&self, marked: bool) -> Vec<MaterializedTextScalar> {
         let mut out = Vec::new();
         if !marked || self.marks.empty() {

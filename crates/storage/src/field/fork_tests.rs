@@ -226,7 +226,6 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     assert_eq!(base.checkpoint_bytes(), held);
 }
 
-
 /// Law: a field hydrated from frames it already verified replays them without digesting a
 /// context root again: its hashing does not grow with the history it replays. Counted on the
 /// engine's one hash counter.

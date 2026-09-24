@@ -373,6 +373,12 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.plain_scalars())
     }
 
+    /// The rendered text of `container_id` as one string, without naming its scalars.
+    #[must_use]
+    pub fn text_string(self, container_id: &str) -> Option<String> {
+        Some(self.text_state(container_id)?.plain_string())
+    }
+
     #[must_use]
     pub fn text_length(self, container_id: &str) -> Option<usize> {
         Some(self.text_state(container_id)?.length())

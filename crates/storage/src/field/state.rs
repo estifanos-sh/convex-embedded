@@ -732,6 +732,15 @@ impl MergeField {
         if self.groups.is_empty() {
             return Ok(empty_value(kind));
         }
+        // A text's value is its rendered string alone; the observation would name every scalar.
+        if kind == MergeFieldKind::Text {
+            let text = self
+                .materialized(kind)?
+                .materialized()
+                .text_string(ROOT)
+                .unwrap_or_default();
+            return Ok(JsonValue::String(text));
+        }
         let observed = self.observation(kind)?;
         if observed.get(ROOT).is_none() {
             return Ok(empty_value(kind));
