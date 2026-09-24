@@ -26,7 +26,7 @@ pub use author::{
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
 pub use encode::{
-    encode_group, AuthoredOperation, Boundary, EncodeError, GroupHeader, Holds, Selector,
+    encode_group, AuthoredOperation, Boundary, EncodeError, GroupHeader, Holds, Prelude, Selector,
     MAX_RANGE_MEMBERS,
 };
 pub use engine::{Engine, EngineError, Refusal};

@@ -268,6 +268,21 @@ fn both_production_encoders_are_held_to_the_observation_recipe() {
                 .collect::<Vec<_>>(),
         )
         .expect("canonical production group");
+        // The recorded group is this encoder's output: `MERGE_CORPUS_WRITE=1` rewrites it.
+        if std::env::var_os("MERGE_CORPUS_WRITE").is_some() {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../protocol/merge/observation/cases.json");
+            let text = std::fs::read_to_string(&path).expect("observation corpus");
+            std::fs::write(
+                &path,
+                text.replace(
+                    &format!("\"{}\"", vector.expected_group_hex),
+                    &format!("\"{}\"", merge::bytes::hex(&bytes)),
+                ),
+            )
+            .expect("write observation corpus");
+            continue;
+        }
         assert_eq!(
             merge::bytes::hex(&bytes),
             vector.expected_group_hex,
