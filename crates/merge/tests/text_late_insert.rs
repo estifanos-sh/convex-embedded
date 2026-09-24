@@ -1,7 +1,6 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    time::Instant,
 };
 
 use merge::{
@@ -37,6 +36,7 @@ unsafe impl GlobalAlloc for Tracking {
 static GLOBAL: Tracking = Tracking;
 
 #[test]
+#[cfg(feature = "testkit")]
 fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
     let measure = |count: u64| {
         let mut engine = Engine::new(
@@ -92,9 +92,10 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
             let mut trial = engine.clone();
             let baseline = LIVE.with(Cell::get);
             PEAK.with(|peak| peak.set(baseline));
-            let started = Instant::now();
+            trial.work("").expect("text work");
             trial.deliver(&late).expect("late insertion");
-            samples.push(started.elapsed());
+            let spent = trial.work("").expect("text work");
+            samples.push(spent.visits + spent.predicates + spent.schedule);
             peaks.push(PEAK.with(Cell::get).saturating_sub(baseline));
         }
         engine.deliver(&late).expect("late insertion");
@@ -108,10 +109,12 @@ fn a_late_concurrent_insert_does_not_walk_a_higher_priority_subtree() {
     };
     let small = measure(4_000);
     let large = measure(100_000);
-    println!("late concurrent root: 4k={small:?}, 100k={large:?}");
+    println!(
+        "cost matrix: late concurrent root text n=4000 (work, peak bytes)={small:?} | n=100000 {large:?}"
+    );
     assert!(
-        large.0 < small.0 * 4,
-        "late insertion walked retained history"
+        large.0 < small.0.max(1) * 4,
+        "late insertion walked retained history: {small:?} vs {large:?}"
     );
     assert!(
         large.1 < small.1 * 4,

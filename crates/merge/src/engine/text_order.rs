@@ -152,6 +152,8 @@ impl TextOrder {
             .entries
             .iter()
             .position(|entry| entry.segment.contains(key))?;
+        #[cfg(any(test, feature = "testkit"))]
+        self.work.visit(at + 1);
         let segment = &chunk.entries[at].segment;
         let depth = segment.depth + usize::from(key.offset - segment.first);
         let (label, at) = self.order.subtree_end(label, at, depth)?;
@@ -201,6 +203,8 @@ impl TextOrder {
         let chunk = self.order.find(label)?;
         let mut before = self.order.prefix(label);
         for entry in &chunk.entries {
+            #[cfg(any(test, feature = "testkit"))]
+            self.work.visit(1);
             let segment = &entry.segment;
             if segment.contains(key) {
                 if entry.visible > 0 {
