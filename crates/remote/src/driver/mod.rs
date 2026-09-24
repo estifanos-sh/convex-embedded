@@ -267,6 +267,9 @@ pub struct RemoteDriver {
     attempts_checked: bool,
     recovery_pending: BTreeSet<String>,
     scope_written: bool,
+    /// Set once this store instance could not report a commit's outcome. Its reads may reflect a
+    /// commit that never reached disk, so nothing derived from them, progress included, is sent.
+    indeterminate: bool,
 }
 }
 
@@ -347,6 +350,7 @@ impl RemoteDriver {
             attempts_checked: false,
             recovery_pending: BTreeSet::new(),
             scope_written: false,
+            indeterminate: false,
         }
     }
 
@@ -632,7 +636,9 @@ impl RemoteDriver {
     /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.session.last_close_reason);
-        self.pushes.await_progress(&mut self.session).await.ok();
+        if !self.indeterminate {
+            self.pushes.await_progress(&mut self.session).await.ok();
+        }
         self.subscriptions.clear(&mut self.session);
         self.session.flush_outbound().await?;
         self.session.connected = false;
@@ -867,6 +873,7 @@ impl RemoteDriver {
         let committed = applied.is_ok();
         if matches!(&applied, Err(storage::StorageError::CommitIndeterminate(_))) {
             self.attempts_checked = false;
+            self.indeterminate = true;
         }
         let tick = self
             .subscriptions

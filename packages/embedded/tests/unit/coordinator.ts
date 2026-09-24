@@ -227,6 +227,69 @@ describe("browser deployment coordination", () => {
     await runtime.close();
   });
 
+  test("a watch and a request opened before a reopen are served by the reopened store", async () => {
+    const responses: WorkerResponse[] = [];
+    const closed: string[] = [];
+    const watched: string[] = [];
+    const queried: string[] = [];
+    const workers: Worker[] = [];
+    const runtime = ownerCoordinatorRuntime(responses, async () => {
+      const name = `store${workers.length + 1}`;
+      const worker = withRemote({
+        runner: {
+          local: { configured: false },
+          query: async () => {
+            queried.push(name);
+            return name;
+          },
+          route: async () => ({ execution: "blocked" }),
+          watch: () => {
+            watched.push(name);
+            return () => undefined;
+          },
+          changes: { subscribe: () => () => undefined },
+        },
+        store: {
+          close: async () => void closed.push(name),
+          leader: { fence: { write: async () => String(++nextLeaderFence) } },
+        },
+      });
+      workers.push(worker);
+      return worker;
+    });
+
+    await runtime.start();
+    runtime.handle({
+      args: {},
+      id: 2,
+      name: "documents:read",
+      op: "watch.open",
+      runnerId: "owner",
+      watchId: 1,
+    });
+    await waitUntil(() => watched.length === 1);
+    one(workers).reopen?.(
+      new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed"),
+    );
+    runtime.handle({
+      args: ["documents:read", {}],
+      id: 3,
+      op: "call",
+      path: "query",
+      runnerId: "owner",
+    });
+    await waitUntil(() => workers.length === 2 && runtime.state.kind === "leader");
+    await waitUntil(() => result(responses, 3) !== undefined);
+
+    expect(closed).toEqual(["store1"]);
+    expect(watched).toEqual(["store1", "store2"]);
+    expect(queried).toEqual(["store2"]);
+    expect(responses.filter((response) => response.op === "result" && response.id === 3)).toEqual([
+      { id: 3, op: "result", result: "store2" },
+    ]);
+    await runtime.close();
+  });
+
   test("a failed reopen after an indeterminate commit ends the runtime with its error", async () => {
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];

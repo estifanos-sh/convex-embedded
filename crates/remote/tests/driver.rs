@@ -1436,3 +1436,19 @@ fn assert_panic_exit(error: &RemoteError, reason: &str) {
         exit.message
     );
 }
+
+fn reopen_documents_store(path: &std::path::Path) -> Arc<storage::EmbeddedStore> {
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    store.setup(&documents_merge_schema()).unwrap();
+    store
+}
+
+fn documents_page_at(
+    server_id: &str,
+    cursor: &str,
+) -> (storage::RemotePageWrite, storage::RemotePageReceipt) {
+    let mut page = documents_page_write(server_id);
+    page.cursor = Some(cursor.to_owned());
+    let receipt = WriteQueue::receipt(&page).unwrap();
+    (page, receipt)
+}

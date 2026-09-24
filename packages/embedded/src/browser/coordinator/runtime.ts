@@ -180,6 +180,9 @@ export class Coordinator {
     if (this.closing)
       return this.refuse(request.id, "ConvexEmbeddedClient has already been closed.");
     if (this.state.kind === "leader") {
+      // A reopen replaces this leader with one that knows none of the page's watches.
+      if (request.op === "watch.open") this.desired.set(request.watchId, request);
+      if (request.op === "watch.close") this.desired.delete(request.watchId);
       void this.state.leader.handle(this.runner, request);
       return;
     }

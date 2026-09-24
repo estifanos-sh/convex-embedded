@@ -314,6 +314,304 @@ fn a_reopened_driver_schedules_retirement_for_an_unwatched_failed_page() {
     assert!(driver.recovery_pending.contains("watch"));
 }
 
+/// A page the server re-delivers at the uncertain page's cursor is not the uncertain page: the
+/// fresh store writes it whether or not the first commit landed, and neither the uncertain rows
+/// nor its receipt survive in its place.
+#[tokio::test]
+async fn a_reopened_driver_writes_a_different_page_at_the_uncertain_cursor_exactly_once() {
+    for committed in [false, true] {
+        let path = storage::testkit::Scratch::path(&format!("remote-same-cursor-{committed}.db"));
+        let (uncertain, uncertain_receipt) = documents_page_at("srv1", "documents:1");
+        let subscription = uncertain.subscription.clone();
+        {
+            let store = reopen_documents_store(&path);
+            store
+                .remote()
+                .page()
+                .attempt()
+                .write(&subscription, &uncertain_receipt.page_id)
+                .unwrap();
+            if committed {
+                store
+                    .remote()
+                    .page()
+                    .receipt()
+                    .write(&uncertain, &uncertain_receipt)
+                    .unwrap();
+            }
+        }
+
+        let reopened = reopen_documents_store(&path);
+        let trace = Arc::new(Mutex::new(TransportTrace::default()));
+        let mut driver = test_driver(
+            Arc::clone(&reopened),
+            TraceTransport {
+                trace: Arc::clone(&trace),
+            },
+        );
+        driver.resolve_attempts().unwrap();
+        assert_eq!(driver.recovery_pending.contains(&subscription), !committed);
+
+        let (replacement, replacement_receipt) = documents_page_at("srv2", "documents:1");
+        assert_eq!(replacement.cursor, uncertain.cursor);
+        assert_ne!(replacement_receipt.page_id, uncertain_receipt.page_id);
+        driver.subscriptions.writes.stage(PendingRemoteWrite {
+            pull_changes: 0,
+            result: Some(FunctionResult::Value(Value::Null)),
+            subscription: subscription.clone(),
+            write: RemoteWrite::Page(replacement, replacement_receipt.clone()),
+        });
+        driver.subscriptions.start_next_write(
+            &driver.session,
+            &driver.pushes,
+            WriteAdmission::Next,
+        );
+        driver.drive_write(WriteAdmission::Next).await.unwrap();
+
+        assert!(driver.subscriptions.writes.active.is_none());
+        assert!(driver.recovery_pending.is_empty());
+        assert_eq!(
+            reopened
+                .remote()
+                .page()
+                .receipt()
+                .read(&subscription)
+                .unwrap(),
+            Some(replacement_receipt)
+        );
+        assert!(reopened
+            .remote()
+            .projection()
+            .read("documents", "srv2")
+            .unwrap()
+            .is_some());
+        if !committed {
+            assert!(
+                reopened
+                    .remote()
+                    .projection()
+                    .read("documents", "srv1")
+                    .unwrap()
+                    .is_none(),
+                "an attempt that never committed leaves no rows behind"
+            );
+        }
+        assert_eq!(sent_mutation_frames(&trace), 0);
+        drop(driver);
+        drop(reopened);
+
+        let third = reopen_documents_store(&path);
+        let mut driver = test_driver(
+            Arc::clone(&third),
+            TraceTransport {
+                trace: Arc::new(Mutex::new(TransportTrace::default())),
+            },
+        );
+        driver.resolve_attempts().unwrap();
+        assert!(
+            driver.recovery_pending.is_empty(),
+            "the replacement's receipt resolves a later reopen without another repull"
+        );
+    }
+}
+
+/// A store instance that could not report a commit's outcome cannot report what it consumed
+/// either: its view of the queue may hold a settlement that never reached disk, and a progress
+/// report built from it would let the deployment prune the replay record of a write the reopened
+/// store still has to send. Closing such a driver sends nothing.
+#[tokio::test]
+async fn an_indeterminate_commit_sends_no_progress_report_on_close() {
+    let store = test_store("remote-indeterminate-close-progress.db");
+    storage::testkit::envelope_write(&store, "queued", 7, &replay_envelope_json("queued", 7), 7)
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        ..TransportTrace::default()
+    }));
+    let mut driver = test_driver(
+        store,
+        TraceTransport {
+            trace: Arc::clone(&trace),
+        },
+    );
+    driver.session.connected = true;
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
+        future: Box::pin(future::pending()),
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(empty_pull_page())),
+        subscription: "watch".to_owned(),
+    });
+    let outcome = driver
+        .complete(Err(storage::StorageError::CommitIndeterminate(Box::new(
+            storage::StorageError::Unsatisfiable("injected commit completion failure".to_owned()),
+        ))))
+        .await;
+    assert!(matches!(
+        outcome,
+        Err(RemoteError::Storage(
+            storage::StorageError::CommitIndeterminate(_)
+        ))
+    ));
+
+    driver.close().await.unwrap();
+
+    assert_eq!(
+        sent_mutation_frames(&trace),
+        0,
+        "the uncertain store instance reported progress"
+    );
+}
+
+/// A transport that refuses, at the moment it is asked, any mutation frame (push or progress
+/// report) sent while the page the reopened store was uncertain about has no durable receipt.
+struct ReceiptWitnessTransport {
+    inner: TraceTransport,
+    store: Arc<storage::EmbeddedStore>,
+    subscription: String,
+}
+
+impl RemoteTransport for ReceiptWitnessTransport {
+    fn connect(&mut self, request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
+        self.inner.connect(request)
+    }
+
+    fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        if matches!(message, ClientMessage::Mutation { .. }) {
+            assert!(
+                self.store
+                    .remote()
+                    .page()
+                    .receipt()
+                    .read(&self.subscription)
+                    .unwrap()
+                    .is_some(),
+                "a mutation frame left before the uncertain page was rewritten"
+            );
+        }
+        self.inner.send(message)
+    }
+
+    fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        self.inner.receive(timeout)
+    }
+
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        self.inner.receive_wait()
+    }
+
+    fn arm_wake(&mut self, delay: Duration) {
+        self.inner.arm_wake(delay);
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
+        self.inner.close()
+    }
+}
+
+const OFFLINE_WRITES: i64 = 24;
+
+/// A long-offline replica queues many writes, then a page commit it could not confirm forces a
+/// reopen. The reopened driver must send no push and no progress report until the page it was
+/// uncertain about is durably rewritten, then replay every queued write exactly once.
+#[tokio::test]
+async fn a_reopened_driver_replays_offline_writes_only_after_the_uncertain_page_is_rewritten() {
+    for resident in [false, true] {
+        let path = storage::testkit::Scratch::path(&format!("remote-reopen-offline-{resident}.db"));
+        let subscription = RemoteSubscription {
+            pull_fn: "documents:read".to_owned(),
+            pull_args: serde_json::json!({}),
+            result_cache_key: String::new(),
+            cursor: None,
+        };
+        let key = remote::driver::testkit::remote_subscription_key(&subscription).unwrap();
+        {
+            let store =
+                Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+            store.setup(&storage::testkit::schema()).unwrap();
+            for seq in 1..=OFFLINE_WRITES {
+                let id = format!("offline-{seq}");
+                storage::testkit::envelope_write(
+                    &store,
+                    &id,
+                    seq,
+                    &replay_envelope_json(&id, seq),
+                    seq,
+                )
+                .unwrap();
+            }
+            store
+                .remote()
+                .page()
+                .attempt()
+                .write(&key, &"a".repeat(64))
+                .unwrap();
+        }
+
+        let reopened =
+            Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+        reopened.setup(&storage::testkit::schema()).unwrap();
+        let trace = Arc::new(Mutex::new(TransportTrace {
+            auto_respond_to_mutations: true,
+            mutation_settlements: (1..=OFFLINE_WRITES)
+                .map(|seq| applied_push_result(&format!("offline-{seq}")))
+                .collect(),
+            query_results: VecDeque::from([empty_pull_page()]),
+            state_version: Some(StateVersion::initial()),
+            ..TransportTrace::default()
+        }));
+        let mut driver = test_driver(
+            Arc::clone(&reopened),
+            ReceiptWitnessTransport {
+                inner: TraceTransport {
+                    trace: Arc::clone(&trace),
+                },
+                store: Arc::clone(&reopened),
+                subscription: key.clone(),
+            },
+        );
+        driver.session.connected = true;
+        driver
+            .scope(RemoteScope {
+                subscriptions: vec![subscription],
+            })
+            .unwrap();
+
+        for _ in 0..(OFFLINE_WRITES * 2) {
+            if resident {
+                driver.ready(true, || false).await.unwrap();
+            } else {
+                driver.pull(|| false).await.unwrap();
+            }
+            if reopened.remote().envelope().list(1).unwrap().is_empty() {
+                break;
+            }
+        }
+
+        assert!(reopened.remote().envelope().list(1).unwrap().is_empty());
+        let mutation_ids = trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .filter_map(|message| match message {
+                ClientMessage::Mutation { args, .. } => Some(format!("{args:?}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for seq in 1..=OFFLINE_WRITES {
+            let id = format!("\"offline-{seq}\"");
+            assert_eq!(
+                mutation_ids
+                    .iter()
+                    .filter(|args| args.contains(&id))
+                    .count(),
+                1,
+                "offline write {seq} must be sent exactly once"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn rebase_barrier_clears_only_after_a_page_write_completes() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));

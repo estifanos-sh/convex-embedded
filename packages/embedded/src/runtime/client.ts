@@ -242,6 +242,9 @@ export class EmbeddedClient {
   // The uncertain commit's error, held against the closing and starting frames of the reopen so
   // it stays visible until the reopened loop reports how the page resolved.
   private uncertain: EmbeddedReplicationConnectionState | undefined;
+  // A reopen that could not close the uncertain store leaves it open and untrusted; operations
+  // refuse with this failure instead of committing into it.
+  private stranded: { error: unknown } | undefined;
   /** The client's own spans and every runtime span published through it. */
   protected readonly tracer: Trace = new Trace("client");
 
@@ -780,6 +783,7 @@ export class EmbeddedClient {
         await this.started;
       } catch (error) {
         this.uncertain = undefined;
+        this.stranded = { error };
         if (this.closed) return;
         this.apply({
           local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" },
@@ -801,6 +805,7 @@ export class EmbeddedClient {
   /** The client's state once any reopen in flight has finished. */
   private async current(): Promise<ClientState> {
     await this.reopening;
+    if (this.stranded !== undefined) throw this.stranded.error;
     return await this.started;
   }
 

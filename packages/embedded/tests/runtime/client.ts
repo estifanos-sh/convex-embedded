@@ -1423,6 +1423,95 @@ describe("current embedded client local-first remote start", () => {
     }
   });
 
+  test("a store that fails to close is never reopened beside itself and takes no further writes", async () => {
+    const indeterminate = "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed";
+    const remote = fakeRemote({
+      pull: async () => {
+        throw new Error(indeterminate);
+      },
+    });
+    const reopening = reopenableClient("indeterminate-close-fails", remote, undefined, 1);
+    const { client, path } = reopening;
+    try {
+      await client.open();
+      await client.mutation(send, { channel: "general", body: "before" });
+      await waitUntil(() => client.connection.get().replication.status === "blocked", 12_000);
+      expect(client.connection.get().replication).toMatchObject({
+        status: "blocked",
+        error: { message: expect.stringContaining("close refused") },
+      });
+      expect(reopening.opens()).toBe(1);
+      const late = await Promise.race([
+        client.mutation(send, { channel: "general", body: "after" }).then(
+          () => "applied" as const,
+          () => "refused" as const,
+        ),
+        new Promise<"hung">((resolve) => setTimeout(() => resolve("hung"), 2_000)),
+      ]);
+      expect(late).toBe("refused");
+      await expect(client.close()).resolves.toBeUndefined();
+
+      const store = await openNativeStore(nativeModule().Store, path, {
+        defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+        selectorKey: path,
+      });
+      fields(store).remote = fakeRemote({});
+      const reopened = new EmbeddedClient({
+        hosted: { url: "http://remote.invalid" },
+        store: { modules: { messages: modules }, open: async () => store, schema: schema.runtime },
+      });
+      try {
+        await reopened.open();
+        await expect(reopened.query(list, { channel: "general" })).resolves.toMatchObject([
+          { body: "before" },
+        ]);
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("writes issued while the store reopens land exactly once in the reopened store", async () => {
+    const indeterminate = "[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed";
+    let pulls = 0;
+    const remote = fakeRemote({
+      pull: async () => {
+        pulls += 1;
+        if (pulls === 1) throw new Error(indeterminate);
+        return emptyRemoteTick();
+      },
+    });
+    const reopening = reopenableClient("indeterminate-concurrent-writes", remote);
+    const { client, path } = reopening;
+    try {
+      await client.open();
+      await client.mutation(send, { channel: "general", body: "w-0" });
+      const writes: Promise<unknown>[] = [];
+      for (let index = 1; index <= 20; index += 1) {
+        writes.push(client.mutation(send, { channel: "general", body: `w-${index}` }));
+        if (index % 5 === 0) await settleHost();
+      }
+      const outcomes = await Promise.allSettled(writes);
+      await waitUntil(() => reopening.opens() === 2, 12_000);
+      await waitUntil(() => client.connection.get().replication.status === "online", 12_000);
+      const applied = outcomes.filter((outcome) => outcome.status === "fulfilled").length;
+      const rows = (await client.query(list, { channel: "general" })) as Array<{ body: string }>;
+      const bodies = rows.map(({ body }) => body);
+      expect(new Set(bodies).size).toBe(bodies.length);
+      expect(bodies).toContain("w-0");
+      expect(bodies.length).toBe(applied + 1);
+      for (const [index, outcome] of outcomes.entries()) {
+        expect(bodies.includes(`w-${index + 1}`)).toBe(outcome.status === "fulfilled");
+      }
+    } finally {
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
   test("reopens the same native store after an indeterminate page commit without losing local work", async () => {
     let pulls = 0;
     const remote = fakeRemote({
@@ -1622,6 +1711,7 @@ function reopenableClient(
   name: string,
   remote: RemoteSurface,
   refuseAt?: number,
+  failCloseAt?: number,
 ): { client: EmbeddedClient; path: string; opens: () => number; closes: () => number } {
   const path = Scratch.path(`convex-embedded-remote-${name}-${crypto.randomUUID()}.sqlite3`);
   let opens = 0;
@@ -1642,6 +1732,7 @@ function reopenableClient(
         const close = store.close.bind(store);
         store.close = async () => {
           closes += 1;
+          if (closes === failCloseAt) throw new Error("store close refused by the host");
           await close();
         };
         return store;

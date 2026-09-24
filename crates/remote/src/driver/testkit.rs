@@ -106,6 +106,14 @@ impl RemoteDriver {
             .await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn pull<F>(&mut self, should_yield: F) -> RemoteResult<RemoteTick>
+    where
+        F: FnMut() -> bool,
+    {
+        self.pull_interruptible(should_yield).await
+    }
+
     pub fn scope(&mut self, scope: RemoteScope) -> RemoteResult<()> {
         self.scope_write(scope)
     }
