@@ -491,6 +491,13 @@ impl Engine {
         self.context.root()
     }
 
+    /// How many context roots this engine has digested, verifying groups or answering
+    /// [`Self::context_root`]: a replay of groups already verified digests none.
+    #[must_use]
+    pub fn roots_derived(&self) -> usize {
+        self.context.digests()
+    }
+
     /// The leaves [`Self::context_root`] digests, for the frame that commits to it.
     #[must_use]
     pub fn context_leaves(&self) -> Option<Vec<crate::checkpoint::ActorClockLeaf>> {

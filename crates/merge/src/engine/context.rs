@@ -42,6 +42,8 @@ pub(super) struct ContextClock {
     /// Cleared by a group whose actor is not a wire identity, because the clock cannot hold it and
     /// a root derived without it would name a set this engine does not actually have.
     usable: bool,
+    /// How many roots this clock has digested: the work a cost gate counts.
+    digests: std::cell::Cell<usize>,
 }
 
 impl ContextClock {
@@ -56,11 +58,21 @@ impl ContextClock {
             heights: HashMap::new(),
             root: OnceCell::new(),
             usable: true,
+            digests: std::cell::Cell::new(0),
         }
     }
 
     fn current_root(&self) -> [u8; 32] {
-        *self.root.get_or_init(|| digest(&self.scope, &self.leaves))
+        *self.root.get_or_init(|| self.digest(&self.leaves))
+    }
+
+    fn digest(&self, leaves: &OrdMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {
+        self.digests.set(self.digests.get() + 1);
+        digest(&self.scope, leaves)
+    }
+
+    pub(super) fn digests(&self) -> usize {
+        self.digests.get()
     }
 
     /// Resolve the context a group claims: its leaves must all be applied at the heights they
@@ -88,7 +100,7 @@ impl ContextClock {
             let derived = if prefix_closed {
                 self.current_root()
             } else {
-                digest(&self.scope, &leaves)
+                self.digest(&leaves)
             };
             if derived != *root {
                 return None;

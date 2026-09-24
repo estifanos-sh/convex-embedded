@@ -225,3 +225,31 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     assert!(fork.holds(&good).expect("probe the fork"));
     assert_eq!(base.checkpoint_bytes(), held);
 }
+
+/// Law: a field hydrated from frames it already verified replays them without digesting a
+/// single context root; only what it then authors digests one.
+#[test]
+fn a_hydrated_history_replays_without_deriving_its_roots_again() {
+    let roots = |field: &MergeField| {
+        field
+            .engine
+            .borrow()
+            .as_ref()
+            .map_or(0, |(_, engine)| engine.roots_derived())
+    };
+    for groups in [100, 1_500] {
+        let held = history(groups).checkpoint_bytes();
+        let mut cold = MergeField::default();
+        cold.admit_hydrated(MergeFieldKind::Text, &held)
+            .expect("hydrate the held frames");
+        cold.materialize(MergeFieldKind::Text)
+            .expect("materialize the hydrated field");
+        let hydrated = roots(&cold);
+        cold.author(MergeFieldKind::Text, ACTOR, EPOCH, &insert("z"))
+            .expect("author after the cold open");
+        let authored = roots(&cold);
+        println!("cost matrix: cold open text groups={groups} roots_derived={hydrated} after_edit={authored}");
+        assert_eq!(hydrated, 0, "hydrating {groups} verified groups derived roots");
+        assert!(authored <= 2, "one edit derived {authored} roots");
+    }
+}
