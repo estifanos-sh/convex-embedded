@@ -1,0 +1,13 @@
+# Timing, allocation and cost gates assert on wall time or process-wide counters, so they run with
+# the machine to themselves; everything else runs in parallel.
+[profile.default]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = 'binary(engine_bench) | binary(merge_author_bench) | binary(remote_page_bench) | binary(pull_merge_bench) | binary(checkpoint_cost_gate) | binary(stress) | binary(memory) | test(/^engine::tree::(read_tests|scale_tests)::/)'
+threads-required = "num-test-threads"
+
+[profile.ci]
+failure-output = "immediate-final"

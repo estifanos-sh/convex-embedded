@@ -1,0 +1,35 @@
+[package]
+name = "merge-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+merge = { path = "../crates/merge" }
+
+[workspace]
+
+[[bin]]
+name = "decode_group"
+path = "fuzz_targets/decode_group.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "update_decode"
+path = "fuzz_targets/update_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "admission"
+path = "fuzz_targets/admission.rs"
+test = false
+doc = false
+bench = false

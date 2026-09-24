@@ -210,9 +210,6 @@ name = "write_perf_benchmark"
 path = "benches/write_perf_benchmark.rs"
 harness = false
 
-[dependencies.aes]
-version = "0.8.4"
-
 [dependencies.aes-gcm]
 version = "0.10.3"
 
@@ -253,17 +250,8 @@ default-features = false
 [dependencies.crc32c]
 version = "0.6.8"
 
-[dependencies.crossbeam-epoch]
-version = "0.9.18"
-
-[dependencies.crossbeam-utils]
-version = "0.8.21"
-
 [dependencies.either]
 version = "1.15"
-
-[dependencies.fallible-iterator]
-version = "0.3.0"
 
 [dependencies.fastbloom]
 version = "0.14.1"
@@ -291,9 +279,6 @@ version = "7.6.0"
 
 [dependencies.num-bigint]
 version = "0.4"
-
-[dependencies.num-traits]
-version = "0.2"
 
 [dependencies.pack1]
 version = "1.0.0"
@@ -357,9 +342,6 @@ version = "2.0.16"
 [dependencies.tracing]
 version = "0.1.41"
 
-[dependencies.tracing-subscriber]
-version = "0.3.20"
-
 [dependencies.turso_ext]
 version = "0.7.0"
 features = ["core_only"]
@@ -372,9 +354,6 @@ version = "0.7.0"
 
 [dependencies.twox-hash]
 version = "2.1.1"
-
-[dependencies.uncased]
-version = "0.9.10"
 
 [dependencies.uuid]
 version = "1.11.0"

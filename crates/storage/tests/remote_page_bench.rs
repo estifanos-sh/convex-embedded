@@ -302,9 +302,5 @@ fn a_page_write_leaves_the_same_rows() {
     store.wal().write().expect("checkpoint");
     drop(store);
     let digest = rows::digest(&path);
-    println!("rows digest: {digest}");
-    assert_eq!(
-        digest,
-        "f8e00d8b310b60c53a9119a04f779997338268ed732780534ff54ab32d51a5dc"
-    );
+    insta::assert_snapshot!("page_write_rows_digest", digest);
 }
