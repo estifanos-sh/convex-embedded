@@ -45,6 +45,10 @@ pub(crate) struct Driver {
     /// out, avoiding a key allocation on every hot statement execution. Failed statements are left as
     /// empty slots and re-prepared on the next run.
     stmts: Guarded<FxHashMap<Box<str>, Option<Statement>>>,
+    /// Virtual-machine instructions every statement on this connection has executed: the SQL
+    /// work a cost gate counts in place of time.
+    #[cfg(feature = "testkit")]
+    vm_steps: std::sync::atomic::AtomicU64,
 }
 
 impl Driver {
@@ -104,6 +108,8 @@ impl Driver {
             generation: AtomicI64::new(0),
             ended: AtomicBool::new(false),
             stmts: Guarded::new(FxHashMap::default()),
+            #[cfg(feature = "testkit")]
+            vm_steps: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -157,21 +163,23 @@ impl Driver {
         })
     }
 
-    /// Refuses every call once a durable sync failed, with the error that asks for a reopen.
+    /// Refuses every call once a durable sync failed. The call whose sync failed answered
+    /// `CommitIndeterminate`; every later one answers `Ended`.
     fn live(&self) -> Result<(), StorageError> {
         if self.ended.load(Ordering::Acquire) {
-            return Err(StorageError::CommitIndeterminate(Box::new(
-                StorageError::Unsatisfiable(
-                    "the store instance ended after a durable sync failed; reopen it".into(),
-                ),
-            )));
+            return Err(StorageError::Ended);
         }
         Ok(())
     }
 
     /// A statement's error, or the instance's end when the engine ended the connection under it.
     fn failed(&self, error: StorageError) -> StorageError {
-        if !self.conn.is_closed() || matches!(error, StorageError::CommitIndeterminate(_)) {
+        if !self.conn.is_closed()
+            || matches!(
+                error,
+                StorageError::CommitIndeterminate(_) | StorageError::Ended
+            )
+        {
             return error;
         }
         self.ended.store(true, Ordering::Release);
@@ -180,16 +188,28 @@ impl Driver {
 
     /// Fence every deferred commit and checkpoint it into the database, then close the connection.
     /// Either failure is returned rather than left to a destructor that cannot report it. An ended
-    /// instance answers with its end and attempts no durable work: only a reopen may read storage.
+    /// instance attempts no durable work, since only a reopen may read storage, and answers with its
+    /// end. Either way the statements are cleared and the connection closed, so close is terminal.
     pub(crate) fn close(&self, durable: bool) -> Result<(), StorageError> {
-        self.live()?;
-        if durable {
-            self.wal_fence_write()?;
-            self.checkpoint(Checkpoint::Truncate)?;
-        }
+        let durable = match self.live() {
+            Err(ended) => Err(ended),
+            Ok(()) if durable => self
+                .wal_fence_write()
+                .and_then(|()| self.checkpoint(Checkpoint::Truncate).map(drop)),
+            Ok(()) => Ok(()),
+        };
         self.clear_statements();
-        self.conn.close()?;
-        Ok(())
+        let closed = if self.ended() {
+            Ok(())
+        } else {
+            self.conn.close().map_err(StorageError::from)
+        };
+        durable.and(closed)
+    }
+
+    /// Whether a failed durable sync ended this instance.
+    pub(crate) fn ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// Frames appended to the WAL since its last reset. An in-memory read of the shared WAL header.
@@ -316,7 +336,30 @@ impl Driver {
         Ok(())
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn vm_steps(&self) -> u64 {
+        self.vm_steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn step_rows(
+        &self,
+        stmt: &mut Statement,
+        sql: &str,
+        on_row: &mut impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
+    ) -> Result<(), StorageError> {
+        #[cfg(feature = "testkit")]
+        let before = stmt.stmt_status(turso_core::StatementStatusCounter::VmStep);
+        let stepped = self.step_rows_counted(stmt, sql, on_row);
+        #[cfg(feature = "testkit")]
+        self.vm_steps.fetch_add(
+            stmt.stmt_status(turso_core::StatementStatusCounter::VmStep)
+                .saturating_sub(before),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        stepped
+    }
+
+    fn step_rows_counted(
         &self,
         stmt: &mut Statement,
         sql: &str,
@@ -384,6 +427,34 @@ mod tests {
         assert!(driver.transaction_active());
         driver.execute(sql::bootstrap::ROLLBACK, []).unwrap();
         assert!(!driver.transaction_active());
+    }
+
+    /// The store owns WAL maintenance, so the engine's auto-checkpoint never runs on a product
+    /// store: past twice the engine's 1000-frame threshold nothing is backfilled into the database
+    /// file and the WAL is never reset.
+    #[test]
+    fn a_product_store_never_auto_checkpoints() {
+        let path = std::env::temp_dir().join(format!("{}-auto-checkpoint", uuid::Uuid::new_v4()));
+        let driver = Driver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
+        driver
+            .execute("CREATE TABLE auto (id INTEGER PRIMARY KEY) STRICT", [])
+            .expect("create table");
+        let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+        let mut frames = driver.wal_frames().unwrap();
+        for id in 1..=2_100 {
+            driver
+                .execute("INSERT INTO auto VALUES (?)", [Value::from_i64(id)])
+                .expect("insert row");
+            let next = driver.wal_frames().unwrap();
+            assert!(next > frames, "the WAL was reset at commit {id}");
+            frames = next;
+        }
+        assert!(frames > 2_000);
+        assert_eq!(std::fs::metadata(&path).map_or(0, |meta| meta.len()), size);
+        drop(driver);
+        for suffix in ["", "-wal"] {
+            std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
+        }
     }
 
     const SCAN: &str = "SELECT id FROM half_step ORDER BY id";
@@ -628,7 +699,7 @@ mod tests {
     }
 
     /// A failed durable sync — a FULL commit's or the WAL fence's — ends the driver: the call that
-    /// issued it and every later one answer with the indeterminate-commit code, and a reopen of the
+    /// issued it answers indeterminate, every later one answers ended, and a reopen of the
     /// same storage reads the acknowledged row with the doubtful one whole or absent.
     #[test]
     fn a_failed_durable_sync_ends_the_driver_until_a_reopen() {
@@ -675,7 +746,7 @@ mod tests {
                     driver.checkpoint(Checkpoint::Truncate).unwrap_err(),
                     driver.close(true).unwrap_err(),
                 ] {
-                    assert_eq!(later.code(), "EMBEDDED_COMMIT_INDETERMINATE", "{later}");
+                    assert_eq!(later.code(), "EMBEDDED_STORE_ENDED", "{later}");
                 }
             }
             let reopened = Driver::new(&path, io).expect("reopen");

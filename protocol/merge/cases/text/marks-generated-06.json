@@ -128,12 +128,12 @@
       "actorId": "carol",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["carol:1", "alice:1"],
+      "dependencyGroupIds": ["carol:1", "alice:1", "carol:2"],
       "operations": [
         {
           "type": "groupVisibilityAssign",
           "id": "carol:3:0",
-          "groupId": "carol:1",
+          "groupId": "carol:2",
           "visible": false
         }
       ]
@@ -148,9 +148,24 @@
   "expected": {
     "tx": {
       "kind": "text",
-      "marks": [],
-      "scalars": [],
-      "text": ""
+      "marks": [
+        {
+          "item": "carol:1:1/0",
+          "key": "two",
+          "value": {
+            "type": "null"
+          }
+        },
+        {
+          "item": "carol:1:1/1",
+          "key": "two",
+          "value": {
+            "type": "null"
+          }
+        }
+      ],
+      "scalars": ["carol:1:0/0", "carol:1:1/0", "carol:1:1/1"],
+      "text": "écc"
     }
   }
 }

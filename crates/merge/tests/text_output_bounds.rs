@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use merge::{
     decode_group, encode_group,
     engine::MaterializedPositionAnchor,
@@ -73,19 +71,6 @@ fn chain(interior: u64) -> (Engine, Vec<[u8; 25]>) {
         operations.push(operation);
     }
     (text, operations)
-}
-
-fn median(mut read: impl FnMut()) -> Duration {
-    let mut samples = Vec::new();
-    for _ in 0..9 {
-        let started = Instant::now();
-        for _ in 0..64 {
-            read();
-        }
-        samples.push(started.elapsed() / 64);
-    }
-    samples.sort();
-    samples[4]
 }
 
 #[test]
@@ -171,6 +156,7 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
 }
 
 #[test]
+#[cfg(feature = "testkit")]
 fn stable_position_select_and_identity_reads_follow_rank_indexes() {
     let measure = |size: u64| {
         let mut text = engine();
@@ -192,7 +178,9 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
         let mut unknown = raw;
         unknown[..16].fill(0x66);
         let last = usize::try_from(size - 1).unwrap();
-        median(|| {
+        text.materialized().text_length("").expect("text length");
+        text.work("").expect("text work");
+        {
             assert!(text.names().scalar(&unknown).is_none());
             assert_eq!(text.names().scalar(&raw).as_deref(), Some(name.as_str()));
             assert_eq!(
@@ -236,14 +224,16 @@ fn stable_position_select_and_identity_reads_follow_rank_indexes() {
                     .value,
                 'x'
             );
-        })
+        }
+        let spent = text.work("").expect("text work");
+        spent.visits + spent.predicates + spent.schedule
     };
     let small = measure(1_000);
     let large = measure(16_000);
-    println!("rank/select/get/name: 1k={small:?}, 16k={large:?}");
+    println!("cost matrix: rank/select/get/name text n=1000 work={small} | n=16000 work={large}");
     assert!(
-        large < small * 4,
-        "point operation traversed retained history"
+        large < small.max(1) * 4,
+        "point operation traversed retained history: {small} at 1k, {large} at 16k"
     );
 }
 

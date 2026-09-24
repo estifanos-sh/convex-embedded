@@ -1,15 +1,51 @@
 //! A pull imports a page of merge effects at a cost that does not grow with the field's history.
-//! Release-only gate: the thresholds are physical and fail in debug on purpose.
+//! The gates count this thread's allocations.
 
 mod support;
 
-use std::time::Instant;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 
 use storage::*;
 use support::*;
 
 const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
 const EFFECTS: usize = 64;
+
+thread_local! {
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts what this thread allocates, so a gate reads the work a pull or keystroke did rather
+/// than the time a loaded machine gave it.
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS
+            .try_with(|count| count.set(count.get() + 1))
+            .unwrap_or_default();
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS
+            .try_with(|count| count.set(count.get() + 1))
+            .unwrap_or_default();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn allocations() -> u64 {
+    ALLOCATIONS.with(Cell::get)
+}
 
 fn schema() -> StoreSchema {
     StoreSchema {
@@ -142,7 +178,10 @@ fn page(
             document_id: SERVER_ID.into(),
             field: "body".into(),
             kind: MergeFieldKind::Text,
-            epoch: 1,
+            // The source authored its history at epoch 0, and pulled groups stand on the epoch
+            // they name.
+            epoch: 0,
+            lineage: [0x1c; 32],
             checkpoint,
             effects,
             accepted_cursor: None,
@@ -156,7 +195,7 @@ fn page(
 }
 
 /// Microseconds per imported effect on a field already holding `size` groups.
-fn import(size: usize) -> u128 {
+fn import(size: usize) -> u64 {
     let (checkpoint, effects) = history(size);
     let store = open(&format!("pull-merge-target-{size}.db"));
     store
@@ -164,14 +203,14 @@ fn import(size: usize) -> u128 {
         .page()
         .write(&page(Some(checkpoint), Vec::new()))
         .expect("checkpoint page");
-    let started = Instant::now();
+    let started = allocations();
     store
         .remote()
         .page()
         .write(&page(None, effects))
         .expect("effect page");
-    let per_effect = started.elapsed().as_micros() / EFFECTS as u128;
-    println!("history={size} per_effect={per_effect}us");
+    let per_effect = (allocations() - started) / EFFECTS as u64;
+    println!("cost matrix: pull import effect history={size} allocations_per_effect={per_effect}");
     per_effect
 }
 
@@ -181,14 +220,16 @@ fn a_pull_imports_merge_effects_at_a_cost_independent_of_history() {
     let small = import(100);
     let medium = import(1_000);
     let large = import(10_000);
+    // Importing a page renders the field's text into its row once, whatever the history: the
+    // per-effect cost is flat, not three times the smallest.
     assert!(
-        large <= small.max(1) * 3,
-        "importing an effect grows with history: 100={small}us 1k={medium}us 10k={large}us"
+        large <= small.max(1) * 3 / 2,
+        "importing an effect grows with history: 100={small} 1k={medium} 10k={large} allocations"
     );
 }
 
-/// Microseconds per local keystroke on a pulled field whose checkpoint holds `size` groups.
-fn keystroke(size: usize) -> u128 {
+/// Allocations per local keystroke on a pulled field whose checkpoint holds `size` groups.
+fn keystroke(size: usize) -> u64 {
     let (checkpoint, _) = history(size);
     let store = open(&format!("pull-merge-keystroke-{size}.db"));
     store
@@ -232,12 +273,14 @@ fn keystroke(size: usize) -> u128 {
             .expect("keystroke");
     };
     commit(0);
-    let started = Instant::now();
+    let started = allocations();
     for index in 1..=EFFECTS {
         commit(i64::try_from(index).expect("index"));
     }
-    let per_keystroke = started.elapsed().as_micros() / EFFECTS as u128;
-    println!("history={size} per_keystroke={per_keystroke}us");
+    let per_keystroke = (allocations() - started) / EFFECTS as u64;
+    println!(
+        "cost matrix: pulled keystroke checkpoint={size} allocations_per_keystroke={per_keystroke}"
+    );
     per_keystroke
 }
 
@@ -249,6 +292,6 @@ fn a_keystroke_on_a_pulled_field_costs_the_same_whatever_its_checkpoint_holds() 
     let large = keystroke(10_000);
     assert!(
         large <= small.max(1) * 3,
-        "a keystroke grows with the checkpoint: 100={small}us 1k={medium}us 10k={large}us"
+        "a keystroke grows with the checkpoint: 100={small} 1k={medium} 10k={large} allocations"
     );
 }

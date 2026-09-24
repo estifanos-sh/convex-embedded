@@ -109,9 +109,10 @@ fn redelivering_a_group_changes_nothing() {
     );
 }
 
-/// A group authored against another epoch is not this field's history at all.
+/// A group authored against another epoch is not this field's history at all: it is refused
+/// `foreignEpoch`, never dropped silently.
 #[test]
-fn a_foreign_epoch_group_contributes_nothing() {
+fn a_foreign_epoch_group_is_refused_and_contributes_nothing() {
     let containers = vec![Container {
         id: "cnt".to_owned(),
         kind: ContainerKind::Count,
@@ -120,6 +121,10 @@ fn a_foreign_epoch_group_contributes_nothing() {
     group.epoch = "2".to_owned();
     let mut engine = Engine::new("1", &containers).expect("engine opens");
     engine.deliver(&group).expect("delivery is accepted");
+    assert_eq!(
+        engine.refusal(&group.id),
+        Some(merge::Refusal::ForeignEpoch)
+    );
     assert_eq!(
         engine.observe(),
         json!({ "cnt": { "kind": "count", "value": "0" } })

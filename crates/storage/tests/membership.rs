@@ -1,6 +1,7 @@
 //! Durable remote subscription membership and atomic snapshot reconciliation.
 
 mod support;
+use sha2::Digest;
 use storage::FieldAt;
 use storage::*;
 use support::*;
@@ -557,9 +558,15 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
         .into_iter()
         .find(|value| value.field == "body")
         .expect("the source row holds the body field");
+    // The pulls below install it at epoch 1, and a checkpoint stands only on the epoch its groups
+    // name, so it is carried into that epoch as a deployment's fold at epoch 1 would be.
+    let bytes = merge::checkpoint::Checkpoint::decode(&materialized.bytes)
+        .unwrap()
+        .rekey(1)
+        .unwrap();
     RemoteMergeCheckpoint {
-        bytes: materialized.bytes,
-        hash: materialized.hash,
+        hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
+        bytes,
         through_cursor: None,
     }
 }
@@ -588,6 +595,7 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
             field: "body".into(),
             kind: MergeFieldKind::Text,
             epoch: 1,
+            lineage: [0x1c; 32],
             checkpoint: Some(checkpoint.clone()),
             effects: Vec::new(),
             accepted_cursor: None,
@@ -927,6 +935,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         field: "body".into(),
         kind: MergeFieldKind::Text,
         epoch: 1,
+        lineage: [0x1c; 32],
         checkpoint: None,
         effects: Vec::new(),
         accepted_cursor: None,
@@ -974,6 +983,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         field: "body".into(),
         kind: MergeFieldKind::Text,
         epoch: 1,
+        lineage: [0x1c; 32],
         checkpoint: Some(checkpoint.clone()),
         effects: vec![update],
         accepted_cursor: Some("cursor:incremental".to_owned()),
@@ -1138,4 +1148,90 @@ fn clear_removes_durable_subscription_memberships() {
         store.remote().subscription().list().unwrap().is_empty(),
         "clear left the subscription reachable through its surviving memberships"
     );
+}
+
+fn authored_lineage(store: &EmbeddedStore, row_id: &str) -> Result<[u8; 32], StorageError> {
+    let executed = store.merge().author().execute(
+        MergeFieldAuthorRequest {
+            table: "issues".into(),
+            row_id: row_id.into(),
+            field: "body".into(),
+            kind: MergeFieldKind::Text,
+        },
+        MergeAuthorPlan::from_json(
+            r#"{"commands":[{"type":"textInsert","slot":0,"target":{"type":"root"},"anchor":{"type":"start"},"text":"x"}],"result":{"type":"null"}}"#,
+        )?,
+    )?;
+    let token = merge::token::GroupTokenValue::decode(&executed.group_id.bytes)
+        .expect("group token decodes");
+    Ok(token.field_lineage_key)
+}
+
+#[test]
+fn a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen() {
+    let checkpoint = text_checkpoint("remote");
+    let path = tmp_path("membership_canonical_lineage.db");
+    let local_id = {
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+        store.setup(&merge_schema()).unwrap();
+        store
+            .remote()
+            .page()
+            .write(&merge_pull(SERVER_ID, &checkpoint, 1.0))
+            .unwrap();
+        let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+        assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x1c; 32]);
+        local_id
+    };
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&merge_schema()).unwrap();
+    assert_eq!(
+        authored_lineage(&store, &local_id).unwrap(),
+        [0x1c; 32],
+        "the adopted lineage survives reopen",
+    );
+}
+
+#[test]
+fn a_field_neither_created_nor_pulled_refuses_to_author_until_its_lineage_is_disclosed() {
+    let store = EmbeddedStore::open(
+        tmp_path("membership_lineage_pending.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    assert!(matches!(
+        authored_lineage(&store, "issues|000000000000400080000000000000ff"),
+        Err(error @ StorageError::LineagePending(_)) if error.code() == "EMBEDDED_LINEAGE_PENDING"
+    ));
+}
+
+#[test]
+fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical_lineage() {
+    let store = EmbeddedStore::open(
+        tmp_path("membership_history_less_lineage.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let mut page = merge_pull(SERVER_ID, &text_checkpoint("unused"), 1.0);
+    page.merge = vec![RemoteMergeChange {
+        table: "issues".into(),
+        document_id: SERVER_ID.into(),
+        field: "body".into(),
+        kind: MergeFieldKind::Text,
+        epoch: 0,
+        lineage: [0x2d; 32],
+        checkpoint: None,
+        effects: Vec::new(),
+        accepted_cursor: None,
+        lazy: false,
+    }];
+    store.remote().page().write(&page).unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x2d; 32]);
 }

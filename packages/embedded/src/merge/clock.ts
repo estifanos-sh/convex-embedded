@@ -162,6 +162,8 @@ export class ClockTrie {
  */
 export class Context {
   readonly leaves: readonly ContextLeaf[];
+  /** The trie over `leaves`, once a root has been derived from it. */
+  #trie: ClockTrie | undefined;
 
   constructor(leaves: readonly ContextLeaf[]) {
     this.leaves = leaves;
@@ -203,9 +205,31 @@ export class Context {
     return this.leaves.map((leaf) => `${hex(leaf.actor)}:${leaf.counter}`);
   }
 
-  /** The published root is `cc_` plus the digest; the wire carries the digest alone. */
-  root(epoch: bigint): string {
-    return ClockTrie.of(this.leaves).root(LINEAGE, epoch).slice(3);
+  /**
+   * The published root is `cc_` plus the digest; the wire carries the digest alone.
+   *
+   * With `base` — a cut the closure law puts below this one — the trie is `base`'s with only the
+   * leaves it lacks or holds older, so a context one leaf past its heaviest head's cut hashes that
+   * leaf's path alone. `crates/merge/src/engine/clock_tree.rs` derives the same way.
+   */
+  root(epoch: bigint, base?: Context): string {
+    return this.#tree(base).root(LINEAGE, epoch).slice(3);
+  }
+
+  #tree(base: Context | undefined): ClockTrie {
+    if (this.#trie !== undefined) return this.#trie;
+    if (base === undefined) {
+      this.#trie = ClockTrie.of(this.leaves);
+      return this.#trie;
+    }
+    const held = new Map(base.leaves.map((leaf) => [hex(leaf.actor), leaf]));
+    let trie = base.#tree(undefined);
+    for (const leaf of this.leaves) {
+      const below = held.get(hex(leaf.actor));
+      if (below?.counter !== leaf.counter || below.height !== leaf.height) trie = trie.with(leaf);
+    }
+    this.#trie = trie;
+    return trie;
   }
 
   /** Whether this context is downward closed over `cutOf`: see {@link Closure}. */
@@ -237,7 +261,15 @@ export class Context {
       if (leaf.height > maximum) maximum = leaf.height;
     }
     if (cutOf !== undefined && !this.closed(cutOf)) return undefined;
-    if (this.root(epoch) !== rootHex) return undefined;
+    const heaviest = this.leaves.reduce<ContextLeaf | undefined>(
+      (top, leaf) => (top === undefined || leaf.height > top.height ? leaf : top),
+      undefined,
+    );
+    const base =
+      cutOf === undefined || heaviest === undefined
+        ? undefined
+        : cutOf(`${hex(heaviest.actor)}:${heaviest.counter}`);
+    if (this.root(epoch, base) !== rootHex) return undefined;
     return { height: maximum + 1n, dependencies };
   }
 }
@@ -335,14 +367,17 @@ export class Clock {
   /** One context per root, so groups authored on one clock share the cut closure joins once. */
   #interned = new Map<string, Context>();
   #trie = ClockTrie.EMPTY;
+  /** Leaves applied since the trie last produced a root, folded in when a root is next read. */
+  #pending: ContextLeaf[] = [];
   #resolved = new Map<string, ResolvedContext>();
-  #root: string;
+  #root: string | undefined;
   #usable = true;
 
   constructor(epoch: bigint) {
     this.#epoch = epoch;
-    this.#root = this.#trie.root(LINEAGE, epoch).slice(3);
-    this.#resolved.set(this.#root, { height: 1n, dependencies: [] });
+    const root = this.#trie.root(LINEAGE, epoch).slice(3);
+    this.#root = root;
+    this.#resolved.set(root, { height: 1n, dependencies: [] });
   }
 
   /**
@@ -436,8 +471,33 @@ export class Clock {
     return this.#epoch;
   }
 
+  /** The root of this whole clock, hashed over the leaves applied since it was last read. */
   get root(): string {
-    return this.#root;
+    if (this.#root !== undefined) return this.#root;
+    for (const leaf of this.#pending) this.#trie = this.#trie.with(leaf);
+    this.#pending = [];
+    const root = this.#trie.root(LINEAGE, this.#epoch).slice(3);
+    this.#root = root;
+    if (!this.#resolved.has(root)) {
+      this.#resolved.set(root, {
+        height: this.#trie.max + 1n,
+        dependencies: [...this.#leaves.entries()].map(
+          ([actorId, leaf]) => `${actorId}:${leaf.counter}`,
+        ),
+      });
+    }
+    return root;
+  }
+
+  /** Whether `claimed` names exactly the leaves of this whole clock. */
+  #whole(claimed: Context): boolean {
+    return (
+      claimed.leaves.length === this.#leaves.size &&
+      claimed.leaves.every((leaf) => {
+        const held = this.#leaves.get(hex(leaf.actor));
+        return held?.counter === leaf.counter && held.height === leaf.height;
+      })
+    );
   }
 
   get usable(): boolean {
@@ -475,6 +535,9 @@ export class Clock {
   /** Resolve the context a group claims: its leaves, all applied at the heights they name. */
   resolve(rootHex: string, claimed: Context): ResolvedContext | undefined {
     if (!this.#usable) return undefined;
+    if (!this.#resolved.has(rootHex) && this.#whole(claimed) && this.root !== rootHex) {
+      return undefined;
+    }
     const cached = this.#resolved.get(rootHex);
     if (cached !== undefined) return cached;
     const context = claimed.resolve(
@@ -513,16 +576,8 @@ export class Clock {
     if (held === undefined || counter >= held.counter) {
       const leaf = { actor, counter, height: context.height };
       this.#leaves.set(group.actorId, leaf);
-      this.#trie = this.#trie.with(leaf);
-    }
-    this.#root = this.#trie.root(LINEAGE, this.#epoch).slice(3);
-    if (!this.#resolved.has(this.#root)) {
-      this.#resolved.set(this.#root, {
-        height: this.#trie.max + 1n,
-        dependencies: [...this.#leaves.entries()].map(
-          ([actorId, leaf]) => `${actorId}:${leaf.counter}`,
-        ),
-      });
+      this.#pending.push(leaf);
+      this.#root = undefined;
     }
   }
 
@@ -540,6 +595,7 @@ export class Clock {
     copy.#cuts = new Map(this.#cuts);
     copy.#interned = new Map(this.#interned);
     copy.#trie = this.#trie;
+    copy.#pending = [...this.#pending];
     copy.#resolved = new Map(this.#resolved);
     copy.#root = this.#root;
     copy.#usable = this.#usable;
@@ -552,7 +608,7 @@ export class Clock {
       JSON.stringify({
         epoch: this.#epoch.toString(),
         usable: this.#usable,
-        root: this.#root,
+        root: this.root,
         leaves: [...this.#leaves.entries()].map(([actorId, leaf]) => [
           actorId,
           leaf.counter.toString(),

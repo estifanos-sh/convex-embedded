@@ -1,5 +1,5 @@
 import { Value as RuntimeValue } from "./value";
-import { convexToJson, type Value } from "convex/values";
+import type { Value } from "convex/values";
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import type { StorageBackend } from "../storage/binding";
 import type {
@@ -33,7 +33,7 @@ import {
   Local,
   validateLocalSetup,
 } from "../local/internal";
-import { remoteCommitIndeterminate, remoteDeploymentMismatch } from "../lib/error";
+import { storeReopen, remoteDeploymentMismatch } from "../lib/error";
 import type { DocFieldCapability } from "../schema/document";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
@@ -960,10 +960,9 @@ export class EmbeddedClient {
           },
           (frame) => this.apply(frame),
           {
-            terminal: (error) =>
-              remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error),
+            terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),
             ended: (error) => {
-              if (remoteCommitIndeterminate(error)) this.reopen();
+              if (storeReopen(error)) this.reopen();
             },
           },
         );
@@ -1315,7 +1314,7 @@ function stamp(setup: LocalSetupAction): LocalSetup {
 
 function debugValue(value: unknown): unknown {
   try {
-    return JSON.parse(JSON.stringify(convexToJson(RuntimeValue.check(value))));
+    return JSON.parse(JSON.stringify(RuntimeValue.convexJson(RuntimeValue.check(value))));
   } catch {
     return String(value);
   }

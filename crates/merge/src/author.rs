@@ -1324,7 +1324,7 @@ fn parse_operation_text(value: &str) -> Result<RawPosition, EncodeError> {
     Ok(raw)
 }
 
-fn capture_anchor<K: Copy + Eq + std::hash::Hash + crate::engine::order::Item>(
+fn capture_anchor<K: crate::author_order::Located>(
     order: &AuthorOrder<K>,
     index: usize,
     affinity: PositionAffinity,
@@ -1348,7 +1348,7 @@ fn capture_anchor<K: Copy + Eq + std::hash::Hash + crate::engine::order::Item>(
     })
 }
 
-fn resolve_anchor<K: Copy + Eq + std::hash::Hash + crate::engine::order::Item>(
+fn resolve_anchor<K: crate::author_order::Located>(
     order: &AuthorOrder<K>,
     position: &GroupPosition,
     identity: impl Fn(K) -> PositionAnchor,

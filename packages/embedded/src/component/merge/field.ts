@@ -16,6 +16,7 @@ import {
   type QueryCtx,
 } from "../server";
 import { read as readTime } from "../time";
+import { Retention } from "../retention";
 import { Effects } from "./effect";
 import { FieldEngine, type MergeKind } from "./engine";
 
@@ -320,9 +321,13 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       hash: args.hash,
       clock: args.clock,
     });
-    if (current) {
+    // A superseded checkpoint someone still reads stays for collection to take once released.
+    const retention = new Retention(this.ctx);
+    if (current && !(await retention.protects(current))) {
       const superseded = await this.ctx.db.get("blobs", current.blobId);
       await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
+    } else if (current) {
+      await retention.schedule(field._id);
     }
   }
 
@@ -411,6 +416,60 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return { finalKey, prior };
   }
 
+  /**
+   * The field's canonical lineage key. A field of a row a replica inserted is canonical under the
+   * provisional key its insertion derives, whenever the field is first written, because that is
+   * the key its creator authored under while offline. Any other field is canonical under its
+   * final key.
+   */
+  async canonical(at: Address): Promise<string> {
+    const { finalKey, prior } = await this.#lineage(at);
+    return prior?.key ?? (await this.#provisional(at)) ?? finalKey;
+  }
+
+  /** The final key the field's address derives, which a replica can derive itself. */
+  final(at: Address): Promise<string> {
+    return lineage.key({ kind: "final", ...at });
+  }
+
+  /** Record who inserted a row, once, so each of its fields derives its provisional key. */
+  async insert(
+    this: Fields<MutationCtx>,
+    row: { table: string; id: string; ordinal: number },
+    mutationId: string,
+  ): Promise<void> {
+    const existing = await this.ctx.db
+      .query("insertions")
+      .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.id))
+      .unique();
+    if (existing !== null) return;
+    const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
+    await this.ctx.db.insert("insertions", {
+      table: row.table,
+      rowId: row.id,
+      identityKey: identity.slice(3),
+      mutationId,
+      ordinal: row.ordinal,
+    });
+  }
+
+  /** The provisional key a replica-inserted row's field is canonical under, or `undefined`. */
+  async #provisional(at: Address): Promise<string | undefined> {
+    const insertion = await this.ctx.db
+      .query("insertions")
+      .withIndex("by_table_and_rowid", (q) => q.eq("table", at.table).eq("rowId", at.rowId))
+      .unique();
+    if (insertion === null) return undefined;
+    const provisional = await lineage.provisional(
+      unhex(insertion.identityKey),
+      insertion.mutationId,
+      insertion.ordinal,
+      at.table,
+      at.field,
+    );
+    return await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
+  }
+
   /** The epoch a field's lineage stands at, or `undefined` for a field never seen. */
   async epoch(at: Address): Promise<number | undefined> {
     return (await this.#lineage(at)).prior?.epoch;
@@ -431,18 +490,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const { table, rowId, field } = at;
     const { finalKey, prior } = await this.#lineage(at);
     const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
-    let key = finalKey;
-    if (insert !== undefined && settlement !== undefined) {
-      const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
-      const provisional = await lineage.provisional(
-        unhex(identity.slice(3)),
-        settlement.mutationId,
-        insert.ordinal,
-        table,
-        field,
-      );
-      key = await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
-    }
+    const key = (await this.#provisional(at)) ?? finalKey;
     if (prior) {
       if (insert !== undefined && prior.key !== key)
         throw new Error("merge field lineage cannot be rebound.");

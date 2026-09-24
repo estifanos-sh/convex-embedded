@@ -157,6 +157,8 @@ impl Author<'_> {
                 }
                 let reservation =
                     txn.merge_writer_reserve_field_in_transaction(&field.at(), field.kind)?;
+                let kind = field.kind;
+                let held = txn.merge_manifest_read(&field.at())?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
                 if i64::try_from(scope.epoch).ok()
                     != inner.authority.as_ref().map(|authority| authority.epoch)
@@ -170,6 +172,11 @@ impl Author<'_> {
                 let (scope, inner) = draft.into_parts();
                 let MergeGroupDraft { authority, author } = inner;
                 let authored = author.finish().map_err(StorageError::from)?;
+                if let Some(manifest) = &held {
+                    txn.merge_field_current_read(manifest, |doc| {
+                        doc.authorable_frame(kind, authored.frame())
+                    })?;
+                }
                 if let Some(authority) = &authority {
                     txn.merge_member_check(&authority.field.at(), authored.frame())?;
                 }
@@ -212,18 +219,9 @@ impl Visibility<'_> {
                     "merge visibility reservation no longer matches its field epoch".to_owned(),
                 ));
             }
-            if merge::token::GroupTokenValue::key(&target_group.bytes) != target_group.key {
-                return Err(StorageError::Unsatisfiable(
-                    "merge visibility target token is forged".to_owned(),
-                ));
-            }
-            let decoded = merge::token::GroupTokenValue::decode(&target_group.bytes)
-                .map_err(StorageError::Unsatisfiable)?;
-            if decoded.field_lineage_key != scope.lineage_key || decoded.epoch != scope.epoch {
-                return Err(StorageError::Unsatisfiable(
-                    "merge visibility target belongs to another field scope".to_owned(),
-                ));
-            }
+            let decoded = target_group.group(scope).map_err(|refusal| {
+                StorageError::Unsatisfiable(format!("merge visibility target token: {refusal}"))
+            })?;
             let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
             let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
                 StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
@@ -428,6 +426,33 @@ impl Materialized<'_> {
                     ));
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
+                // A root text listed from its start is answered from its paged projection when one
+                // describes this exact version; any refusal — a stale, missing or corrupt page, a
+                // mark naming a container — falls back to hydrating the field.
+                if crate::store::projection::paged_reads()
+                    && requests
+                        .iter()
+                        .all(crate::field::MergeMaterializedReadRequest::projectable)
+                {
+                    if let Some(root) = txn.merge_projection_root(&manifest)? {
+                        let store = crate::store::projection::StoredPages::new(txn, &manifest);
+                        let reader = crate::field::MergeMaterializedReader::paged(
+                            &root,
+                            &store,
+                            scope,
+                            manifest.version,
+                            cursor_key,
+                        );
+                        let answers = requests
+                            .iter()
+                            .cloned()
+                            .map(|request| reader.execute(request).map(Some))
+                            .collect::<Result<Vec<_>, StorageError>>();
+                        if let Ok(answers) = answers {
+                            return Ok(answers.into_iter().map(Ok).collect());
+                        }
+                    }
+                }
                 txn.merge_field_current_read(&manifest, |doc| {
                     let reader = crate::field::MergeMaterializedReader::new(
                         doc,

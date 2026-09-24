@@ -1,3 +1,4 @@
+import { EmbeddedUnsupportedError } from "../lib/error";
 import type {
   DocumentByName as Doc,
   GenericDatabaseReader,
@@ -23,6 +24,8 @@ import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
 import { disclosedFields, type DisclosureMap } from "../schema/disclosure";
 import {
+  type HostedAuthored,
+  type HostedIntent,
   type MergeIntentWriter,
   assertIntentField,
   assertTextBase,
@@ -376,6 +379,16 @@ export class Writer<DM extends GenericDataModel>
   readonly field = {
     merge: (table: string, id: string, field: string, change: { update: ArrayBuffer }) =>
       this.fieldMerge(table, id, field, change),
+    author: async (
+      _table: string,
+      _id: string,
+      _field: string,
+      _change: { action: string; intent: HostedIntent },
+    ): Promise<HostedAuthored> => {
+      throw new EmbeddedUnsupportedError(
+        "field.author authors as the hosted writer, so it runs only in hosted server code; a device authors through its field handle.",
+      );
+    },
   };
   readonly set = {
     add: (table: string, id: string, field: string, value: unknown) =>
@@ -793,7 +806,7 @@ export class Writer<DM extends GenericDataModel>
         value: Value.clone(value),
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       });
-      next[field] = value;
+      Value.put(next, field, value);
     }
     let views = writes.deviceViews.get(table);
     if (!views) writes.deviceViews.set(table, (views = new Map()));
@@ -874,11 +887,13 @@ function withValueAtPath(
   const root = Value.clone(value);
   let cursor = root;
   for (const segment of segments) {
-    const child = Value.clone(Value.plain(cursor[segment]) ?? {});
-    cursor[segment] = child;
+    const child = Value.clone(
+      Value.plain(Object.hasOwn(cursor, segment) ? cursor[segment] : {}) ?? {},
+    );
+    Value.put(cursor, segment, child);
     cursor = child;
   }
-  cursor[last] = Value.clone(next);
+  Value.put(cursor, last, Value.clone(next));
   return root;
 }
 

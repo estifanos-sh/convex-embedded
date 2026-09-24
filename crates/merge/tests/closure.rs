@@ -32,14 +32,15 @@ fn group(spec: &Value) -> Group {
             terminal_height: number(&leaf["height"]),
         })
         .collect();
+    let epoch = spec["epoch"].as_u64().unwrap_or(0);
     let scope = CausalScope {
         lineage_key: [0; 32],
-        epoch: 0,
+        epoch: spec["rootEpoch"].as_u64().unwrap_or(epoch),
     };
     let header = GroupHeader {
         actor: actor(spec["actor"].as_str().expect("actor")),
         counter: number(&spec["counter"]),
-        epoch: 0,
+        epoch,
         context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
         context,
     };

@@ -32,9 +32,11 @@ interface Progress {
 /**
  * WASM high-water above the opened store, per byte of field text. A group used to render the whole
  * field into its row, which grew the high-water by about 5 MiB per 16 KiB group and failed 1 MiB at
- * group 33; the retained cost is now the engine's state for the text, linear in its length.
+ * group 33; the retained cost is now the field's state for the text, linear in its length. On the
+ * shared chunked engine order that state is about 70 bytes per character (natively 1.1 MiB per
+ * 16 KiB group committed), up from 34 on the scalar vector it replaced.
  */
-const GROWTH_PER_BYTE = 56;
+const GROWTH_PER_BYTE = 96;
 
 test("1 MiB and bounded-group 4 MiB text author, refuse and retry, transact, reopen, and follow", async () => {
   const samples: Result[] = [];

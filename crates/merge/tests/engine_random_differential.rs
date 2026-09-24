@@ -183,6 +183,9 @@ struct Builder {
     /// Text histories without marks, whose insertions crowd a few anchors so concurrent
     /// siblings, split runs and hidden or retracted neighbours meet at the same gaps.
     seek: bool,
+    /// Every group stands on its actor's previous one, as admission requires of production
+    /// frames, so the history is one the hosted component and the device receive whole.
+    admissible: bool,
 }
 
 impl Builder {
@@ -203,6 +206,7 @@ impl Builder {
             rng: Rng(seed | 1),
             text_only: false,
             seek: false,
+            admissible: false,
         }
     }
 
@@ -222,6 +226,7 @@ impl Builder {
     fn seek(seed: u64) -> Self {
         let mut builder = Self::text(seed);
         builder.seek = true;
+        builder.admissible = true;
         builder.scenario.groups.push(Group {
             id: "alice:1".to_owned(),
             actor_id: "alice".to_owned(),
@@ -276,7 +281,14 @@ impl Builder {
             *next
         };
         let id = format!("{actor}:{counter}");
-        let dependencies = self.dependencies();
+        let mut dependencies = self.dependencies();
+        let previous = format!("{actor}:{}", counter - 1);
+        if self.admissible
+            && counter > 1
+            && !closure(&self.scenario, &dependencies).contains(&previous)
+        {
+            dependencies.push(previous);
+        }
         let view = author_view(&self.scenario, &dependencies);
         let controls = if !self.scenario.groups.is_empty() && self.rng.chance(15) {
             self.visibility(&id, &dependencies)
@@ -876,6 +888,7 @@ fn generated_text_mark_cases_are_what_the_engine_renders() {
     );
     for seed in seeds {
         let mut builder = Builder::text(seed * 7919);
+        builder.admissible = true;
         // Every case is checked under every delivery permutation and prefix, so a case stays at
         // the size of the hand-written ones.
         for _ in 0..6 {

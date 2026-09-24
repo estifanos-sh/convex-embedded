@@ -12,7 +12,7 @@ import type {
   QueryInitializer,
   TableNamesInDataModel,
 } from "convex/server";
-import { convexToJson, jsonToConvex } from "convex/values";
+import { convexToJson } from "convex/values";
 import type { JSONValue } from "convex/values";
 import {
   DEFAULT_READ_PAGE,
@@ -571,7 +571,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const column = (value: ColValue | undefined): JSONValue => {
       if (value === undefined) return [];
       if (typeof value === "object" && value !== null) return ["commitTs"];
-      return [convexToJson(value)];
+      return [Value.convexJson(value)];
     };
     return JSON.stringify({
       table: this.def.name,
@@ -754,7 +754,7 @@ export class PageCursor {
         missing.push(i);
         return null;
       }
-      return convexToJson(Value.check(value));
+      return Value.convexJson(Value.check(value));
     });
     return base64url(JSON.stringify({ f: fields, k: values, u: missing, q: query }));
   }
@@ -808,7 +808,7 @@ export class PageCursor {
   }
 
   get key(): KeyTuple {
-    return this.keys.map((value, i) => (this.missing.has(i) ? undefined : jsonToConvex(value)));
+    return this.keys.map((value, i) => (this.missing.has(i) ? undefined : Value.convex(value)));
   }
 
   /** The row the cursor stands after, or `undefined` at the end of the range. */

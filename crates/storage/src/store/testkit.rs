@@ -204,3 +204,51 @@ pub fn open_on(
 ) -> Result<EmbeddedStore, StorageError> {
     EmbeddedStore::open_on(path, "", "", Some(io))
 }
+
+/// A semantic-corpus attempt through one device ingest path; see `field::corpus::attempt`.
+#[must_use]
+pub fn semantic_attempt(
+    kind: &str,
+    path: &str,
+    accepted: &[Vec<u8>],
+    attempt: &[Vec<u8>],
+) -> serde_json::Value {
+    crate::field::corpus::attempt(kind, path, accepted, attempt)
+}
+
+/// A device restore of `bytes`, named by `hash`, into `epoch`, exactly as a mutation's restore
+/// performs it before it writes: the carried checkpoint's hash, the field's frontier, and the
+/// value it reads as. A refusal is the restore's own error.
+pub fn merge_restore_field(
+    kind: crate::MergeFieldKind,
+    bytes: Vec<u8>,
+    hash: String,
+    epoch: i64,
+) -> Result<(String, Vec<u8>, serde_json::Value), StorageError> {
+    let restore = crate::types::MergeRestore {
+        row: crate::types::RowKey {
+            table: "t".to_owned(),
+            document_id: "t:1".to_owned(),
+        },
+        field: "f".to_owned(),
+        kind,
+        clear: false,
+        bytes: Some(bytes),
+        hash: Some(hash),
+    };
+    let (_, hash, field) = super::documents::restore_field(&restore, epoch)?;
+    let value = if field.frame_bytes() == 0 {
+        serde_json::Value::Null
+    } else {
+        field.observation(kind)?
+    };
+    Ok((hash, field.frontier(), value))
+}
+
+impl EmbeddedStore {
+    /// SQL virtual-machine instructions this store's connection has executed.
+    #[must_use]
+    pub fn vm_steps(&self) -> u64 {
+        self.driver.vm_steps()
+    }
+}

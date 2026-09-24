@@ -74,18 +74,20 @@ unsupported or untested. The claim is not made.
 
 ## References and container lifecycle
 
-| Law                                                                                                                                                               | Proof                                                                                                                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A container created but never published is refused at authoring. On ingest it is refused as `ownerNotUnique`.                                                     | **N** `crates/storage/tests/reference.rs::a_container_created_but_never_published_is_refused_at_authoring`; `protocol/merge/invalid/semantic/admission.json` "created container is never published"                                                                                                 |
-| A container published twice, or republished in a later group, is refused.                                                                                         | **N** `reference.rs::a_container_published_twice_in_its_group_is_refused_at_authoring`; `cross-reference-and-authoring.json` "owned container is published twice"; `tests/storage/native.ts` "a native field refuses a self-republishing insert and keeps reading"                                  |
-| A container published or targeted under the wrong kind is refused.                                                                                                | **N** `reference.rs::a_container_published_under_the_wrong_kind_is_refused_at_authoring`; `cross-reference-and-authoring.json` "operation targets wrong container kind"                                                                                                                             |
-| An edit into a retired (replaced or retracted) container is refused when its author saw the retirement, and held inert as `targetNotLive` when it was concurrent. | `crates/storage/src/field/state.rs::an_edit_into_a_container_its_author_saw_replaced_is_refused_to_author_and_held_inert_on_receipt`; `protocol/merge/inert/dormant-target.json`; `tests/storage/native.ts` "an author reads that its edit became inert when a concurrent group retired the target" |
-| A dangling target is inert with its reason, and a retracted element still anchors its neighbours on every delivery order.                                         | `protocol/merge/inert/tree-retracted-move.json`, `unknown-reference.json`; `protocol/merge/cases/{sequence,tree}/retract-container-anchor.json`; `tests/storage/native.ts` "a move anchors on a placement its element has since left, on both engines"                                              |
-| `move` keeps identity. Concurrent moves converge, and cycles break by `treeCycle`.                                                                                | `protocol/merge/cases/{sequence,tree}/concurrent-move-winner.json`, `protocol/merge/cases/tree/cycle.json`; `crates/merge/tests/engine_differential.rs`                                                                                                                                             |
-| Restore re-keys content to a new epoch. A group or token from another epoch rejects.                                                                              | `crates/merge/tests/checkpoint_rekey.rs`; `crates/merge/tests/engine.rs::a_foreign_epoch_group_contributes_nothing`; `crates/storage/src/field/author.rs::requirement_evidence_names_exactly_this_field_epoch_and_kind`                                                                             |
-| A token from another field rejects at authoring.                                                                                                                  | `crates/merge/tests/token.rs::position_tokens_refuse_malformed_structure_and_foreign_scope`; `tests/storage/native.ts` "a native plan refuses evidence from another field and a selector of the wrong kind"                                                                                         |
-| **Unsupported:** a group authored for one field is refused by another.                                                                                            | **Open violation.** `reference.rs::a_group_authored_for_one_field_is_refused_by_another` is ignored with its reason. Group frames carry no field lineage, and a local commit checks only the epoch.                                                                                                 |
-| **Unsupported:** an old container token is refused after a real restore; shared references across two staged fields; references into a deleted row's field.       | No test.                                                                                                                                                                                                                                                                                            |
+| Law                                                                                                                                                                                                                                                                                                                                                                                                             | Proof                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A container created but never published is refused at authoring. On ingest it is refused as `ownerNotUnique`.                                                                                                                                                                                                                                                                                                   | **N** `crates/storage/tests/reference.rs::a_container_created_but_never_published_is_refused_at_authoring`; `protocol/merge/invalid/semantic/admission.json` "created container is never published"                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| A container published twice, or republished in a later group, is refused.                                                                                                                                                                                                                                                                                                                                       | **N** `reference.rs::a_container_published_twice_in_its_group_is_refused_at_authoring`; `cross-reference-and-authoring.json` "owned container is published twice"; `tests/storage/native.ts` "a native field refuses a self-republishing insert and keeps reading"                                                                                                                                                                                                                                                                                                                                                               |
+| A container published or targeted under the wrong kind is refused.                                                                                                                                                                                                                                                                                                                                              | **N** `reference.rs::a_container_published_under_the_wrong_kind_is_refused_at_authoring`; `cross-reference-and-authoring.json` "operation targets wrong container kind"                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| An edit into a retired (replaced or retracted) container is refused when its author saw the retirement, and held inert as `targetNotLive` when it was concurrent.                                                                                                                                                                                                                                               | `crates/storage/src/field/state.rs::an_edit_into_a_container_its_author_saw_replaced_is_refused_to_author_and_held_inert_on_receipt`; `protocol/merge/inert/dormant-target.json`; `tests/storage/native.ts` "an author reads that its edit became inert when a concurrent group retired the target"                                                                                                                                                                                                                                                                                                                              |
+| A dangling target is inert with its reason, and a retracted element still anchors its neighbours on every delivery order.                                                                                                                                                                                                                                                                                       | `protocol/merge/inert/tree-retracted-move.json`, `unknown-reference.json`; `protocol/merge/cases/{sequence,tree}/retract-container-anchor.json`; `tests/storage/native.ts` "a move anchors on a placement its element has since left, on both engines"                                                                                                                                                                                                                                                                                                                                                                           |
+| `move` keeps identity. Concurrent moves converge, and cycles break by `treeCycle`.                                                                                                                                                                                                                                                                                                                              | `protocol/merge/cases/{sequence,tree}/concurrent-move-winner.json`, `protocol/merge/cases/tree/cycle.json`; `crates/merge/tests/engine_differential.rs`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Restore re-keys content to a new epoch. A group or token from another epoch rejects.                                                                                                                                                                                                                                                                                                                            | `crates/merge/tests/checkpoint_rekey.rs`; `crates/merge/tests/engine.rs::a_foreign_epoch_group_contributes_nothing`; `crates/storage/src/field/author.rs::requirement_evidence_names_exactly_this_field_epoch_and_kind`                                                                                                                                                                                                                                                                                                                                                                                                          |
+| A token from another field rejects at authoring.                                                                                                                                                                                                                                                                                                                                                                | `crates/merge/tests/token.rs::position_tokens_refuse_malformed_structure_and_foreign_scope`; `tests/storage/native.ts` "a native plan refuses evidence from another field and a selector of the wrong kind"                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A group authored for one field is refused by any other field as `foreignField`: in a device commit or forward (the store bound the actor to another field, durably across reopen), and by the hosted component (the actor is already bound to another field).                                                                                                                                                   | **N** `crates/storage/tests/reference.rs::a_group_authored_for_one_field_is_refused_by_another`; `tests/server/reference.ts` "a group authored for one field is refused by another as foreignField"                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| A field's canonical lineage is the provisional key of its row's insertion when a replica inserted the row, even when the field is first written after the insert push, and otherwise its final key. Every pull discloses it, including for a field with no history, and a pulling replica adopts it, durably across reopen. A field neither created nor pulled refuses authoring as `EMBEDDED_LINEAGE_PENDING`. | **N** `tests/server/reference.ts` "a field's canonical lineage is the provisional key its creating push recorded, else its final key", "an offline creator's provisional key stays canonical when its insert push did not write the field"; "a pull discloses a replica-inserted row's canonical key for a field with no history"; `crates/storage/tests/membership.rs::a_pulled_field_adopts_the_disclosed_canonical_lineage_across_reopen`, `::a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical_lineage`, `::a_field_neither_created_nor_pulled_refuses_to_author_until_its_lineage_is_disclosed` |
+| A token answers the corpus: `crossScope` gives `scopeMismatch`, `wrongKind` gives `wrongIdentityKind`, `forged` gives `unknownIdentity`/`unknownGroup`, `staleAfterRestore` gives `staleEpoch`, and a fresh read after restore is accepted.                                                                                                                                                                     | **N** `crates/storage/src/field/author.rs::identity_and_group_tokens_answer_the_corpus_expectations` reads every `protocol/merge/binding/behavior.json` token expectation                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Unsupported:** an old container token is refused after a real restore; shared references across two staged fields; references into a deleted row's field.                                                                                                                                                                                                                                                     | No test.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Rows, outbox, identity, and journal
 
@@ -110,6 +112,146 @@ unsupported or untested. The claim is not made.
 | Store close fences deferred commits and reports a failed sync or shutdown checkpoint.                                                                                                           | **N** `crates/storage/tests/shutdown_sync.rs`; `tests/unit/coordinator.ts` "a store close that fails its shutdown sync answers the close request with the error"                                                            |
 | Fenced writes survive OPFS worker termination.                                                                                                                                                  | `tests/browser/runtime.ts` "keeps every fenced write when its OPFS worker is terminated mid-write"                                                                                                                          |
 
+## Spreadsheet workload
+
+`tests/storage/spreadsheet.ts` runs native devices and a job against the component under
+convex-test, which is the only acknowledger. One `sheet` doc field holds the row and column
+orders as sequences of labelled elements. Cells live in maps keyed `row|column` by those labels.
+A move changes a row's place, never its identity, so its cells follow it.
+
+| Operation         | Sequential law                              | Concurrent pairs                                                                                      | Invariant and retained facts                                                            | Identity and requirements                                                 | Authorization, undo, scope                                      | Measured cost, 100 vs 8k rows (host)                          |
+| ----------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------- |
+| cell edit         | the cell holds the value                    | two edits of one cell: one current, the other retained; an edit of a row deleted concurrently is kept | no cell is lost: a cell whose row or column is gone is retained and listed as an orphan | keyed by row and column labels; a guarded edit requires its row as placed | undo is another assignment; one group, all or nothing           | 9 documents; 11.8 KB at both                                  |
+| row insert        | the row appears after its anchor            | commutes with edits; concurrent inserts at one gap both land in a converged order                     | orders converge on every device and the component                                       | the element's identity is its insert                                      | undo is a retraction                                            | 10 documents; 12.4 KB at both                                 |
+| row move / delete | the row changes place, or leaves the order  | a move during an edit keeps the edit on the row; a delete during an edit leaves an orphaned cell      | the moved row keeps its element identity                                                | a move keeps the element and makes a new placement                        | a delete's undo is a re-insert; the orphan is listed until then | move: 11 documents; 16.4 KB at both                           |
+| formula           | the cell holds the sum of the range it read | an edit of a read cell, an insert into the range, or a move of a member: the formula is refused       | a formula lands only on the values it was computed from                                 | requires the row range (members) and every cell it read                   | refusal is resolved by re-reading and recomputing               | 13 to 32 documents; 18 KB to 862 KB (the requirement finding) |
+| range read        | 64 rows by rank and their cells             | —                                                                                                     | —                                                                                       | positions by rank                                                         | —                                                               | device: 196 port calls, 88 KB at both sizes                   |
+
+A refused formula or guarded edit lands nothing: the hosted group count and the device's value are
+unchanged. Without the range requirement, a formula lands over an inserted row. Without the row
+requirement, a guarded edit lands on a deleted row.
+
+**Authorization and transactions.** A `Summary` rule refuses a viewer's cell edit: the edit lands
+nothing, and an editor's lands. A formula and the summary cell it feeds, in a second `summary`
+field, commit as one transaction. When a cell the formula read changes, neither field lands; after a
+re-read, both land. Pushing the two fields separately fails that assertion.
+
+**Findings.**
+
+- A doc field projects into its row as a Convex value, and a Convex array holds at most 8192 items.
+  A single ordered sheet therefore stops at 8192 rows. A 10k-row sheet in one sequence fails at
+  commit.
+- An operation's host reads include the groups it names (its anchor's and its container's) and
+  its actor's previous group. So its bytes follow those groups' sizes, which the group bound caps,
+  not the sheet's size. With the seed chunked alike at both sizes, edit, insert, and move read the
+  same bytes at 100 and 8k rows. With 100- and 200-operation seed groups, they appeared to grow.
+- A formula's cost follows the sheet: a requirement is judged on the folded field. This is the
+  same root cause as the inventory finding.
+
+## Vector-editor workload
+
+`tests/storage/vector.ts` runs native devices and a job against the component under convex-test,
+which is the only acknowledger. Every shape is built from general containers only:
+
+- its geometry is a map in the `canvas` field;
+- its z-order is an element of a layer's sequence;
+- its place in the hierarchy is a node under a frame in a tree;
+- its style is a map in the `style` field.
+
+A selection edit spans both fields as one transaction. Undo hides the undone group with a
+visibility assignment.
+
+| Operation                   | Sequential law                                 | Concurrent pairs                                                                    | Invariant and retained facts                                                                         | Identity and requirements                | Undo and scope                                    | Host cost, 100 vs 5k shapes                               |
+| --------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------- | --------------------------------------------------------- |
+| nudge (geometry)            | the key holds the new value                    | two nudges of one key: one current, one retained                                    | an edit of a shape deleted concurrently is inert (`targetNotLive`) and listed, never resurrecting it | the shape's geometry map is its identity | hiding the group restores the prior value exactly | 9 documents, 32.6 KB at both                              |
+| bring to front (z-order)    | the element leads its layer                    | reorders converge                                                                   | the element keeps its identity; a new placement                                                      | a move keeps the element                 | hiding the move restores the prior place          | 10 documents, 30.3 KB at both                             |
+| regroup, nest frames (tree) | the node moves under the frame                 | frames nested into each other concurrently: the cycle law keeps every node rendered | every frame still renders once                                                                       | a move keeps the node                    | hiding the move                                   | 11 documents, 45.5 KB at both                             |
+| delete                      | geometry, element, and node leave in one group | concurrent edits of the shape go inert                                              | no orphan: a shape has geometry, an element, and a node, or none                                     | none                                     | hiding the delete restores all three              | —                                                         |
+| selection (two fields)      | every selected shape moves and takes the style | as nudge, per shape                                                                 | both fields land or neither does                                                                     | none                                     | hiding each field's group restores both exactly   | 14 documents, 29.7 KB at both; 10 documents written       |
+| align (guarded)             | the moved shape takes the anchor's x           | a concurrent move of either shape: refused `requirementNotHeld`, lands nothing      | lands only on the xs it read                                                                         | requires both x entries as observed      | re-read and align again                           | 15 to 29 documents; 47 KB to 1.8 MB (requirement finding) |
+
+Red checks:
+
+- Without the align requirements, the guarded edit lands.
+- Without the tree retraction, the deleted shape is listed as an orphan.
+- Without hiding the style group, the selection's fill survives the undo.
+
+**Authorization and transactions.** A `Summary` rule refuses a viewer's edit: it lands nothing,
+and an editor's lands. A guarded align with a restyle across both fields lands in both fields or
+neither. A concurrent move refuses the whole transaction. Pushing the fields separately fails that
+assertion.
+
+**Finding.** A doc field's whole value projects into one row document, and a Convex document holds
+at most 1 MiB. A canvas of this shape at 10k shapes fails at commit
+(`document exceeds the maximum size of 1048576 bytes`), so cost is measured at 5k. Sharding
+inside one field cannot lift it. A larger canvas needs several fields or rows, or a field whose
+value stays off the row.
+
+## Structured-editor workload
+
+`tests/storage/structured.ts` runs native devices and a job against the component under
+convex-test, which is the only acknowledger. The outline is a tree of blocks. A list or table is a
+block whose children are its items or cells. Each block's data is a map with its kind, its heading
+title, and its own text container.
+
+| Operation          | Sequential law                                       | Concurrent pairs                                                                                         | Invariant and retained facts                                                          | Identity and requirements                                   | Undo and scope                              | Host cost, 100 vs 5k blocks                                |
+| ------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------- |
+| type               | the block's text gains the insert                    | two inserts at one block's end both land, in a converged order                                           | converges on every device and the component                                           | scalars keep their identity                                 | hiding the group                            | 9 documents, 26.8 KB at both                               |
+| move / nest        | the block moves under its new parent                 | concurrent nesting moves converge                                                                        | the block keeps its node, data, and text                                              | a move keeps the node                                       | hiding the move                             | 10 documents, 20.6 KB at both                              |
+| split              | the tail moves into a new block after it             | an insert into the tail during a split: every character survives in one of the two blocks                | no text lost                                                                          | the new block is a new node, map, and text                  | hiding the split restores the block exactly | 10 documents, 20.6 KB at both                              |
+| merge              | the source's text is appended and the source retires | an edit of the source unseen by the merge: refused `requirementNotHeld`, lands nothing; re-read lands it | no text lost                                                                          | requires the source's whole text range as read              | re-read and merge again                     | 15 to 27 documents; 34 KB to 1.28 MB (requirement finding) |
+| retitle (conflict) | the heading's title holds the value                  | two concurrent retitles: both are maximal contributions, on every device                                 | the conflict exposes both until resolved                                              | a resolve names the basis it read; a stale basis is refused | the resolve replaces both                   | 9 documents, 15.4 KB at both                               |
+| mark               | the scalars carry the mark                           | —                                                                                                        | a mark is scoped to one text container: one naming another block's scalars is refused | one mark per block for a cross-block selection              | hiding the group removes every block's mark | —                                                          |
+
+Red checks:
+
+- Without the merge's range requirement, the stale merge lands and drops the edit.
+- A split that does not carry the tail loses characters.
+
+The seed uses equal-size groups at both sizes: an operation's host reads include its actor's
+previous group and the groups it names.
+
+**Authorization and transactions.** A `Summary` rule refuses a viewer's edit: it lands nothing,
+and an editor's lands. Moving a block into a table held in a second `tables` field commits as one
+transaction: the block retires from the outline, standing on its text as read, and its text
+becomes a table cell. An unseen edit to the block refuses the whole transaction, so neither field
+lands. After a re-read, the move carries the edit. Pushing the fields separately fails that
+assertion.
+
+## Acknowledged writes are durable
+
+A local write the runtime acknowledges survives a crashed tab, a killed process, or a power
+cut. Reopening the store finds every acknowledged transaction whole, and never part of one.
+
+## A failed durable sync ends the store instance
+
+When storage reports that a durable sync failed, the runtime does not retry the sync. The
+operating system may already have dropped the pages it could not write, so a retry could report
+success for data that is gone. Instead the store instance ends and the runtime reopens the same
+storage. Nothing is deleted.
+
+Two error codes describe the failure:
+
+| Code                            | Raised by                                                                     | Meaning                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `EMBEDDED_COMMIT_INDETERMINATE` | The commit whose sync failed                                                  | The commit may or may not have landed. The reopened store decides. |
+| `EMBEDDED_STORE_ENDED`          | Every later call on the ended instance: reads, mutations, fences, checkpoints | The call did nothing. Issue it again once the store has reopened.  |
+
+A mutation that failed with either code can be retried under the same mutation id. The reopened
+store's mutation ledger runs it at most once.
+
+```ts
+import { EmbeddedError } from "@estifanos-sh/convex-embedded/browser";
+
+try {
+  await client.mutation(api.documents.write, args);
+} catch (error) {
+  if (error instanceof EmbeddedError && error.code === "EMBEDDED_STORE_ENDED") {
+    // The store is reopening; this call did not run.
+  }
+}
+```
+
 ## Explicit non-guarantees
 
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
@@ -123,6 +265,14 @@ unsupported or untested. The claim is not made.
   container carries content, so per-kind operations (count increments, set members, tree moves)
   are not killed in flight. A kill between file operations is covered for rows only
   (`native_crash.rs`). The merge kills land between store calls.
+- **Bindings a device cannot see.** A device binds only the writers it minted. It admits a group
+  from an actor it has never bound, as the fixture corpora do. A writer whose group was authored
+  but never committed is bound only in memory, so a restart forgets it. The hosted component
+  refuses such a group once the actor's own field has landed it.
+- **First binding wins in the hosted component.** A group's bytes carry no field lineage, so the
+  deployment binds an actor to the first field its effects land in. A group pushed first into the
+  wrong field would bind there, and the right field then refuses it. Only a client that sends one
+  field's bytes to another can do this, and no product path does.
 - **Offline join, restore, and rejected-state recovery** are proved only for the kinds marked T
   above.
 - **Fresh-store receipt comparison.** A fresh store has no receipt. It re-pulls from zero, and

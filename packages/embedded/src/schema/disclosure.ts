@@ -46,7 +46,14 @@ export function omitHiddenFields(
   const dropped = new Set(hidden);
   const kept: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(fields)) {
-    if (!dropped.has(field)) kept[field] = value;
+    if (!dropped.has(field)) {
+      Object.defineProperty(kept, field, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
   }
   return kept;
 }

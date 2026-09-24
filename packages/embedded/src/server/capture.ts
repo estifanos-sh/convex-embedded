@@ -236,6 +236,11 @@ export class Capture implements HostedWriter {
           // it. The disclosed `fields` above govern what this query returns and materialises, and
           // which fields' history the pull carries.
           mergeFields: declared,
+          mergeKinds: declared.map((field) => {
+            const definition = this.installation.mergeFields.get(table)?.get(field);
+            if (definition === undefined) throw new Error(`Unknown merge field ${table}.${field}.`);
+            return definition.kind;
+          }),
           ...(hidesMergeFields(declared, fields) ? { disclosedFields: fields } : {}),
         });
         this.assertBound();
@@ -470,18 +475,27 @@ function assignFieldPath(value: Record<string, unknown>, path: string, written: 
   const parts = path.split(".");
   const last = parts.pop();
   if (!last) return;
+  // Path segments are document keys: each is read and written as an own property, so `__proto__`
+  // names data rather than the prototype.
+  const own = (target: Record<string, unknown>, key: string, entry: unknown) =>
+    Object.defineProperty(target, key, {
+      value: entry,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
   let current: Record<string, unknown> = value;
   for (const part of parts) {
-    const child = record(current[part]);
+    const child = Object.hasOwn(current, part) ? record(current[part]) : undefined;
     if (written === DELETE_FIELD) {
       if (child === undefined) return;
       current = child;
     } else {
       const next = { ...child };
-      current[part] = next;
+      own(current, part, next);
       current = next;
     }
   }
   if (written === DELETE_FIELD) delete current[last];
-  else current[last] = written;
+  else own(current, last, written);
 }

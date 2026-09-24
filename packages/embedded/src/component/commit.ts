@@ -4,14 +4,20 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { SEED_ACTOR } from "../merge/identity";
+import { HostedActor, SEED_ACTOR, unhex } from "../merge/identity";
 import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
 import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
 import { Fields } from "./merge/field";
-import type { commitRequestValidator, mergeEffectValidator, settlementValidator } from "./model";
+import type {
+  authorRequestValidator,
+  authoredValidator,
+  commitRequestValidator,
+  mergeEffectValidator,
+  settlementValidator,
+} from "./model";
 import { Revisions } from "./revision";
 import {
   MAX_MATERIALIZE_FIELDS,
@@ -26,6 +32,8 @@ type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;
 type Settlement = Infer<typeof settlementValidator>;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
+type AuthorRequest = Infer<typeof authorRequestValidator>;
+type Authored = Infer<typeof authoredValidator>;
 type Target = { table: string; rowId: string };
 type Witnesses = Extract<
   Extract<Request, { kind: "apply" }>["verification"],
@@ -110,6 +118,9 @@ export class Commit {
     }
 
     if (request.kind === "apply") {
+      for (const insert of request.settlement.inserts) {
+        await this.#fields.insert(insert, request.settlement.mutationId);
+      }
       if (request.verification.kind === "unsupported") {
         throw new ConvexError({
           code: "EMBEDDED_UNSUPPORTED_WITNESS",
@@ -137,6 +148,9 @@ export class Commit {
       const ordinals = new Map<string, number>();
       const carried = request.merge.map(({ payload }) => groupIds(payload));
       for (const [index, effect] of request.merge.entries()) {
+        if (HostedActor.decode(effect.actorId) !== undefined) {
+          throw this.#inadmissible("actorMismatch");
+        }
         const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
         const ordinal = ordinals.get(key) ?? 0;
         ordinals.set(key, ordinal + 1);
@@ -186,6 +200,72 @@ export class Commit {
     if (settlement.outcome === "rebase") return settlement;
     await this.#ledger.write(request, settlement, token);
     return settlement;
+  }
+
+  /**
+   * Author one group for a hosted job or bot, which has no device: the intent is derived into a
+   * group under the field epoch's hosted writer, standing on everything the field holds, and
+   * placed through the same admission as a device's group, all in this transaction. The action
+   * key is the group's effect id, so a retry answers the group it already applied.
+   */
+  async author(request: AuthorRequest): Promise<Authored> {
+    if (request.action.length === 0 || request.action.length > 256) {
+      throw new Error("A hosted action key must hold 1-256 characters.");
+    }
+    const at = { table: request.table, rowId: request.rowId, field: request.field };
+    const found = await this.#fields.read(at);
+    if (found && (found.kind !== request.kind || found.detached)) {
+      throw new Error("merge field kind or epoch does not match the active field.");
+    }
+    const epoch = found?.epoch ?? (await this.#fields.epoch(at)) ?? 0;
+    const actorId = await HostedActor.of(at, epoch);
+    const effectId = `hosted:${request.action}`;
+    const prior = found ? await this.#effects.read(found, effectId) : null;
+    if (prior) {
+      if (JSON.stringify(prior.intent) !== JSON.stringify(request.intent)) {
+        throw new ConvexError({
+          code: "EMBEDDED_MUTATION_ID_REUSE",
+          message: "A hosted action key was reused for a different intent.",
+          priorOutcome: "applied",
+        });
+      }
+      const { group } = Frame.decode(new Uint8Array(prior.bytes));
+      return { groupId: group.id, actorId, counter: group.counter, applied: false };
+    }
+    const engine = found ? (await this.#fields.fold(found)).engine : new FieldEngine();
+    let authored: Frame | undefined;
+    try {
+      authored = await engine.author(request.kind, unhex(actorId), request.intent);
+    } catch (error) {
+      if (error instanceof Refusal) throw this.#inadmissible("intentMismatch");
+      throw error;
+    }
+    if (authored === undefined) throw this.#inadmissible("intentMismatch");
+    const payload = authored.bytes.slice().buffer;
+    const written = await this.#write(
+      {
+        effectId,
+        actorId,
+        ...at,
+        kind: request.kind,
+        payload,
+        hash: await bytesHash(payload),
+        intent: request.intent,
+      },
+      0,
+      undefined,
+      [],
+      found,
+      new Set(),
+    );
+    if (written.fold) {
+      await this.ctx.scheduler.runAfter(0, internal.protocol.fold, {
+        fieldId: written.field._id,
+        epoch: written.field.epoch,
+      });
+    }
+    const { group } = authored;
+    return { groupId: group.id, actorId, counter: group.counter, applied: true };
   }
 
   #bounds(request: Request): void {
@@ -300,7 +380,7 @@ export class Commit {
   async #write(
     effect: MergeEffect,
     ordinal: number,
-    settlement: Request["settlement"],
+    settlement: Request["settlement"] | undefined,
     targets: readonly Target[],
     found: Field | null,
     following: ReadonlySet<string>,
@@ -342,6 +422,9 @@ export class Commit {
         (error: unknown) => ({ error }),
       ),
     ]);
+    if (effect.actorId !== SEED_ACTOR && (await this.#effects.foreign(field, effect.actorId))) {
+      throw this.#inadmissible("foreignField");
+    }
     if (prior) {
       if (!Effects.same(prior, effect)) {
         throw new Error("merge effect ID was reused with different causal bytes.");

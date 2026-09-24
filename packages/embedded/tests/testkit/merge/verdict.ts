@@ -1,5 +1,4 @@
 import { ConvexError } from "convex/values";
-import { describe, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { commit, materialize } from "../../../src/component/protocol";
@@ -8,36 +7,36 @@ import { bytesHash } from "../../../src/lib/hash";
 import { Update } from "../../../src/merge/frame";
 import { ADMISSION_CODES, Refusal } from "../../../src/merge/refusal";
 import { hex, unhex } from "../../../src/merge/identity";
-import { commitContext, commitRequest, type CommitEffect } from "../../testkit/commit";
-import { database } from "../../testkit/database";
-import { readMergeFixture } from "../../testkit/merge/fixture";
-import * as fn from "../../testkit/registered";
-import { at, first, text } from "../../testkit/value";
+import { commitContext, commitRequest, type CommitEffect } from "../commit";
+import { database } from "../database";
+import { readMergeFixture } from "./fixture";
+import * as fn from "../registered";
+import { at, first, text } from "../value";
 
 /**
- * The semantic-invalid corpus driven through every hosted ingest path: structural commit, fold
- * import, checkpoint import, and restore. Each attempt must reach its case's documented verdict,
- * and the field must stay readable afterwards whatever the verdict was.
+ * The semantic-invalid corpus's hosted ingest paths — structural commit, fold import, checkpoint
+ * import, and restore — and the one judge every path in the equivalence harness is held to: each
+ * attempt reaches its case's documented verdict, and the field stays readable whatever it was.
  *
  * The hosted intent path takes no corpus attempt: an intent is derived from a count, set, splice,
  * or initialize the server itself performs, never from a group a replica sends.
  */
 
-type Kind = "doc" | "text" | "count" | "set";
-type Verdict =
+export type Kind = "doc" | "text" | "count" | "set";
+export type Verdict =
   | { readonly refused: string }
   | { readonly deferred: true }
   | { readonly admitted: "applicable"; readonly idempotent?: true }
   | { readonly admitted: "inert" | "merged"; readonly reason?: string };
 type Case = { readonly name: string; readonly expected: { readonly verdict: Verdict } };
-type Production = {
+export type Production = {
   readonly field: Kind;
   readonly accepted: readonly string[];
   readonly attempt: readonly string[];
 };
 /** `deferred` is a hosted rebase: the group waits for history the deployment has not applied. */
 type Admission = "admitted" | "deferred" | "refused";
-type Outcome = {
+export type Outcome = {
   readonly admission: Admission;
   readonly before: unknown;
   readonly after: unknown;
@@ -45,6 +44,8 @@ type Outcome = {
   readonly code?: string;
   /** What `inert` lists after the attempt, where the path holds the engine that answers it. */
   readonly inert?: readonly string[];
+  /** The field reopened from exactly what it holds, where the path can reopen one. */
+  readonly reopened?: unknown;
 };
 
 /** The reasons a tree operation holds no place; the field must list each one it admits. */
@@ -77,7 +78,7 @@ const container = (frames: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
   return out;
 };
 
-const update = (frames: readonly Uint8Array[]): ArrayBuffer =>
+export const update = (frames: readonly Uint8Array[]): ArrayBuffer =>
   (frames.length === 1 ? first(frames).slice() : container(frames)).buffer;
 
 /** The frame carried into `epoch`, or unchanged when it is not a frame a restore could rekey. */
@@ -95,7 +96,7 @@ const settled = (error: unknown): Admission =>
     : "refused";
 
 /** The corpus code a refusal carries: a component rejection's, or a codec or admission `Refusal`'s. */
-const code = (error: unknown): string | undefined => {
+export const code = (error: unknown): string | undefined => {
   if (error instanceof ConvexError) {
     const refusal = at(error.data, "refusal");
     return typeof refusal === "string" ? refusal : undefined;
@@ -137,14 +138,9 @@ async function pushed(
   { field, accepted, attempt }: Production,
 ) {
   const ctx = commitContext(store);
-  // A hosted field opens at epoch zero; the corpus is carried there as a restore would carry it.
-  const epoch = (frame: Uint8Array) =>
-    new DataView(frame.buffer, frame.byteOffset).getBigUint64(28);
-  const base = accepted.length > 0 ? epoch(unhex(first(accepted))) : 1n;
-  const shift = (frame: Uint8Array) =>
-    frame.length >= 36 ? rekeyed(frame, epoch(frame) - base) : frame;
+  const shifted = carried({ field, accepted, attempt });
   let sequence = 0;
-  for (const frame of bytes(accepted).map(shift)) {
+  for (const frame of shifted.accepted) {
     sequence += 1;
     const effect = await structuralEffect(frame, field, sequence);
     try {
@@ -158,7 +154,7 @@ async function pushed(
   const before = await read(store);
   if ("error" in before) return `accepted prefix unreadable: ${before.error}`;
   sequence += 1;
-  const sent = bytes(attempt).map(shift);
+  const sent = shifted.attempt;
   const effects = await Promise.all(
     sent.map((frame, index) => structuralEffect(frame, field, sequence * 100 + index)),
   );
@@ -175,7 +171,23 @@ async function pushed(
   const after = await read(store);
   if ("error" in after) return `field unreadable after the attempt: ${after.error}`;
   const outcome: Outcome = { admission, before: before.value, after: after.value, code: refusal };
-  return { outcome, carried: [...bytes(accepted).map(shift), ...sent] };
+  return { outcome, carried: [...shifted.accepted, ...sent] };
+}
+
+/**
+ * The case's frames carried to epoch zero, where a fresh hosted or device field opens, as a restore
+ * would carry them; a frame too short to name an epoch travels as it is.
+ */
+export function carried({ accepted, attempt }: Production): {
+  accepted: Uint8Array[];
+  attempt: Uint8Array[];
+} {
+  const epoch = (frame: Uint8Array) =>
+    new DataView(frame.buffer, frame.byteOffset).getBigUint64(28);
+  const base = accepted.length > 0 ? epoch(unhex(first(accepted))) : 1n;
+  const shift = (frame: Uint8Array) =>
+    frame.length >= 36 ? rekeyed(frame, epoch(frame) - base) : frame;
+  return { accepted: bytes(accepted).map(shift), attempt: bytes(attempt).map(shift) };
 }
 
 const read = async (store: ReturnType<typeof database>) =>
@@ -184,12 +196,12 @@ const read = async (store: ReturnType<typeof database>) =>
     (error: unknown) => ({ error: String(error) }),
   );
 
-type Path = {
+export type Path = {
   readonly name: string;
   readonly run: (production: Production) => Promise<Outcome | string>;
 };
 
-const paths: readonly Path[] = [
+export const hostedPaths: readonly Path[] = [
   {
     name: "structural",
     async run(production) {
@@ -277,7 +289,7 @@ const paths: readonly Path[] = [
           .transaction(() =>
             fn.invoke(
               revisionRestore,
-              { db: store.db },
+              { db: store.db, scheduler: { runAfter: async () => undefined } },
               { table: "documents", rowId: "documents:1", revId: text(at(revision, "revId")) },
             ),
           )
@@ -306,8 +318,11 @@ const paths: readonly Path[] = [
 ];
 
 /** Why an outcome misses the verdict, or `undefined` when it meets it. */
-function miss(verdict: Verdict, outcome: Outcome | string): string | undefined {
+export function miss(verdict: Verdict, outcome: Outcome | string): string | undefined {
   if (typeof outcome === "string") return outcome;
+  if ("reopened" in outcome && JSON.stringify(outcome.reopened) !== JSON.stringify(outcome.after)) {
+    return "the field reopened from what it holds reads differently";
+  }
   const unchanged = JSON.stringify(outcome.after) === JSON.stringify(outcome.before);
   const { admission } = outcome;
   if ("refused" in verdict) {
@@ -339,22 +354,11 @@ function miss(verdict: Verdict, outcome: Outcome | string): string | undefined {
   return unchanged ? "admitted but had no effect" : undefined;
 }
 
-const matrix = FILES.flatMap((file) =>
-  readMergeFixture<{ cases: Case[] }>(`invalid/semantic/${file}`).cases.flatMap((entry) =>
-    paths.map((path) => ({
-      key: `${file}/${entry.name}@${path.name}`,
-      verdict: entry.expected.verdict,
-      production: frames(`${file}/${entry.name}`),
-      path,
-    })),
-  ),
+/** Every semantic case with its verdict and recorded production frames. */
+export const semanticCases = FILES.flatMap((file) =>
+  readMergeFixture<{ cases: Case[] }>(`invalid/semantic/${file}`).cases.map((entry) => ({
+    key: `${file}/${entry.name}`,
+    verdict: entry.expected.verdict,
+    production: frames(`${file}/${entry.name}`),
+  })),
 );
-
-describe("the semantic corpus through every hosted ingest path", () => {
-  for (const { key, verdict, production: recorded, path } of matrix) {
-    test(key, async () => {
-      const reason = miss(verdict, await path.run(recorded));
-      if (reason !== undefined) throw new Error(reason);
-    });
-  }
-});

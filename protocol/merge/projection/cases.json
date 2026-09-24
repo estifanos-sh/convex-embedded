@@ -30,9 +30,12 @@
       "scenario": "cases/cell/projection-values.json",
       "containerId": "value",
       "encoding": "convexJson",
-      "ownKeys": ["__proto__"],
+      "ownKeys": ["__proto__", "constructor", "prototype"],
       "expected": {
         "__proto__": "data",
+        "constructor": {
+          "polluted": true
+        },
         "nan": {
           "$float": "AAAAAAAA+H8="
         },
@@ -42,9 +45,15 @@
         "negativeZero": {
           "$float": "AAAAAAAAAIA="
         },
+        "nested": {
+          "__proto__": {
+            "polluted": true
+          }
+        },
         "positiveInfinity": {
           "$float": "AAAAAAAA8H8="
-        }
+        },
+        "prototype": "data"
       }
     },
     {

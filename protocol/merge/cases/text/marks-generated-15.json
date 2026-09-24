@@ -99,7 +99,7 @@
       "actorId": "carol",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:1"],
+      "dependencyGroupIds": ["alice:1", "carol:2"],
       "operations": [
         {
           "type": "textMarkRetract",
@@ -130,7 +130,7 @@
           "type": "textMarkRetract",
           "id": "carol:3:2",
           "containerId": "tx",
-          "scalarIds": ["carol:1:1/1", "carol:1:0/0"],
+          "scalarIds": ["carol:2:0/0", "carol:1:1/1"],
           "key": "three",
           "affinity": {
             "start": "expand",
@@ -144,13 +144,13 @@
       "actorId": "carol",
       "counter": "4",
       "epoch": "1",
-      "dependencyGroupIds": ["carol:1"],
+      "dependencyGroupIds": ["carol:1", "carol:3"],
       "operations": [
         {
           "type": "textMarkRetract",
           "id": "carol:4:0",
           "containerId": "tx",
-          "scalarIds": ["carol:1:0/0"],
+          "scalarIds": ["carol:2:0/0", "carol:1:1/1", "carol:1:0/0"],
           "key": "three",
           "affinity": {
             "start": "fixed",
@@ -161,7 +161,7 @@
           "type": "textInsert",
           "id": "carol:4:1",
           "containerId": "tx",
-          "afterScalarId": "carol:1:1/1",
+          "afterScalarId": "carol:2:0/0",
           "text": "🙂"
         }
       ]
@@ -177,14 +177,14 @@
           "type": "textInsert",
           "id": "bob:1:0",
           "containerId": "tx",
-          "afterScalarId": "carol:1:0/0",
+          "afterScalarId": "carol:1:1/1",
           "text": "é"
         },
         {
           "type": "textMarkAssign",
           "id": "bob:1:1",
           "containerId": "tx",
-          "scalarIds": ["carol:1:1/1", "carol:4:1/0"],
+          "scalarIds": ["carol:1:1/0", "carol:2:0/0"],
           "key": "three",
           "value": {
             "type": "string",
@@ -220,11 +220,19 @@
           "key": "three",
           "value": {
             "type": "string",
-            "value": "three"
+            "value": "one"
           }
         },
         {
-          "item": "carol:4:1/0",
+          "item": "carol:2:0/0",
+          "key": "three",
+          "value": {
+            "type": "string",
+            "value": "one"
+          }
+        },
+        {
+          "item": "bob:1:0/0",
           "key": "two",
           "value": {
             "type": "boolean",
@@ -238,26 +246,18 @@
             "type": "boolean",
             "value": false
           }
-        },
-        {
-          "item": "bob:1:0/0",
-          "key": "two",
-          "value": {
-            "type": "boolean",
-            "value": false
-          }
         }
       ],
       "scalars": [
         "carol:1:2/0",
         "carol:1:1/0",
         "carol:2:0/0",
-        "carol:1:1/1",
         "carol:4:1/0",
-        "carol:1:0/0",
-        "bob:1:0/0"
+        "carol:1:1/1",
+        "bob:1:0/0",
+        "carol:1:0/0"
       ],
-      "text": "ccbc🙂aé"
+      "text": "ccb🙂céa"
     }
   }
 }

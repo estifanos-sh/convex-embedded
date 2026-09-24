@@ -120,7 +120,7 @@
       "actorId": "bob",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:1"],
+      "dependencyGroupIds": ["alice:1", "bob:2"],
       "operations": [
         {
           "type": "textRetract",

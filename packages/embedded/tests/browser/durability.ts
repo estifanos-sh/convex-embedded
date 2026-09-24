@@ -6,6 +6,7 @@ import type {
   Ack,
   Recording,
   ReopenResult,
+  Shape,
   SyncFaultResult,
   Verdict,
   Workload,
@@ -91,11 +92,22 @@ async function certify(
   return verdict;
 }
 
-async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
-  const workload: Workload = {
-    ...workloads[name],
+const SHAPES: readonly Shape[] = ["plain", "vacuum", "rearrange", "cancel", "refuse"];
+
+/** Decodes one workload of `protocol/storage/crash.json`. */
+function named(name: keyof typeof workloads): Workload {
+  const shape = SHAPES.find((candidate) => candidate === workloads[name].shape);
+  if (shape === undefined) throw new Error(`${name}: unknown shape ${workloads[name].shape}`);
+  return {
+    commits: workloads[name].commits,
+    every: workloads[name].every,
     durability: workloads[name].durability === "full" ? "full" : "fence",
+    shape,
   };
+}
+
+async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
+  const workload = named(name);
   const storageId = id(name);
   const recorder = spawn();
   try {
@@ -165,14 +177,14 @@ describe("OPFS crash images", () => {
     "a $durability commit whose WAL flush fails at $mode ends the store instance with a typed error, and its images reopen",
     async ({ durability, mode }) => {
       const storageId = id(`sync-${durability}-${mode}`);
-      const workload: Workload = { ...workloads.fence, durability };
+      const workload: Workload = { ...named("fence"), durability };
       const result = await once<SyncFaultResult>({ op: "syncFault", durability, mode, storageId });
       expect(result.trapped).toBe(false);
       expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
       expect(result.later).toEqual([
-        "EMBEDDED_COMMIT_INDETERMINATE",
-        "EMBEDDED_COMMIT_INDETERMINATE",
-        "EMBEDDED_COMMIT_INDETERMINATE",
+        "EMBEDDED_STORE_ENDED",
+        "EMBEDDED_STORE_ENDED",
+        "EMBEDDED_STORE_ENDED",
       ]);
       expect(result.closed).not.toBe("hang");
       const label = `${durability} ${mode} sync failure`;
@@ -190,7 +202,7 @@ describe("OPFS crash images", () => {
       const result = await once<ReopenResult>({ op: "reopen", mode, storageId });
       expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
       expect(result.next).not.toBe("hang");
-      expect(["ok", "EMBEDDED_COMMIT_INDETERMINATE"]).toContain(result.next);
+      expect(["ok", "EMBEDDED_STORE_ENDED"]).toContain(result.next);
       expect(result.opens).toBe(2);
       expect(result.terminal).toBe(false);
       expect(result.acknowledged).toEqual(["crash-0001"]);

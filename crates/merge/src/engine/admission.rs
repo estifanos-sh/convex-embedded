@@ -33,6 +33,8 @@ pub enum Refusal {
     DuplicateIdentity,
     EmptyGroup,
     ForeignEpoch,
+    /// A group authored for another field: an actor writes one field, so its groups belong there.
+    ForeignField,
     IntentMismatch,
     InvalidTextMarkRange,
     InvalidUtf8,
@@ -60,7 +62,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    const ALL: [Self; 36] = [
+    const ALL: [Self; 37] = [
         Self::ActorChain,
         Self::ActorMismatch,
         Self::AuthorTreeCycle,
@@ -73,6 +75,7 @@ impl Refusal {
         Self::DuplicateIdentity,
         Self::EmptyGroup,
         Self::ForeignEpoch,
+        Self::ForeignField,
         Self::IntentMismatch,
         Self::InvalidTextMarkRange,
         Self::InvalidUtf8,
@@ -121,6 +124,7 @@ impl Refusal {
             Self::DuplicateIdentity => "duplicateIdentity",
             Self::EmptyGroup => "emptyGroup",
             Self::ForeignEpoch => "foreignEpoch",
+            Self::ForeignField => "foreignField",
             Self::IntentMismatch => "intentMismatch",
             Self::InvalidTextMarkRange => "invalidTextMarkRange",
             Self::InvalidUtf8 => "invalidUtf8",
@@ -175,6 +179,8 @@ impl Engine {
         group: &Group,
         later: &HashSet<String>,
     ) -> Result<(), Refusal> {
+        #[cfg(any(test, feature = "testkit"))]
+        self.examined.set(self.examined.get() + 1);
         if group.context_root.is_none() {
             return Ok(());
         }
@@ -213,6 +219,61 @@ impl Engine {
         if let [Operation::GroupVisibilityAssign { group_id, .. }] = group.operations.as_slice() {
             if later.contains(group_id) {
                 return Err(Refusal::NoncausalReference);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every requirement holds on this field as it stands, as
+    /// `packages/embedded/src/component/merge/engine.ts` judges a push: a point slot is held by
+    /// exactly the named operation, or by none when it must be empty, and a slot in a container
+    /// that is not active, or not of the kind the selector reads, holds nothing it could name.
+    ///
+    /// A device asks this of its own group before landing it, so a stale requirement lands nothing
+    /// and is refused early. Tree nodes and ranges are left to the host: the device renders a node's
+    /// placement and a range's members through reads this law does not yet share.
+    pub fn require(&self, requirements: &[crate::Requirement]) -> Result<(), Refusal> {
+        for requirement in requirements {
+            let state = self
+                .active
+                .contains(&requirement.container)
+                .then(|| self.slots.get(&requirement.container))
+                .flatten()
+                .map(|slot| &slot.out);
+            let holders: Option<Vec<String>> = match (&requirement.slot, state) {
+                (crate::Slot::Node(_) | crate::Slot::Range, _) => continue,
+                (crate::Slot::Cell, Some(super::KindState::Cell(cell))) => Some(
+                    cell.entry()
+                        .map(|entry| entry.operation_id)
+                        .into_iter()
+                        .collect(),
+                ),
+                (crate::Slot::Map(key), Some(super::KindState::Map(map))) => Some(
+                    map.entry(key)
+                        .map(|entry| entry.operation_id)
+                        .into_iter()
+                        .collect(),
+                ),
+                (crate::Slot::Set(member), Some(super::KindState::Set(set))) => {
+                    Some(set.holders(member).into_iter().map(str::to_owned).collect())
+                }
+                (crate::Slot::Element(element), Some(super::KindState::Sequence(sequence))) => {
+                    Some(
+                        sequence
+                            .entry(element)
+                            .map(|entry| entry.position_id)
+                            .into_iter()
+                            .collect(),
+                    )
+                }
+                _ => None,
+            };
+            let held = holders.is_some_and(|holders| match &requirement.operation {
+                None => holders.is_empty(),
+                Some(operation) => holders.contains(operation),
+            });
+            if !held {
+                return Err(Refusal::RequirementNotHeld);
             }
         }
         Ok(())

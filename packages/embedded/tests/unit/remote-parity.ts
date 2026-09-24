@@ -81,6 +81,7 @@ describe("remote parity corpus", () => {
           rowId: "documents:1",
           fields: { _id: "documents:1", _creationTime: 1, title: "hello", count: 42 },
           mergeFields: ["body"],
+          mergeKinds: ["text"],
         },
       ],
     };
@@ -118,7 +119,15 @@ describe("remote parity corpus", () => {
             embeddedResult: "eligible",
             installation: "components/embedded/protocol:pull",
             result: { page: [{ _id: "documents:1" }], continueCursor: "cursor:2", isDone: false },
-            rows: [{ table: "documents", rowId: "documents:1", fields: {}, mergeFields: [] }],
+            rows: [
+              {
+                table: "documents",
+                rowId: "documents:1",
+                fields: {},
+                mergeFields: [],
+                mergeKinds: [],
+              },
+            ],
           }),
         },
         at(requests.pull, 4, "json"),

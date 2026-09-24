@@ -30,6 +30,11 @@ impl MergeWriterState {
         format!("{KEY_PREFIX}{}", hex(&hasher.finalize()))
     }
 
+    /// The bootstrap key that names the one field an actor writes.
+    pub(super) fn binding(actor: &[u8; 16]) -> String {
+        format!("merge_actor:{}", hex(actor))
+    }
+
     fn draw() -> [u8; 16] {
         *uuid::Uuid::new_v4().as_bytes()
     }

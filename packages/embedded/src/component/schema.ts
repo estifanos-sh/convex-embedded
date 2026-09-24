@@ -2,7 +2,12 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
-import { mergeEffectValidator, mergeKindValidator, settlementValidator } from "./model";
+import {
+  mergeEffectValidator,
+  mergeKindValidator,
+  retentionReasonValidator,
+  settlementValidator,
+} from "./model";
 
 export default defineSchema({
   mutations: defineTable({
@@ -36,6 +41,19 @@ export default defineSchema({
   })
     .index("by_tokenhash", ["tokenHash"])
     .index("by_expiresat", ["expiresAt"]),
+
+  /**
+   * The provenance of a row a replica inserted: who inserted it, under which mutation and
+   * ordinal. Every merge field of the row is canonical under the provisional key it derives,
+   * whenever the field is first written.
+   */
+  insertions: defineTable({
+    table: v.string(),
+    rowId: v.string(),
+    identityKey: v.string(),
+    mutationId: v.string(),
+    ordinal: v.number(),
+  }).index("by_table_and_rowid", ["table", "rowId"]),
 
   lineages: defineTable({
     key: v.string(),
@@ -82,12 +100,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
-    .index("by_fieldid_and_epoch_and_appendcursor", [
-      "fieldId",
-      "epoch",
-      "appendCursor",
-      "ordinal",
-    ]),
+    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor", "ordinal"])
+    .index("by_actorid", ["actorId"]),
 
   /** The field's causal clock, one row per applied group, written once and never changed. */
   groups: defineTable({
@@ -154,6 +168,26 @@ export default defineSchema({
   })
     .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
     .index("by_blobid", ["blobId"]),
+
+  /**
+   * A retention hold: something in flight — a restore, an export, a reader paging a checkpoint —
+   * that still needs one field epoch's history, or one checkpoint of it. Collection never deletes
+   * what an unexpired hold names; a hold lapses at `expiresAt`, so an abandoned one pins nothing.
+   */
+  holds: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    reason: retentionReasonValidator,
+    checkpointId: v.optional(v.id("checkpoints")),
+    expiresAt: v.number(),
+  })
+    .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
+    .index("by_checkpointid", ["checkpointId"]),
+
+  /** One field's collection pass in flight, so a second schedule starts no second pass. */
+  passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [
+    "fieldId",
+  ]),
 
   blobs: defineTable({
     hash: v.string(),

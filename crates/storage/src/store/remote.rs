@@ -271,6 +271,36 @@ fn validate_pull_merge_change(
             "remote pull accepted cursor does not cover its causal page".to_owned(),
         ));
     }
+    pull_groups_in_epoch(change)
+}
+
+/// Every group a pulled checkpoint or tail carries names the change's epoch; one naming another
+/// would stand on a generation this manifest is not.
+fn pull_groups_in_epoch(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
+    let epoch = change.epoch.to_string();
+    let malformed =
+        || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
+    let checkpoint = change
+        .checkpoint
+        .as_ref()
+        .map(|checkpoint| merge::checkpoint::Checkpoint::decode(&checkpoint.bytes))
+        .transpose()
+        .map_err(|_| malformed())?;
+    let effects = change
+        .effects
+        .iter()
+        .map(|effect| merge::Update::decode(&effect.payload))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| malformed())?;
+    let frames = checkpoint
+        .iter()
+        .flat_map(|checkpoint| checkpoint.frames().iter().copied())
+        .chain(effects.iter().flat_map(merge::Update::frames));
+    for frame in frames {
+        if merge::decode_group(frame).map_err(|_| malformed())?.epoch != epoch {
+            return Err(StorageError::Inadmissible(merge::Refusal::ForeignEpoch));
+        }
+    }
     Ok(())
 }
 
@@ -1039,7 +1069,7 @@ impl Txn<'_> {
             hydrated.frontier_without(&self.merge_pending_group_ids(&manifest)?);
         manifest.frontier = hydrated.frontier();
         self.merge_manifest_write(&manifest)?;
-        self.hydrated_field_stage(&manifest, hydrated, bytes);
+        self.hydrated_field_stage(&manifest, hydrated, bytes)?;
         Ok(())
     }
 
@@ -1921,6 +1951,7 @@ impl Txn<'_> {
         let Some((local_id, pending_delete)) = self.pull_target(change, now_ms)? else {
             return Ok(None);
         };
+        self.merge_lineage_adopt(change, &local_id)?;
         let Some((mut manifest, mut materialized, epoch)) =
             self.pull_manifest(change, &local_id)?
         else {
@@ -2002,7 +2033,7 @@ impl Txn<'_> {
             self.pull_lineage(change, &local_id, epoch, manifest.epoch)?;
         }
         let bytes = materialized.frame_bytes();
-        self.hydrated_field_stage(&manifest, materialized, bytes);
+        self.hydrated_field_stage(&manifest, materialized, bytes)?;
         if pending_delete {
             return Ok(None);
         }

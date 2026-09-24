@@ -7,16 +7,22 @@ import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
 import {
+  authorRequestValidator,
+  authoredValidator,
   changeValidator,
+  collectedValidator,
   commitRequestValidator,
   effectWireValidator,
   mergeCheckpointManifestValidator,
   pullMergeValidator,
+  retentionReasonValidator,
   rowInputValidator,
   runtimeValidator,
   settlementValidator,
+  sweptValidator,
 } from "./model";
 import { Pull } from "./pull";
+import { Retention } from "./retention";
 import {
   MAX_ROWS,
   internalAction,
@@ -44,6 +50,63 @@ export const commit = mutation({
   args: { request: commitRequestValidator },
   returns: settlementValidator,
   handler: (ctx, args) => new Commit(ctx).apply(args.request),
+});
+
+export const author = mutation({
+  args: authorRequestValidator.fields,
+  returns: authoredValidator,
+  handler: (ctx, args) => new Commit(ctx).author(args),
+});
+
+export const hold = mutation({
+  args: {
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    reason: retentionReasonValidator,
+    checkpointId: v.optional(v.id("checkpoints")),
+    ttlMs: v.number(),
+  },
+  returns: v.id("holds"),
+  handler: (ctx, args) => new Retention(ctx).hold(args),
+});
+
+export const release = mutation({
+  args: { holdId: v.id("holds") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Retention(ctx).release(args.holdId);
+    return null;
+  },
+});
+
+export const collect = mutation({
+  args: { fieldId: v.id("fields"), limit: v.number() },
+  returns: collectedValidator,
+  handler: (ctx, args) => new Retention(ctx).collect(args.fieldId, args.limit),
+});
+
+export const schedule = mutation({
+  args: { fieldId: v.id("fields"), limit: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Retention(ctx).schedule(args.fieldId, args.limit);
+    return null;
+  },
+});
+
+export const collectPass = internalMutation({
+  args: { fieldId: v.id("fields") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Retention(ctx).pass(args.fieldId);
+    return null;
+  },
+});
+
+export const orphans = mutation({
+  args: { cursor: v.union(v.string(), v.null()), limit: v.number() },
+  returns: sweptValidator,
+  handler: (ctx, args) => new Retention(ctx).orphans(args.cursor, args.limit),
 });
 
 export const pull = query({

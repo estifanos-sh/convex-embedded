@@ -1,5 +1,5 @@
 {
-  "description": "Downward-closed causal contexts. A context names one leaf per actor; it is closed when every leaf's own context is below it. Each step delivers one group, or restarts the field from what it placed; `refused` is the refusal a direct delivery draws, and `states` what is placed after the step.",
+  "description": "Downward-closed causal contexts. A context names one leaf per actor; it is closed when every leaf's own context is below it. A group is of epoch 0 unless it names `epoch`, and its root digests its context in `rootEpoch`, else its own epoch. Each step delivers one group, or restarts the field from what it placed; `refused` is the refusal a direct delivery draws, and `states` what is placed after the step.",
   "cases": [
     {
       "name": "empty and append cuts",
@@ -738,6 +738,83 @@
           "states": {
             "c0": "unplaced",
             "d0": "placed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a group of another epoch, and a root digested in another scope",
+      "shape": "mixed scope",
+      "groups": [
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        },
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ],
+          "epoch": 1,
+          "rootEpoch": 1
+        },
+        {
+          "name": "c0",
+          "actor": "000000000000000000000000000000c3",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ],
+          "rootEpoch": 1
+        },
+        {
+          "name": "d0",
+          "actor": "000000000000000000000000000000d4",
+          "counter": 0,
+          "context": [
+            {
+              "actor": "000000000000000000000000000000a1",
+              "counter": 0,
+              "height": 1
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "a0"
+        },
+        {
+          "deliver": "b0",
+          "refused": "foreignEpoch",
+          "states": {
+            "b0": "unplaced"
+          }
+        },
+        {
+          "deliver": "c0",
+          "refused": "contextMismatch",
+          "states": {
+            "c0": "unplaced"
+          }
+        },
+        {
+          "deliver": "d0",
+          "states": {
+            "d0": "placed",
+            "a0": "placed"
           }
         }
       ]

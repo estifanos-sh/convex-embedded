@@ -98,13 +98,13 @@
       "actorId": "carol",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:1"],
+      "dependencyGroupIds": ["alice:1", "carol:2"],
       "operations": [
         {
           "type": "textRetract",
           "id": "carol:3:0",
           "containerId": "tx",
-          "scalarIds": ["alice:1:0/3", "alice:1:0/4"]
+          "scalarIds": ["carol:2:2/1", "bob:1:1/0"]
         },
         {
           "type": "textInsert",
@@ -117,7 +117,7 @@
           "type": "textInsert",
           "id": "carol:3:2",
           "containerId": "tx",
-          "afterScalarId": "alice:1:0/0",
+          "afterScalarId": "carol:1:0/0",
           "text": "cccc"
         }
       ]
@@ -162,28 +162,27 @@
       "kind": "text",
       "marks": [],
       "scalars": [
+        "carol:3:1/0",
+        "carol:3:1/1",
+        "carol:3:1/2",
         "carol:1:0/0",
+        "carol:3:2/0",
+        "carol:3:2/1",
+        "carol:3:2/2",
+        "carol:3:2/3",
         "carol:2:1/0",
         "carol:2:1/1",
         "alice:2:2/0",
         "alice:2:2/1",
         "alice:2:2/2",
-        "carol:3:1/0",
-        "carol:3:1/1",
-        "carol:3:1/2",
         "alice:1:0/0",
         "carol:2:0/0",
-        "carol:3:2/0",
-        "carol:3:2/1",
-        "carol:3:2/2",
-        "carol:3:2/3",
         "alice:1:0/1",
         "alice:1:0/2",
-        "carol:2:2/1",
-        "bob:1:1/0",
-        "bob:1:1/1"
+        "bob:1:1/1",
+        "alice:1:0/4"
       ],
-      "text": "a🙂🙂🙂🙂🙂aaaAaccccBCc🙂🙂"
+      "text": "aaaacccc🙂🙂🙂🙂🙂AaBC🙂E"
     }
   }
 }

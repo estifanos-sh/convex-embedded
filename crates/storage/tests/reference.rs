@@ -8,7 +8,11 @@ use storage::*;
 use support::*;
 
 fn store(name: &str) -> EmbeddedStore {
-    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap(), "", "").unwrap();
+    open(&tmp_path(name))
+}
+
+fn open(path: &std::path::Path) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store
         .setup(&StoreSchema {
             hash: "8".repeat(64),
@@ -138,15 +142,31 @@ fn a_container_published_under_the_wrong_kind_is_refused_at_authoring() {
 }
 
 #[test]
-#[ignore = "open violation: group frames carry no field lineage, and a local commit checks only the \
-            epoch, so a group authored for one field is admitted into another; see the \
-            guarantees page"]
 fn a_group_authored_for_one_field_is_refused_by_another() {
     let store = store("reference_cross_field.db");
     let update = author(&store, "list-1", &published("text")).unwrap();
     assert!(
-        apply(&store, "list-2", update.clone(), "cross").is_err(),
+        matches!(
+            apply(&store, "list-2", update.clone(), "cross"),
+            Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
+        ),
         "a group authored for list-1 was admitted into list-2",
     );
     apply(&store, "list-1", update, "own").unwrap();
+}
+
+#[test]
+fn a_committed_group_stays_bound_to_its_field_across_reopen() {
+    let path = tmp_path("reference_cross_field_reopen.db");
+    let update = {
+        let store = open(&path);
+        let update = author(&store, "list-1", &published("text")).unwrap();
+        apply(&store, "list-1", update.clone(), "own").unwrap();
+        update
+    };
+    let store = open(&path);
+    assert!(matches!(
+        apply(&store, "list-2", update, "cross"),
+        Err(StorageError::Inadmissible(refusal)) if refusal.code() == "foreignField"
+    ));
 }

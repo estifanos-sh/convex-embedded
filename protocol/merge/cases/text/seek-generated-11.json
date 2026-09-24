@@ -61,7 +61,7 @@
       "actorId": "bob",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": ["carol:1"],
+      "dependencyGroupIds": ["carol:1", "bob:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -77,7 +77,7 @@
       "actorId": "bob",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:1", "bob:1"],
+      "dependencyGroupIds": ["alice:1", "bob:1", "bob:2"],
       "operations": [
         {
           "type": "groupVisibilityAssign",
@@ -112,7 +112,7 @@
           "type": "textInsert",
           "id": "carol:2:2",
           "containerId": "tx",
-          "afterScalarId": "alice:1:0/1",
+          "afterScalarId": "bob:2:0/0",
           "text": "🙂🙂🙂"
         }
       ]
@@ -134,12 +134,12 @@
         "carol:2:1/1",
         "carol:2:0/0",
         "bob:2:0/0",
-        "bob:2:0/1",
-        "bob:2:0/2",
-        "alice:1:0/1",
         "carol:2:2/0",
         "carol:2:2/1",
         "carol:2:2/2",
+        "bob:2:0/1",
+        "bob:2:0/2",
+        "alice:1:0/1",
         "bob:1:0/0",
         "bob:1:0/1",
         "bob:1:0/2",
@@ -147,7 +147,7 @@
         "alice:1:0/4",
         "alice:1:0/5"
       ],
-      "text": "AaaéaaaB🙂🙂🙂bbbDEF"
+      "text": "Aaaéa🙂🙂🙂aaBbbbDEF"
     }
   }
 }

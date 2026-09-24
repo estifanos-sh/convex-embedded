@@ -1,3 +1,5 @@
+import { canonicalJson, hashValue } from "../../src/lib/hash";
+import { Pointer } from "../../src/lib/pointer";
 import { commitTsPlaceholder, Value } from "../../src/runtime/value";
 
 const MAX_INT64 = (1n << 63n) - 1n;
@@ -175,5 +177,49 @@ describe("codec round-trips", () => {
   test("a resolved tree keeps every value that was not the pending timestamp", () => {
     const value = { ...maximal(), stamp: commitTsPlaceholder, list: [commitTsPlaceholder, 1n] };
     expect(Value.resolve(value, 7n)).toEqual({ ...maximal(), stamp: 7n, list: [7n, 1n] });
+  });
+});
+
+describe("object keys are data", () => {
+  /** A document whose keys name prototype machinery, as JSON text decodes it: every key own. */
+  const hostile = (): Record<string, unknown> =>
+    JSON.parse('{"__proto__":{"polluted":true},"constructor":"c","prototype":"p","safe":1}');
+  const unpolluted = () => {
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(Object.prototype).not.toHaveProperty("polluted");
+  };
+
+  test("clone, resolve and the Convex codecs keep prototype-named keys as own data", () => {
+    for (const copy of [
+      Value.clone(hostile()),
+      Value.resolve(hostile(), 1n),
+      Value.convex(Value.convexJson(hostile())) as Record<string, unknown>,
+      Value.decode(Value.encode(hostile())) as Record<string, unknown>,
+    ]) {
+      expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+      expect(Object.getOwnPropertyDescriptor(copy, "__proto__")?.value).toEqual({ polluted: true });
+      expect(Object.hasOwn(copy, "constructor")).toBe(true);
+      expect(Object.hasOwn(copy, "prototype")).toBe(true);
+    }
+    unpolluted();
+  });
+
+  test("a document's __proto__ field is part of its hash", async () => {
+    expect(canonicalJson(hostile())).toContain('"__proto__"');
+    expect(await hashValue(hostile())).not.toBe(
+      await hashValue(JSON.parse('{"constructor":"c","prototype":"p","safe":1}')),
+    );
+    unpolluted();
+  });
+
+  test("a pointer reads and writes only the tree's own properties", () => {
+    const tree = { row: {} };
+    expect(Pointer.read(tree, "/row/__proto__")).toBeUndefined();
+    Pointer.write(tree, "/row/__proto__/polluted", true);
+    Pointer.write(tree, "/row/__proto__", "data");
+    expect(Object.getPrototypeOf(tree.row)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(tree.row, "__proto__")?.value).toBe("data");
+    expect(Pointer.read(tree, "/row/__proto__")).toBe("data");
+    unpolluted();
   });
 });

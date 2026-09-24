@@ -611,6 +611,54 @@ pub struct GroupHeader {
     pub context: Vec<crate::checkpoint::ActorClockLeaf>,
 }
 
+/// The fixed prefix every group frame opens with, in wire order. Its layout is the one place a
+/// wire change moves, so fixture generators and the encoder both write it through [`Self::encode`]
+/// and name its parts through [`Self::SECTIONS`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prelude {
+    pub declared_bytes: u32,
+    pub group_id: [u8; 24],
+    pub epoch: u64,
+    pub context_root: [u8; 32],
+    pub operation_count: u16,
+}
+
+impl Prelude {
+    pub const BYTES: usize = crate::wire::PRELUDE_BYTES;
+    /// Each part's name and width, in wire order.
+    pub const SECTIONS: [(&'static str, usize); 5] = [
+        ("declaredBytes", 4),
+        ("groupId", 24),
+        ("epoch", 8),
+        ("contextRoot", 32),
+        ("operationCount", 2),
+    ];
+
+    #[must_use]
+    pub fn encode(&self) -> [u8; Self::BYTES] {
+        let mut out = [0_u8; Self::BYTES];
+        out[..4].copy_from_slice(&self.declared_bytes.to_be_bytes());
+        out[4..28].copy_from_slice(&self.group_id);
+        out[28..36].copy_from_slice(&self.epoch.to_be_bytes());
+        out[36..68].copy_from_slice(&self.context_root);
+        out[68..].copy_from_slice(&self.operation_count.to_be_bytes());
+        out
+    }
+
+    /// The byte offset `section` starts at, or `None` for a name the layout does not have.
+    #[must_use]
+    pub fn offset(section: &str) -> Option<usize> {
+        let mut offset = 0;
+        for (name, width) in Self::SECTIONS {
+            if name == section {
+                return Some(offset);
+            }
+            offset += width;
+        }
+        None
+    }
+}
+
 /// Write one complete group frame.
 ///
 /// The declared length is taken from the finished bytes rather than predicted. It is the one field
@@ -637,17 +685,19 @@ pub fn encode_group(
     }
     let leaves = header.context.len() * crate::wire::LEAF_BYTES;
     let mut frame = Vec::with_capacity(crate::wire::PRELUDE_BYTES + body.len() + leaves);
-    let declared =
-        u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves).expect("frame length");
-    frame.extend_from_slice(&declared.to_be_bytes());
-    frame.extend_from_slice(&header.actor);
-    frame.extend_from_slice(&header.counter.to_be_bytes());
-    frame.extend_from_slice(&header.epoch.to_be_bytes());
-    frame.extend_from_slice(&header.context_root);
+    let mut group_id = [0_u8; 24];
+    group_id[..16].copy_from_slice(&header.actor);
+    group_id[16..].copy_from_slice(&header.counter.to_be_bytes());
     frame.extend_from_slice(
-        &u16::try_from(operations.len())
-            .expect("operation count")
-            .to_be_bytes(),
+        &Prelude {
+            declared_bytes: u32::try_from(crate::wire::PRELUDE_BYTES + body.len() + leaves)
+                .expect("frame length"),
+            group_id,
+            epoch: header.epoch,
+            context_root: header.context_root,
+            operation_count: u16::try_from(operations.len()).expect("operation count"),
+        }
+        .encode(),
     );
     frame.extend_from_slice(&body);
     for leaf in &header.context {

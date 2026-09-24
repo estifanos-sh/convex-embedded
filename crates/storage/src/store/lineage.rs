@@ -298,14 +298,13 @@ impl Txn<'_> {
                 StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
             })?
         } else {
-            let mapping = self.id_read(at.table, at.row_id)?.ok_or_else(|| {
-                StorageError::Unsatisfiable("merge lineage requires durable row provenance".into())
-            })?;
-            let hosted_row_id = mapping.convex_id().ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "merge lineage requires durable insert provenance for a local row".into(),
-                )
-            })?;
+            // A row this replica did not insert is known only through a pull, and a pull that
+            // disclosed the field recorded its canonical lineage above. A pulled row whose field
+            // the deployment has never recorded is canonical under its final key.
+            let pending =
+                || StorageError::LineagePending(format!("{}.{}:{}", at.table, at.field, at.row_id));
+            let mapping = self.id_read(at.table, at.row_id)?.ok_or_else(pending)?;
+            let hosted_row_id = mapping.convex_id().ok_or_else(pending)?;
             FieldLineage::Final {
                 table: at.table.to_owned(),
                 hosted_row_id: hosted_row_id.to_owned(),
@@ -322,6 +321,37 @@ impl Txn<'_> {
         };
         self.lineage_record_write(at, &record)?;
         Ok(record.scope)
+    }
+
+    /// Adopt the canonical lineage a pull disclosed for the field, replacing a key this replica
+    /// derived itself. The epoch stays the record's; epoch changes arrive through
+    /// [`Self::merge_lineage_transition`].
+    pub(super) fn merge_lineage_adopt(
+        &self,
+        change: &crate::types::RemoteMergeChange,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        let at = &FieldAt::new(&change.table, local_id, &change.field);
+        let (lineage_key, epoch) = (change.lineage, change.epoch);
+        let existing = self.lineage_record_read(at)?;
+        if existing
+            .as_ref()
+            .is_some_and(|record| record.scope.lineage_key == lineage_key)
+        {
+            return Ok(());
+        }
+        let epoch = match &existing {
+            Some(record) => record.scope.epoch,
+            None => u64::try_from(epoch)
+                .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?,
+        };
+        self.lineage_record_write(
+            at,
+            &LineageRecord {
+                scope: CausalScope { lineage_key, epoch },
+                cleared: existing.is_some_and(|record| record.cleared),
+            },
+        )
     }
 
     pub(super) fn merge_lineage_transition(

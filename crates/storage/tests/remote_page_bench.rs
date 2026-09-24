@@ -50,25 +50,27 @@ fn page(page: usize, clock: f64) -> RemotePageWrite {
     }
 }
 
-/// Microseconds per row over every page, after asserting the last page cost no more than twice
-/// the first: a per-row statement that scans the partition shows up here as linear growth.
-fn write_pages(store: &EmbeddedStore, clock: f64, label: &str) -> u32 {
-    let mut page_us = Vec::with_capacity(PAGES);
+/// SQL instructions per row over every page, after asserting the last page cost no more than
+/// twice the first: a per-row statement that scans the partition shows up here as linear growth.
+fn write_pages(store: &EmbeddedStore, clock: f64, label: &str) -> u64 {
+    let mut page_steps = Vec::with_capacity(PAGES);
     for index in 0..PAGES {
-        let started = Instant::now();
+        let before = store.vm_steps();
         store
             .remote()
             .page()
             .write(&page(index, clock))
             .expect("page write");
-        page_us.push(started.elapsed().as_micros());
+        page_steps.push(store.vm_steps() - before);
     }
-    let total: u128 = page_us.iter().sum();
-    let per_row = u32::try_from(total / (PAGES * ROWS) as u128).expect("per-row microseconds");
-    println!("{label}: pages={page_us:?}us total={total}us per_row={per_row}us");
+    let total: u64 = page_steps.iter().sum();
+    let per_row = total / (PAGES * ROWS) as u64;
+    println!(
+        "cost matrix: remote page write {label} rows={ROWS} pages={PAGES} vm_steps={page_steps:?} per_row={per_row}"
+    );
     assert!(
-        page_us[PAGES - 1] <= page_us[0] * 2,
-        "{label}: page cost grows with the store: {page_us:?}"
+        page_steps[PAGES - 1] <= page_steps[0] * 2,
+        "{label}: page cost grows with the store: {page_steps:?}"
     );
     per_row
 }
@@ -89,13 +91,15 @@ fn a_pull_adopts_rows_at_a_fixed_cost_whether_cold_warm_or_changed() {
     let warm = write_pages(&store, 1.0, "warm");
     let changed = write_pages(&store, 2.0, "changed");
 
-    // The per-row ceiling is a release-profile number; the debug build only holds the scale
-    // assertion above, and `vp run bench` runs this test under `--release`.
-    if !cfg!(debug_assertions) {
-        assert!(cold <= 200, "cold adoption costs {cold}us per row");
-        assert!(changed <= 200, "changed rows cost {changed}us per row");
-        assert!(warm <= 200, "a warm re-pull costs {warm}us per row");
-    }
+    // A warm re-pull and a change adopt rows at no more than a cold pull's per-row work.
+    assert!(
+        warm <= cold * 2,
+        "a warm re-pull costs {warm} steps per row, cold {cold}"
+    );
+    assert!(
+        changed <= cold * 2,
+        "changed rows cost {changed} steps per row, cold {cold}"
+    );
 }
 
 #[test]

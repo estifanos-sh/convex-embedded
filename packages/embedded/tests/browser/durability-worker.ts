@@ -37,13 +37,14 @@ interface Document {
   updatedAt: number;
 }
 
+/** The spellings of `shape` in `protocol/storage/crash.json`, shared with the native sweep. */
+export type Shape = "plain" | "vacuum" | "rearrange" | "cancel" | "refuse";
+
 export interface Workload {
   durability: "fence" | "full";
   commits: number;
   every: number;
-  vacuum: boolean;
-  cancel: boolean;
-  rearrange: boolean;
+  shape: Shape;
 }
 
 /** An acknowledgement: commit `key` is durable, and for FULL commits so is leader fence `fence`. */
@@ -355,7 +356,7 @@ async function record(workload: Workload, storageId: string): Promise<Recording>
     for (let key = 1; key <= workload.commits; key += 1) {
       recorder.ack(await commit(state, key, workload.durability));
       if (key % workload.every !== 0) continue;
-      if (workload.cancel) {
+      if (workload.shape === "cancel") {
         // The OPFS form of a cancelled `PRAGMA wal_checkpoint`: its first database write lands
         // and then reports failure, so the statement unwinds mid-backfill and is run again.
         recorder.fault = { op: "write", suffix: "", mode: "completion" };

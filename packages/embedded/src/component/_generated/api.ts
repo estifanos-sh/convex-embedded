@@ -25,6 +25,7 @@ import type * as merge_rows from "../merge/rows.js";
 import type * as model from "../model.js";
 import type * as protocol from "../protocol.js";
 import type * as pull from "../pull.js";
+import type * as retention from "../retention.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
 import type * as server from "../server.js";
@@ -55,6 +56,7 @@ const fullApi: ApiFromModules<{
   model: typeof model;
   protocol: typeof protocol;
   pull: typeof pull;
+  retention: typeof retention;
   rev: typeof rev;
   revision: typeof revision;
   server: typeof server;

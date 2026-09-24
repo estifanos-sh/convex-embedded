@@ -50,6 +50,7 @@ export const ADMISSION_CODES = [
   "duplicateIdentity",
   "emptyGroup",
   "foreignEpoch",
+  "foreignField",
   "intentMismatch",
   "invalidTextMarkRange",
   "invalidUtf8",

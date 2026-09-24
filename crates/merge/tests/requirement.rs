@@ -362,7 +362,16 @@ fn a_restore_carries_requirements_into_the_new_epoch_untouched() {
         let Expected::Valid { .. } = case.expected else {
             continue;
         };
-        let frame = decode_hex(&case.frame_hex).expect("hex");
+        let mut frame = decode_hex(&case.frame_hex).expect("hex");
+        // The codec corpus spells arbitrary roots; a restore carries only frames whose root digests
+        // their leaves, as every admitted frame's does.
+        let group = decode_group(&frame).unwrap_or_else(|error| panic!("{}: {error:?}", case.name));
+        let scope = merge::checkpoint::CausalScope {
+            lineage_key: [0; 32],
+            epoch: group.epoch.parse().expect("epoch"),
+        };
+        let clock = merge::checkpoint::actor_clock_root(&group.context).expect("clock");
+        frame[36..68].copy_from_slice(&merge::checkpoint::context_digest(&scope, &clock));
         let mut checkpoint = u32::try_from(frame.len())
             .expect("length")
             .to_be_bytes()

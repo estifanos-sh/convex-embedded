@@ -20,7 +20,7 @@ pub const WAL_CHECKPOINT_FRAMES: u64 = 2_048;
 pub use contract::{
     CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
     CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES, WIRE_ENDPOINT_PULL,
-    WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD,
+    WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD, WIRE_REPLAY_WINDOW_MS,
 };
 pub use error::StorageError;
 pub use field::{
@@ -30,19 +30,20 @@ pub use field::{
 pub use store::{EmbeddedStore, FieldAt, WalWrite};
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, ColValue, ColumnDef, CommitOptions,
-    CommitResult, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, Disposition, DocWrite,
-    FileMetadata, FileStore, IdMapping, IdMappingContent, IndexDef, LocalFieldDef,
-    LocalFieldDelete, LocalFieldWrite, MergeCheckpoint, MergeCheckpointRef, MergeEffectCursor,
-    MergeEffectPage, MergeEffectRecord, MergeEffectStatus, MergeFieldDef, MergeFieldKind,
-    MergeFieldManifest, MergeMaterialization, MergeObservation, MergeOp, MergeOperation,
-    MergeProjectedValue, MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind,
-    MergeRestore, MergeWireOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
-    MutationStatus, Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, Rejection,
-    RemoteIdMapping, RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect,
-    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
-    RemotePageWriteResult, RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RowChange,
-    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite,
-    WriteBatch,
+    CommitResult, CountSpec, CutCheckpoint, CutGroup, DeleteIn, DeleteResult, DirtyHeadDebug,
+    Disposition, DocWrite, FieldCut, FieldDisposition, FieldInventory, FileMetadata, FileStore,
+    GroupCounts, IdMapping, IdMappingContent, IndexDef, InventoryCursor, InventoryPage,
+    LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MergeCheckpoint, MergeCheckpointRef,
+    MergeEffectCursor, MergeEffectPage, MergeEffectRecord, MergeEffectStatus, MergeFieldDef,
+    MergeFieldKind, MergeFieldManifest, MergeMaterialization, MergeObservation, MergeOp,
+    MergeOperation, MergeProjectedValue, MergeRemoteWrite, MergeRepositoryIntent,
+    MergeRepositoryIntentKind, MergeRestore, MergeWireOp, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Page,
+    PendingUpload, ReadSpec, Rejection, RemoteIdMapping, RemoteMember, RemoteMergeChange,
+    RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRowTarget,
+    RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RowChange, RowChangeOp, RowHead,
+    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
+    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };

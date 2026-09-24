@@ -137,13 +137,13 @@
       "actorId": "carol",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:1"],
+      "dependencyGroupIds": ["alice:1", "carol:2"],
       "operations": [
         {
           "type": "textRetract",
           "id": "carol:3:0",
           "containerId": "tx",
-          "scalarIds": ["carol:1:0/0", "carol:1:0/1"]
+          "scalarIds": ["carol:1:1/0", "carol:1:1/1"]
         }
       ]
     },
@@ -191,11 +191,19 @@
           }
         },
         {
-          "item": "carol:1:1/0",
-          "key": "two",
+          "item": "carol:1:0/0",
+          "key": "one",
           "value": {
-            "type": "boolean",
-            "value": true
+            "type": "integer",
+            "value": "2"
+          }
+        },
+        {
+          "item": "carol:1:0/1",
+          "key": "one",
+          "value": {
+            "type": "integer",
+            "value": "2"
           }
         },
         {
@@ -227,14 +235,14 @@
         "alice:2:0/0",
         "alice:1:0/0",
         "alice:1:0/1",
-        "carol:1:1/0",
-        "carol:1:1/1",
         "bob:1:0/0",
+        "carol:1:0/0",
+        "carol:1:0/1",
         "carol:2:1/0",
         "carol:2:1/1",
         "bob:1:1/0"
       ],
-      "text": "abbcc🙂cca"
+      "text": "abb🙂aacca"
     }
   }
 }

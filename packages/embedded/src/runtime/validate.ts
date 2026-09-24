@@ -1,4 +1,3 @@
-import { jsonToConvex } from "convex/values";
 import type { ValidatorJSON } from "convex/values";
 import { errorMessage } from "../lib/error";
 import { commitTsPlaceholder, Value } from "./value";
@@ -42,7 +41,7 @@ function check(value: unknown, validator: ValidatorJSON, path: string): string |
         ? undefined
         : `${path} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.`;
     case "literal":
-      return Value.equal(value, jsonToConvex(validator.value))
+      return Value.equal(value, Value.convex(validator.value))
         ? undefined
         : `${path} must be the literal value${received(value)}`;
     case "array": {

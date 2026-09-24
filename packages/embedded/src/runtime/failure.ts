@@ -1,4 +1,4 @@
-import { ConvexError, jsonToConvex, type JSONValue } from "convex/values";
+import { ConvexError, type JSONValue } from "convex/values";
 import { Value } from "./value";
 
 /** A handler's failure as the store records it, and back. */
@@ -24,7 +24,7 @@ export class Failure {
     }
     const parsed =
       typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
-    if (parsed.kind === "convex") return new ConvexError(jsonToConvex(parsed.data ?? null));
+    if (parsed.kind === "convex") return new ConvexError(Value.convex(parsed.data ?? null));
     const error = new Error(typeof parsed.message === "string" ? parsed.message : encoded);
     if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
     return error;

@@ -44,6 +44,8 @@ mod lease;
 mod ledger;
 mod mutation;
 mod origin;
+mod projection;
+mod recovery;
 mod reject;
 mod remote;
 mod repository;
@@ -235,7 +237,7 @@ pub struct EmbeddedStore {
     path_key: String,
     operation_lock: Arc<Guarded<()>>,
     #[cfg(not(target_arch = "wasm32"))]
-    _owner_lease: Option<Arc<lease::OwnerLease>>,
+    owner_lease: Guarded<Option<Arc<lease::OwnerLease>>>,
     tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
     plans: Guarded<FxHashMap<String, Arc<ReadPlan>>>,
     clock: Guarded<Clock>,

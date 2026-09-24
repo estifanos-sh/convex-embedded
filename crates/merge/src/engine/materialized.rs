@@ -413,6 +413,29 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.plain_scalars())
     }
 
+    /// The text's order chunks holding visible scalars, label and visible count, in order.
+    #[must_use]
+    pub fn text_chunks(self, container_id: &str) -> Option<Vec<(u128, usize)>> {
+        Some(self.text_state(container_id)?.all_chunks())
+    }
+
+    /// The chunks as [`text_chunks`](Self::text_chunks) with whether each was written since
+    /// [`Engine::text_projected`] last recorded a projection, or `Some(None)` when every chunk must
+    /// be taken as written.
+    #[must_use]
+    pub fn text_written_chunks(
+        self,
+        container_id: &str,
+    ) -> Option<Option<Vec<(u128, usize, bool)>>> {
+        Some(self.text_state(container_id)?.projection_chunks())
+    }
+
+    /// The rendered text of `container_id` as one string, without naming its scalars.
+    #[must_use]
+    pub fn text_string(self, container_id: &str) -> Option<String> {
+        Some(self.text_state(container_id)?.plain_string())
+    }
+
     #[must_use]
     pub fn text_length(self, container_id: &str) -> Option<usize> {
         Some(self.text_state(container_id)?.length())
@@ -465,6 +488,22 @@ impl<'a> Materialized<'a> {
     pub(super) fn text_scalar_visible(self, container_id: &str, scalar: &str) -> bool {
         self.text_state(container_id)
             .is_some_and(|state| state.renders_scalar(scalar))
+    }
+
+    /// Where `scalar` renders among the visible scalars of `container_id`.
+    pub(super) fn text_visible_rank(self, container_id: &str, scalar: &str) -> Option<usize> {
+        self.text_state(container_id)?.visible_rank(scalar)
+    }
+
+    /// The visible scalars with their marks across the span `scalars` names in `container_id`.
+    pub(super) fn text_marked_span(
+        self,
+        container_id: &str,
+        scalars: &[String],
+    ) -> Vec<MaterializedTextScalar> {
+        self.text_state(container_id)
+            .map(|state| state.marked_span(scalars))
+            .unwrap_or_default()
     }
 
     /// The rendered scalars either side of the run `first..=last` in `container_id`, or `None`

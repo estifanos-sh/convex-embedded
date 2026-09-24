@@ -1,5 +1,5 @@
 import { record } from "./record";
-import { convexToJson } from "convex/values";
+import { Value } from "../runtime/value";
 
 import { sha256Bytes } from "./sha";
 
@@ -44,14 +44,15 @@ function deletePath(value: Record<string, unknown>, path: string[]): void {
     delete value[head];
     return;
   }
-  const child = record(value[head]);
+  const child = Object.hasOwn(value, head) ? record(value[head]) : undefined;
   if (child !== undefined) deletePath(child, tail);
 }
 
 export function canonicalJson(value: unknown): string {
-  // Callers hand over arguments and rows already validated as Convex values; convexToJson throws
-  // on anything else, so the claim is checked at runtime.
-  return JSON.stringify(sortJson(convexToJson(value as never)));
+  // Callers hand over arguments and rows already validated as Convex values; the conversion throws
+  // on anything else, so the claim is checked at runtime. It keeps every key as data, so a
+  // document's `__proto__` field is hashed rather than dropped.
+  return JSON.stringify(sortJson(Value.convexJson(value)));
 }
 
 export function sortJson(value: unknown): unknown {

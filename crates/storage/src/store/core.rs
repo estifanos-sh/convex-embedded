@@ -79,7 +79,7 @@ impl EmbeddedStore {
             path_key,
             operation_lock,
             #[cfg(not(target_arch = "wasm32"))]
-            _owner_lease: owner_lease,
+            owner_lease: Guarded::new(owner_lease),
             tables: Guarded::new(FxHashMap::default()),
             plans: Guarded::new(FxHashMap::default()),
             clock: Guarded::new(Clock::new()),
@@ -128,12 +128,22 @@ impl EmbeddedStore {
 
     /// Close the store: every deferred commit is fenced and the shutdown checkpoint runs before
     /// this returns, and a failure of either is the error. Idempotent and terminal for the handle.
+    /// An instance a failed durable sync ended closes without durable work and answers
+    /// [`StorageError::Ended`] on this and every later close; either way the file lease is released,
+    /// so the same path reopens without waiting for this handle to drop.
     pub fn close(&self) -> Result<(), StorageError> {
         let txn = self.lock();
         if self.closed.swap(true, Ordering::AcqRel) {
-            return Ok(());
+            return if txn.driver.ended() {
+                Err(StorageError::Ended)
+            } else {
+                Ok(())
+            };
         }
-        txn.driver.close(!self.path_key.starts_with(":memory:"))
+        let closed = txn.driver.close(!self.path_key.starts_with(":memory:"));
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(self.owner_lease.lock().take());
+        closed
     }
 
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {
@@ -903,13 +913,17 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
         doc: crate::field::MergeField,
         bytes: usize,
-    ) {
+    ) -> Result<(), StorageError> {
+        // The projection is written in the same transaction as the manifest it describes, so a
+        // rollback drops both.
+        self.merge_projection_write(manifest, &doc)?;
         let key = super::merge_hydrated_field_key(manifest);
         self.store().hydrated_field_staged.lock().push(key.clone());
         self.store()
             .hydrated_field_cache
             .lock()
             .insert(key, doc, bytes);
+        Ok(())
     }
 
     pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {

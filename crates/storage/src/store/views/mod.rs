@@ -13,6 +13,7 @@ pub(crate) mod migration;
 pub(crate) mod mutation;
 pub(crate) mod origin;
 pub(crate) mod probe;
+pub(crate) mod recovery;
 pub(crate) mod remote;
 pub(crate) mod replica;
 pub(crate) mod result;
@@ -65,6 +66,7 @@ macro_rules! receivers {
 
 receivers! {
     merge: merge::Merge,
+    recovery: recovery::Recovery,
     remote: remote::Remote,
     origin: origin::Origin,
     schedule: schedule::Schedule,

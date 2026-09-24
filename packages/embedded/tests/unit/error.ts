@@ -3,7 +3,8 @@ import { expect, test } from "vitest";
 import {
   EmbeddedError,
   IndeterminateMutationError,
-  remoteCommitIndeterminate,
+  StoreEndedError,
+  storeReopen,
   storageError,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
@@ -47,19 +48,15 @@ test("does not infer indeterminate outcomes from diagnostic text or ordinary sto
 });
 
 test("recognizes only the typed remote commit uncertainty category", () => {
-  expect(remoteCommitIndeterminate(new IndeterminateMutationError())).toBe(true);
+  expect(storeReopen(new IndeterminateMutationError())).toBe(true);
   expect(
-    remoteCommitIndeterminate(
-      new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] commit failed"),
-    ),
+    storeReopen(new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] commit failed")),
   ).toBe(true);
-  expect(remoteCommitIndeterminate(new Error("commit outcome is indeterminate"))).toBe(false);
+  expect(storeReopen(new Error("commit outcome is indeterminate"))).toBe(false);
   expect(
-    remoteCommitIndeterminate(
-      new Error("server rejected: [convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]"),
-    ),
+    storeReopen(new Error("server rejected: [convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]")),
   ).toBe(false);
-  expect(remoteCommitIndeterminate(new EmbeddedError("EMBEDDED_STORAGE"))).toBe(false);
+  expect(storeReopen(new EmbeddedError("EMBEDDED_STORAGE"))).toBe(false);
 });
 
 test("connection frames do not promote diagnostic suffixes into terminal codes", () => {
@@ -75,4 +72,27 @@ test("connection frames do not promote diagnostic suffixes into terminal codes",
       "EMBEDDED_REPLICATION",
     ).code,
   ).toBe("EMBEDDED_COMMIT_INDETERMINATE");
+});
+
+test("an ended store instance is its own code across the binding and worker boundaries", () => {
+  const cause = new Error("[convex-embedded:EMBEDDED_STORE_ENDED] the store instance ended");
+  const error = storageError(cause);
+  expect(error).toBeInstanceOf(StoreEndedError);
+  expect(error).not.toBeInstanceOf(IndeterminateMutationError);
+  expect(error.cause).toBe(cause);
+  const roundtrip = deserializeError(serializeError(error));
+  expect(roundtrip).toBeInstanceOf(StoreEndedError);
+  expect(roundtrip).toMatchObject({
+    code: "EMBEDDED_STORE_ENDED",
+    name: "ConvexEmbeddedStoreEndedError",
+    message: cause.message,
+  });
+  expect(connectionError(cause, "EMBEDDED_RUNTIME").code).toBe("EMBEDDED_STORE_ENDED");
+});
+
+test("both a doubtful commit and an ended store ask the owner to reopen", () => {
+  expect(storeReopen(new StoreEndedError())).toBe(true);
+  expect(storeReopen(new Error("[convex-embedded:EMBEDDED_STORE_ENDED] ended"))).toBe(true);
+  expect(storeReopen(new Error("read failed: [convex-embedded:EMBEDDED_STORE_ENDED]"))).toBe(false);
+  expect(storeReopen(new EmbeddedError("EMBEDDED_DESYNC"))).toBe(false);
 });

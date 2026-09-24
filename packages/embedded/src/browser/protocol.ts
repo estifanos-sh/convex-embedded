@@ -2,7 +2,12 @@ import { Failure } from "../runtime/failure";
 import type { UserIdentity } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import { EmbeddedError, IndeterminateMutationError, type EmbeddedErrorCode } from "../lib/error";
+import {
+  EmbeddedError,
+  IndeterminateMutationError,
+  StoreEndedError,
+  type EmbeddedErrorCode,
+} from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
 
 /**
@@ -133,7 +138,9 @@ export function deserializeError(error: SerializedError): Error {
     const out =
       error.embeddedCode === "EMBEDDED_COMMIT_INDETERMINATE"
         ? new IndeterminateMutationError(error.message)
-        : new EmbeddedError(error.embeddedCode, error.message);
+        : error.embeddedCode === "EMBEDDED_STORE_ENDED"
+          ? new StoreEndedError(error.message)
+          : new EmbeddedError(error.embeddedCode, error.message);
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
   }

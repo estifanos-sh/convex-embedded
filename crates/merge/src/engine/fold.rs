@@ -25,6 +25,8 @@ impl Engine {
     /// waits on its dependencies; once every leaf is applied the root either resolves or names a
     /// context no replica can hold, and the latter stays withheld.
     fn schedule(&mut self, id: &str) {
+        #[cfg(any(test, feature = "testkit"))]
+        self.examined.set(self.examined.get() + 1);
         let Some(group) = self.withheld.get(id) else {
             return;
         };
@@ -210,10 +212,16 @@ impl Engine {
             // names. Order-independent, unlike a delivery prefix.
             Closure::Clock(
                 group
-                    .context
-                    .iter()
-                    .map(|leaf| (leaf.actor, leaf.through_counter))
-                    .collect(),
+                    .context_root
+                    .and_then(|root| self.context.cut(&root))
+                    .unwrap_or_else(|| {
+                        group
+                            .context
+                            .iter()
+                            .fold(super::clock_tree::ClockTree::default(), |tree, leaf| {
+                                tree.with(leaf)
+                            })
+                    }),
             )
         } else {
             Closure::Explicit(self.closure_of(&dependencies))
@@ -413,7 +421,7 @@ impl Engine {
                 if self.windows.contains_key(id) || self.skipped.contains_key(id) {
                     return;
                 }
-                let Some((affinity, bounds)) = affinity.zip(mark_bounds(scalar_ids)) else {
+                let Some(affinity) = affinity.filter(|_| !scalar_ids.is_empty()) else {
                     return;
                 };
                 let author = match frozen {
@@ -421,7 +429,7 @@ impl Engine {
                     Frozen::Known => Some(Author::new(op, None)),
                     Frozen::Rebuilt => Some(Author::new(op, Some(&self.assignments))),
                 };
-                let window = self.frozen_window(container_id, scalar_ids, bounds, affinity, author);
+                let window = self.frozen_window(container_id, scalar_ids, affinity, author);
                 match window {
                     Some(window) => {
                         self.windows.insert(id.clone(), Arc::new(window));
@@ -458,13 +466,18 @@ impl Engine {
         &self,
         container_id: &str,
         scalar_ids: &[String],
-        (first, last): (&str, &str),
         affinity: TextMarkAffinity,
         author: Option<Author<'_>>,
     ) -> Option<super::MarkWindow> {
+        let listed = scalar_ids.first().map_or("", String::as_str);
         let Some(KindState::Text(state)) = self.slots.get(container_id).map(|slot| &slot.out)
         else {
-            return Some(super::MarkWindow::named(scalar_ids, first));
+            return Some(super::MarkWindow::named(scalar_ids, listed));
+        };
+        // A mark names a set of scalars; the wire spells it in ascending identity order, so its
+        // ends are the named scalars earliest and latest in the text, never the list's ends.
+        let Some((first, last)) = state.ends(scalar_ids) else {
+            return Some(super::MarkWindow::named(scalar_ids, listed));
         };
         if state.skips(scalar_ids, (first, last), author) {
             return None;
@@ -502,11 +515,6 @@ impl Frozen {
             Self::Known => Some(op),
         }
     }
-}
-
-/// The first and last scalar a mark names, or `None` for a mark naming nothing.
-pub(super) fn mark_bounds(scalar_ids: &[String]) -> Option<(&str, &str)> {
-    Some((scalar_ids.first()?.as_str(), scalar_ids.last()?.as_str()))
 }
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.

@@ -16,11 +16,19 @@ const targetDir = cargoTargetDir();
 const destinationDir = resolve(packageDir, "dist/native", target);
 const destination = resolve(destinationDir, "convex-embedded.node");
 
-execFileSync("cargo", ["build", "-p", "node", "--release", "--locked"], {
-  cwd: repoRoot,
-  env: { ...process.env, CARGO_TARGET_DIR: targetDir },
-  stdio: "inherit",
-});
+// Test lanes build with `CONVEX_EMBEDDED_NATIVE_FEATURES=testkit` for the equivalence harness's
+// hooks; a shipped artifact is built without it. The contract leaves testkit sources out, so both
+// builds speak the same binding.
+const features = process.env.CONVEX_EMBEDDED_NATIVE_FEATURES;
+execFileSync(
+  "cargo",
+  ["build", "-p", "node", "--release", "--locked", ...(features ? ["--features", features] : [])],
+  {
+    cwd: repoRoot,
+    env: { ...process.env, CARGO_TARGET_DIR: targetDir },
+    stdio: "inherit",
+  },
+);
 const source = resolve(
   targetDir,
   process.platform === "darwin"

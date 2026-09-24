@@ -275,7 +275,7 @@ impl Txn<'_> {
             )?;
             // The apply took the field out of the cache to extend it; hand it back at the version
             // it now holds, or the next read, page, or settlement hydrates the whole history.
-            self.hydrated_field_stage(&manifest, doc, bytes);
+            self.hydrated_field_stage(&manifest, doc, bytes)?;
             let effect = effect.ok_or_else(|| {
                 StorageError::Unsatisfiable(
                     "merge repository intent produced an empty update".to_owned(),
@@ -429,7 +429,16 @@ impl Txn<'_> {
         let effect_actor_id = match &request.intent {
             crate::types::MergeRepositoryIntentKind::Operation(
                 crate::types::MergeOperation::FieldMerge { update },
-            ) => crate::field::update_actor(update)?,
+            ) => {
+                let actor_id = crate::field::update_actor(update)?;
+                // An actor writes exactly one field at one epoch, and a group's bytes name its
+                // actor but not its field: a group whose actor this store minted for another
+                // field was authored there.
+                if self.merge_actor_bound_elsewhere(&request.at(), manifest.epoch, &actor_id)? {
+                    return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
+                }
+                actor_id
+            }
             _ => request.actor_id.clone(),
         };
         let mut doc = doc;

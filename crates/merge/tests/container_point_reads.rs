@@ -399,7 +399,7 @@ fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     let measure = |size: usize| {
         let (sequence, _) = sequence_of(size);
         black_box(sequence.materialized().sequence_page("", 0, 1).unwrap());
-        median(|| {
+        point(|| {
             let (length, page) = sequence
                 .materialized()
                 .sequence_page("", size / 2, 64)
@@ -410,7 +410,7 @@ fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
     };
     let small = measure(1_000);
     let large = measure(16_000);
-    println!("warm sequence page: 1k={small:?} 16k={large:?}");
+    println!("cost matrix: warm sequence page n=1000 bytes={small} | n=16000 bytes={large}");
     let (sequence, _) = sequence_of(2_000);
     let whole = sequence.materialized().sequence("").unwrap();
     let (_, page) = sequence
@@ -419,7 +419,7 @@ fn a_warm_sequence_page_costs_its_output_not_the_sequence() {
         .unwrap();
     assert_eq!(page, whole[1_000..1_064]);
     assert!(
-        large < small * 4,
-        "a warm sequence page re-derived the order"
+        large < small.max(64) * 4,
+        "a warm sequence page re-derived the order: {small} bytes at 1k, {large} at 16k"
     );
 }

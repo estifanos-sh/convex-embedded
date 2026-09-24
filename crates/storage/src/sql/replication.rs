@@ -57,6 +57,11 @@ pub(crate) const CREATE_REMOTE: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_remote\" ( \"identity_key\" TEXT NOT NULL, \
 \"watermark\" TEXT NOT NULL, \"commit_seq\" INTEGER NOT NULL, \"cursor\" TEXT, \
 \"updated_time_ms\" INTEGER NOT NULL, PRIMARY KEY (\"identity_key\", \"watermark\") ) STRICT";
+/// Queued pushes by the commit they carry, so a field's pending groups find their own push without
+/// reading the queue.
+pub(crate) const CREATE_REMOTE_QUEUED_INDEX: &str = "\
+CREATE INDEX IF NOT EXISTS \"ix__embedded_remote__queued\" ON \"__embedded_remote\" \
+(\"identity_key\", \"commit_seq\", \"updated_time_ms\") WHERE \"cursor\" IS NOT NULL";
 pub(crate) const READ_REMOTE_CURSOR: &str = "\
 SELECT \"cursor\" FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"watermark\" = \
 ?";

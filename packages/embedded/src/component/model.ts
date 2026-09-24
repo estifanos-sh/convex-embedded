@@ -33,6 +33,8 @@ export const rowInputValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
+  /** The kind of each `mergeFields` entry, in order, so a field with no history still names one. */
+  mergeKinds: v.array(mergeKindValidator),
   disclosedFields: v.optional(v.array(v.string())),
   openedFields: v.optional(v.array(v.string())),
 });
@@ -60,8 +62,10 @@ export const mergeCheckpointManifestValidator = v.object({
 });
 
 /**
- * A field's manifest as a pull carries it. A `lazy` entry is a field the query did not disclose:
- * epoch and kind alone, so a replica can hold the field. `recent` is the newest applied effects,
+ * A field's manifest as a pull carries it. `lineage` is the field's canonical lineage key: the
+ * key the deployment recorded first, which every replica scopes the field's identities by. A
+ * `lazy` entry is a field the query did not disclose: epoch, kind, and lineage alone, so a
+ * replica can hold the field. `recent` is the newest applied effects,
  * so a replica only that far behind needs no history round trip; `after` is the cursor it follows.
  */
 export const pullMergeValidator = v.object({
@@ -70,6 +74,7 @@ export const pullMergeValidator = v.object({
   field: v.string(),
   kind: mergeKindValidator,
   epoch: v.number(),
+  lineage: v.string(),
   lazy: v.optional(v.literal(true)),
   checkpoint: v.optional(mergeCheckpointManifestValidator),
   latestCursor: v.optional(v.string()),
@@ -104,6 +109,64 @@ export const mergeEffectValidator = v.object({
     v.object({ op: v.literal("merge"), updateHash: v.string() }),
     v.object({ op: v.literal("initialize"), value: v.any() }),
   ),
+});
+
+/**
+ * A hosted job's authoring request: one field, the intent a device would carry, and the action key
+ * the job fixed before it ran. It names no actor, counter, or context; the component owns them.
+ */
+export const authorRequestValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: mergeKindValidator,
+  action: v.string(),
+  intent: v.union(
+    v.object({
+      op: v.literal("splice"),
+      index: v.number(),
+      delete: v.number(),
+      insert: v.string(),
+    }),
+    v.object({ op: v.literal("add"), delta: v.number() }),
+    v.object({ op: v.union(v.literal("add"), v.literal("delete")), value: v.any() }),
+  ),
+});
+
+export const authoredValidator = v.object({
+  groupId: v.string(),
+  actorId: v.string(),
+  counter: v.string(),
+  /** False when the action was already applied and this call authored nothing. */
+  applied: v.boolean(),
+});
+
+export const retentionReasonValidator = v.union(
+  v.literal("restore"),
+  v.literal("export"),
+  v.literal("read"),
+);
+
+/** What one collection pass deleted, whether the field has more to collect, and what held it back. */
+export const collectedValidator = v.object({
+  deleted: v.number(),
+  isDone: v.boolean(),
+  /** The checkpoints this call deleted: the read tokens it invalidated, in epoch then cursor order. */
+  invalidated: v.array(v.id("checkpoints")),
+  held: v.array(
+    v.object({
+      epoch: v.number(),
+      reason: retentionReasonValidator,
+      checkpointId: v.optional(v.id("checkpoints")),
+    }),
+  ),
+});
+
+/** What one orphan sweep deleted, and where the next call resumes; `null` starts a sweep. */
+export const sweptValidator = v.object({
+  deleted: v.number(),
+  isDone: v.boolean(),
+  cursor: v.union(v.string(), v.null()),
 });
 
 export const runtimeValidator = v.object({

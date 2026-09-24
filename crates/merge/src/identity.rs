@@ -396,6 +396,14 @@ pub(crate) fn derive_provisional_field_lineage(
     Ok(hasher.finalize().into())
 }
 
+impl TryFrom<&[u8]> for OperationId {
+    type Error = String;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode(bytes).map_err(|error| error.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cmp::Ordering;

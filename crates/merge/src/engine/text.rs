@@ -129,11 +129,42 @@ pub(super) struct TextState {
     marks: MarkIndex,
     order: TextOrder,
     plan: OnceLock<Arc<MarkPlan>>,
+    /// Whether the order's written chunks are all a projection must rebuild: false for a text
+    /// never projected, and after a mark or an order rebuild changed what any chunk renders.
+    chunked: bool,
     rendered: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
     plain: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
 }
 
 impl TextState {
+    /// Record that a projection of this text as it stands has been written.
+    pub(super) fn projected(&mut self) {
+        self.chunked = true;
+        self.order.projected();
+    }
+
+    /// The order's chunks holding visible scalars — label, visible count, and whether it was
+    /// written since the last recorded projection — or `None` when every chunk must be taken as
+    /// written: a mark or an order rebuild changed what any of them renders.
+    pub(super) fn projection_chunks(&self) -> Option<Vec<(u128, usize, bool)>> {
+        if !self.chunked {
+            return None;
+        }
+        let written = self.order.written();
+        Some(
+            self.order
+                .chunks()
+                .into_iter()
+                .map(|(label, count)| (label, count, written.contains(&label)))
+                .collect(),
+        )
+    }
+
+    /// Every chunk holding visible scalars, label and visible count, in order.
+    pub(super) fn all_chunks(&self) -> Vec<(u128, usize)> {
+        self.order.chunks()
+    }
+
     fn changed(&mut self) {
         self.plan = OnceLock::new();
         self.rendered = OnceLock::new();
@@ -201,6 +232,7 @@ impl TextState {
             };
             if self.children.contains_key(&insert) {
                 self.rebuild_order();
+                self.chunked = false;
             } else {
                 let predecessor = self.predecessor(&first);
                 let moved = self.order.insert_after(
@@ -287,6 +319,7 @@ impl TextState {
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
                 let Some(window) = window else { return };
                 self.marks.add(op, key, window);
+                self.chunked = false;
             }
             _ => return,
         }
@@ -316,6 +349,7 @@ impl TextState {
                 if !self.marks.remove(op) {
                     return;
                 }
+                self.chunked = false;
             }
             _ => return,
         }
@@ -465,6 +499,27 @@ impl TextState {
         self.key(id).is_some_and(|key| self.shown(&key))
     }
 
+    /// How many visible scalars render before `id`.
+    pub(super) fn visible_rank(&self, id: &str) -> Option<usize> {
+        self.order.visible_before(&self.key(id)?)
+    }
+
+    /// The visible scalars, with their marks, from the first to the last rank `scalars` span:
+    /// what a mark over them can change, read by rank rather than by rendering the text.
+    pub(super) fn marked_span(&self, scalars: &[String]) -> Vec<MaterializedTextScalar> {
+        let ranks = scalars.iter().filter_map(|scalar| {
+            let key = self.key(scalar)?;
+            let rank = self.order.visible_before(&key)?;
+            Some((rank, rank + usize::from(self.shown(&key))))
+        });
+        let Some((start, end)) =
+            ranks.reduce(|(start, end), (from, to)| (start.min(from), end.max(to)))
+        else {
+            return Vec::new();
+        };
+        self.marked(start).take(end.saturating_sub(start)).collect()
+    }
+
     pub(super) fn visible_neighbours(
         &self,
         first: &str,
@@ -498,6 +553,24 @@ impl TextState {
         }
     }
 
+    /// The named scalars earliest and latest in the text's order, hidden ones included, or `None`
+    /// when the text holds none of them.
+    pub(super) fn ends<'a>(&self, scalar_ids: &'a [String]) -> Option<(&'a str, &'a str)> {
+        let placed = scalar_ids
+            .iter()
+            .filter_map(|id| Some((self.order.place(&self.key(id)?)?, id.as_str())));
+        let (mut first, mut last) = (None, None);
+        for (place, id) in placed {
+            if first.as_ref().is_none_or(|(at, _)| place < *at) {
+                first = Some((place, id));
+            }
+            if last.as_ref().is_none_or(|(at, _)| place > *at) {
+                last = Some((place, id));
+            }
+        }
+        Some((first?.1, last?.1))
+    }
+
     /// Whether a mark's named run, walked from its first named scalar to its last, passes a scalar
     /// its author held without naming it. Such a mark is admitted and applies nothing.
     pub(super) fn skips(
@@ -510,20 +583,18 @@ impl TextState {
         let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
             return false;
         };
-        let walk = |from: &ScalarKey, to: &ScalarKey| -> Option<bool> {
-            let mut at = from.clone();
-            let mut skipped = false;
-            while at != *to {
-                at = self.successor(&at)?;
-                if at != *to && self.held(&at, author) && !named.contains(at.encode().as_str()) {
-                    skipped = true;
-                }
+        let mut at = from;
+        let mut skipped = false;
+        while at != to {
+            let Some(next) = self.successor(&at) else {
+                return false;
+            };
+            at = next;
+            if at != to && self.held(&at, author) && !named.contains(at.encode().as_str()) {
+                skipped = true;
             }
-            Some(skipped)
-        };
-        walk(&from, &to)
-            .or_else(|| walk(&to, &from))
-            .unwrap_or(false)
+        }
+        skipped
     }
 
     pub(super) fn neighbours(
@@ -665,6 +736,29 @@ impl TextState {
         )
     }
 
+    /// The rendered characters alone, as one string: no scalar is named, so the cost is the
+    /// text's length in characters and a handful of allocations, not one per scalar.
+    pub(super) fn plain_string(&self) -> String {
+        let mut out = String::new();
+        for segment in self.segments() {
+            if !self.insert_visible(&segment.insert) {
+                continue;
+            }
+            for offset in segment.first..=segment.last {
+                #[cfg(any(test, feature = "testkit"))]
+                self.work().visit(1);
+                let key = ScalarKey {
+                    insert: Arc::clone(&segment.insert),
+                    offset,
+                };
+                if self.shown(&key) {
+                    out.push(self.character(&key));
+                }
+            }
+        }
+        out
+    }
+
     fn derive_scalars(&self, marked: bool) -> Vec<MaterializedTextScalar> {
         let mut out = Vec::new();
         if !marked || self.marks.empty() {
@@ -673,6 +767,8 @@ impl TextState {
                     continue;
                 }
                 for offset in segment.first..=segment.last {
+                    #[cfg(any(test, feature = "testkit"))]
+                    self.work().visit(1);
                     let key = ScalarKey {
                         insert: Arc::clone(&segment.insert),
                         offset,

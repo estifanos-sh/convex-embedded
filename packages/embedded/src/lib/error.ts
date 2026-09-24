@@ -30,10 +30,14 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_PROTOCOL_MISMATCH: "client and deployment wire contracts differ",
   EMBEDDED_STORAGE: "local durable storage could not open or commit",
   EMBEDDED_COMMIT_INDETERMINATE: "local commit outcome requires reopening and mutation-id recovery",
+  EMBEDDED_STORE_ENDED:
+    "the local store instance ended after a durable sync failed and must reopen",
   EMBEDDED_RUNTIME: "the device-local runtime could not start, or has since failed",
   EMBEDDED_REPLICATION: "replication failed while the device-local runtime stayed usable",
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
   EMBEDDED_UNSUPPORTED: "a local-capable function used a primitive the server cannot reproduce",
+  EMBEDDED_LINEAGE_PENDING:
+    "a field awaits its canonical lineage from a pull before it can be authored",
 } as const;
 
 /**
@@ -55,6 +59,7 @@ export const EMBEDDED_RESIDUAL_ERROR_CODES = [
 
 export const EMBEDDED_NARROWER_CONNECTION_ERROR_CODES = [
   "EMBEDDED_COMMIT_INDETERMINATE",
+  "EMBEDDED_STORE_ENDED",
   "EMBEDDED_DESYNC",
   "EMBEDDED_PROTOCOL_MISMATCH",
   "EMBEDDED_STORAGE",
@@ -101,6 +106,7 @@ export function storageError(error: unknown): Error {
   if (code === "EMBEDDED_COMMIT_INDETERMINATE") {
     return new IndeterminateMutationError(message, { cause: error });
   }
+  if (code === "EMBEDDED_STORE_ENDED") return new StoreEndedError(message, { cause: error });
   if (code !== undefined) return new EmbeddedError(code, message, { cause: error });
   return error instanceof Error ? error : new EmbeddedError("EMBEDDED_STORAGE", message);
 }
@@ -113,6 +119,19 @@ export class IndeterminateMutationError extends EmbeddedError {
   ) {
     super("EMBEDDED_COMMIT_INDETERMINATE", message, options);
     this.name = "ConvexEmbeddedMutationIndeterminateError";
+  }
+}
+
+/**
+ * A call on a store instance that a failed durable sync ended. The runtime reopens the same
+ * storage; the call itself did nothing and may be issued again.
+ *
+ * @internal
+ */
+export class StoreEndedError extends EmbeddedError {
+  constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_STORE_ENDED, options?: ErrorOptions) {
+    super("EMBEDDED_STORE_ENDED", message, options);
+    this.name = "ConvexEmbeddedStoreEndedError";
   }
 }
 
@@ -207,8 +226,19 @@ export function remoteDeploymentMismatch(error: unknown): boolean {
   return errorMessage(error).startsWith(REMOTE_DEPLOYMENT_MISMATCH_PREFIX);
 }
 
-/** @internal */
-export function remoteCommitIndeterminate(error: unknown): boolean {
-  if (error instanceof EmbeddedError) return error.code === "EMBEDDED_COMMIT_INDETERMINATE";
-  return errorMessage(error).startsWith("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]");
+/**
+ * The error names a store instance its owner must reopen: a commit whose durable sync failed, or
+ * any later call on the instance that failure ended.
+ *
+ * @internal
+ */
+export function storeReopen(error: unknown): boolean {
+  if (error instanceof EmbeddedError) {
+    return error.code === "EMBEDDED_COMMIT_INDETERMINATE" || error.code === "EMBEDDED_STORE_ENDED";
+  }
+  const message = errorMessage(error);
+  return (
+    message.startsWith("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]") ||
+    message.startsWith("[convex-embedded:EMBEDDED_STORE_ENDED]")
+  );
 }

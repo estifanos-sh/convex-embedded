@@ -12,6 +12,9 @@ use std::sync::Arc;
 pub(crate) const CHUNK_MAX: usize = 64;
 /// The smallest label range a relabel spreads over: `2^2` labels, so every step is at least two.
 const SPREAD_FROM_LEVEL: u8 = 2;
+/// How far past the last chunk a split at the end places its new chunk: an order grown only by
+/// appending gets `2^64` splits before it needs a relabel.
+const TAIL_STEP: u128 = 1 << 64;
 
 /// What one ordered entry contributes: how many visible items it stands for, and how deep it
 /// sits in its container's anchor forest.
@@ -156,11 +159,17 @@ impl<E: Item> Order<E> {
         let mut moved = 0;
         loop {
             let root = self.root.as_ref().expect("edited order has chunks");
-            let next = Self::successor(root, label).map_or(u128::MAX, |chunk| chunk.label);
-            if let Some(right) = label
-                .checked_add((next - label) / 2)
-                .filter(|at| *at > label)
-            {
+            let successor = Self::successor(root, label).map(|chunk| chunk.label);
+            // The last chunk has no neighbour to meet: halving the gap to the end of the label
+            // space would spend it in 128 appends and relabel on every split after, so a split
+            // there steps a fixed distance instead.
+            let gap = successor.map_or((u128::MAX - label) / 2, |next| (next - label) / 2);
+            let gap = if successor.is_none() {
+                gap.min(TAIL_STEP)
+            } else {
+                gap
+            };
+            if let Some(right) = label.checked_add(gap).filter(|at| *at > label) {
                 let right_entries = entries.split_off(entries.len() / 2);
                 let left = Self::chunk(label, entries);
                 let right = Self::chunk(right, right_entries);
@@ -781,6 +790,50 @@ mod tests {
 
         fn depth(&self) -> usize {
             0
+        }
+    }
+
+    /// An entry that is shown or hidden, numbered so a walk can say which it reached.
+    #[derive(Clone)]
+    struct Shown(usize, bool);
+
+    impl Item for Shown {
+        fn weight(&self) -> usize {
+            usize::from(self.1)
+        }
+
+        fn depth(&self) -> usize {
+            0
+        }
+    }
+
+    /// Law: from any visible rank, `next` yields the next shown entry in order and skips every
+    /// hidden chunk and subtree by its weight: the entries examined are bounded by a chunk on
+    /// each side, whatever the hidden history between two shown entries.
+    #[test]
+    fn the_visible_successor_skips_hidden_history_by_weight() {
+        for hidden in [1_000, 64_000] {
+            let entries: Vec<Shown> = (0..hidden + 4)
+                .map(|at| Shown(at, at < 2 || at >= hidden + 2))
+                .collect();
+            let mut order = Order::<Shown>::default();
+            order.replace(&entries, &mut |_| {});
+            assert_eq!(order.length(), 4);
+            for (rank, expected) in [(0, 0), (1, 1), (2, hidden + 2), (3, hidden + 3)] {
+                let mut cursor = order.position(rank);
+                let entry = order.next(&mut cursor).expect("a shown successor");
+                assert_eq!(entry.0, expected, "rank {rank}");
+                assert!(entry.1);
+            }
+            let mut cursor = order.position(1);
+            let walked: Vec<usize> =
+                std::iter::from_fn(|| order.next(&mut cursor).map(|entry| entry.0)).collect();
+            assert_eq!(walked, vec![1, hidden + 2, hidden + 3]);
+            assert!(
+                cursor.examined <= super::CHUNK_MAX * 2 + 64,
+                "{hidden} hidden entries: the walk examined {}",
+                cursor.examined
+            );
         }
     }
 

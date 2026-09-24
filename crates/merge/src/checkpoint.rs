@@ -93,7 +93,22 @@ impl<'a> Checkpoint<'a> {
         for frame in &self.frames {
             let group = crate::wire::decode_group(frame)
                 .map_err(|_| CheckpointError("checkpoint frame is not a canonical group"))?;
-            let root = context_digest(&scope, &actor_clock_root(&group.context)?);
+            let clock = actor_clock_root(&group.context)?;
+            // Carrying rewrites the root from the leaves, so a root they do not digest to would be
+            // laundered into one that resolves; such a frame is refused, not carried.
+            let declared = CausalScope {
+                lineage_key: [0u8; 32],
+                epoch: group
+                    .epoch
+                    .parse()
+                    .map_err(|_| CheckpointError("checkpoint frame epoch is invalid"))?,
+            };
+            if frame.get(ROOT_END - 32..ROOT_END) != Some(&context_digest(&declared, &clock)[..]) {
+                return Err(CheckpointError(
+                    "checkpoint frame context root does not digest its leaves",
+                ));
+            }
+            let root = context_digest(&scope, &clock);
             let mut carried = frame.to_vec();
             carried[EPOCH_AT..ROOT_END]
                 .copy_from_slice(&[&epoch.to_be_bytes()[..], &root].concat());
@@ -247,7 +262,7 @@ pub struct ClockRoot {
     pub maximum_height: u64,
 }
 
-fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
+pub(crate) fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
     (actor[depth / 8] >> (7 - depth % 8)) & 1
 }
 
@@ -255,7 +270,7 @@ fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
 /// what makes memoizing them a derivation detail rather than a second definition: a sparse clock
 /// over one or two actors is mostly empty siblings, and the engine rederives its root once per
 /// applied group.
-fn empty_subtree(depth: usize) -> [u8; 32] {
+pub(crate) fn empty_subtree(depth: usize) -> [u8; 32] {
     static EMPTY: std::sync::OnceLock<[[u8; 32]; 129]> = std::sync::OnceLock::new();
     EMPTY.get_or_init(|| {
         let mut table = [[0u8; 32]; 129];
@@ -272,7 +287,7 @@ fn empty_subtree(depth: usize) -> [u8; 32] {
 /// root over leaves already seen, which is what resolving a concurrent author's context asks
 /// for, then costs the join alone. The chain is a derivation detail: it computes exactly what the
 /// recursion below computes for a one-leaf slice.
-fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
+pub(crate) fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
     const REMEMBERED_CHAINS: usize = 4096;
     thread_local! {
         static CHAINS: std::cell::RefCell<std::collections::HashMap<(ActorClockLeaf, usize), [u8; 32]>> =

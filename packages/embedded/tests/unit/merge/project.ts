@@ -1,13 +1,10 @@
-import { convexToJson } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import type { Group, MergeScalar, Operation, Scenario } from "../../../src/merge/model.js";
+import type { MergeScalar } from "../../../src/merge/model.js";
 import { Materialized, type ObservationTable } from "../../../src/merge/materialize.js";
-import { State } from "../../../src/merge/state.js";
 import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import { FakeBinding } from "../../testkit/fake/binding";
-import { mergeFixtures, readMergeFixture } from "../../testkit/merge/fixture";
 import { fields } from "../../testkit/value";
 
 const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeScalar => ({
@@ -75,143 +72,4 @@ test("the storage adapter decodes projected document float tags", async () => {
   expect(value.negativeInfinity).toBe(-Infinity);
   expect(Object.is(value.negativeZero, -0)).toBe(true);
   expect(value.positiveInfinity).toBe(Infinity);
-});
-
-type ProjectionCase =
-  | {
-      readonly type: "scenario";
-      readonly name: string;
-      readonly scenario: string;
-      readonly containerId: string;
-      readonly encoding: "plain" | "convexJson";
-      readonly ownKeys?: readonly string[];
-      readonly expected: unknown;
-    }
-  | {
-      readonly type: "generatedTree";
-      readonly name: string;
-      readonly depth: number;
-      readonly operationsPerGroup: number;
-      readonly expected: {
-        readonly rootId: string;
-        readonly leafId: string;
-        readonly leafValue: string;
-        readonly renderedDepth: number;
-      };
-    };
-
-const treeScenario = (
-  depth: number,
-  operationsPerGroup: number,
-): Scenario & {
-  readonly deliveries: readonly string[][];
-} => {
-  const groups: Group[] = [];
-  let parentNodeId: string | null = null;
-  for (let offset = 0; offset < depth; offset += operationsPerGroup) {
-    const counter = Math.floor(offset / operationsPerGroup) + 1;
-    const groupId = `generated:${counter}`;
-    const operations: Operation[] = [];
-    for (let ordinal = 0; ordinal < Math.min(operationsPerGroup, depth - offset); ordinal += 1) {
-      const id = `${groupId}:${ordinal}`;
-      operations.push({
-        type: "treeInsert",
-        id,
-        containerId: "generated",
-        nodeId: id,
-        parentNodeId,
-        afterPositionId: null,
-        value: { type: "string", value: String(offset + ordinal) },
-      });
-      parentNodeId = id;
-    }
-    groups.push({
-      id: groupId,
-      actorId: "generated",
-      counter: String(counter),
-      epoch: "1",
-      dependencyGroupIds: counter === 1 ? [] : [`generated:${counter - 1}`],
-      operations,
-    });
-  }
-  return {
-    epoch: "1",
-    containers: [{ id: "generated", kind: "tree" }],
-    groups,
-    deliveries: [groups.map(({ id }) => id)],
-  };
-};
-
-const treeSummary = (
-  value: unknown,
-): { depth: number; rootId?: string; leafId?: string; leafValue?: unknown } => {
-  if (!Array.isArray(value) || value.length !== 1) return { depth: 0 };
-  let node = value[0] as { id?: string; value?: unknown; children?: unknown[] };
-  const rootId = node.id;
-  let depth = 1;
-  while (Array.isArray(node.children) && node.children.length === 1) {
-    const child: unknown = node.children[0];
-    if (child === null || typeof child !== "object") break;
-    node = child as typeof node;
-    depth += 1;
-  }
-  return { depth, rootId, leafId: node.id, leafValue: node.value };
-};
-
-const applicationJson = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(applicationJson);
-  if (value !== null && typeof value === "object") {
-    const result: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value)) {
-      Object.defineProperty(result, key, {
-        value: applicationJson(child),
-        enumerable: true,
-        configurable: true,
-        writable: true,
-      });
-    }
-    return result;
-  }
-  return convexToJson(value as never);
-};
-
-describe("projection corpus", () => {
-  for (const path of mergeFixtures("projection")) {
-    const corpus = readMergeFixture<{ cases: ProjectionCase[] }>(path);
-    for (const projection of corpus.cases) {
-      test(projection.name, () => {
-        if (projection.type === "generatedTree") {
-          const scenario = treeScenario(projection.depth, projection.operationsPerGroup);
-          const materialized = new State(scenario).materialize(scenario.deliveries[0]!);
-          const { renderedDepth, ...leaf } = projection.expected;
-          expect(treeSummary(materialized.project("generated"))).toEqual({
-            depth: renderedDepth,
-            ...leaf,
-          });
-          return;
-        }
-        const scenario = readMergeFixture<
-          Scenario & {
-            readonly deliveries: readonly string[][];
-          }
-        >(projection.scenario);
-        expect(scenario.containers).toHaveLength(1);
-        expect(scenario.containers[0]!.id).toBe(projection.containerId);
-        for (const delivery of scenario.deliveries) {
-          const projected = new State(scenario)
-            .materialize(delivery)
-            .project(projection.containerId);
-          for (const key of projection.ownKeys ?? []) {
-            expect(Object.getPrototypeOf(projected)).toBe(Object.prototype);
-            expect(Object.hasOwn(projected as object, key)).toBe(true);
-          }
-          const comparable =
-            projection.encoding === "convexJson" ? applicationJson(projected) : projected;
-          expect(comparable, `${projection.scenario} ${delivery.join(",")}`).toEqual(
-            projection.expected,
-          );
-        }
-      });
-    }
-  }
 });

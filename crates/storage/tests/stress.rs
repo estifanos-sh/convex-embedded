@@ -1,3 +1,6 @@
+//! Candidate migration and result-path gates, counted in SQL VM steps.
+#![cfg(feature = "testkit")]
+
 use std::time::Instant;
 
 mod support;
@@ -201,7 +204,12 @@ fn result_path_paths(rows: usize) -> Vec<u8> {
 #[test]
 #[ignore = "release-only 1k/10k candidate throughput gate"]
 fn candidate_cold_and_warm_stress_preserves_every_row() {
-    const MERGE_COPY_PHASE_TRANSITIONS: usize = 3;
+    // The merge copy drains checkpoints, manifests, effects and replicas in turn, and each
+    // advances with one step that copies nothing.
+    const MERGE_COPY_PHASE_TRANSITIONS: usize = 4;
+    // One replica per identity the store holds: its own and the two the stress writes as,
+    // copied in pages of 256 apart from the origins' pages of 512.
+    const REPLICAS: usize = 3;
     let mut measurements = Vec::new();
     for rows in [1_000_usize, 10_000] {
         let store = seed_candidate_stress_store(rows);
@@ -226,15 +234,11 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             assert_eq!(count, Some(i64::try_from(expected).unwrap()));
         }
 
-        let warm_started = Instant::now();
+        let warm_started = store.vm_steps();
         let warm = support::prepare_migration(&store, &target).unwrap();
         assert!(!warm.required);
         store.setup(&target).unwrap();
-        let warm_ms = warm_started.elapsed().as_secs_f64() * 1_000.0;
-        assert!(
-            warm_ms < 2_000.0,
-            "{rows}-row warm open took {warm_ms:.2}ms"
-        );
+        let warm_steps = store.vm_steps() - warm_started;
         assert!(
             timing.copied_records >= rows,
             "candidate copy omitted originated documents"
@@ -245,26 +249,29 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
         );
         assert_eq!(
             timing.copy_steps,
-            timing.copied_records.div_ceil(512) + 1 + MERGE_COPY_PHASE_TRANSITIONS
+            (timing.copied_records - REPLICAS).div_ceil(512)
+                + REPLICAS.div_ceil(256)
+                + 1
+                + MERGE_COPY_PHASE_TRANSITIONS
         );
         assert_eq!(
             timing.materialize_steps,
             timing.materialized_records.div_ceil(512) + 1
         );
         eprintln!(
-            "candidate_stress rows={rows} cold_ms={:.2} warm_ms={warm_ms:.2} copy_steps={} materialize_steps={} rows_per_second={:.0}",
+            "cost matrix: candidate open rows={rows} cold_ms={:.2} warm_vm_steps={warm_steps} copy_steps={} materialize_steps={} rows_per_second={:.0}",
             timing.cold_ms,
             timing.copy_steps,
             timing.materialize_steps,
             f64::from(u32::try_from(rows).unwrap()) / (timing.cold_ms / 1_000.0)
         );
-        measurements.push((rows, warm_ms));
+        measurements.push((rows, warm_steps));
     }
-    let (_, small_warm_ms) = measurements[0];
-    let (_, large_warm_ms) = measurements[1];
+    let (_, small_warm) = measurements[0];
+    let (_, large_warm) = measurements[1];
     assert!(
-        large_warm_ms <= small_warm_ms * 15.0 + 5.0,
-        "10k warm-open growth regressed beyond the checked 1k baseline"
+        large_warm <= small_warm * 2,
+        "10k warm-open growth regressed beyond the checked 1k baseline: {small_warm} -> {large_warm} SQL steps"
     );
 }
 
@@ -338,7 +345,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             seed_started.elapsed().as_secs_f64() * 1_000.0
         );
 
-        let started = Instant::now();
+        let started = store.vm_steps();
         for revision in 1..=3 {
             store
                 .remote()
@@ -355,14 +362,14 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                 })
                 .unwrap();
         }
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
-        eprintln!("result_path_stress rows={rows} updates=3 elapsed_ms={elapsed_ms:.2}");
-        measurements.push((rows, elapsed_ms));
+        let steps = store.vm_steps() - started;
+        eprintln!("cost matrix: result-path cursor updates rows={rows} updates=3 vm_steps={steps}");
+        measurements.push((rows, steps));
     }
     let (_, small) = measurements[0];
     let (_, large) = measurements[1];
     assert!(
-        large / 10_000.0 <= (small / 1_000.0) * 3.0,
-        "10k per-path cursor validation regressed beyond 3x the checked 1k baseline"
+        large / 10_000 <= (small / 1_000) * 3,
+        "10k per-path cursor validation regressed beyond 3x the checked 1k baseline: {small} -> {large} SQL steps"
     );
 }

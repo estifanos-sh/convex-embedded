@@ -123,10 +123,13 @@ import * as fn from "../testkit/registered";
 import { at, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import type { Requirement } from "../../src/merge/requirement";
-import { SEED_ACTOR, unhex } from "../../src/merge/identity";
+import { Lineage, SEED_ACTOR, unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+
+/** Restores schedule their field's collection; these tests run no scheduled work. */
+const scheduler = { runAfter: async () => undefined };
 
 type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
 function blobRow(blob: string | Blob): Row {
@@ -257,7 +260,7 @@ describe("merge maintenance", () => {
     expect(store.table("chunks")).toHaveLength(1);
 
     await expect(fn.invoke(revisionGet, { db: store.db }, target)).resolves.toBeNull();
-    await expect(fn.invoke(revisionRestore, { db: store.db }, target)).rejects.toThrow(
+    await expect(fn.invoke(revisionRestore, { db: store.db, scheduler }, target)).rejects.toThrow(
       "Revision not found.",
     );
 
@@ -363,7 +366,7 @@ describe("merge maintenance", () => {
     // revision's own parent rather than recording an edge that could close a cycle.
     const restored = await fn.invoke(
       revisionRestore,
-      { db },
+      { db, scheduler },
       { table: "documents", rowId: "documents:1", revId: "revision:1" },
     );
     // One read for the revision itself plus at most MAX_LINEAGE ancestors.
@@ -459,7 +462,7 @@ describe("merge maintenance", () => {
     await expect(
       fn.invoke(
         revisionRestore,
-        { db: store.db },
+        { db: store.db, scheduler },
         { table: "documents", rowId: "documents:1", revId: "revision:1" },
       ),
     ).resolves.toMatchObject({ revId: "revision:1", status: "active" });
@@ -484,6 +487,8 @@ describe("merge maintenance", () => {
           finalKey: expect.any(String),
         },
       },
+      // The epoch this restore closed is scheduled for collection, which removes nothing now.
+      { table: "passes", value: { fieldId: "field:1", limit: 256 } },
       // The restored frames are carried into the new epoch, so the checkpoint is a new blob.
       { table: "blobs", value: expect.objectContaining({ hash: carriedHash }) },
       {
@@ -884,6 +889,7 @@ describe("merge maintenance", () => {
           rowId: "documents:1",
           fields: { _id: "documents:1" },
           mergeFields: ["body"],
+          mergeKinds: ["text"],
         },
       ],
     };
@@ -905,12 +911,19 @@ describe("merge maintenance", () => {
     // A tail that fits the listed bound travels whole; past it, the newest commit's run is what
     // overflows the recent window, so only the cursor is carried.
     const run = Array.from({ length: 33 }, (_, index) => effect(index, 2n, index));
+    const lineage = await Lineage.key({
+      kind: "final",
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+    });
     expect(await manifest([effect(33, 1n, 0), ...run])).toEqual({
       table: "documents",
       rowId: "documents:1",
       field: "body",
       kind: "text",
       epoch: 1,
+      lineage,
       latestCursor: "00000000000000000002",
     });
     const oversized = [effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1, 16 * 1024)];
@@ -920,6 +933,7 @@ describe("merge maintenance", () => {
       field: "body",
       kind: "text",
       epoch: 1,
+      lineage,
       latestCursor: "00000000000000000002",
     });
     expect(await manifest([effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1)])).toMatchObject({

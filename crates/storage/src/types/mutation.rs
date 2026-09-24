@@ -324,6 +324,9 @@ pub struct RemoteMergeChange {
     pub field: String,
     pub kind: MergeFieldKind,
     pub epoch: i64,
+    /// The field's canonical lineage key: the one the deployment recorded first. The replica
+    /// adopts it as the scope of every identity it names in this field.
+    pub lineage: [u8; 32],
     pub checkpoint: Option<RemoteMergeCheckpoint>,
     pub effects: Vec<RemoteMergeEffect>,
     pub accepted_cursor: Option<String>,

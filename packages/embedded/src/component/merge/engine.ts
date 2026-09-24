@@ -392,7 +392,7 @@ export class FieldEngine implements History {
     let epoch = this.epoch;
     for (const { group, bytes: carried } of frames) {
       epoch ??= group.epoch;
-      if (group.epoch !== epoch) throw new Error("merge group wire epoch differs from this field.");
+      if (group.epoch !== epoch) refuse("foreignEpoch");
       const existing = this.#held.get(group.id);
       if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
         throw new Error("merge group ID names different bytes.");
@@ -659,9 +659,7 @@ export class FieldEngine implements History {
    */
   #admit(frame: Frame, restored?: Clock): void {
     const { group } = frame;
-    if (this.#held.size !== 0 && group.epoch !== this.#epoch()) {
-      throw new Error("merge group wire epoch differs from this field.");
-    }
+    if (this.#held.size !== 0 && group.epoch !== this.#epoch()) refuse("foreignEpoch");
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
       if (!sameBytes(existing.frame.bytes, frame.bytes)) {
@@ -724,21 +722,33 @@ export class FieldEngine implements History {
   }
 
   /** Author one group into this working copy, so what follows stands on it. */
-  #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): void {
+  #author(actor: Uint8Array, operations: readonly AuthoredOperation[]): Frame {
     // The seed commits to the clock this working copy holds — the same clock the client's own
     // engine derived it against — so every group standing on the seed resolves here too.
     const { root, context } = this.#clock;
-    this.#admit(
-      new Frame(
-        {
-          groupId: groupId(actor, this.#nextCounter(hex(actor))),
-          epoch: BigInt(this.#epoch()),
-          authorContextRoot: unhex(root),
-          authorContext: context.leaves,
-        },
-        operations,
-      ),
+    const authored = new Frame(
+      {
+        groupId: groupId(actor, this.#nextCounter(hex(actor))),
+        epoch: BigInt(this.#epoch()),
+        authorContextRoot: unhex(root),
+        authorContext: context.leaves,
+      },
+      operations,
     );
+    this.#admit(authored);
+    return authored;
+  }
+
+  /**
+   * The group `intent` authors under `actor` at its next counter, standing on everything this
+   * field holds, or `undefined` for an intent that authors nothing. This engine is left as it was:
+   * the group is placed only when the caller commits it through admission.
+   */
+  async author(kind: MergeKind, actor: Uint8Array, intent: Intent): Promise<Frame | undefined> {
+    const working = this.#fork();
+    const operations = await working.#intentOperations(kind, intent);
+    if (operations === null || operations.length === 0) return undefined;
+    return working.#author(actor, operations);
   }
 
   /** Whether the frame is the group these operations, authored by this actor, would have been. */

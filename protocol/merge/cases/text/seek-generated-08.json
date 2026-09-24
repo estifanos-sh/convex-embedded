@@ -106,7 +106,7 @@
       "actorId": "carol",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:2"],
+      "dependencyGroupIds": ["alice:2", "carol:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -119,13 +119,13 @@
           "type": "textRetract",
           "id": "carol:2:1",
           "containerId": "tx",
-          "scalarIds": ["alice:1:0/5"]
+          "scalarIds": ["carol:1:0/1"]
         },
         {
           "type": "textInsert",
           "id": "carol:2:2",
           "containerId": "tx",
-          "afterScalarId": "alice:2:1/1",
+          "afterScalarId": "carol:1:0/2",
           "text": "🙂🙂"
         }
       ]
@@ -155,7 +155,7 @@
           "type": "textRetract",
           "id": "bob:2:2",
           "containerId": "tx",
-          "scalarIds": ["alice:2:1/1"]
+          "scalarIds": ["bob:1:0/2"]
         }
       ]
     }
@@ -181,8 +181,9 @@
         "bob:2:0/1",
         "bob:2:0/2",
         "carol:1:0/0",
-        "carol:1:0/1",
         "carol:1:0/2",
+        "carol:2:2/0",
+        "carol:2:2/1",
         "bob:1:2/0",
         "alice:1:0/1",
         "bob:1:1/0",
@@ -191,19 +192,18 @@
         "bob:1:1/2",
         "bob:1:1/3",
         "alice:2:1/0",
-        "carol:2:2/0",
-        "carol:2:2/1",
+        "alice:2:1/1",
         "alice:2:1/2",
         "alice:1:0/2",
         "bob:1:0/0",
         "bob:1:0/1",
-        "bob:1:0/2",
         "bob:1:0/3",
         "alice:2:0/0",
         "alice:1:0/3",
-        "alice:1:0/4"
+        "alice:1:0/4",
+        "alice:1:0/5"
       ],
-      "text": "AcéééécccbbbcBaéaaa🙂🙂🙂🙂CbbbbbDE"
+      "text": "Acéééécccbb🙂🙂cBaéaaa🙂🙂🙂CbbbbDEF"
     }
   }
 }

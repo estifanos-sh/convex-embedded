@@ -1,7 +1,7 @@
 import { Value } from "../../runtime/value";
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
-import { remoteCommitIndeterminate } from "../../lib/error";
+import { storeReopen } from "../../lib/error";
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
 import { Trace, type Span } from "../../runtime/trace";
@@ -285,12 +285,12 @@ export class Leader {
   }
 
   /**
-   * A store instance whose durable sync failed answers every call with an indeterminate commit
-   * and never serves again; its owner reopens the same path, and the reopened store decides
-   * whether the commit landed.
+   * A store instance whose durable sync failed answers that commit as indeterminate and every
+   * later call as ended, and never serves again; its owner reopens the same path, and the
+   * reopened store decides whether the commit landed.
    */
   private ended(error: unknown): void {
-    if (remoteCommitIndeterminate(error)) this.runtime.reopen?.(error);
+    if (storeReopen(error)) this.runtime.reopen?.(error);
   }
 
   private async mutation(

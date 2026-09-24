@@ -2,7 +2,8 @@
 //! groups. Every group of a round is authored on the clock the previous round closed, so each
 //! context is an antichain of 4,096 heads that share one cut, and closure joins that cut once.
 
-use super::{actor_clock_root, context_digest, ActorClockLeaf, ContextClock, Work};
+use super::{context_digest, ActorClockLeaf, ContextClock, Work};
+use crate::checkpoint::actor_clock_root;
 
 const ACTORS: u64 = 4_096;
 const ROUNDS: u64 = 25;
@@ -81,5 +82,74 @@ fn closure_work_is_the_distinct_head_cuts_at_4096_actors_and_100k_groups() {
     assert!(
         clock.resolve(&root, &omitted, false).is_none(),
         "a cut omitting one actor's head at scale certifies"
+    );
+}
+
+fn leaf(actor: [u8; 16], counter: u64, height: u64) -> ActorClockLeaf {
+    ActorClockLeaf {
+        actor,
+        through_counter: counter,
+        terminal_height: height,
+    }
+}
+
+fn hashes() -> usize {
+    crate::hashing::HASHES.with(std::cell::Cell::get)
+}
+
+/// An author offline for a long run over a wide clock: each of its groups stands on the one
+/// before, one leaf past its predecessor's cut, and arrives after a sibling moved this clock on,
+/// so none is authored on this whole clock. Verifying each root costs its new leaf's path, not
+/// the 1,024-leaf cut.
+#[test]
+fn verifying_a_root_hashes_its_new_leaves_not_its_cut() {
+    const WIDE: u64 = 1_024;
+    const RUN: u64 = 256;
+    let mut clock = ContextClock::new(1);
+    let actors: Vec<[u8; 16]> = (0..WIDE).map(actor).collect();
+    let empty = context_digest(&clock.scope, &actor_clock_root(&[]).expect("clock"));
+    for actor in &actors {
+        clock.resolve(&empty, &[], true).expect("empty cut");
+        clock.apply(&hex(actor), "0", 1, Some(empty), &[]);
+    }
+    let base: Vec<ActorClockLeaf> = actors.iter().map(|actor| leaf(*actor, 0, 1)).collect();
+    let scope = clock.scope;
+    let root_of = |leaves: &[ActorClockLeaf]| {
+        context_digest(&scope, &actor_clock_root(leaves).expect("clock"))
+    };
+    let sibling = root_of(&base);
+    clock.resolve(&sibling, &base, true).expect("sibling");
+    clock.apply(&hex(&actors[0]), "1", 2, Some(sibling), &base);
+    let offline = actors[1];
+    let run: Vec<(Vec<ActorClockLeaf>, [u8; 32])> = (1..=RUN)
+        .map(|counter| {
+            let mut context = base.clone();
+            if counter > 1 {
+                context[1] = leaf(offline, counter - 1, counter);
+            }
+            let root = root_of(&context);
+            (context, root)
+        })
+        .collect();
+    let before = hashes();
+    for (counter, (context, root)) in (1..=RUN).zip(&run) {
+        let resolved = clock
+            .resolve(root, context, true)
+            .expect("an offline run resolves");
+        assert!(!resolved.prefix_closed);
+        clock.apply(
+            &hex(&offline),
+            &counter.to_string(),
+            resolved.maximum_height + 1,
+            Some(*root),
+            context,
+        );
+    }
+    let spent = hashes() - before;
+    eprintln!("offline run: {RUN} groups over {WIDE} actors, {spent} hashes");
+    // One leaf's path is 128 levels and its leaf; the cut's branches above it are ~log2(1,024).
+    assert!(
+        spent <= usize::try_from(RUN).expect("fits") * 160,
+        "{spent} hashes for {RUN} one-leaf advances"
     );
 }

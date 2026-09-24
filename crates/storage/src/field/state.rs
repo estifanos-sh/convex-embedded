@@ -8,7 +8,7 @@
 //! their own lengths, so a checkpoint is exactly the groups it folds rather than a second encoding
 //! that could disagree with them.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -71,6 +71,9 @@ pub(crate) struct MergeField {
     /// group was either applied live or hydrated from frames this replica or the deployment
     /// verified.
     unverified: RefCell<PersistentSet<usize>>,
+    /// The manifest version whose paged text projection this field's engine last recorded; the
+    /// engine's changes since then are all a projection update rewrites.
+    projected: Cell<Option<i64>>,
 }
 
 impl Default for MergeField {
@@ -83,6 +86,7 @@ impl Default for MergeField {
             history: RefCell::new(None),
             counters: Some(PersistentOrdMap::new()),
             unverified: RefCell::new(PersistentSet::new()),
+            projected: Cell::new(None),
         }
     }
 }
@@ -542,6 +546,21 @@ impl MergeField {
 
     /// Install the engine for `kind` on this field so every fork taken from it carries the
     /// engine along instead of replaying the groups; the cache calls this once per hydration.
+    /// The manifest version of the text projection this field's engine last recorded.
+    pub(crate) fn projected_at(&self) -> Option<i64> {
+        self.projected.get()
+    }
+
+    /// Record that the root text's projection at manifest `version` is written.
+    pub(crate) fn text_projected(&self, version: i64) -> Result<(), StorageError> {
+        self.materialize(MergeFieldKind::Text)?;
+        if let Some((_, engine)) = self.engine.borrow_mut().as_mut() {
+            engine.text_projected(ROOT);
+        }
+        self.projected.set(Some(version));
+        Ok(())
+    }
+
     pub(crate) fn materialize(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
         self.materialized(kind).map(drop)
     }
@@ -587,6 +606,19 @@ impl MergeField {
         read(&engine)
     }
 
+    /// Refuse an authored group that writes into a container this replica holds retired: its
+    /// author saw the retirement, so the edit could only land inert.
+    pub(crate) fn authorable_frame(
+        &self,
+        kind: MergeFieldKind,
+        frame: &[u8],
+    ) -> Result<(), StorageError> {
+        let group = decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?;
+        self.with_materialized_engine(kind, |engine| authorable(engine, &group))
+    }
+
     pub(crate) fn validate_group(
         &self,
         kind: MergeFieldKind,
@@ -599,8 +631,14 @@ impl MergeField {
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
+        let requirements = merge::decode_requirements(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?;
         let judge = |mut candidate: Engine| {
             authorable(&candidate, &group)?;
+            candidate
+                .require(&requirements)
+                .map_err(StorageError::Inadmissible)?;
             candidate
                 .deliver(&group)
                 .map_err(|error| engine_error(&error))?;
@@ -731,6 +769,15 @@ impl MergeField {
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
         if self.groups.is_empty() {
             return Ok(empty_value(kind));
+        }
+        // A text's value is its rendered string alone; the observation would name every scalar.
+        if kind == MergeFieldKind::Text {
+            let text = self
+                .materialized(kind)?
+                .materialized()
+                .text_string(ROOT)
+                .unwrap_or_default();
+            return Ok(JsonValue::String(text));
         }
         let observed = self.observation(kind)?;
         if observed.get(ROOT).is_none() {
@@ -1267,6 +1314,73 @@ mod tests {
             "{error}"
         );
         assert!(target.is_empty());
+    }
+
+    /// A device lands its own group only while every requirement it states still holds here: a
+    /// status move standing on an assignment another actor has since replaced is refused
+    /// `requirementNotHeld` and lands nothing, while one naming the current holder lands.
+    #[test]
+    fn a_stale_requirement_lands_nothing_on_the_device() {
+        use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
+        use merge::protocol::CanonicalValue;
+        use merge::{Holds, Selector};
+
+        let status = |value: &str| AuthoredOperation::MapAssign {
+            container: None,
+            key: "status".to_owned(),
+            value: CanonicalValue::String {
+                value: value.to_owned(),
+            },
+        };
+        let operation = |actor: [u8; 16], counter: u64| {
+            let mut id = [0u8; 25];
+            id[..16].copy_from_slice(&actor);
+            id[16..24].copy_from_slice(&counter.to_be_bytes());
+            id
+        };
+        let (a, b) = ([0xa1; 16], [0xb2; 16]);
+        let mut field = MergeField::default();
+        field
+            .author(MergeFieldKind::Doc, a, 0, &[status("blocked")])
+            .expect("blocked");
+        field
+            .author(MergeFieldKind::Doc, b, 0, &[status("review")])
+            .expect("review");
+        let moved = |evidence: [u8; 25]| {
+            let context = vec![ActorClockLeaf {
+                actor: a,
+                through_counter: 0,
+                terminal_height: 1,
+            }];
+            let scope = CausalScope {
+                lineage_key: [0; 32],
+                epoch: 0,
+            };
+            let header = GroupHeader {
+                actor: a,
+                counter: 1,
+                epoch: 0,
+                context_root: context_digest(&scope, &actor_clock_root(&context).expect("clock")),
+                context,
+            };
+            let require = AuthoredOperation::Require {
+                container: None,
+                selector: Selector::Key("status".to_owned()),
+                holds: Holds::Operation(Some(evidence)),
+            };
+            encode_group(&header, &[status("done"), require]).expect("encodes")
+        };
+        let error = field
+            .validate_group(MergeFieldKind::Doc, &moved(operation(a, 0)))
+            .expect_err("a move standing on the replaced status is refused");
+        assert!(error.to_string().contains("requirementNotHeld"), "{error}");
+        assert_eq!(
+            field.value_json(MergeFieldKind::Doc).expect("reads"),
+            serde_json::json!({ "status": "review" })
+        );
+        field
+            .validate_group(MergeFieldKind::Doc, &moved(operation(b, 0)))
+            .expect("a move standing on the current status lands");
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { bytesHash, hashValue } from "../lib/hash";
 import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
 import type { Frame } from "../merge/frame";
 import { Blobs } from "./blob";
+import { Retention } from "./retention";
 import { Effects } from "./merge/effect";
 import { FieldEngine, Update, type MergeKind } from "./merge/engine";
 import { Fields } from "./merge/field";
@@ -199,6 +200,8 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
           updatedAt: readTime(),
         });
         field = { ...field, epoch, detached: false };
+        // The epoch this restore closed is collectable history from the moment it commits.
+        await new Retention(this.ctx).schedule(field._id);
       } else field = await fields.create(address, link.kind, epoch);
       const blobId = await blobs.write(await Blobs.split(bytes), hash);
       if (blobId === null) throw new Error("Revision blob is unavailable.");

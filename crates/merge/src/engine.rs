@@ -9,12 +9,7 @@
 //! per-container state once, and a read renders that state. The reference decides what the answer
 //! is; `tests/engine_differential.rs` is what holds the two together.
 
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-    fmt,
-    sync::Arc,
-};
+use std::{cmp::Ordering, collections::HashSet, fmt, sync::Arc};
 
 use imbl::{
     HashMap as PersistentMap, HashSet as PersistentSet, OrdSet as PersistentOrdSet,
@@ -32,6 +27,7 @@ pub use admission::Refusal;
 mod bind;
 mod change;
 pub use change::{touched_containers, ChangeBaseline, Changes};
+mod clock_tree;
 mod container;
 mod context;
 mod contributions;
@@ -149,7 +145,8 @@ impl PartialOrd for Priority {
 /// author's clock was. Only a group spelling reachability as dependency labels pays for a set.
 enum Closure {
     Prefix,
-    Clock(HashMap<[u8; 16], u64>),
+    /// The author's context, shared with every group authored on the same clock.
+    Clock(clock_tree::ClockTree),
     Explicit(HashSet<Arc<str>>),
 }
 
@@ -186,7 +183,9 @@ impl GroupRecord {
                     .actor_key
                     .zip(other.counter_number)
                     .is_some_and(|(actor, counter)| {
-                        through.get(&actor).is_some_and(|last| counter <= *last)
+                        through
+                            .get(&actor)
+                            .is_some_and(|last| counter <= last.through_counter)
                     })
             }
             Closure::Explicit(ids) => ids.contains(&other.id),
@@ -437,6 +436,9 @@ pub struct Engine {
     actors: PersistentOrdSet<Arc<str>>,
     /// Groups admission turned away, with why; none of their operations ever folds.
     refused: PersistentMap<String, Refusal>,
+    /// Groups admission has examined: the work a cost gate counts.
+    #[cfg(any(test, feature = "testkit"))]
+    examined: std::cell::Cell<usize>,
 }
 
 impl Engine {
@@ -478,6 +480,8 @@ impl Engine {
             chain_last: None,
             actors: PersistentOrdSet::new(),
             refused: PersistentMap::new(),
+            #[cfg(any(test, feature = "testkit"))]
+            examined: std::cell::Cell::new(0),
         };
         for container in containers {
             engine.ensure_slot(&container.id, container.kind);
@@ -491,6 +495,13 @@ impl Engine {
         EngineTxn::new(self)
     }
 
+    /// How many context roots this engine has digested, verifying groups or answering
+    /// [`Self::context_root`]: a replay of groups already verified digests none.
+    #[must_use]
+    pub fn roots_derived(&self) -> usize {
+        self.context.digests()
+    }
+
     /// The causal-context root a group authored against this engine's state commits to.
     ///
     /// `None` while the engine holds a group whose actor is not a wire identity: the clock cannot
@@ -500,11 +511,12 @@ impl Engine {
         self.context.root()
     }
 
-    /// How many context roots this engine has digested, verifying groups or answering
-    /// [`Self::context_root`]: a replay of groups already verified digests none.
+    /// How many groups admission has examined: each delivery judged and each withheld group
+    /// scheduled. A group turned away is never examined again.
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
-    pub fn roots_derived(&self) -> usize {
-        self.context.digests()
+    pub fn groups_examined(&self) -> usize {
+        self.examined.get()
     }
 
     /// The read work a text or tree container has spent since last asked, clearing it: what a
@@ -566,6 +578,16 @@ impl Engine {
     /// names — which, for a root no delivery can produce here, is never. That is a refusal rather
     /// than a guess: placing a group whose author's view cannot be resolved would order it one way
     /// on this replica and another on one that could resolve it.
+    /// Record that a projection of the text `container_id` as it stands has been written, so
+    /// [`Materialized::text_unprojected`] reports only changes after it.
+    pub fn text_projected(&mut self, container_id: &str) {
+        if let Some(slot) = self.slots.get_mut(container_id) {
+            if let KindState::Text(state) = &mut slot.out {
+                state.projected();
+            }
+        }
+    }
+
     pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
         self.deliver_as(group, false, &HashSet::new());
         Ok(())
@@ -585,11 +607,14 @@ impl Engine {
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
-        if group.epoch != self.epoch
-            || self.reachable.contains_key(&group.id)
+        if self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
             || self.refused.contains_key(&group.id)
         {
+            return;
+        }
+        if group.epoch != self.epoch {
+            self.refused.insert(group.id.clone(), Refusal::ForeignEpoch);
             return;
         }
         if let Err(refusal) = self.judge_delivery(group, later) {

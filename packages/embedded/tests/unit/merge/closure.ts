@@ -9,7 +9,7 @@ import { Fields } from "../../../src/component/merge/field";
 import { Rows } from "../../../src/component/merge/rows";
 import type { MutationCtx } from "../../../src/component/server";
 import { Frame } from "../../../src/merge/frame";
-import { Context } from "../../../src/merge/clock";
+import { Clock, Context } from "../../../src/merge/clock";
 import { unhex } from "../../../src/merge/identity";
 import { commitContext } from "../../testkit/commit";
 import { database } from "../../testkit/database";
@@ -30,6 +30,7 @@ const frame = (
   counter: bigint,
   context: readonly Leaf[],
   root?: readonly Leaf[],
+  scope: { readonly epoch: bigint; readonly rootEpoch: bigint } = { epoch: 0n, rootEpoch: 0n },
 ) => {
   const leaves = (list: readonly Leaf[]) =>
     list.map((leaf) => ({
@@ -43,8 +44,8 @@ const frame = (
   const author = new GroupAuthor(
     {
       groupId,
-      epoch: 0n,
-      authorContextRoot: unhex(new Context(leaves(root ?? context)).root(0n)),
+      epoch: scope.epoch,
+      authorContextRoot: unhex(new Context(leaves(root ?? context)).root(scope.rootEpoch)),
       authorContext: leaves(context),
     },
     "map",
@@ -100,6 +101,8 @@ type Spec = {
   name: string;
   actor: string;
   counter: number;
+  epoch?: number;
+  rootEpoch?: number;
   context: { actor: string; counter: number; height: number }[];
 };
 type Step = {
@@ -116,6 +119,11 @@ const corpus: { cases: Case[] } = JSON.parse(
     "utf8",
   ),
 );
+
+const scopeOf = (spec: Spec) => ({
+  epoch: BigInt(spec.epoch ?? 0),
+  rootEpoch: BigInt(spec.rootEpoch ?? spec.epoch ?? 0),
+});
 
 const refusal = (run: () => void): string | undefined => {
   try {
@@ -142,6 +150,8 @@ describe("protocol/merge/closure", () => {
                 counter: BigInt(leaf.counter),
                 height: BigInt(leaf.height),
               })),
+              undefined,
+              scopeOf(spec),
             ),
           },
         ]),
@@ -190,6 +200,8 @@ describe("protocol/merge/closure through hosted rows", () => {
                 counter: BigInt(leaf.counter),
                 height: BigInt(leaf.height),
               })),
+              undefined,
+              scopeOf(spec),
             ),
           ),
         ]),
@@ -278,5 +290,96 @@ describe("a group row without a root", () => {
     await ctx.db.patch("groups", row._id, { root: undefined });
     const judged = new Admission(await Rows.open(ctx, field, [c0]), "map").judge([c0], new Set());
     expect(judged).toEqual({ unknown: true });
+  });
+});
+
+describe("a group naming another epoch", () => {
+  test("is refused foreignEpoch on replay and import alike, typed", () => {
+    const foreign = frame(BOB, 0n, [], undefined, { epoch: 1n, rootEpoch: 1n });
+    for (const path of ["replay", "import"] as const) {
+      const engine = new FieldEngine();
+      engine.import(frame(ALICE, 0n, []).slice().buffer, "doc");
+      const run = () =>
+        path === "replay"
+          ? engine.replay(foreign.slice().buffer)
+          : engine.import(foreign.slice().buffer, "doc");
+      expect(refusal(run), path).toBe("foreignEpoch");
+      expect(placed(engine), path).toEqual([`${ALICE}:0`]);
+    }
+  });
+});
+
+/**
+ * A fold carries the stored clock over the tail it appends, and the next read restores that
+ * clock beside the folded frames instead of replaying them. A tail group's cut must then be what
+ * the closure law joins: a push standing on it is placed, and one omitting its ancestor refused.
+ */
+describe("a clock extended over a folded tail", () => {
+  test("certifies a push whose heaviest head is a tail group from the restored clock", () => {
+    const CAROL = "000000000000000000000000000000c3";
+    const DAVE = "000000000000000000000000000000d4";
+    const a0 = Frame.decode(frame(ALICE, 0n, []));
+    const b0 = Frame.decode(frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 1n }]));
+    const checkpointed = new FieldEngine();
+    for (const each of [a0, b0]) checkpointed.import(each.bytes.slice().buffer, "doc");
+    const stored = checkpointed.exportClock();
+    const tail = Frame.decode(
+      frame(CAROL, 0n, [
+        { actorId: ALICE, counter: 0n, height: 1n },
+        { actorId: BOB, counter: 0n, height: 2n },
+      ]),
+    );
+    const clock = Clock.extend(stored, [
+      { group: tail.group, epoch: tail.epoch, root: tail.root, context: tail.context },
+    ]);
+    if (clock === undefined) throw new Error("the stored clock withholds nothing");
+    checkpointed.import(tail.bytes.slice().buffer, "doc");
+    const folded = checkpointed.snapshot();
+    if (folded === null) throw new Error("the fold fits one checkpoint");
+
+    const leaves = [
+      { actorId: ALICE, counter: 0n, height: 1n },
+      { actorId: BOB, counter: 0n, height: 2n },
+      { actorId: CAROL, counter: 0n, height: 3n },
+    ];
+    const restored = () => {
+      const engine = new FieldEngine();
+      engine.importCheckpoint(folded.slice().buffer, clock);
+      return engine;
+    };
+    const standing = Frame.decode(frame(DAVE, 0n, leaves));
+    expect(restored().admit("doc", [standing])).toMatchObject({
+      placed: [{ groupId: standing.group.id, height: 4n }],
+    });
+    const omitting = Frame.decode(frame(DAVE, 0n, [{ actorId: CAROL, counter: 0n, height: 3n }]));
+    expect(restored().admit("doc", [omitting])).toEqual({ refused: "contextMismatch" });
+  });
+});
+
+describe("a re-offered group beside its successor", () => {
+  test("certifies the successor from the held group's stored cut", async () => {
+    const ctx = forged<MutationCtx>(commitContext(database({})));
+    const field = await new Fields<MutationCtx>(ctx).create(
+      { table: "documents", rowId: "documents:1", field: "body" },
+      "doc",
+      0,
+    );
+    const effects = new Effects<MutationCtx>(ctx);
+    const a0 = Frame.decode(frame(ALICE, 0n, []));
+    const a1 = Frame.decode(frame(ALICE, 1n, [{ actorId: ALICE, counter: 0n, height: 1n }]));
+    const a2 = Frame.decode(frame(ALICE, 2n, [{ actorId: ALICE, counter: 1n, height: 2n }]));
+    for (const each of [a0, a1]) {
+      const judged = new Admission(await Rows.open(ctx, field, [each]), "map").judge(
+        [each],
+        new Set(),
+      );
+      if (!("placed" in judged)) throw new Error("the history was not placed");
+      await effects.append(field, `effect:${each.group.id}`, judged.placed);
+    }
+    const judged = new Admission(await Rows.open(ctx, field, [a1, a2]), "map").judge(
+      [a1, a2],
+      new Set(),
+    );
+    expect(judged).toMatchObject({ placed: [{ groupId: a2.group.id, height: 3n }] });
   });
 });

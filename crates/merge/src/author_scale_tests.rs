@@ -257,3 +257,31 @@ fn sequence_and_tree_moves_visit_the_edit_not_the_document() {
         );
     }
 }
+
+/// Appending one 16 KiB insert, as a paged field grows, visits the chunks that insert writes and
+/// no more: the last chunk splits at a fixed step past its label, so appends never relabel the
+/// order they extend.
+fn append_visits(chunks: usize) -> usize {
+    const CHUNK: usize = 16 * 1024;
+    let mut text = AuthorText::default();
+    let mut last = None;
+    let mut spent = 0;
+    for chunk in 0..chunks {
+        let written: Vec<RawScalar> = (0..CHUNK)
+            .map(|at| super::raw_scalar_at(&operation(chunk), at).expect("scalar offset fits"))
+            .collect();
+        spent = counted(|| text.insert(last.as_ref(), written.iter().copied()));
+        last = written.last().copied();
+    }
+    spent
+}
+
+#[test]
+fn appending_a_paged_chunk_visits_the_chunk_not_the_text() {
+    let (small, large) = (append_visits(16), append_visits(64));
+    println!("append visits at 16 chunks {small}, at 64 chunks {large}");
+    assert!(
+        large <= small + small / 4,
+        "an append grew with the text: {small} vs {large}"
+    );
+}

@@ -24,6 +24,23 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     protocol: {
+      author: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          action: string;
+          field: string;
+          intent:
+            | { delete: number; index: number; insert: string; op: "splice" }
+            | { delta: number; op: "add" }
+            | { op: "add" | "delete"; value: any };
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+        },
+        { actorId: string; applied: boolean; counter: string; groupId: string },
+        Name
+      >;
       causalRead: FunctionReference<
         "query",
         "internal",
@@ -83,6 +100,22 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           },
         Name
       >;
+      collect: FunctionReference<
+        "mutation",
+        "internal",
+        { fieldId: string; limit: number },
+        {
+          deleted: number;
+          held: Array<{
+            checkpointId?: string;
+            epoch: number;
+            reason: "restore" | "export" | "read";
+          }>;
+          invalidated: Array<string>;
+          isDone: boolean;
+        },
+        Name
+      >;
       commit: FunctionReference<
         "mutation",
         "internal",
@@ -135,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
+                  contractId: "sha256:55adc0a95ac6b41aa907befb53bff106e4ef345c4385a9e784cc0d2aef1c8173";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -210,7 +243,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
+                  contractId: "sha256:55adc0a95ac6b41aa907befb53bff106e4ef345c4385a9e784cc0d2aef1c8173";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -253,6 +286,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                               | "duplicateIdentity"
                               | "emptyGroup"
                               | "foreignEpoch"
+                              | "foreignField"
                               | "intentMismatch"
                               | "invalidTextMarkRange"
                               | "invalidUtf8"
@@ -398,6 +432,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "duplicateIdentity"
                     | "emptyGroup"
                     | "foreignEpoch"
+                    | "foreignField"
                     | "intentMismatch"
                     | "invalidTextMarkRange"
                     | "invalidUtf8"
@@ -474,6 +509,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      hold: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          checkpointId?: string;
+          epoch: number;
+          fieldId: string;
+          reason: "restore" | "export" | "read";
+          ttlMs: number;
+        },
+        string,
+        Name
+      >;
       materialize: FunctionReference<
         "query",
         "internal",
@@ -481,6 +529,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rows: Array<{ fields: Array<string>; rowId: string; table: string }>;
         },
         Array<{ rowId: string; table: string; values: any }>,
+        Name
+      >;
+      orphans: FunctionReference<
+        "mutation",
+        "internal",
+        { cursor: string | null; limit: number },
+        { cursor: string | null; deleted: number; isDone: boolean },
         Name
       >;
       progress: FunctionReference<
@@ -498,12 +553,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             disclosedFields?: Array<string>;
             fields: any;
             mergeFields: Array<string>;
+            mergeKinds: Array<"text" | "count" | "doc" | "set">;
             openedFields?: Array<string>;
             rowId: string;
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
+            contractId: "sha256:55adc0a95ac6b41aa907befb53bff106e4ef345c4385a9e784cc0d2aef1c8173";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -533,6 +589,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: "text" | "count" | "doc" | "set";
             latestCursor?: string;
             lazy?: true;
+            lineage: string;
             recent?: {
               after: string | null;
               effects: Array<{
@@ -546,6 +603,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
         },
+        Name
+      >;
+      release: FunctionReference<
+        "mutation",
+        "internal",
+        { holdId: string },
+        null,
+        Name
+      >;
+      schedule: FunctionReference<
+        "mutation",
+        "internal",
+        { fieldId: string; limit: number },
+        null,
         Name
       >;
     };
