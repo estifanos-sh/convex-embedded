@@ -120,7 +120,7 @@ class World {
   }
 
   component(): Record<FieldName, unknown> {
-    const engines = { canvas: new FieldEngine(), style: new FieldEngine() };
+    const engines = { canvas: new FieldEngine(0n), style: new FieldEngine(0n) };
     for (const { field, update } of this.log) engines[field].replay(update);
     return { canvas: engines.canvas.materialize("doc"), style: engines.style.materialize("doc") };
   }

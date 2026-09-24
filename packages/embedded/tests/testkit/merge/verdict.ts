@@ -201,6 +201,12 @@ export type Path = {
   readonly run: (production: Production) => Promise<Outcome | string>;
 };
 
+/** The epoch a field holding this corpus case is at: its first frame's. */
+const fieldEpoch = ({ accepted, attempt }: Production): bigint => {
+  const frame = unhex(first([...accepted, ...attempt]));
+  return frame.length >= 36 ? new DataView(frame.buffer, frame.byteOffset).getBigUint64(28) : 0n;
+};
+
 export const hostedPaths: readonly Path[] = [
   {
     name: "structural",
@@ -211,8 +217,9 @@ export const hostedPaths: readonly Path[] = [
   },
   {
     name: "import",
-    async run({ field, accepted, attempt }) {
-      const engine = new FieldEngine();
+    async run(production) {
+      const { field, accepted, attempt } = production;
+      const engine = new FieldEngine(fieldEpoch(production));
       if (accepted.length > 0) engine.import(update(bytes(accepted)), field);
       const before = readable(() => engine.materialize(field));
       if ("error" in before) return `accepted prefix unreadable: ${before.error}`;
@@ -230,8 +237,9 @@ export const hostedPaths: readonly Path[] = [
   },
   {
     name: "checkpoint",
-    async run({ field, accepted, attempt }) {
-      const engine = new FieldEngine();
+    async run(production) {
+      const { field, accepted, attempt } = production;
+      const engine = new FieldEngine(fieldEpoch(production));
       if (accepted.length > 0)
         engine.importCheckpoint(container(bytes(accepted)).buffer, undefined);
       const before = readable(() => engine.materialize(field));

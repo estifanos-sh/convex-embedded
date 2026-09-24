@@ -438,7 +438,7 @@ describe("native storage details", () => {
     );
     expect(first(stale).requirements).toHaveLength(1);
     expect(first(unrelated).requirements).toHaveLength(2);
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     component.replay(first(published));
     // The stale group stands on the reassignment, so it waits for it rather than being judged.
     expect(component.admit("doc", stale)).toEqual({ deferred: true });
@@ -511,7 +511,7 @@ describe("native storage details", () => {
     if (stale === undefined || unrelated === undefined) throw new Error("five groups published");
     const [firstAdd, secondAdd, reAdded] = published;
     if (!firstAdd || !secondAdd || !reAdded) throw new Error("adds published");
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     component.replay(firstAdd);
     component.replay(secondAdd);
     expect(component.admit("set", stale)).toEqual({ deferred: true });
@@ -682,7 +682,7 @@ describe("native storage details", () => {
     const [, , , stale, current] = published.map((bytes) =>
       Update.frames(Update.decode(new Uint8Array(bytes))),
     );
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     for (const update of published.slice(0, 3)) component.replay(update);
     expect(holds(component, "doc", stale)).toBe(false);
     component.replay(last(published.slice(0, 4)));
@@ -782,7 +782,7 @@ describe("native storage details", () => {
     const judged = async (observation: typeof seen | typeof letters) => {
       const before = published.length;
       await guarded(observation);
-      const component = new FieldEngine();
+      const component = new FieldEngine(0n);
       for (const update of published.slice(0, before)) component.replay(update);
       const candidate = published[before];
       if (candidate === undefined) throw new Error("the requiring group was published");
@@ -957,7 +957,7 @@ describe("native storage details", () => {
       return null;
     });
 
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     for (const update of published) component.import(update);
     expect(await store.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual(
       component.materialize("doc"),
@@ -1013,7 +1013,7 @@ describe("native storage details", () => {
         group.map.assign({ target: group.root, key: "probe", value: before });
         return null;
       });
-      const component = new FieldEngine();
+      const component = new FieldEngine(0n);
       for (const update of published.slice(0, before)) component.import(update);
       const frames = Update.frames(
         Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))),
@@ -1105,7 +1105,7 @@ describe("native storage details", () => {
     await expect(guarded({ ...there, target: first })).rejects.toThrow(/InvalidReference/);
     const before = published.length;
     await guarded(here);
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     for (const update of published.slice(0, before)) component.import(update);
     const frames = Update.frames(
       Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))),
@@ -1133,7 +1133,7 @@ describe("native storage details", () => {
         await store.commit(staged.batch());
       },
     );
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     const admitted = () => {
       for (const update of published.splice(0)) component.replay(update);
     };
@@ -1457,7 +1457,7 @@ describe("native storage details", () => {
     });
     const [effect] = result.mergeOps ?? [];
     if (effect === undefined) throw new Error("the splice wrote no merge effect");
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     await expect(
       engine.verify(
         {
@@ -1580,7 +1580,7 @@ describe("native storage details", () => {
     expect(committed.map((payload) => Uint8Array.from(Buffer.from(payload, "base64")))).toEqual(
       published.map((update) => new Uint8Array(update)),
     );
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     component.import(first(published));
     expect(component.materialize("doc")).toEqual({ body: "abc" });
     component.import(last(published));
@@ -1763,7 +1763,7 @@ describe("native storage details", () => {
     expect(Uint8Array.from(Buffer.from(first(committed), "base64"))).toEqual(
       new Uint8Array(first(published)),
     );
-    const component = new FieldEngine();
+    const component = new FieldEngine(0n);
     component.import(first(published));
     expect(component.materialize("doc")).toEqual({
       cell: "registered",
@@ -2731,7 +2731,7 @@ const deliverEverywhere = async (
   epoch?: bigint,
 ) => {
   const device = await deviceField(name, kind);
-  const hosted = new FieldEngine();
+  const hosted = new FieldEngine(0n);
   const refused: { device: string[]; hosted: string[] } = { device: [], hosted: [] };
   const code = (error: unknown) => /(\w+)$/.exec(String(error))?.[1] ?? String(error);
   for (const hex of groups) {
@@ -3164,7 +3164,7 @@ describe("inert operations", () => {
         () => "admitted",
         (error: unknown) => /refused (\w+)/.exec(String(error))?.[1] ?? String(error),
       );
-      const judged = new FieldEngine().admit("doc", [first(Update.frames(Update.decode(bytes)))]);
+      const judged = new FieldEngine(0n).admit("doc", [first(Update.frames(Update.decode(bytes)))]);
       const hosted = "refused" in judged ? judged.refused : "admitted";
       expect([device, hosted]).toEqual([expected, expected]);
       await handle.close();

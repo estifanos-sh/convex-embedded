@@ -657,6 +657,18 @@ pub struct Requirement {
     /// For a point slot, the operation that must hold the slot, or `None` when it must be
     /// empty. A range holds by members and carries none.
     pub operation: Option<String>,
+    /// For a range, the placements (sequence) or scalars (text) that must be exactly its visible
+    /// members, in order.
+    pub members: Vec<String>,
+}
+
+/// One end of a range: a stable gap beside an anchor, never an index. `left` sticks to the
+/// member before the gap, and a gap at a container's end names no member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Boundary {
+    pub left: bool,
+    /// The placement or scalar the gap sticks to; `None` at the start (left) or end (right).
+    pub anchor: Option<String>,
 }
 
 /// The slot a requirement reads, as its selector names it.
@@ -668,7 +680,11 @@ pub enum Slot {
     Node(String),
     Element(String),
     /// A sequence or text range, held by the members between two stable boundaries.
-    Range,
+    Range {
+        text: bool,
+        from: Boundary,
+        to: Boundary,
+    },
 }
 
 /// `0x12 || address || selector || holds || evidence`, answering the slot it names — the address
@@ -699,19 +715,17 @@ fn read_requirement(
             } else {
                 SCALAR_ID_BYTES
             };
-            read_boundary(reader, width)?;
-            read_boundary(reader, width)?;
-            (Slot::Range, Some(width))
+            let from = read_boundary(reader, width)?;
+            let to = read_boundary(reader, width)?;
+            let text = width == SCALAR_ID_BYTES;
+            (Slot::Range { text, from, to }, Some(width))
         }
         _ => return Err(WireError::UnknownTag),
     };
     let slot = at[..at.len() - reader.rest().len()].to_vec();
-    let operation = match (reader.byte()?, range) {
-        (0x00, None) => read_optional_operation(reader)?,
-        (0x01, Some(width)) => {
-            read_members(reader, width)?;
-            None
-        }
+    let (operation, members) = match (reader.byte()?, range) {
+        (0x00, None) => (read_optional_operation(reader)?, Vec::new()),
+        (0x01, Some(width)) => (None, read_members(reader, width)?),
         (0x00 | 0x01, _) => return Err(WireError::NonCanonical),
         _ => return Err(WireError::UnknownTag),
     };
@@ -721,48 +735,53 @@ fn read_requirement(
             container,
             slot: selector,
             operation,
+            members,
         },
     ))
 }
 
 /// One range member or anchor: a placement, or a scalar within its insert's offset bound.
-fn read_member(reader: &mut Reader<'_>, width: usize) -> Result<Vec<u8>, WireError> {
+fn read_member(reader: &mut Reader<'_>, width: usize) -> Result<String, WireError> {
     let member = read_identity(reader, width)?;
     if width == SCALAR_ID_BYTES {
         check_scalar_offset(&member)?;
+        return Ok(scalar_text(&member));
     }
-    Ok(member)
+    Ok(operation_text(&member))
 }
 
 /// `affinity || anchor`. A left gap cannot sit at the end nor a right gap at the start: each has
 /// exactly one spelling, the one that sticks to the member beside it.
-fn read_boundary(reader: &mut Reader<'_>, width: usize) -> Result<(), WireError> {
+fn read_boundary(reader: &mut Reader<'_>, width: usize) -> Result<Boundary, WireError> {
     let left = match reader.byte()? {
         0x00 => true,
         0x01 => false,
         _ => return Err(WireError::UnknownTag),
     };
-    match reader.byte()? {
-        0x00 if left => Ok(()),
-        0x01 if !left => Ok(()),
-        0x00 | 0x01 => Err(WireError::NonCanonical),
-        0x02 => read_member(reader, width).map(|_| ()),
-        _ => Err(WireError::UnknownTag),
-    }
+    let anchor = match reader.byte()? {
+        0x00 if left => None,
+        0x01 if !left => None,
+        0x00 | 0x01 => return Err(WireError::NonCanonical),
+        0x02 => Some(read_member(reader, width)?),
+        _ => return Err(WireError::UnknownTag),
+    };
+    Ok(Boundary { left, anchor })
 }
 
-fn read_members(reader: &mut Reader<'_>, width: usize) -> Result<(), WireError> {
+fn read_members(reader: &mut Reader<'_>, width: usize) -> Result<Vec<String>, WireError> {
     let count = reader.vu32()?;
     if count > MAX_RANGE_MEMBERS {
         return Err(WireError::LimitExceeded);
     }
-    let mut seen = std::collections::HashSet::with_capacity(count);
+    let mut members = Vec::with_capacity(count);
     for _ in 0..count {
-        if !seen.insert(read_member(reader, width)?) {
+        let member = read_member(reader, width)?;
+        if members.contains(&member) {
             return Err(WireError::NonCanonical);
         }
+        members.push(member);
     }
-    Ok(())
+    Ok(members)
 }
 
 fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Operation, WireError> {

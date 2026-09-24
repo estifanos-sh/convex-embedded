@@ -188,7 +188,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       const epoch = field ? field.epoch + 1 : prior === undefined ? 0 : prior + 1;
       await fields.lineage(address, epoch);
       const admitted = await this.#admitted(field, kept);
-      const engine = new FieldEngine();
+      const engine = new FieldEngine(BigInt(epoch));
       if (kept.byteLength > 0) {
         typed(() =>
           engine.import(Update.rekey(new Uint8Array(kept), BigInt(epoch)).buffer, link.kind),

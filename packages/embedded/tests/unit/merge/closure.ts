@@ -58,7 +58,7 @@ const placed = (engine: FieldEngine) => engine.groupHeights().map(({ groupId }) 
 
 describe("a waiting group is judged again when its leaf arrives", () => {
   test("a wrong context digest stays unplaced", () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const forged = frame(
       BOB,
       0n,
@@ -75,7 +75,7 @@ describe("a waiting group is judged again when its leaf arrives", () => {
   });
 
   test("a wrong leaf height stays unplaced", () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const forged = frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 7n }]);
     engine.import(forged.slice().buffer, "doc");
     try {
@@ -87,7 +87,7 @@ describe("a waiting group is judged again when its leaf arrives", () => {
   });
 
   test("an honest waiting group is placed once its leaf arrives", () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     engine.import(
       frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 1n }]).slice().buffer,
       "doc",
@@ -156,12 +156,12 @@ describe("protocol/merge/closure", () => {
           },
         ]),
       );
-      let engine = new FieldEngine();
+      let engine = new FieldEngine(0n);
       for (const step of steps) {
         if (step.restart === true) {
           const snapshot = engine.snapshot();
           const clock = engine.exportClock();
-          engine = new FieldEngine();
+          engine = new FieldEngine(0n);
           if (snapshot !== null) engine.importCheckpoint(snapshot.slice().buffer, clock);
           continue;
         }
@@ -297,7 +297,7 @@ describe("a group naming another epoch", () => {
   test("is refused foreignEpoch on replay and import alike, typed", () => {
     const foreign = frame(BOB, 0n, [], undefined, { epoch: 1n, rootEpoch: 1n });
     for (const path of ["replay", "import"] as const) {
-      const engine = new FieldEngine();
+      const engine = new FieldEngine(0n);
       engine.import(frame(ALICE, 0n, []).slice().buffer, "doc");
       const run = () =>
         path === "replay"
@@ -320,7 +320,7 @@ describe("a clock extended over a folded tail", () => {
     const DAVE = "000000000000000000000000000000d4";
     const a0 = Frame.decode(frame(ALICE, 0n, []));
     const b0 = Frame.decode(frame(BOB, 0n, [{ actorId: ALICE, counter: 0n, height: 1n }]));
-    const checkpointed = new FieldEngine();
+    const checkpointed = new FieldEngine(0n);
     for (const each of [a0, b0]) checkpointed.import(each.bytes.slice().buffer, "doc");
     const stored = checkpointed.exportClock();
     const tail = Frame.decode(
@@ -343,7 +343,7 @@ describe("a clock extended over a folded tail", () => {
       { actorId: CAROL, counter: 0n, height: 3n },
     ];
     const restored = () => {
-      const engine = new FieldEngine();
+      const engine = new FieldEngine(0n);
       engine.importCheckpoint(folded.slice().buffer, clock);
       return engine;
     };

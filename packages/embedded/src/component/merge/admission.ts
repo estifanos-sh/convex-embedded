@@ -213,7 +213,7 @@ export class Admission {
   #frame(pending: Pending, frame: Frame, later: ReadonlySet<string>): Verdict {
     const { group } = frame;
     const history = this.#history;
-    if (history.epoch !== undefined && group.epoch !== history.epoch) {
+    if (group.epoch !== history.epoch) {
       return { refused: "foreignEpoch" };
     }
     const existing = history.held(group.id);

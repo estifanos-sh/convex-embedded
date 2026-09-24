@@ -225,58 +225,102 @@ impl Engine {
     }
 
     /// Whether every requirement holds on this field as it stands, as
-    /// `packages/embedded/src/component/merge/engine.ts` judges a push: a point slot is held by
-    /// exactly the named operation, or by none when it must be empty, and a slot in a container
-    /// that is not active, or not of the kind the selector reads, holds nothing it could name.
+    /// `packages/embedded/src/component/merge/engine.ts` judges a push, so device and host share
+    /// one law. A point slot is held by exactly the named operation, or by none when it must be
+    /// empty: a cell or key by its winning assignment, a set member by its live adds, an element or
+    /// node by the placement that positions it. A range holds when its visible members between the
+    /// two stable gaps are exactly the listed ones, in order; a gap whose anchor is not a
+    /// placement or scalar of the container, or gaps out of order, hold nothing. A slot in a
+    /// container that is not active, or not of the kind the selector reads, holds nothing it could
+    /// name.
     ///
     /// A device asks this of its own group before landing it, so a stale requirement lands nothing
-    /// and is refused early. Tree nodes and ranges are left to the host: the device renders a node's
-    /// placement and a range's members through reads this law does not yet share.
+    /// and is refused early.
     pub fn require(&self, requirements: &[crate::Requirement]) -> Result<(), Refusal> {
-        for requirement in requirements {
+        let held = |requirement: &crate::Requirement| {
             let state = self
                 .active
                 .contains(&requirement.container)
                 .then(|| self.slots.get(&requirement.container))
                 .flatten()
-                .map(|slot| &slot.out);
-            let holders: Option<Vec<String>> = match (&requirement.slot, state) {
-                (crate::Slot::Node(_) | crate::Slot::Range, _) => continue,
-                (crate::Slot::Cell, Some(super::KindState::Cell(cell))) => Some(
-                    cell.entry()
-                        .map(|entry| entry.operation_id)
-                        .into_iter()
-                        .collect(),
-                ),
-                (crate::Slot::Map(key), Some(super::KindState::Map(map))) => Some(
-                    map.entry(key)
-                        .map(|entry| entry.operation_id)
-                        .into_iter()
-                        .collect(),
-                ),
-                (crate::Slot::Set(member), Some(super::KindState::Set(set))) => {
-                    Some(set.holders(member).into_iter().map(str::to_owned).collect())
+                .map(|slot| &slot.out)?;
+            let holders = match (&requirement.slot, state) {
+                (crate::Slot::Cell, super::KindState::Cell(cell)) => cell
+                    .entry()
+                    .map(|entry| entry.operation_id)
+                    .into_iter()
+                    .collect(),
+                (crate::Slot::Map(key), super::KindState::Map(map)) => map
+                    .entry(key)
+                    .map(|entry| entry.operation_id)
+                    .into_iter()
+                    .collect(),
+                (crate::Slot::Set(member), super::KindState::Set(set)) => {
+                    set.holders(member).into_iter().map(str::to_owned).collect()
                 }
-                (crate::Slot::Element(element), Some(super::KindState::Sequence(sequence))) => {
-                    Some(
-                        sequence
-                            .entry(element)
-                            .map(|entry| entry.position_id)
+                (crate::Slot::Element(element), super::KindState::Sequence(sequence)) => sequence
+                    .entry(element)
+                    .map(|entry| entry.position_id)
+                    .into_iter()
+                    .collect(),
+                (crate::Slot::Node(node), super::KindState::Tree(tree)) => tree
+                    .entries()
+                    .into_iter()
+                    .find(|entry| entry.node_id == *node)
+                    .map(|entry| entry.position_id)
+                    .into_iter()
+                    .collect(),
+                (
+                    crate::Slot::Range {
+                        text: false,
+                        from,
+                        to,
+                    },
+                    super::KindState::Sequence(sequence),
+                ) => {
+                    let (start, end) = span(sequence.length(), from, to, |anchor, affinity| {
+                        sequence.position_index(anchor, affinity)
+                    })?;
+                    let (_, entries) = sequence.page(start, end - start);
+                    return Some(
+                        entries
                             .into_iter()
-                            .collect(),
-                    )
+                            .map(|entry| entry.position_id)
+                            .eq(requirement.members.iter().cloned()),
+                    );
                 }
-                _ => None,
+                (
+                    crate::Slot::Range {
+                        text: true,
+                        from,
+                        to,
+                    },
+                    super::KindState::Text(text),
+                ) => {
+                    let (start, end) = span(text.length(), from, to, |anchor, affinity| {
+                        text.position_index(anchor, affinity)
+                    })?;
+                    let scalars: Option<Vec<String>> = (start..end)
+                        .map(|index| text.scalar_at(index).map(|scalar| scalar.scalar_id))
+                        .collect();
+                    return Some(scalars? == requirement.members);
+                }
+                _ => return None,
             };
-            let held = holders.is_some_and(|holders| match &requirement.operation {
+            let holders: Vec<String> = holders;
+            Some(match &requirement.operation {
                 None => holders.is_empty(),
                 Some(operation) => holders.contains(operation),
-            });
-            if !held {
-                return Err(Refusal::RequirementNotHeld);
-            }
+            })
+        };
+        if requirements
+            .iter()
+            .all(|requirement| held(requirement) == Some(true))
+        {
+            Ok(())
+        } else {
+            Err(Refusal::RequirementNotHeld)
         }
-        Ok(())
     }
 
     /// Whether this engine holds `group_id`, applied or withheld.
@@ -826,4 +870,27 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
         }
     }
     Ok(())
+}
+
+/// The visible indexes a range's two gaps bound, or `None` when either names no gap of the
+/// container or they are out of order.
+fn span(
+    length: usize,
+    from: &crate::wire::Boundary,
+    to: &crate::wire::Boundary,
+    index: impl Fn(&str, crate::token::PositionAffinity) -> Option<usize>,
+) -> Option<(usize, usize)> {
+    let cut = |boundary: &crate::wire::Boundary| match &boundary.anchor {
+        None => Some(if boundary.left { 0 } else { length }),
+        Some(anchor) => index(
+            anchor,
+            if boundary.left {
+                crate::token::PositionAffinity::Left
+            } else {
+                crate::token::PositionAffinity::Right
+            },
+        ),
+    };
+    let (start, end) = (cut(from)?, cut(to)?);
+    (start <= end).then_some((start, end))
 }

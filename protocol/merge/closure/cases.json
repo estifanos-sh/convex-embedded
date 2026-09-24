@@ -818,6 +818,41 @@
           }
         }
       ]
+    },
+    {
+      "name": "an empty field refuses a first group of another epoch",
+      "shape": "mixed scope",
+      "groups": [
+        {
+          "name": "b0",
+          "actor": "000000000000000000000000000000b2",
+          "counter": 0,
+          "context": [],
+          "epoch": 1
+        },
+        {
+          "name": "a0",
+          "actor": "000000000000000000000000000000a1",
+          "counter": 0,
+          "context": []
+        }
+      ],
+      "steps": [
+        {
+          "deliver": "b0",
+          "refused": "foreignEpoch",
+          "states": {
+            "b0": "unplaced"
+          }
+        },
+        {
+          "deliver": "a0",
+          "states": {
+            "a0": "placed",
+            "b0": "unplaced"
+          }
+        }
+      ]
     }
   ]
 }

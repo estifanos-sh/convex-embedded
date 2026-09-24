@@ -64,13 +64,13 @@ function delivery() {
 
 describe("withheld dependency bytes across publication cuts", () => {
   const { frames, pending, late } = delivery();
-  const whole = new FieldEngine();
+  const whole = new FieldEngine(0n);
   for (const frame of frames) whole.import(buffer(frame));
 
   test.each(frames.map((_, cut) => cut + 1))(
     "a checkpoint published after %i deliveries restores and resumes to the whole field",
     (cut) => {
-      const source = new FieldEngine();
+      const source = new FieldEngine(0n);
       for (const frame of frames.slice(0, cut)) source.import(buffer(frame));
       const bytes = source.snapshot();
       if (bytes === null) throw new Error("snapshot missing");
@@ -79,7 +79,7 @@ describe("withheld dependency bytes across publication cuts", () => {
       expect(new Checkpoint(frames.slice(0, cut)).encode()).toEqual(bytes);
 
       // A fresh process holds the withheld bytes as withheld, and releases them when `late` lands.
-      const restored = new FieldEngine();
+      const restored = new FieldEngine(0n);
       restored.importCheckpoint(bytes.buffer, source.exportClock());
       expect(restored.held(pending.group.id)?.withheld ?? false).toBe(withheld.length > 0);
       expect(restored.snapshot()).toEqual(bytes);
@@ -93,7 +93,7 @@ describe("withheld dependency bytes across publication cuts", () => {
   );
 
   test("a stored clock that withholds cannot be carried without the frame it withholds", () => {
-    const source = new FieldEngine();
+    const source = new FieldEngine(0n);
     for (const frame of frames.slice(0, 2)) source.import(buffer(frame));
     expect(clockOf(source).withheld).toEqual([pending.group.id]);
     expect(
@@ -104,7 +104,7 @@ describe("withheld dependency bytes across publication cuts", () => {
   });
 
   test("a carried clock equals the clock of replaying the frames it was carried over", () => {
-    const source = new FieldEngine();
+    const source = new FieldEngine(0n);
     source.import(buffer(frames[0] ?? pending));
     const carried = Clock.extend(
       source.exportClock(),
@@ -115,7 +115,7 @@ describe("withheld dependency bytes across publication cuts", () => {
         context: frame.context,
       })),
     );
-    const replayed = new FieldEngine();
+    const replayed = new FieldEngine(0n);
     for (const frame of [frames[0] ?? pending, late, pending, frames[2] ?? late, frames[4] ?? late])
       replayed.import(buffer(frame));
     expect(new Uint8Array(carried ?? new ArrayBuffer(0))).toEqual(

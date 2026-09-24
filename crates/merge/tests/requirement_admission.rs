@@ -6,9 +6,10 @@
 use std::{fs, path::PathBuf};
 
 use merge::protocol::{CanonicalValue, Container, ContainerKind};
+use merge::token::{PositionAffinity, PositionAnchor};
 use merge::{
-    bytes::hex, decode_group, decode_requirements, encode_group, AuthoredOperation, Engine,
-    GroupHeader, Holds, Selector,
+    bytes::hex, decode_group, decode_requirements, encode_group, AuthoredOperation, Boundary,
+    Engine, GroupHeader, Holds, Selector,
 };
 use serde_json::{json, Value};
 
@@ -45,9 +46,14 @@ fn actor(index: u8) -> [u8; 16] {
 }
 
 fn operation(index: u8, counter: u64) -> [u8; 25] {
+    ordinal(index, counter, 0)
+}
+
+fn ordinal(index: u8, counter: u64, ordinal: u8) -> [u8; 25] {
     let mut id = [0u8; 25];
     id[..16].copy_from_slice(&actor(index));
     id[16..24].copy_from_slice(&counter.to_be_bytes());
+    id[24] = ordinal;
     id
 }
 
@@ -56,6 +62,56 @@ fn require(selector: Selector, evidence: Option<[u8; 25]>) -> AuthoredOperation 
         container: None,
         selector,
         holds: Holds::Operation(evidence),
+    }
+}
+
+fn id(operation: [u8; 25]) -> String {
+    format!(
+        "{}:{}:{}",
+        hex(&operation[..16]),
+        u64::from_be_bytes(operation[16..24].try_into().expect("counter")),
+        operation[24]
+    )
+}
+
+fn scalar(operation: [u8; 25], offset: u16) -> [u8; 27] {
+    let mut id = [0; 27];
+    id[..25].copy_from_slice(&operation);
+    id[25..].copy_from_slice(&offset.to_be_bytes());
+    id
+}
+
+fn gap(left: bool, anchor: PositionAnchor) -> Boundary {
+    Boundary {
+        affinity: if left {
+            PositionAffinity::Left
+        } else {
+            PositionAffinity::Right
+        },
+        anchor,
+    }
+}
+
+/// A container of `kind` created and published under `key` of the root map.
+fn published(key: &str, code: u8, kind: ContainerKind, create: [u8; 25]) -> Vec<AuthoredOperation> {
+    vec![
+        AuthoredOperation::ContainerCreate { kind: code },
+        AuthoredOperation::MapAssign {
+            container: None,
+            key: key.to_owned(),
+            value: CanonicalValue::Container {
+                container_id: id(create),
+                kind,
+            },
+        },
+    ]
+}
+
+fn touch() -> AuthoredOperation {
+    AuthoredOperation::MapAssign {
+        container: None,
+        key: "touch".to_owned(),
+        value: text("t"),
     }
 }
 
@@ -127,13 +183,249 @@ fn cases() -> Vec<Case> {
             held: false,
         },
     ]
+    .into_iter()
+    .chain(placed())
+    .collect()
+}
+
+/// Requirements on placements and ranges: a sequence element, a tree node, a sequence range, and
+/// a text range, each held and each made stale by a later move or retraction.
+fn placed() -> Vec<Case> {
+    let list = ordinal(1, 0, 0);
+    let [a, b] = [0, 1].map(|at| ordinal(1, 1, at));
+    let sequence = || {
+        vec![
+            (1, 0, published("list", 4, ContainerKind::Sequence, list)),
+            (
+                1,
+                1,
+                vec![
+                    AuthoredOperation::SequenceInsert {
+                        container: Some(list),
+                        after: None,
+                        value: text("a"),
+                    },
+                    AuthoredOperation::SequenceInsert {
+                        container: Some(list),
+                        after: Some(a),
+                        value: text("b"),
+                    },
+                ],
+            ),
+        ]
+    };
+    let moved = || {
+        let mut history = sequence();
+        history.push((
+            2,
+            0,
+            vec![AuthoredOperation::SequenceMove {
+                container: Some(list),
+                element: a,
+                after: Some(b),
+            }],
+        ));
+        history
+    };
+    let element = |evidence| {
+        vec![
+            touch(),
+            AuthoredOperation::Require {
+                container: Some(list),
+                selector: Selector::Element(a),
+                holds: Holds::Operation(Some(evidence)),
+            },
+        ]
+    };
+    let range = |members: Vec<[u8; 25]>| {
+        vec![
+            touch(),
+            AuthoredOperation::Require {
+                container: Some(list),
+                selector: Selector::SequenceRange {
+                    from: gap(true, PositionAnchor::Start),
+                    to: gap(false, PositionAnchor::End),
+                },
+                holds: Holds::Placements(members),
+            },
+        ]
+    };
+    let tree = ordinal(1, 0, 0);
+    let node = ordinal(1, 1, 0);
+    let planted = || {
+        vec![
+            (1, 0, published("tree", 6, ContainerKind::Tree, tree)),
+            (
+                1,
+                1,
+                vec![AuthoredOperation::TreeInsert {
+                    container: Some(tree),
+                    parent: None,
+                    after: None,
+                    value: text("n"),
+                }],
+            ),
+        ]
+    };
+    let replanted = || {
+        let mut history = planted();
+        history.push((
+            2,
+            0,
+            vec![
+                AuthoredOperation::TreeInsert {
+                    container: Some(tree),
+                    parent: None,
+                    after: None,
+                    value: text("m"),
+                },
+                AuthoredOperation::TreeMove {
+                    container: Some(tree),
+                    node,
+                    parent: Some(ordinal(2, 0, 0)),
+                    after: None,
+                },
+            ],
+        ));
+        history
+    };
+    let rooted = || {
+        vec![
+            touch(),
+            AuthoredOperation::Require {
+                container: Some(tree),
+                selector: Selector::Node(node),
+                holds: Holds::Operation(Some(node)),
+            },
+        ]
+    };
+    let typed = ordinal(1, 0, 0);
+    let written = || {
+        vec![(
+            1,
+            0,
+            vec![AuthoredOperation::TextInsert {
+                container: None,
+                after: None,
+                text: "abc".to_owned(),
+            }],
+        )]
+    };
+    let struck = || {
+        let mut history = written();
+        history.push((
+            2,
+            0,
+            vec![AuthoredOperation::TextRetract {
+                container: None,
+                scalars: vec![scalar(typed, 1)],
+            }],
+        ));
+        history
+    };
+    let span = |from, members: Vec<u16>| {
+        vec![
+            AuthoredOperation::TextInsert {
+                container: None,
+                after: Some(scalar(typed, 2)),
+                text: "x".to_owned(),
+            },
+            AuthoredOperation::Require {
+                container: None,
+                selector: Selector::TextRange {
+                    from,
+                    to: gap(false, PositionAnchor::End),
+                },
+                holds: Holds::Scalars(members.into_iter().map(|at| scalar(typed, at)).collect()),
+            },
+        ]
+    };
+    vec![
+        Case {
+            name: "an element held by its insert",
+            kind: "doc",
+            history: sequence(),
+            candidate: element(a),
+            held: true,
+        },
+        Case {
+            name: "an element a later move repositioned",
+            kind: "doc",
+            history: moved(),
+            candidate: element(a),
+            held: false,
+        },
+        Case {
+            name: "an element held by the move that repositioned it",
+            kind: "doc",
+            history: moved(),
+            candidate: element(ordinal(2, 0, 0)),
+            held: true,
+        },
+        Case {
+            name: "a node held by its insert",
+            kind: "doc",
+            history: planted(),
+            candidate: rooted(),
+            held: true,
+        },
+        Case {
+            name: "a node a later move reparented",
+            kind: "doc",
+            history: replanted(),
+            candidate: rooted(),
+            held: false,
+        },
+        Case {
+            name: "a sequence range whose members are unchanged",
+            kind: "doc",
+            history: sequence(),
+            candidate: range(vec![a, b]),
+            held: true,
+        },
+        Case {
+            name: "a sequence range a move reordered",
+            kind: "doc",
+            history: moved(),
+            candidate: range(vec![a, b]),
+            held: false,
+        },
+        Case {
+            name: "a sequence range read after the move",
+            kind: "doc",
+            history: moved(),
+            candidate: range(vec![b, ordinal(2, 0, 0)]),
+            held: true,
+        },
+        Case {
+            name: "a text range whose scalars are all shown",
+            kind: "text",
+            history: written(),
+            candidate: span(gap(true, PositionAnchor::Start), vec![0, 1, 2]),
+            held: true,
+        },
+        Case {
+            name: "a text range a retraction thinned",
+            kind: "text",
+            history: struck(),
+            candidate: span(gap(true, PositionAnchor::Start), vec![0, 1, 2]),
+            held: false,
+        },
+        Case {
+            name: "a text range after a scalar's gap",
+            kind: "text",
+            history: struck(),
+            candidate: span(gap(true, PositionAnchor::Scalar(scalar(typed, 0))), vec![2]),
+            held: true,
+        },
+    ]
 }
 
 fn root(kind: &str) -> ContainerKind {
-    if kind == "set" {
-        ContainerKind::Set
-    } else {
-        ContainerKind::Map
+    match kind {
+        "set" => ContainerKind::Set,
+        "text" => ContainerKind::Text,
+        _ => ContainerKind::Map,
     }
 }
 

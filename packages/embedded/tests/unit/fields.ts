@@ -21,7 +21,7 @@ const engines = vi.hoisted(() => {
    * admission: bytes a plumbing test invents never decode, and only real frames reach it.
    */
   const real: {
-    engine?: new () => {
+    engine?: new (epoch: bigint) => {
       admit: Function;
       replay: Function;
       import: Function;
@@ -29,11 +29,11 @@ const engines = vi.hoisted(() => {
       snapshot: () => Uint8Array | null;
     };
   } = {};
-  function FieldEngine() {
+  function FieldEngine(epoch: bigint) {
     created.push("field");
     let sources = 0;
     let bytes = 0;
-    const inner = real.engine === undefined ? undefined : new real.engine();
+    const inner = real.engine === undefined ? undefined : new real.engine(epoch);
     const shadow = (feed: () => void) => {
       try {
         feed();

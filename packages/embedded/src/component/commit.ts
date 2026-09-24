@@ -232,7 +232,7 @@ export class Commit {
       const { group } = Frame.decode(new Uint8Array(prior.bytes));
       return { groupId: group.id, actorId, counter: group.counter, applied: false };
     }
-    const engine = found ? (await this.#fields.fold(found)).engine : new FieldEngine();
+    const engine = found ? (await this.#fields.fold(found)).engine : new FieldEngine(BigInt(epoch));
     let authored: Frame | undefined;
     try {
       authored = await engine.author(request.kind, unhex(actorId), request.intent);

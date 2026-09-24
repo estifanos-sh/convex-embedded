@@ -52,11 +52,11 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
     { actor: actor(1), counter: 0n, height: 1n },
     { actor: actor(2), counter: 0n, height: 2n },
   ]);
-  const origin = new FieldEngine();
+  const origin = new FieldEngine(3n);
   origin.import(checkpoint([first, second, third]).buffer);
 
   const carried = Update.rekey(checkpoint([first, second, third]), 7n);
-  const restored = new FieldEngine();
+  const restored = new FieldEngine(7n);
   restored.import(carried.buffer);
 
   const heights = (engine: FieldEngine) =>

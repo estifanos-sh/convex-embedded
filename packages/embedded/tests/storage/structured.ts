@@ -119,7 +119,7 @@ class World {
   }
 
   component(field: FieldName = "doc"): unknown {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     for (const entry of this.log) if (entry.field === field) engine.replay(entry.update);
     return engine.materialize("doc");
   }

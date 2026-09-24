@@ -99,7 +99,7 @@ class World {
   }
 
   component(): Record<FieldName, unknown> {
-    const engines = Object.fromEntries(FIELDS.map((field) => [field, new FieldEngine()]));
+    const engines = Object.fromEntries(FIELDS.map((field) => [field, new FieldEngine(0n)]));
     for (const { field, update } of this.log) engines[field]?.replay(update);
     return Object.fromEntries(
       FIELDS.map((field) => [field, engines[field]?.materialize("doc")]),

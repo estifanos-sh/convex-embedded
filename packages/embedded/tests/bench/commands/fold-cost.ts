@@ -119,13 +119,13 @@ function checkpoint(frames: readonly Uint8Array[]): ArrayBuffer {
 }
 
 function productFold(frames: readonly Uint8Array[], base: number, through: number) {
-  const source = new FieldEngine();
+  const source = new FieldEngine(0n);
   const baseBytes = checkpoint(frames.slice(0, base));
   const started = performance.now();
   source.import(baseBytes);
   const clock = source.exportClock();
   const baseImportMs = performance.now() - started;
-  const engine = new FieldEngine();
+  const engine = new FieldEngine(0n);
   const foldStarted = performance.now();
   engine.importCheckpoint(baseBytes, clock);
   for (const frame of frames.slice(base, through)) engine.import(Uint8Array.from(frame).buffer);

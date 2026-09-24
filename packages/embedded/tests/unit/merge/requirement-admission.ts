@@ -14,7 +14,7 @@ import { unhex } from "../../../src/merge/identity";
 const corpus: {
   cases: {
     name: string;
-    kind: "doc" | "set";
+    kind: "doc" | "set" | "text";
     history: string[];
     candidate: string;
     expected: "placed" | "requirementNotHeld";
@@ -29,7 +29,7 @@ const corpus: {
 describe("protocol/merge/requirement/admission", () => {
   for (const { name, kind, history, candidate, expected } of corpus.cases) {
     test(name, () => {
-      const engine = new FieldEngine();
+      const engine = new FieldEngine(0n);
       for (const frame of history) engine.replay(unhex(frame).slice().buffer);
       const judged = engine.admit(kind, [Frame.decode(unhex(candidate))]);
       if (expected === "placed") expect(judged).toHaveProperty("placed");

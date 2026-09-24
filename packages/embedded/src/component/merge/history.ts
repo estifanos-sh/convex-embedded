@@ -121,8 +121,8 @@ export interface Held {
  * that holds the whole field.
  */
 export interface History {
-  /** The field generation, or `undefined` while nothing fixes it. */
-  readonly epoch: string | undefined;
+  /** The field generation every group it holds names. */
+  readonly epoch: string;
   /** A group this history holds, withheld or placed. */
   held(groupId: string): Held | undefined;
   /** The height a placed group stands at; `undefined` for a group not placed. */

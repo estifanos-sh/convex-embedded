@@ -149,7 +149,7 @@ async function stored(host: Host, at: Address) {
         q.eq("fieldId", fieldId).eq("epoch", 0),
       )
       .collect();
-    const canonical = new FieldEngine();
+    const canonical = new FieldEngine(0n);
     for (const effect of effects) canonical.replay(effect.bytes);
     return {
       checkpoint,
@@ -330,7 +330,7 @@ test("a group pushed before its dependency is deferred across a fold, then folds
   );
   expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
   // A fresh process restores the stored checkpoint to the same field.
-  const restored = new FieldEngine();
+  const restored = new FieldEngine(0n);
   restored.importCheckpoint(folded.bytes, folded.checkpoint.clock);
   expect(new Uint8Array(restored.snapshot() ?? new ArrayBuffer(0))).toEqual(
     new Uint8Array(folded.bytes),

@@ -340,7 +340,8 @@ export class FieldEngine implements History {
    * rendered only once that work arrives.
    */
   #held = new Map<string, Entry>();
-  #clock = new Clock(0n);
+  readonly #epoch: bigint;
+  #clock: Clock;
   #placed: Placed | undefined;
   /** The groups held withheld, so a placement retries only these. */
   #withheld = new Set<string>();
@@ -349,8 +350,14 @@ export class FieldEngine implements History {
     return [...this.#held.values()].flatMap(({ group, withheld }) => (withheld ? [] : [group]));
   }
 
-  get epoch(): string | undefined {
-    return this.#held.size === 0 ? undefined : this.#epoch();
+  /** A field is one epoch's history: every group it holds names that epoch, or is refused. */
+  constructor(epoch: bigint) {
+    this.#epoch = epoch;
+    this.#clock = new Clock(epoch);
+  }
+
+  get epoch(): string {
+    return this.#epoch.toString();
   }
 
   held(groupId: string): Held | undefined {
@@ -389,10 +396,8 @@ export class FieldEngine implements History {
    */
   replay(bytes: ArrayBuffer): void {
     const frames = Update.frames(Update.decode(FieldEngine.#source(bytes)));
-    let epoch = this.epoch;
     for (const { group, bytes: carried } of frames) {
-      epoch ??= group.epoch;
-      if (group.epoch !== epoch) refuse("foreignEpoch");
+      if (group.epoch !== this.epoch) refuse("foreignEpoch");
       const existing = this.#held.get(group.id);
       if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
         throw new Error("merge group ID names different bytes.");
@@ -438,7 +443,7 @@ export class FieldEngine implements History {
   #holds(kind: MergeKind, frame: Frame): boolean {
     const groups = this.#groups;
     const state = new State({
-      epoch: this.#epoch(),
+      epoch: this.epoch,
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups,
     });
@@ -485,8 +490,7 @@ export class FieldEngine implements History {
       clock,
       frames.map(({ group, root, context }) => ({ id: group.id, root, context })),
     );
-    const epoch = frames[0]?.group.epoch;
-    if (epoch !== undefined && restored.epoch.toString() !== epoch) {
+    if (restored.epoch !== this.#epoch) {
       throw new Error("merge checkpoint clock belongs to another epoch.");
     }
     const working = this.#fork();
@@ -531,7 +535,7 @@ export class FieldEngine implements History {
   inert(kind: MergeKind): readonly Inert[] {
     const ids = this.#groups.map((group) => group.id);
     const state = new State({
-      epoch: this.#epoch(),
+      epoch: this.epoch,
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     });
@@ -551,7 +555,7 @@ export class FieldEngine implements History {
 
   materialized(kind: MergeKind): Materialized {
     return new State({
-      epoch: this.#epoch(),
+      epoch: this.epoch,
       containers: [{ id: ROOT, kind: rootKind(kind) }],
       groups: this.#groups,
     }).materialize(this.#groups.map((group) => group.id));
@@ -616,7 +620,7 @@ export class FieldEngine implements History {
     } catch {
       return false;
     }
-    if (frame.group.epoch !== this.#epoch()) return false;
+    if (frame.group.epoch !== this.epoch) return false;
     if (this.#held.has(frame.group.id)) return false;
     // A derived group states no requirement: the server authors it, so a candidate carrying one is
     // not the group the intent authorises.
@@ -659,7 +663,7 @@ export class FieldEngine implements History {
    */
   #admit(frame: Frame, restored?: Clock): void {
     const { group } = frame;
-    if (this.#held.size !== 0 && group.epoch !== this.#epoch()) refuse("foreignEpoch");
+    if (group.epoch !== this.epoch) refuse("foreignEpoch");
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
       if (!sameBytes(existing.frame.bytes, frame.bytes)) {
@@ -667,7 +671,6 @@ export class FieldEngine implements History {
       }
       return;
     }
-    if (this.#held.size === 0 && group.epoch !== "0") this.#clock = new Clock(frame.epoch);
     const dependencies =
       restored === undefined
         ? this.#clock.advance(group, frame.root, frame.context)?.dependencies
@@ -708,7 +711,7 @@ export class FieldEngine implements History {
   }
 
   #fork(): FieldEngine {
-    const copy = new FieldEngine();
+    const copy = new FieldEngine(this.#epoch);
     copy.#held = new Map(this.#held);
     copy.#clock = this.#clock.copy();
     copy.#withheld = new Set(this.#withheld);
@@ -729,7 +732,7 @@ export class FieldEngine implements History {
     const authored = new Frame(
       {
         groupId: groupId(actor, this.#nextCounter(hex(actor))),
-        epoch: BigInt(this.#epoch()),
+        epoch: this.#epoch,
         authorContextRoot: unhex(root),
         authorContext: context.leaves,
       },
@@ -793,10 +796,6 @@ export class FieldEngine implements History {
       if (counter > next) next = counter;
     }
     return next;
-  }
-
-  #epoch(): string {
-    return this.#held.values().next().value?.group.epoch ?? "0";
   }
 
   /**

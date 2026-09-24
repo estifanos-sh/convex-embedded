@@ -11,14 +11,13 @@ export class Pending implements History {
   readonly #held = new Map<string, Held>();
   readonly #heights = new Map<string, bigint>();
   readonly #cuts = new Map<string, Context>();
-  #epoch: string | undefined;
 
   constructor(base: History) {
     this.#base = base;
   }
 
-  get epoch(): string | undefined {
-    return this.#base.epoch ?? this.#epoch;
+  get epoch(): string {
+    return this.#base.epoch;
   }
 
   /** Hold one judged frame; `height` is `undefined` for a frame withheld until its context arrives. */
@@ -27,7 +26,6 @@ export class Pending implements History {
     height: bigint | undefined,
     depths: ReadonlyMap<string, number> = new Map(),
   ): Known {
-    this.#epoch ??= frame.group.epoch;
     const known = Known.of(frame, depths);
     this.#held.set(frame.group.id, { known, withheld: height === undefined });
     if (height !== undefined) {

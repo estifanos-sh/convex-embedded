@@ -129,7 +129,7 @@ describe("native merge verification", () => {
     ["refuses a group whose author the declared actor does not derive", OTHER, 0n, "hi", "refused"],
     ["refuses a group carrying text the intent never asked for", ACTOR, 0n, "hi there", "refused"],
   ] as const)("%s", async (_name, actorId, counter, text, verdict) => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const candidate = await frame(unhex(actorId), counter, [textInsert(null, text)]);
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
       verdict,
@@ -137,7 +137,7 @@ describe("native merge verification", () => {
   });
 
   test("refuses bytes that are not a canonical frame", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")]);
     expect(
       await engine.verify(
@@ -148,7 +148,7 @@ describe("native merge verification", () => {
   });
 
   test("resolves a splice index against the causal base the field already holds", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     const first = await frame(actor, 0n, [textInsert(null, "hi")]);
     engine.import(buffer(first));
@@ -174,7 +174,7 @@ describe("native merge verification", () => {
   });
 
   test("refuses a splice that runs past the end of the field", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
     const candidate = await frame(actor, 1n, [textInsert(null, "x")]);
@@ -184,7 +184,7 @@ describe("native merge verification", () => {
   });
 
   test("refuses a group whose identity the field already holds", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     const first = await frame(actor, 0n, [textInsert(null, "hi")]);
     engine.import(buffer(first));
@@ -194,7 +194,7 @@ describe("native merge verification", () => {
   });
 
   test("admits a count delta and refuses one the intent did not name", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     const add = (delta: bigint) =>
       frame(actor, 0n, [{ type: "countAdd", address: null, delta } satisfies AuthoredOperation]);
@@ -207,7 +207,7 @@ describe("native merge verification", () => {
   });
 
   test("admits a set member spelled as either the integer or the float that denotes it", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     const exact = await frame(actor, 0n, [
       { type: "setAdd", address: null, value: { kind: "bigint", value: 7n } },
@@ -227,7 +227,7 @@ describe("native merge verification", () => {
   });
 
   test("admits a seeded initialization only against an empty causal base", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const seed = await frame(SEED, 0n, [textInsert(null, "abc")]);
     const intent = request("text", "73656564000000000000000000000001", {
       op: "initialize",
@@ -240,7 +240,7 @@ describe("native merge verification", () => {
   });
 
   test("stands a seeded operation on the seed group the client authored under it", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     // The client authors the seed under the reserved actor first, so the operation that follows
     // resolves its index against the seeded text — and stands on the seed causally too, which is
@@ -257,7 +257,7 @@ describe("native merge verification", () => {
   });
 
   test("admits a structural update on its own laws and holds nothing until it is appended", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const candidate = Frame.decode(
       await frame(unhex(ACTOR), 0n, [
         { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
@@ -288,7 +288,7 @@ describe("native merge verification", () => {
         { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
       ]),
     );
-    expect(new FieldEngine().admit("doc", [candidate])).toEqual({ deferred: true });
+    expect(new FieldEngine(0n).admit("doc", [candidate])).toEqual({ deferred: true });
   });
 
   test("admits a structural update for each declared non-document root", async () => {
@@ -299,19 +299,19 @@ describe("native merge verification", () => {
     ];
     for (const [kind, operation] of cases) {
       const candidate = Frame.decode(await frame(unhex(ACTOR), 0n, [operation]));
-      expect(new FieldEngine().admit(kind, [candidate])).toHaveProperty("placed");
+      expect(new FieldEngine(0n).admit(kind, [candidate])).toHaveProperty("placed");
     }
   });
 
   test("refuses a structural doc update whose root is text without changing the field", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const candidate = Frame.decode(await frame(unhex(ACTOR), 0n, [textInsert(null, "wrong root")]));
     expect(engine.admit("doc", [candidate])).toEqual({ refused: "containerKindMismatch" });
     expect(engine.snapshot()).toBeNull();
   });
 
   test("refuses a forged structural identity collision and admits an identical replay", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     const first = Frame.decode(
       await frame(actor, 0n, [
@@ -339,7 +339,7 @@ describe("native merge verification", () => {
   });
 
   test("refuses an intent the field's kind cannot author, rather than raising", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const actor = unhex(ACTOR);
     const candidate = await frame(actor, 0n, [textInsert(null, "hi")]);
     // A splice against a structural field, an initialization whose seed the kind cannot carry, and
@@ -360,7 +360,7 @@ describe("native merge verification", () => {
   });
 
   test("refuses a group authored into another epoch", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")], 3n);
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
       "refused",
@@ -372,7 +372,7 @@ describe("native merge materialization", () => {
   const actor = unhex(ACTOR);
 
   test("reads an empty field as its kind's empty value", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     expect(await engine.materialize("text")).toBe("");
     expect(await engine.materialize("count")).toBe(0);
     expect(await engine.materialize("set")).toEqual([]);
@@ -380,7 +380,7 @@ describe("native merge materialization", () => {
   });
 
   test("merges the text a field's groups add up to", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
     engine.import(
       buffer(
@@ -399,7 +399,7 @@ describe("native merge materialization", () => {
    * still resolves — and is placed at its true height — on a replica that applied `A0` first.
    */
   test("places a group whose author context this delivery order never reached", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const alpha = unhex("ffffffffffffffffffffffffffffffff");
     const beta = unhex("00000000000000000000000000000009");
     engine.import(buffer(await frame(alpha, 0n, [textInsert(null, "a")])));
@@ -417,7 +417,7 @@ describe("native merge materialization", () => {
   test.each(["00000000000000000000000000000009", "ffffffffffffffffffffffffffffffff"])(
     "places a first remote edit at its authored position for actor %s",
     async (actorId) => {
-      const engine = new FieldEngine();
+      const engine = new FieldEngine(0n);
       const editActor = unhex(actorId);
       engine.import(buffer(await frame(SEED, 0n, [textInsert(null, "abc")])));
       engine.import(
@@ -441,12 +441,12 @@ describe("native merge materialization", () => {
     );
     const advance = vi.spyOn(Clock.prototype, "advance");
     try {
-      const checkpointEngine = new FieldEngine();
+      const checkpointEngine = new FieldEngine(0n);
       checkpointEngine.import(buffer(checkpoint(...frames)));
       expect(advance).toHaveBeenCalledTimes(frames.length);
 
       advance.mockClear();
-      const directEngine = new FieldEngine();
+      const directEngine = new FieldEngine(0n);
       for (const group of frames) directEngine.import(buffer(group));
       expect(advance).toHaveBeenCalledTimes(frames.length);
       expect(directEngine.materialize("text")).toBe("x".repeat(frames.length));
@@ -456,14 +456,14 @@ describe("native merge materialization", () => {
   });
 
   test("sums a count exactly and reads a set and a map", async () => {
-    const counts = new FieldEngine();
+    const counts = new FieldEngine(0n);
     counts.import(buffer(await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 5n }])));
     counts.import(
       buffer(await frame(actor, 1n, [{ type: "countAdd", address: null, delta: -2n }])),
     );
     expect(await counts.materialize("count")).toBe(3);
 
-    const sets = new FieldEngine();
+    const sets = new FieldEngine(0n);
     sets.import(
       buffer(
         await frame(actor, 0n, [
@@ -474,7 +474,7 @@ describe("native merge materialization", () => {
     );
     expect(await sets.materialize("set")).toEqual(["a", "b"]);
 
-    const maps = new FieldEngine();
+    const maps = new FieldEngine(0n);
     maps.import(
       buffer(
         await frame(actor, 0n, [
@@ -491,7 +491,7 @@ describe("native merge materialization", () => {
   });
 
   test("rejects a direct identity collision while keeping an identical replay", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const original = buffer(
       await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 4n }]),
     );
@@ -510,13 +510,13 @@ describe("native merge checkpoints", () => {
   const actor = unhex(ACTOR);
 
   test("carries the field's groups verbatim and reads back as the same field", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
     engine.import(buffer(await frame(actor, 1n, [textInsert(scalarId(actor, 0n, 0, 1), "!")])));
     const snapshot = engine.snapshot();
     expect(snapshot).not.toBeNull();
 
-    const reopened = new FieldEngine();
+    const reopened = new FieldEngine(0n);
     reopened.import(buffer(snapshot!));
     expect(await reopened.materialize("text")).toBe("hi!");
     // A checkpoint of the reopened field is the same bytes: it is the groups it folds, not a
@@ -525,7 +525,7 @@ describe("native merge checkpoints", () => {
   });
 
   test("refuses a checkpoint whose framing runs past its end", () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const truncated = new Uint8Array(6);
     new DataView(truncated.buffer).setUint32(0, 128, false);
     expect(() => engine.import(buffer(truncated))).toThrow(
@@ -534,7 +534,7 @@ describe("native merge checkpoints", () => {
   });
 
   test("rejects a checkpoint with a foreign wire epoch without retaining its prefix", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const base = await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 1n }]);
     const next = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 2n }]);
     const foreign = await frame(
@@ -552,7 +552,7 @@ describe("native merge checkpoints", () => {
   });
 
   test("rejects a checkpoint collision without retaining its prefix", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const base = await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 1n }]);
     const next = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 2n }]);
     const collision = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 4n }]);
@@ -565,7 +565,7 @@ describe("native merge checkpoints", () => {
   });
 
   test("keeps byte-identical checkpoint replay idempotent", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const group = await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 4n }]);
 
     engine.import(buffer(checkpoint(group, group)));
@@ -611,7 +611,7 @@ describe("native merge author-context admission", () => {
   });
 
   test("admits the first edit a real client authors into an empty field", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     expect(
       await engine.verify(
         request("text", CLIENT_ACTOR, splice(0, 0, "base")),
@@ -621,7 +621,7 @@ describe("native merge author-context admission", () => {
   });
 
   test("admits the second edit a real client authors against the field it already holds", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     engine.import(buffer(unhex(CLIENT_FIRST)));
     expect(
       await engine.verify(
@@ -637,7 +637,7 @@ describe("native merge author-context admission", () => {
    * only the altered pair is admitted has found the author-context check and nothing else.
    */
   test("refuses a group whose author-context root this field has never held", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     expect(
       await engine.verify(
         request("text", CLIENT_ACTOR, splice(0, 0, "base")),
@@ -659,7 +659,7 @@ describe("native merge author-context admission", () => {
    * let a client claim a causal context it never held, which is the whole of what this gate stops.
    */
   test("refuses a root drawn from a state the field has not reached yet", async () => {
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     const ahead = unhex(CLIENT_FIRST).slice();
     ahead.set(
       unhex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32),
@@ -738,7 +738,7 @@ describe("native merge nested containers", () => {
     // this reader no longer produces, and the parity claim would quietly stop being tested.
     expect(hex(await nested())).toBe(NESTED_DOC_FRAME);
 
-    const engine = new FieldEngine();
+    const engine = new FieldEngine(0n);
     engine.import(buffer(await nested()));
     expect(engine.materialize("doc")).toEqual({
       body: "hello",

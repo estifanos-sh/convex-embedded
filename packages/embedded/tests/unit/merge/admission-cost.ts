@@ -173,7 +173,7 @@ async function seeded({ kind, history }: Case) {
     kind,
     0,
   );
-  const engine = new FieldEngine();
+  const engine = new FieldEngine(0n);
   for (const [index, group] of history.entries()) {
     engine.replay(group.bytes.slice().buffer);
     await effects.write(field, forged(await effect(group.bytes, kind, `seed:${index}`)), 0, [
@@ -256,7 +256,7 @@ async function pushed(shape: Shape, groups: number, runs: number) {
  */
 function examined(shape: Shape, groups: number): number {
   const { kind, history, push } = shaped(shape, groups);
-  const engine = new FieldEngine();
+  const engine = new FieldEngine(0n);
   for (const group of history) engine.replay(group.bytes.slice().buffer);
   let reads = 0;
   const counting: History = {

@@ -46,7 +46,7 @@ export const frame = (
 
 /** An engine holding `frames` as durable history: placed, never judged again. */
 export const engineOf = (...frames: readonly Frame[]): FieldEngine => {
-  const engine = new FieldEngine();
+  const engine = new FieldEngine(0n);
   for (const each of frames) engine.replay(each.bytes.slice().buffer);
   return engine;
 };
