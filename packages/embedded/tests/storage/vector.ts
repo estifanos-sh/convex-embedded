@@ -8,6 +8,7 @@ import type { FieldValue, GroupId, SequenceEntry, TreeEntry } from "../../src/me
 import { Update } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { PlanGroup } from "../../src/merge/plan";
+import { Summary } from "../../src/merge/summary";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
@@ -67,8 +68,22 @@ type Group = PlanGroup<"map", FieldValue<unknown>>;
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
 const select = makeFunctionReference<"mutation", Forwarded, null>("drawings:select");
 
+/** An editor may change anything; a viewer nothing. The rule reads only each update's `Summary`. */
+type Role = "editor" | "viewer";
+function authorize(role: Role, updates: Forwarded): void {
+  for (const field of FIELDS) {
+    const update = updates[field];
+    if (update === undefined) continue;
+    if (Summary.decode(update) === undefined) throw new Error("unreadable update");
+    if (role === "viewer") throw new Error(`a viewer may not change ${field}`);
+  }
+}
+
 class Mutations implements TransactionClient {
-  constructor(private readonly device: Device) {}
+  constructor(
+    private readonly device: Device,
+    private readonly role: Role = "editor",
+  ) {}
 
   async mutation<Args extends Record<string, unknown>, Result>(
     mutation: FunctionReference<"mutation", "public", Args, Result>,
@@ -76,6 +91,7 @@ class Mutations implements TransactionClient {
   ): Promise<Result> {
     expect(getFunctionName(mutation)).toBe(getFunctionName(select));
     const updates = forged<Forwarded>(args);
+    authorize(this.role, updates);
     await this.device.world.publish(this.device, updates);
     await this.device.land(updates);
     return forged<Result>(null);
@@ -624,6 +640,66 @@ describe("vector-editor workload", () => {
     for (const id of ["p1", "p2"])
       expect(at(value.style, styleShard(id), id, "fill")).toBeUndefined();
     expect(orphans(value, 8)).toEqual([]);
+    await a.close();
+    await b.close();
+  });
+
+  test("the Summary rule refuses a viewer's selection edit and lands nothing; an editor's lands", async () => {
+    const world = new World();
+    const device = await Device.open("authorize", world);
+    await seed(device, 4, 2);
+    const attempt = async (role: Role) => {
+      const transaction = new Transaction(new Mutations(device, role));
+      const canvas = await transaction.stage(device.canvas, await nudge(device, "p1", 3));
+      return () => transaction.commit(select, { canvas: canvas.update });
+    };
+    const groups = await world.groups();
+    const before = await device.values();
+    await expect((await attempt("viewer"))()).rejects.toThrow(/viewer may not change canvas/);
+    expect(await world.groups()).toBe(groups);
+    expect(await device.values()).toEqual(before);
+    await (
+      await attempt("editor")
+    )();
+    expect(geometryOf(await device.values(), "p1")?.x).toBe(4);
+    await device.close();
+  });
+
+  test("a guarded two-field edit, align and restyle, lands in both fields or neither", async () => {
+    const world = new World();
+    const a = await Device.open("atomic_a", world);
+    const b = await Device.open("atomic_b", world);
+    await seed(a, 6, 2);
+    await b.sync();
+    const both = async (device: Device) => {
+      const aligned = await align(device, "p1", "p2");
+      const shardRef = (await device.map(device.style, styleShard("p2"))).target;
+      const transaction = new Transaction(new Mutations(device));
+      const canvas = await transaction.stage(device.canvas, aligned);
+      const style = await transaction.stage(device.style, (group: Group) => {
+        const map = group.map();
+        group.map.assign({ target: shardRef.id, key: "p2", value: map });
+        group.map.assign({ target: map, key: "fill", value: "aligned" });
+        return null;
+      });
+      return () => transaction.commit(select, { canvas: canvas.update, style: style.update });
+    };
+    const stale = await both(a);
+    await b.canvas.author(await nudge(b, "p1", 9));
+    const groups = await world.groups();
+    const before = await a.values();
+    await expect(stale()).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    expect(await a.values()).toEqual(before);
+    await a.sync();
+    await (
+      await both(a)
+    )();
+    await b.sync();
+    const value = await b.values();
+    expect(value).toEqual(world.component());
+    expect(geometryOf(value, "p2")?.x).toBe(10);
+    expect(at(value.style, styleShard("p2"), "p2", "fill")).toBe("aligned");
     await a.close();
     await b.close();
   });

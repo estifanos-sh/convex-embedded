@@ -1,3 +1,4 @@
+import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
@@ -10,6 +11,8 @@ import type { PlanGroup, PlanScalarRun } from "../../src/merge/plan";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
+import { Summary } from "../../src/merge/summary";
+import { Transaction, type TransactionClient } from "../../src/runtime/transact";
 import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
@@ -37,13 +40,51 @@ const schema: StoreSchema = {
       placement: "replicated",
       columns: [],
       indexes: [],
-      mergeFields: [{ field: "doc", kind: "doc", projection: { type: "any" } }],
+      mergeFields: [
+        { field: "doc", kind: "doc", projection: { type: "any" } },
+        { field: "tables", kind: "doc", projection: { type: "any" } },
+      ],
     },
   ],
 };
 const rowId = "documents|00000000000040008000000000000001";
 const hosted = "documents:d1";
 const row = branded("documents", rowId);
+const FIELDS = ["doc", "tables"] as const;
+type FieldName = (typeof FIELDS)[number];
+type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
+const action = makeFunctionReference<"mutation", Forwarded, null>("documents:action");
+
+/** An editor may change anything; a viewer nothing. The rule reads only each update's `Summary`. */
+type Role = "editor" | "viewer";
+function authorize(role: Role, updates: Forwarded): void {
+  for (const field of FIELDS) {
+    const update = updates[field];
+    if (update === undefined) continue;
+    if (Summary.decode(update) === undefined) throw new Error("unreadable update");
+    if (role === "viewer") throw new Error(`a viewer may not change ${field}`);
+  }
+}
+
+/** The application mutation: every forwarded update is authorized, then all land or none does. */
+class Mutations implements TransactionClient {
+  constructor(
+    private readonly device: Device,
+    private readonly role: Role,
+  ) {}
+
+  async mutation<Args extends Record<string, unknown>, Result>(
+    mutation: FunctionReference<"mutation", "public", Args, Result>,
+    args: Args,
+  ): Promise<Result> {
+    expect(getFunctionName(mutation)).toBe(getFunctionName(action));
+    const updates = forged<Forwarded>(args);
+    authorize(this.role, updates);
+    await this.device.world.publish(this.device, updates);
+    await this.device.land(updates);
+    return forged<Result>(null);
+  }
+}
 /**
  * Blocks per seed group: seven operations each, under the 256-operation group bound. It divides
  * both measured sizes, so every seed group is the same size: an operation's host reads include
@@ -58,42 +99,52 @@ type Node = TreeEntry<unknown, FieldValue<unknown>>;
 
 class World {
   readonly host = new Host();
-  readonly log: Array<{ update: ArrayBuffer; origin: Device }> = [];
+  readonly log: Array<{ field: FieldName; update: ArrayBuffer; origin: Device }> = [];
   cost: Cost | undefined;
   #effects = 0;
 
-  async publish(origin: Device, update: ArrayBuffer): Promise<void> {
-    const pushed = await this.host.push([
-      await effect(update.slice(0), `effect:${(this.#effects += 1)}`),
-    ]);
+  async publish(origin: Device, updates: Forwarded): Promise<void> {
+    const entries = FIELDS.flatMap((field) => {
+      const update = updates[field];
+      return update === undefined ? [] : [{ field, update: update.slice(0), origin }];
+    });
+    const pushed = await this.host.push(
+      await Promise.all(
+        entries.map(({ field, update }) => effect(field, update, `effect:${(this.#effects += 1)}`)),
+      ),
+    );
     expect(pushed.result.outcome).toBe("applied");
     this.cost = pushed.cost;
-    this.log.push({ update: update.slice(0), origin });
+    this.log.push(...entries);
   }
 
-  component(): unknown {
+  component(field: FieldName = "doc"): unknown {
     const engine = new FieldEngine();
-    for (const { update } of this.log) engine.replay(update);
+    for (const entry of this.log) if (entry.field === field) engine.replay(entry.update);
     return engine.materialize("doc");
   }
 
   async groups(): Promise<number> {
     return await this.host.convex.run(async (ctx) => {
-      const held = await ctx.db
-        .query("fields")
-        .withIndex("by_table_and_rowid_and_field", (q) =>
-          q.eq("table", "documents").eq("rowId", hosted).eq("field", "doc"),
-        )
-        .unique();
-      if (held === null) return 0;
-      return (
-        await ctx.db
-          .query("groups")
-          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-            q.eq("fieldId", held._id).eq("epoch", held.epoch),
+      let total = 0;
+      for (const field of FIELDS) {
+        const held = await ctx.db
+          .query("fields")
+          .withIndex("by_table_and_rowid_and_field", (q) =>
+            q.eq("table", "documents").eq("rowId", hosted).eq("field", field),
           )
-          .collect()
-      ).length;
+          .unique();
+        if (held === null) continue;
+        total += (
+          await ctx.db
+            .query("groups")
+            .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+              q.eq("fieldId", held._id).eq("epoch", held.epoch),
+            )
+            .collect()
+        ).length;
+      }
+      return total;
     });
   }
 }
@@ -105,6 +156,7 @@ class Device {
     readonly store: Store<NativeStore>,
     readonly world: World,
     readonly doc: Field<unknown, "map">,
+    readonly tables: Field<unknown, "map">,
   ) {}
 
   static async open(name: string, world: World): Promise<Device> {
@@ -112,7 +164,9 @@ class Device {
     await store.setup(schema);
     await store.commit({
       deletes: [],
-      docWrites: [{ table: "documents", id: rowId, data: { doc: {} }, cols: {}, creationTime: 1 }],
+      docWrites: [
+        { table: "documents", id: rowId, data: { doc: {}, tables: {} }, cols: {}, creationTime: 1 },
+      ],
       freshIds: [{ table: "documents", id: rowId }],
       idMappings: [
         {
@@ -126,24 +180,28 @@ class Device {
       ],
     });
     const holder: { device?: Device } = {};
-    const doc = await Field.open<unknown, "map">(
-      native(store),
-      { table: "documents", rowId, field: "doc", kind: "doc" },
-      async (update) => {
-        const device = holder.device ?? fail();
-        await world.publish(device, update);
-        await device.land(update);
-      },
-    );
-    const device = new Device(store, world, doc);
+    const open = (field: FieldName) =>
+      Field.open<unknown, "map">(
+        native(store),
+        { table: "documents", rowId, field, kind: "doc" },
+        async (update) => {
+          const device = holder.device ?? fail();
+          await world.publish(device, { [field]: update });
+          await device.land({ [field]: update });
+        },
+      );
+    const device = new Device(store, world, await open("doc"), await open("tables"));
     holder.device = device;
     return device;
   }
 
-  async land(update: ArrayBuffer): Promise<void> {
+  async land(updates: Forwarded): Promise<void> {
     const staged = new Staged();
     const writer = new Writer(this.store, tables(schema), new Ids(), staged);
-    await writer.field.merge("documents", row, "doc", { update });
+    for (const field of FIELDS) {
+      const update = updates[field];
+      if (update !== undefined) await writer.field.merge("documents", row, field, { update });
+    }
     await this.store.commit(staged.batch());
   }
 
@@ -151,12 +209,12 @@ class Device {
     for (; this.#delivered < this.world.log.length; this.#delivered += 1) {
       const entry = this.world.log[this.#delivered];
       if (entry === undefined || entry.origin === this) continue;
-      await this.land(entry.update);
+      await this.land({ [entry.field]: entry.update });
     }
   }
 
-  async value(): Promise<unknown> {
-    return await this.store.merge.value.read({ table: "documents", rowId, field: "doc" });
+  async value(field: FieldName = "doc"): Promise<unknown> {
+    return await this.store.merge.value.read({ table: "documents", rowId, field });
   }
 
   async outline() {
@@ -224,6 +282,7 @@ class Device {
 
   async close(): Promise<void> {
     await this.doc.close();
+    await this.tables.close();
     await this.store.close();
   }
 }
@@ -333,9 +392,23 @@ async function split(device: Device, id: string, at: number, into: string) {
  * the text it read, so an edit to `from` it has not seen refuses it rather than being dropped.
  */
 async function merge(device: Device, into: string, from: string) {
+  const target = (await device.text(into)).target;
+  const retire = await retirement(device, from);
+  return (group: Group) => {
+    retire.plan(group);
+    group.text.insert({ target: target.id, at: { type: "end" }, text: retire.content });
+    return null;
+  };
+}
+
+/**
+ * Take block `id` out of the document, standing on the whole text it read: its node and its data
+ * retire, and an edit to its text unseen here refuses the group rather than being dropped.
+ */
+async function retirement(device: Device, id: string) {
   const { target: outline } = await device.outline();
-  const node = await device.node(from);
-  const source = await device.text(from);
+  const node = await device.node(id);
+  const source = await device.text(id);
   const range = {
     from: await source.handle.position.capture({ index: 0n, affinity: "left" }),
     to: await source.handle.position.capture({
@@ -344,14 +417,14 @@ async function merge(device: Device, into: string, from: string) {
     }),
   };
   const seen = await device.doc.observation.get({ text: source.target, range });
-  const target = (await device.text(into)).target;
-  const data = (await device.data(from)) ?? fail();
-  return (group: Group) => {
-    group.require(seen, "members");
-    group.text.insert({ target: target.id, at: { type: "end" }, text: source.content });
-    group.tree.retract({ target: outline.id, node: node.id });
-    group.map.retract({ target: data.shard.id, key: from });
-    return null;
+  const data = (await device.data(id)) ?? fail();
+  return {
+    content: source.content,
+    plan: (group: Group) => {
+      group.require(seen, "members");
+      group.tree.retract({ target: outline.id, node: node.id });
+      group.map.retract({ target: data.shard.id, key: id });
+    },
   };
 }
 
@@ -564,6 +637,75 @@ describe("structured-editor workload", () => {
     await a.close();
   });
 
+  test("the Summary rule refuses a viewer's edit and lands nothing; an editor's lands", async () => {
+    const world = new World();
+    const device = await Device.open("authorize", world);
+    await seed(device, 4);
+    const attempt = async (role: Role, text: string) => {
+      const transaction = new Transaction(new Mutations(device, role));
+      const staged = await transaction.stage(device.doc, await type(device, "b1", text));
+      return () => transaction.commit(action, { doc: staged.update });
+    };
+    const groups = await world.groups();
+    const before = await device.value();
+    await expect((await attempt("viewer", " no"))()).rejects.toThrow(/viewer may not change doc/);
+    expect(await world.groups()).toBe(groups);
+    expect(await device.value()).toEqual(before);
+    await (
+      await attempt("editor", " yes")
+    )();
+    expect(blocksOf(await device.value()).b1?.t).toBe("b1 text yes");
+    await device.close();
+  });
+
+  test("moving a block into a table in another field lands in both fields or neither", async () => {
+    const world = new World();
+    const a = await Device.open("table_a", world);
+    const b = await Device.open("table_b", world);
+    await seed(a, 6);
+    await a.tables.author((group: Group) => {
+      group.map.assign({ target: group.root, key: "t1", value: group.sequence() });
+      return null;
+    });
+    await b.sync();
+    /** Retire the block from the outline, standing on its text as read, and append it as a cell. */
+    const intoTable = async (device: Device, id: string) => {
+      const { plan: retire, content } = await retirement(device, id);
+      const cells = ref((await device.tables.root.get({ key: "t1" }))?.value, "sequence");
+      const transaction = new Transaction(new Mutations(device, "editor"));
+      const doc = await transaction.stage(device.doc, (group: Group) => {
+        retire(group);
+        return null;
+      });
+      const tables = await transaction.stage(device.tables, (group: Group) => {
+        const text = group.text();
+        group.sequence.insert({ target: cells.id, at: { type: "end" }, value: text });
+        group.text.insert({ target: text, at: { type: "start" }, text: content });
+        return null;
+      });
+      return () => transaction.commit(action, { doc: doc.update, tables: tables.update });
+    };
+    const stale = await intoTable(a, "b3");
+    await b.doc.author(await type(b, "b3", " late"));
+    const groups = await world.groups();
+    const [doc, tables] = [await a.value(), await a.value("tables")];
+    await expect(stale()).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    expect(await a.value()).toEqual(doc);
+    expect(await a.value("tables")).toEqual(tables);
+
+    await a.sync();
+    await (
+      await intoTable(a, "b3")
+    )();
+    await b.sync();
+    expect(await b.value("tables")).toEqual({ t1: ["b3 text late"] });
+    expect(await b.value("tables")).toEqual(world.component("tables"));
+    expect(flat(outlineOf(await b.value()))).not.toContain("b3");
+    await a.close();
+    await b.close();
+  });
+
   test("counted host cost per block operation does not follow the block count", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
     for (const size of [100, 5_000]) {
@@ -610,7 +752,7 @@ function fail(): never {
   throw new Error("missing value");
 }
 
-async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
+async function effect(field: FieldName, update: ArrayBuffer, id: string): Promise<MergeEffect> {
   const frames = Update.frames(Update.decode(new Uint8Array(update)));
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
@@ -619,7 +761,7 @@ async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
     actorId: hex(frames[0]?.actor ?? new Uint8Array(16)),
     table: "documents",
     rowId: hosted,
-    field: "doc",
+    field,
     kind: "doc",
     payload,
     hash,

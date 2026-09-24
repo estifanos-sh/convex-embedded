@@ -129,6 +129,11 @@ A refused formula or guarded edit lands nothing: the hosted group count and the 
 unchanged. Without the range requirement, a formula lands over an inserted row. Without the row
 requirement, a guarded edit lands on a deleted row.
 
+**Authorization and transactions.** A `Summary` rule refuses a viewer's cell edit: the edit lands
+nothing, and an editor's lands. A formula and the summary cell it feeds, in a second `summary`
+field, commit as one transaction. When a cell the formula read changes, neither field lands; after a
+re-read, both land. Pushing the two fields separately fails that assertion.
+
 **Findings.**
 
 - A doc field projects into its row as a Convex value, and a Convex array holds at most 8192 items.
@@ -169,6 +174,11 @@ Red checks:
 - Without the tree retraction, the deleted shape is listed as an orphan.
 - Without hiding the style group, the selection's fill survives the undo.
 
+**Authorization and transactions.** A `Summary` rule refuses a viewer's edit: it lands nothing,
+and an editor's lands. A guarded align with a restyle across both fields lands in both fields or
+neither. A concurrent move refuses the whole transaction. Pushing the fields separately fails that
+assertion.
+
 **Finding.** A doc field's whole value projects into one row document, and a Convex document holds
 at most 1 MiB. A canvas of this shape at 10k shapes fails at commit
 (`document exceeds the maximum size of 1048576 bytes`), so cost is measured at 5k. Sharding
@@ -198,6 +208,13 @@ Red checks:
 
 The seed uses equal-size groups at both sizes: an operation's host reads include its actor's
 previous group and the groups it names.
+
+**Authorization and transactions.** A `Summary` rule refuses a viewer's edit: it lands nothing,
+and an editor's lands. Moving a block into a table held in a second `tables` field commits as one
+transaction: the block retires from the outline, standing on its text as read, and its text
+becomes a table cell. An unseen edit to the block refuses the whole transaction, so neither field
+lands. After a re-read, the move carries the edit. Pushing the fields separately fails that
+assertion.
 
 ## Explicit non-guarantees
 

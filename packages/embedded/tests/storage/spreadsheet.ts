@@ -1,3 +1,4 @@
+import { getFunctionName, makeFunctionReference, type FunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { describe, expect, test } from "vitest";
 
@@ -10,6 +11,8 @@ import type { PlanGroup } from "../../src/merge/plan";
 import { tables, Writer } from "../../src/runtime/database";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
+import { Summary } from "../../src/merge/summary";
+import { Transaction, type TransactionClient } from "../../src/runtime/transact";
 import { Staged } from "../../src/runtime/transaction";
 import type { NativeStore } from "../../src/storage/native";
 import type { Store } from "../../src/storage/store";
@@ -19,6 +22,7 @@ import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
 import { native, nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath as tmp } from "../testkit/runtime";
+import { forged } from "../testkit/value";
 
 /**
  * The spreadsheet workload. One `sheet` field holds the row order and the column order as
@@ -36,13 +40,51 @@ const schema: StoreSchema = {
       placement: "replicated",
       columns: [],
       indexes: [],
-      mergeFields: [{ field: "sheet", kind: "doc", projection: { type: "any" } }],
+      mergeFields: [
+        { field: "sheet", kind: "doc", projection: { type: "any" } },
+        { field: "summary", kind: "doc", projection: { type: "any" } },
+      ],
     },
   ],
 };
 const rowId = "sheets|00000000000040008000000000000001";
 const hosted = "sheets:s1";
 const row = branded("sheets", rowId);
+const FIELDS = ["sheet", "summary"] as const;
+type FieldName = (typeof FIELDS)[number];
+type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
+const action = makeFunctionReference<"mutation", Forwarded, null>("sheets:action");
+
+/** An editor may change anything; a viewer nothing. The rule reads only each update's `Summary`. */
+type Role = "editor" | "viewer";
+function authorize(role: Role, updates: Forwarded): void {
+  for (const field of FIELDS) {
+    const update = updates[field];
+    if (update === undefined) continue;
+    if (Summary.decode(update) === undefined) throw new Error("unreadable update");
+    if (role === "viewer") throw new Error(`a viewer may not change ${field}`);
+  }
+}
+
+/** The application mutation: every forwarded update is authorized, then all land or none does. */
+class Mutations implements TransactionClient {
+  constructor(
+    private readonly device: Device,
+    private readonly role: Role,
+  ) {}
+
+  async mutation<Args extends Record<string, unknown>, Result>(
+    mutation: FunctionReference<"mutation", "public", Args, Result>,
+    args: Args,
+  ): Promise<Result> {
+    expect(getFunctionName(mutation)).toBe(getFunctionName(action));
+    const updates = forged<Forwarded>(args);
+    authorize(this.role, updates);
+    await this.device.world.publish(this.device, updates);
+    await this.device.land(updates);
+    return forged<Result>(null);
+  }
+}
 /**
  * Rows or cells per seed group, under the 256-operation group bound. An operation's host reads
  * include the groups it names (its anchor's, its container's) and its actor's previous group, so
@@ -102,42 +144,52 @@ function size(value: unknown): number {
 
 class World {
   readonly host = new Host();
-  readonly log: Array<{ update: ArrayBuffer; origin: Device }> = [];
+  readonly log: Array<{ field: FieldName; update: ArrayBuffer; origin: Device }> = [];
   cost: Cost | undefined;
   #effects = 0;
 
-  async publish(origin: Device, update: ArrayBuffer): Promise<void> {
-    const pushed = await this.host.push([
-      await effect(update.slice(0), `effect:${(this.#effects += 1)}`),
-    ]);
+  async publish(origin: Device, updates: Forwarded): Promise<void> {
+    const entries = FIELDS.flatMap((field) => {
+      const update = updates[field];
+      return update === undefined ? [] : [{ field, update: update.slice(0), origin }];
+    });
+    const pushed = await this.host.push(
+      await Promise.all(
+        entries.map(({ field, update }) => effect(field, update, `effect:${(this.#effects += 1)}`)),
+      ),
+    );
     expect(pushed.result.outcome).toBe("applied");
     this.cost = pushed.cost;
-    this.log.push({ update: update.slice(0), origin });
+    this.log.push(...entries);
   }
 
-  component(): unknown {
+  component(field: FieldName = "sheet"): unknown {
     const engine = new FieldEngine();
-    for (const { update } of this.log) engine.replay(update);
+    for (const entry of this.log) if (entry.field === field) engine.replay(entry.update);
     return engine.materialize("doc");
   }
 
   async groups(): Promise<number> {
     return await this.host.convex.run(async (ctx) => {
-      const held = await ctx.db
-        .query("fields")
-        .withIndex("by_table_and_rowid_and_field", (q) =>
-          q.eq("table", "sheets").eq("rowId", hosted).eq("field", "sheet"),
-        )
-        .unique();
-      if (held === null) return 0;
-      return (
-        await ctx.db
-          .query("groups")
-          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-            q.eq("fieldId", held._id).eq("epoch", held.epoch),
+      let total = 0;
+      for (const field of FIELDS) {
+        const held = await ctx.db
+          .query("fields")
+          .withIndex("by_table_and_rowid_and_field", (q) =>
+            q.eq("table", "sheets").eq("rowId", hosted).eq("field", field),
           )
-          .collect()
-      ).length;
+          .unique();
+        if (held === null) continue;
+        total += (
+          await ctx.db
+            .query("groups")
+            .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+              q.eq("fieldId", held._id).eq("epoch", held.epoch),
+            )
+            .collect()
+        ).length;
+      }
+      return total;
     });
   }
 }
@@ -150,6 +202,7 @@ class Device {
     readonly world: World,
     readonly sheet: Field<unknown, "map">,
     readonly counted: Counted,
+    readonly summary: Field<unknown, "map">,
   ) {}
 
   static async open(name: string, world: World): Promise<Device> {
@@ -157,7 +210,9 @@ class Device {
     await store.setup(schema);
     await store.commit({
       deletes: [],
-      docWrites: [{ table: "sheets", id: rowId, data: { sheet: {} }, cols: {}, creationTime: 1 }],
+      docWrites: [
+        { table: "sheets", id: rowId, data: { sheet: {}, summary: {} }, cols: {}, creationTime: 1 },
+      ],
       freshIds: [{ table: "sheets", id: rowId }],
       idMappings: [
         {
@@ -172,24 +227,28 @@ class Device {
     });
     const holder: { device?: Device } = {};
     const counted = new Counted();
-    const sheet = await Field.open<unknown, "map">(
-      counted.port(native(store)),
-      { table: "sheets", rowId, field: "sheet", kind: "doc" },
-      async (update) => {
-        const device = holder.device ?? fail();
-        await world.publish(device, update);
-        await device.land(update);
-      },
-    );
-    const device = new Device(store, world, sheet, counted);
+    const open = (field: FieldName) =>
+      Field.open<unknown, "map">(
+        counted.port(native(store)),
+        { table: "sheets", rowId, field, kind: "doc" },
+        async (update) => {
+          const device = holder.device ?? fail();
+          await world.publish(device, { [field]: update });
+          await device.land({ [field]: update });
+        },
+      );
+    const device = new Device(store, world, await open("sheet"), counted, await open("summary"));
     holder.device = device;
     return device;
   }
 
-  async land(update: ArrayBuffer): Promise<void> {
+  async land(updates: Forwarded): Promise<void> {
     const staged = new Staged();
     const writer = new Writer(this.store, tables(schema), new Ids(), staged);
-    await writer.field.merge("sheets", row, "sheet", { update });
+    for (const field of FIELDS) {
+      const update = updates[field];
+      if (update !== undefined) await writer.field.merge("sheets", row, field, { update });
+    }
     await this.store.commit(staged.batch());
   }
 
@@ -197,12 +256,12 @@ class Device {
     for (; this.#delivered < this.world.log.length; this.#delivered += 1) {
       const entry = this.world.log[this.#delivered];
       if (entry === undefined || entry.origin === this) continue;
-      await this.land(entry.update);
+      await this.land({ [entry.field]: entry.update });
     }
   }
 
-  async value(): Promise<unknown> {
-    return await this.store.merge.value.read({ table: "sheets", rowId, field: "sheet" });
+  async value(field: FieldName = "sheet"): Promise<unknown> {
+    return await this.store.merge.value.read({ table: "sheets", rowId, field });
   }
 
   async container<K extends "map" | "sequence">(key: string, kind: K) {
@@ -243,6 +302,7 @@ class Device {
 
   async close(): Promise<void> {
     await this.sheet.close();
+    await this.summary.close();
     await this.store.close();
   }
 }
@@ -550,6 +610,66 @@ describe("spreadsheet workload", () => {
     await b.close();
   });
 
+  test("the Summary rule refuses a viewer's cell edit and lands nothing; an editor's lands", async () => {
+    const world = new World();
+    const device = await Device.open("authorize", world);
+    await seed(device, 4, 2);
+    const attempt = async (role: Role, value: number) => {
+      const transaction = new Transaction(new Mutations(device, role));
+      const staged = await transaction.stage(device.sheet, await edit(device, "r1", "k1", value));
+      return () => transaction.commit(action, { sheet: staged.update });
+    };
+    const groups = await world.groups();
+    const before = await device.value();
+    await expect((await attempt("viewer", 5))()).rejects.toThrow(/viewer may not change sheet/);
+    expect(await world.groups()).toBe(groups);
+    expect(await device.value()).toEqual(before);
+    await (
+      await attempt("editor", 6)
+    )();
+    expect(cells(await device.value())[cellKey("r1", "k1")]).toBe(6);
+    await device.close();
+  });
+
+  test("a formula and the summary cell it feeds, in two fields, land together or not at all", async () => {
+    const world = new World();
+    const a = await Device.open("summary_a", world);
+    const b = await Device.open("summary_b", world);
+    await seed(a, 8, 2);
+    await b.sync();
+    const report = async (device: Device) => {
+      const computed = await formula(device, 1, 4, "k0", "r7");
+      const transaction = new Transaction(new Mutations(device, "editor"));
+      const sheet = await transaction.stage(device.sheet, computed.plan);
+      const summary = await transaction.stage(device.summary, (group: SheetGroup) => {
+        group.map.assign({ target: group.root, key: "total", value: computed.sum });
+        return null;
+      });
+      return {
+        sum: computed.sum,
+        commit: () => transaction.commit(action, { sheet: sheet.update, summary: summary.update }),
+      };
+    };
+    const stale = await report(a);
+    await b.sheet.author(await edit(b, "r2", "k0", 50));
+    const groups = await world.groups();
+    const [sheet, summary] = [await a.value(), await a.value("summary")];
+    await expect(stale.commit()).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    expect(await a.value()).toEqual(sheet);
+    expect(await a.value("summary")).toEqual(summary);
+
+    await a.sync();
+    const fresh = await report(a);
+    await fresh.commit();
+    await b.sync();
+    expect(await b.value("summary")).toEqual({ total: fresh.sum });
+    expect(await b.value("summary")).toEqual(world.component("summary"));
+    expect(cells(await b.value())[cellKey("r7", "k0")]).toMatchObject({ value: fresh.sum });
+    await a.close();
+    await b.close();
+  });
+
   test("counted cost of a cell edit, row insert and move, formula, and range read at 100 vs 8k rows", async () => {
     const costs: Record<number, Record<string, Cost>> = {};
     const reads: Record<number, { calls: number; bytes: number }> = {};
@@ -621,7 +741,7 @@ function fail(): never {
   throw new Error("missing value");
 }
 
-async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
+async function effect(field: FieldName, update: ArrayBuffer, id: string): Promise<MergeEffect> {
   const frames = Update.frames(Update.decode(new Uint8Array(update)));
   const payload = update.slice(0);
   const hash = await bytesHash(payload);
@@ -630,7 +750,7 @@ async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
     actorId: hex(frames[0]?.actor ?? new Uint8Array(16)),
     table: "sheets",
     rowId: hosted,
-    field: "sheet",
+    field,
     kind: "doc",
     payload,
     hash,
