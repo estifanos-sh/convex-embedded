@@ -141,6 +141,40 @@ requirement, a guarded edit lands on a deleted row.
 - A formula's cost follows the sheet: a requirement is judged on the folded field. This is the
   same root cause as the inventory finding.
 
+## Vector-editor workload
+
+`tests/storage/vector.ts` runs native devices and a job against the component under convex-test,
+which is the only acknowledger. Every shape is built from general containers only:
+
+- its geometry is a map in the `canvas` field;
+- its z-order is an element of a layer's sequence;
+- its place in the hierarchy is a node under a frame in a tree;
+- its style is a map in the `style` field.
+
+A selection edit spans both fields as one transaction. Undo hides the undone group with a
+visibility assignment.
+
+| Operation                   | Sequential law                                 | Concurrent pairs                                                                    | Invariant and retained facts                                                                         | Identity and requirements                | Undo and scope                                    | Host cost, 100 vs 5k shapes                               |
+| --------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------- | --------------------------------------------------------- |
+| nudge (geometry)            | the key holds the new value                    | two nudges of one key: one current, one retained                                    | an edit of a shape deleted concurrently is inert (`targetNotLive`) and listed, never resurrecting it | the shape's geometry map is its identity | hiding the group restores the prior value exactly | 9 documents, 32.6 KB at both                              |
+| bring to front (z-order)    | the element leads its layer                    | reorders converge                                                                   | the element keeps its identity; a new placement                                                      | a move keeps the element                 | hiding the move restores the prior place          | 10 documents, 30.3 KB at both                             |
+| regroup, nest frames (tree) | the node moves under the frame                 | frames nested into each other concurrently: the cycle law keeps every node rendered | every frame still renders once                                                                       | a move keeps the node                    | hiding the move                                   | 11 documents, 45.5 KB at both                             |
+| delete                      | geometry, element, and node leave in one group | concurrent edits of the shape go inert                                              | no orphan: a shape has geometry, an element, and a node, or none                                     | none                                     | hiding the delete restores all three              | —                                                         |
+| selection (two fields)      | every selected shape moves and takes the style | as nudge, per shape                                                                 | both fields land or neither does                                                                     | none                                     | hiding each field's group restores both exactly   | 14 documents, 29.7 KB at both; 10 documents written       |
+| align (guarded)             | the moved shape takes the anchor's x           | a concurrent move of either shape: refused `requirementNotHeld`, lands nothing      | lands only on the xs it read                                                                         | requires both x entries as observed      | re-read and align again                           | 15 to 29 documents; 47 KB to 1.8 MB (requirement finding) |
+
+Red checks:
+
+- Without the align requirements, the guarded edit lands.
+- Without the tree retraction, the deleted shape is listed as an orphan.
+- Without hiding the style group, the selection's fill survives the undo.
+
+**Finding.** A doc field's whole value projects into one row document, and a Convex document holds
+at most 1 MiB. A canvas of this shape at 10k shapes fails at commit
+(`document exceeds the maximum size of 1048576 bytes`), so cost is measured at 5k. Sharding
+inside one field cannot lift it. A larger canvas needs several fields or rows, or a field whose
+value stays off the row.
+
 ## Explicit non-guarantees
 
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
