@@ -141,9 +141,10 @@ export interface InertEntry<S> {
 /**
  * How one contribution to a cell or map key stands, decided by that contribution alone: `current`
  * renders, `concurrent` is maximal but not preferred by the default projection, `replaced` was seen
- * by a live contribution's author, and `retracted` is covered by a retraction.
+ * by a live contribution's author, `retracted` is covered by a retraction, and `discarded` is a
+ * tree placement the cycle law refused (or a move of a node no insert introduces).
  */
-export type Disposition = "current" | "concurrent" | "replaced" | "retracted";
+export type Disposition = "current" | "concurrent" | "replaced" | "retracted" | "discarded";
 /**
  * One retained assignment to a cell or map key, with the group that authored it.
  *
@@ -154,7 +155,8 @@ export interface Contribution<S, V> {
   readonly operationId: OperationId<S>;
   readonly groupId: GroupId<S>;
   readonly key: string | null;
-  readonly value: V;
+  /** `null` for a move, which places an existing element or node and carries no value. */
+  readonly value: V | null;
   readonly disposition: Disposition;
 }
 /**
@@ -338,6 +340,10 @@ export interface SetHandle<_S, V> {
  */
 export interface SequenceHandle<S, V> {
   get(args: { id: ElementId<S> }): Promise<SequenceEntry<S, V> | null>;
+  /** One element's placements: its insert and every move of it. */
+  readonly operation: {
+    list(args: ContributionListArgs & { id: ElementId<S> }): Promise<ContributionPage<S, V>>;
+  };
   list(args: {
     position?: Position<S, "sequence">;
     paginationOpts: PaginationOpts;
@@ -473,6 +479,10 @@ interface TextHandle<S> {
  */
 export interface TreeHandle<S, V extends FieldValue<S>> {
   get(args: { id: NodeId<S> }): Promise<TreeEntry<S, V> | null>;
+  /** One node's placements: its insert and every move of it, the cycle law's refusals included. */
+  readonly operation: {
+    list(args: ContributionListArgs & { id: NodeId<S> }): Promise<ContributionPage<S, V>>;
+  };
   list(args: {
     parentNodeId: NodeId<S> | null;
     position?: Position<S, "tree">;

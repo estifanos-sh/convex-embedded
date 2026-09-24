@@ -62,6 +62,8 @@ pub enum Disposition {
     Replaced,
     /// A retraction covers it.
     Retracted,
+    /// A placement the tree cycle law refused; its node renders at its next candidate.
+    Discarded,
 }
 
 impl Disposition {
@@ -72,17 +74,20 @@ impl Disposition {
             Self::Concurrent => "concurrent",
             Self::Replaced => "replaced",
             Self::Retracted => "retracted",
+            Self::Discarded => "discarded",
         }
     }
 }
 
-/// One retained assignment to a cell or map key, with its group and disposition.
+/// One retained contribution to a slot — a cell, a map key, or one element's or node's
+/// placements — with its group and disposition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedContribution {
     pub operation_id: String,
     pub production_operation_id: Option<OperationId>,
     pub key: Option<String>,
-    pub value: CanonicalValue,
+    /// `None` for a move, which places an existing element or node and carries no value.
+    pub value: Option<CanonicalValue>,
     pub disposition: Disposition,
 }
 
@@ -586,13 +591,7 @@ impl<'a> Materialized<'a> {
         offset: usize,
         limit: usize,
     ) -> Option<(usize, Vec<MaterializedContribution>)> {
-        let (length, page) = match (key, &self.slot_any(container_id)?.out) {
-            (None, KindState::Cell(state)) => state.contributions().page(maximal, offset, limit),
-            (Some(key), KindState::Map(state)) => state
-                .contributions(key)
-                .map_or((0, Vec::new()), |held| held.page(maximal, offset, limit)),
-            _ => return None,
-        };
+        let (length, page) = self.held(container_id, key)?.page(maximal, offset, limit);
         let page = page
             .iter()
             .filter_map(|op| self.contribution_of(container_id, op))
@@ -608,13 +607,7 @@ impl<'a> Materialized<'a> {
         container_id: &str,
         key: Option<&str>,
     ) -> Option<Vec<Option<OperationId>>> {
-        let (_, page) = match (key, &self.slot_any(container_id)?.out) {
-            (None, KindState::Cell(state)) => state.contributions().page(true, 0, usize::MAX),
-            (Some(key), KindState::Map(state)) => state
-                .contributions(key)
-                .map_or((0, Vec::new()), |held| held.page(true, 0, usize::MAX)),
-            _ => return None,
-        };
+        let (_, page) = self.held(container_id, key)?.page(true, 0, usize::MAX);
         Some(page.iter().map(super::OpRef::production_id).collect())
     }
 
@@ -630,13 +623,10 @@ impl<'a> Materialized<'a> {
         let op = self.op(operation)?;
         let container = op.operation().container_id()?.to_owned();
         self.contribution_of(&container, &op)?;
-        let (length, page) = match (&self.slot_any(&container)?.out, op.operation()) {
-            (KindState::Cell(state), _) => state.contributions().replacers(&op, offset, limit),
-            (KindState::Map(state), super::Operation::MapAssign { key, .. }) => {
-                state.contributions(key)?.replacers(&op, offset, limit)
-            }
-            _ => return None,
+        let Held::Slot(held) = self.held(&container, slot_key(op.operation()))? else {
+            return None;
         };
+        let (length, page) = held.replacers(&op, offset, limit);
         Some((
             length,
             page.iter()
@@ -654,14 +644,33 @@ impl<'a> Materialized<'a> {
         self.contribution_of(&container, &op)
     }
 
-    /// Whether `operation` names an applied operation that assigns a cell or map key.
+    /// Whether `operation` names an applied operation that contributes to a slot: an assignment
+    /// to a cell or map key, or a placement of an element or node.
     #[must_use]
     pub fn assignment(self, operation: &OperationId) -> Option<bool> {
         let op = self.op(operation)?;
         Some(matches!(
             op.operation(),
-            super::Operation::CellAssign { .. } | super::Operation::MapAssign { .. }
+            super::Operation::CellAssign { .. }
+                | super::Operation::MapAssign { .. }
+                | super::Operation::SequenceInsert { .. }
+                | super::Operation::SequenceMove { .. }
+                | super::Operation::TreeInsert { .. }
+                | super::Operation::TreeMove { .. }
         ))
+    }
+
+    /// The contributions one slot holds, or `None` when the container is not an active cell, map,
+    /// sequence, or tree or `key` does not fit it.
+    fn held(self, container_id: &str, key: Option<&str>) -> Option<Held<'a>> {
+        let held = match (key, &self.slot_any(container_id)?.out) {
+            (None, KindState::Cell(state)) => Some(state.contributions()),
+            (Some(key), KindState::Map(state)) => state.contributions(key),
+            (Some(element), KindState::Sequence(state)) => state.contributions(element),
+            (Some(node), KindState::Tree(state)) => state.contributions(node),
+            _ => return None,
+        };
+        Some(held.map_or(Held::Empty, Held::Slot))
     }
 
     fn op(self, operation: &OperationId) -> Option<super::OpRef> {
@@ -683,20 +692,22 @@ impl<'a> Materialized<'a> {
         container_id: &str,
         op: &super::OpRef,
     ) -> Option<MaterializedContribution> {
-        let (disposition, key, value) = match (&self.slot_any(container_id)?.out, op.operation()) {
-            (KindState::Cell(state), super::Operation::CellAssign { value, .. }) => {
-                (state.disposition(op)?, None, value)
-            }
-            (KindState::Map(state), super::Operation::MapAssign { key, value, .. }) => {
-                (state.disposition(op)?, Some(key.clone()), value)
-            }
-            _ => return None,
+        let disposition = match &self.slot_any(container_id)?.out {
+            KindState::Cell(state) => state.disposition(op),
+            KindState::Map(state) => state.disposition(op),
+            KindState::Sequence(state) => state.disposition(op),
+            KindState::Tree(state) => state.disposition(op),
+            _ => None,
+        }?;
+        let key = match op.operation() {
+            super::Operation::MapAssign { key, .. } => Some(key.clone()),
+            _ => None,
         };
         Some(MaterializedContribution {
             operation_id: op.id().to_owned(),
             production_operation_id: op.production_id(),
             key,
-            value: value.clone(),
+            value: super::operation_value(op.operation()).cloned(),
             disposition,
         })
     }
@@ -726,4 +737,32 @@ fn identity_order(left: &str, right: &str) -> std::cmp::Ordering {
         (actor, counter, ordinal)
     };
     parts(left).cmp(&parts(right))
+}
+
+/// The slot an operation contributes to within its container: none for a cell, the key for a map,
+/// the element or node for a placement.
+fn slot_key(operation: &super::Operation) -> Option<&str> {
+    match operation {
+        super::Operation::MapAssign { key, .. } => Some(key),
+        super::Operation::SequenceInsert { element_id, .. }
+        | super::Operation::SequenceMove { element_id, .. } => Some(element_id),
+        super::Operation::TreeInsert { node_id, .. }
+        | super::Operation::TreeMove { node_id, .. } => Some(node_id),
+        _ => None,
+    }
+}
+
+/// One slot's contributions, or a slot nothing has contributed to.
+enum Held<'a> {
+    Slot(&'a super::contributions::Contributions),
+    Empty,
+}
+
+impl Held<'_> {
+    fn page(&self, maximal: bool, offset: usize, limit: usize) -> (usize, Vec<super::OpRef>) {
+        match self {
+            Self::Slot(held) => held.page(maximal, offset, limit),
+            Self::Empty => (0, Vec::new()),
+        }
+    }
 }

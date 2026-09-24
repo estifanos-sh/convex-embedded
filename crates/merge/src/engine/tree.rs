@@ -59,6 +59,10 @@ pub(super) struct TreeState {
     /// for per block a reader opens, and each answer is the same walk until the next operation.
     rendered: OnceLock<Arc<TreeRead>>,
     membership: Membership,
+    /// Each node's placements, and how many inserts introduce and retractions take out each node.
+    nodes: imbl::HashMap<Arc<str>, super::contributions::Contributions>,
+    introduced: imbl::HashMap<Arc<str>, usize>,
+    retracted: imbl::HashMap<Arc<str>, usize>,
     /// Placements and nodes a read walked, so cost gates count work rather than time.
     #[cfg(test)]
     work: Arc<std::sync::atomic::AtomicUsize>,
@@ -76,6 +80,26 @@ struct Topology<'a> {
 
 impl TreeState {
     pub(super) fn add(&mut self, op: &OpRef) {
+        match op.operation() {
+            Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
+                let held = self.nodes.entry(Arc::from(node_id.as_str())).or_default();
+                held.retain(op);
+                held.live(op);
+                if matches!(op.operation(), Operation::TreeInsert { .. }) {
+                    *self
+                        .introduced
+                        .entry(Arc::from(node_id.as_str()))
+                        .or_default() += 1;
+                }
+            }
+            Operation::TreeRetract { node_id, .. } => {
+                *self
+                    .retracted
+                    .entry(Arc::from(node_id.as_str()))
+                    .or_default() += 1;
+            }
+            _ => {}
+        }
         self.operations.insert(op.priority(), op.clone());
         self.rendered = OnceLock::new();
         if self.recover() {
@@ -84,8 +108,78 @@ impl TreeState {
         self.membership.add(op);
     }
 
+    pub(super) fn contributions(&self, node: &str) -> Option<&super::contributions::Contributions> {
+        self.nodes.get(node)
+    }
+
+    /// How the placement `op` stands among its node's placements, or `None` when the tree holds
+    /// no such one. The placement the node renders at is its selected one, so a placement the
+    /// cycle law refused, or a move of a node no insert introduces, is `discarded`.
+    pub(super) fn disposition(&self, op: &OpRef) -> Option<super::Disposition> {
+        let (Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. }) =
+            op.operation()
+        else {
+            return None;
+        };
+        let node = node_id.as_str();
+        let held = self.nodes.get(node)?;
+        if !held.holds(op) {
+            return None;
+        }
+        if self.retracted.contains_key(node) {
+            return Some(super::Disposition::Retracted);
+        }
+        if !self.introduced.contains_key(node) {
+            return Some(super::Disposition::Discarded);
+        }
+        let selected = if self.membership.fallen {
+            self.topology()
+                .placements
+                .get(node)
+                .map(|selected| selected.priority())
+        } else {
+            self.membership
+                .nodes
+                .get(node)
+                .and_then(|index| self.membership.records[*index].selected.clone())
+        };
+        let priority = op.priority();
+        Some(match selected {
+            Some(selected) if selected == priority => super::Disposition::Current,
+            Some(selected) if priority < selected => {
+                if held.maximal(op) {
+                    super::Disposition::Concurrent
+                } else {
+                    super::Disposition::Replaced
+                }
+            }
+            _ => super::Disposition::Discarded,
+        })
+    }
+
     pub(super) fn remove(&mut self, op: &OpRef) {
-        self.operations.remove(&op.priority());
+        if self.operations.remove(&op.priority()).is_some() {
+            let count = |counts: &mut imbl::HashMap<Arc<str>, usize>, node: &str| {
+                if let Some(count) = counts.get_mut(node) {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        counts.remove(node);
+                    }
+                }
+            };
+            match op.operation() {
+                Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
+                    if let Some(held) = self.nodes.get_mut(node_id.as_str()) {
+                        held.leave(op);
+                    }
+                    if matches!(op.operation(), Operation::TreeInsert { .. }) {
+                        count(&mut self.introduced, node_id);
+                    }
+                }
+                Operation::TreeRetract { node_id, .. } => count(&mut self.retracted, node_id),
+                _ => {}
+            }
+        }
         self.rendered = OnceLock::new();
         self.membership.remove(op);
         self.recover();

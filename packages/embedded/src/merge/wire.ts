@@ -53,12 +53,20 @@ interface Kinds<S> {
   };
   sequence: {
     get: Read<{ id: binding.ElementId<S> }, binding.SequenceEntry<S, Value<S>> | null>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { id: binding.ElementId<S> },
+      binding.ContributionPage<S, Value<S>>
+    >;
     list: Read<Paged & Placed<S, "sequence">, binding.Page<binding.SequenceEntry<S, Value<S>>>>;
     "position.capture": Read<Capture, binding.Position<S, "sequence">>;
     range: Read<Range<S, "sequence">, readonly binding.Identity<S, "position:sequence">[]>;
   };
   tree: {
     get: Read<{ id: binding.NodeId<S> }, binding.TreeEntry<S, Value<S>> | null>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { id: binding.NodeId<S> },
+      binding.ContributionPage<S, Value<S>>
+    >;
     list: Read<
       { parentNodeId: binding.NodeId<S> | null } & Paged & Placed<S, "tree">,
       binding.Page<binding.TreeEntry<S, Value<S>>>
@@ -548,6 +556,7 @@ const DISPOSITION_LIST: readonly binding.Disposition[] = [
   "concurrent",
   "replaced",
   "retracted",
+  "discarded",
 ];
 const DISPOSITIONS: ReadonlyMap<string, binding.Disposition> = new Map(
   DISPOSITION_LIST.map((disposition) => [disposition, disposition]),
@@ -558,7 +567,7 @@ const contribution = <S>(input: unknown): binding.Contribution<S, Value<S>> => {
     operationId: Identity.decode<S, "operation">(object.operationId),
     groupId: Identity.decode<S, "group">(object.groupId),
     key: nullable((key) => string(key, "contribution key"))(object.key),
-    value: FieldValue.decode<S>(object.value),
+    value: nullable((value) => FieldValue.decode<S>(value))(object.value),
     disposition:
       DISPOSITIONS.get(string(object.disposition, "disposition")) ?? invalid("disposition"),
   });
@@ -598,6 +607,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
     },
     sequence: {
       get: nullable(sequenceEntry<S>),
+      "operation.list": contributions<S>,
       list: page(sequenceEntry<S>),
       range: list((input) => Identity.decode<S, "position:sequence">(input), "range members"),
       ...position,
@@ -605,6 +615,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
     },
     tree: {
       get: nullable(treeEntry<S>),
+      "operation.list": contributions<S>,
       list: page(treeEntry<S>),
       ...position,
       ...shared,

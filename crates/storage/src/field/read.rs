@@ -63,7 +63,7 @@ pub(crate) struct MergeReadOperationEntry {
     group_id: MergeToken,
     #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<String>,
-    value: MergeValue,
+    value: Option<MergeValue>,
     disposition: &'static str,
 }
 
@@ -221,8 +221,16 @@ struct OperationListArgs {
     #[serde(default)]
     key: Option<String>,
     #[serde(default)]
+    id: Option<MergeToken>,
+    #[serde(default)]
     maximal: bool,
     pagination_opts: MergeReadPagination,
+}
+
+/// The element or node whose placements a sequence or tree listing names.
+enum Placed {
+    Element(OperationId),
+    Node(NodeId),
 }
 
 #[derive(Deserialize)]
@@ -455,6 +463,13 @@ impl<'a> MergeMaterializedReader<'a> {
         args: serde_json::Value,
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         match (kind, method) {
+            (kind @ (ContainerKind::Sequence | ContainerKind::Tree), "operation.list") => {
+                MergeMaterializedReadResult::encode(&self.operation_list(
+                    address,
+                    kind,
+                    decode_args::<OperationListArgs>(args)?,
+                )?)
+            }
             (
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
@@ -771,18 +786,40 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeReadOperationPage, StorageError> {
         let OperationListArgs {
             key,
+            id,
             maximal,
             pagination_opts,
         } = args;
-        if key.is_some() != (kind == ContainerKind::Map) {
+        if key.is_some() != (kind == ContainerKind::Map)
+            || id.is_some() != matches!(kind, ContainerKind::Sequence | ContainerKind::Tree)
+        {
             return Err(read_error(
-                "a map lists one key's contributions; a cell none",
+                "a map lists one key's contributions, a sequence or tree one element's or node's \
+                 placements, and a cell its own",
             ));
         }
+        let placed = id.as_ref().map(|id| self.placed(kind, id)).transpose()?;
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, kind)?;
             let materialized = engine.materialized();
-            let key = key.as_deref();
+            let slot = match &placed {
+                Some(Placed::Element(element)) => Some(
+                    engine
+                        .names()
+                        .operation(element.as_bytes())
+                        .ok_or_else(|| read_error("unknown element"))?
+                        .to_owned(),
+                ),
+                Some(Placed::Node(node)) => Some(
+                    engine
+                        .names()
+                        .node(node)
+                        .ok_or_else(|| read_error("unknown node"))?
+                        .to_owned(),
+                ),
+                None => key,
+            };
+            let key = slot.as_deref();
             let (total, _) = materialized
                 .contributions(container, key, maximal, 0, 0)
                 .ok_or_else(|| read_error("container is not active"))?;
@@ -812,6 +849,24 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
+    fn placed(&self, kind: ContainerKind, id: &MergeToken) -> Result<Placed, StorageError> {
+        Ok(if kind == ContainerKind::Tree {
+            Placed::Node(
+                self.checked_identity(id, IdentityKind::Node)?
+                    .node_id()
+                    .map_err(read_error)?,
+            )
+        } else {
+            Placed::Element(
+                *self
+                    .checked_identity(id, IdentityKind::Element)?
+                    .element_id()
+                    .map_err(read_error)?
+                    .operation(),
+            )
+        })
+    }
+
     fn operation_entry(
         &self,
         engine: &Engine,
@@ -822,7 +877,10 @@ impl<'a> MergeMaterializedReader<'a> {
             operation_id: self.operation_token(&operation)?,
             group_id: super::group_token(self.scope, &operation.group())?,
             key: entry.key,
-            value: self.value(engine, entry.value)?,
+            value: entry
+                .value
+                .map(|value| self.value(engine, value))
+                .transpose()?,
             disposition: entry.disposition.name(),
         })
     }
@@ -1937,7 +1995,10 @@ impl BindingResult for MergeReadOperationEntry {
         push_identity(output, &self.operation_id, 25)?;
         push_identity(output, &self.group_id, 24)?;
         push_string(output, self.key.as_deref().unwrap_or_default())?;
-        self.value.encode_binding(output)?;
+        match &self.value {
+            None => output.push(0),
+            Some(value) => value.encode_binding(output)?,
+        }
         push_string(output, self.disposition)
     }
 }
@@ -2290,6 +2351,7 @@ mod tests {
                     ContainerKind::Map,
                     OperationListArgs {
                         key: Some("title".to_owned()),
+                        id: None,
                         maximal,
                         pagination_opts: MergeReadPagination {
                             num_items: MAX_PAGE_ITEMS,
@@ -2433,6 +2495,7 @@ mod tests {
                 ContainerKind::Map,
                 OperationListArgs {
                     key: Some(key.to_owned()),
+                    id: None,
                     maximal,
                     pagination_opts: MergeReadPagination {
                         num_items: 1,

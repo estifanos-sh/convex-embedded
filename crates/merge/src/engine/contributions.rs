@@ -8,10 +8,25 @@
 
 use std::sync::Arc;
 
-use imbl::{HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap};
+use imbl::{
+    HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap,
+    Vector as PersistentVector,
+};
 
 use super::order::{Chunk, Item, Order};
 use super::{OpKey, OpRef, Priority};
+
+#[cfg(test)]
+thread_local! {
+    /// Causal comparisons the link searches made on this thread: counted work for cost gates.
+    pub(super) static SAW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn saw(later: &OpRef, earlier: &OpRef) -> bool {
+    #[cfg(test)]
+    SAW.with(|count| count.set(count.get() + 1));
+    later.saw(earlier)
+}
 
 #[derive(Clone)]
 pub(super) struct Contribution {
@@ -33,9 +48,10 @@ impl Item for Contribution {
 pub(super) struct Contributions {
     retained: Order<Contribution>,
     maximal: Order<Contribution>,
-    /// Each actor's contributions: an author saw every earlier group of its own actor, so only
-    /// the latest one per actor that a contribution saw can be one it directly replaced.
-    actors: PersistentOrdMap<Arc<str>, PersistentOrdMap<Priority, OpRef>>,
+    /// Each actor's contributions by ascending priority. An actor's groups are sequential, so
+    /// what one saw of an actor is a prefix of that actor's list, and the ones that saw a given
+    /// contribution are a suffix: each search is a bisection, never a walk of the history.
+    actors: PersistentOrdMap<Arc<str>, PersistentVector<OpRef>>,
     /// What directly replaced each contribution, and what each one directly replaced.
     replacers: PersistentMap<OpKey, PersistentOrdMap<Priority, OpRef>>,
     replaced: PersistentMap<OpKey, Vec<OpRef>>,
@@ -47,10 +63,12 @@ pub(super) struct Contributions {
 impl Contributions {
     pub(super) fn retain(&mut self, op: &OpRef) {
         insert(&mut self.retained, op);
-        self.actors
-            .entry(Arc::clone(&op.group.actor))
-            .or_default()
-            .insert(op.priority(), op.clone());
+        let own = self.actors.entry(Arc::clone(&op.group.actor)).or_default();
+        let priority = op.priority();
+        let at = bisect(own.len(), |index| own[index].priority() < priority);
+        if own.get(at).is_none_or(|held| held.key() != op.key()) {
+            own.insert(at, op.clone());
+        }
         self.link(op);
         if self.departed.remove(&op.key()).is_some() {
             for above in self.first_seers(op) {
@@ -63,7 +81,11 @@ impl Contributions {
     pub(super) fn release(&mut self, op: &OpRef) {
         remove(&mut self.retained, &op.priority());
         if let Some(own) = self.actors.get_mut(&op.group.actor) {
-            own.remove(&op.priority());
+            let priority = op.priority();
+            let at = bisect(own.len(), |index| own[index].priority() < priority);
+            if own.get(at).is_some_and(|held| held.key() == op.key()) {
+                own.remove(at);
+            }
             if own.is_empty() {
                 self.actors.remove(&op.group.actor);
             }
@@ -82,17 +104,16 @@ impl Contributions {
     }
 
     /// The contributions `op` directly replaced: per actor, the latest one it saw, less any other
-    /// such one saw. Costs the slot's actors times the contributions concurrent with `op`.
+    /// such one saw. Costs the slot's actors times the log of each one's history.
     fn direct(&self, op: &OpRef) -> Vec<OpRef> {
         let priority = op.priority();
         let latest: Vec<&OpRef> = self
             .actors
             .values()
             .filter_map(|own| {
-                own.range(..priority.clone())
-                    .rev()
-                    .map(|(_, candidate)| candidate)
-                    .find(|candidate| op.saw(candidate))
+                let below = bisect(own.len(), |index| own[index].priority() < priority);
+                let seen = bisect(below, |index| saw(op, &own[index]));
+                seen.checked_sub(1).map(|index| &own[index])
             })
             .collect();
         latest
@@ -113,10 +134,10 @@ impl Contributions {
         self.actors
             .values()
             .filter_map(|own| {
-                own.range(priority.clone()..)
-                    .map(|(_, candidate)| candidate)
-                    .find(|candidate| candidate.key() != op.key() && candidate.saw(op))
-                    .cloned()
+                let above = bisect(own.len(), |index| own[index].priority() <= priority);
+                let unseen =
+                    above + bisect(own.len() - above, |index| !saw(&own[above + index], op));
+                own.get(unseen).cloned()
             })
             .collect()
     }
@@ -182,6 +203,19 @@ impl Contributions {
         }
     }
 
+    /// `op` leaves a slot whose retained contributions are all live: placements, which a
+    /// retraction takes out whole rather than one by one.
+    pub(super) fn leave(&mut self, op: &OpRef) {
+        self.release(op);
+        if self.maximal(op) {
+            let live: Vec<OpRef> = entries(&self.retained)
+                .into_iter()
+                .map(|entry| entry.op)
+                .collect();
+            self.dead(op, live.iter());
+        }
+    }
+
     pub(super) fn maximal(&self, op: &OpRef) -> bool {
         find(&self.maximal, &op.priority()).is_some()
     }
@@ -244,6 +278,20 @@ impl Contributions {
         }
         cursor.examined
     }
+}
+
+/// The first index in `0..length` where `before` stops holding; `before` holds on a prefix.
+fn bisect(length: usize, before: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, length);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if before(middle) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }
 
 fn entries(order: &Order<Contribution>) -> Vec<Contribution> {
@@ -529,13 +577,9 @@ mod tests {
         let mut ops: Vec<OpRef> = Vec::with_capacity(history);
         for index in 0..history {
             let op = {
-                let mut seen: HashSet<Arc<str>> = HashSet::new();
-                if let Some(previous) = ops.last() {
-                    seen.insert(Arc::clone(&previous.group.id));
-                }
                 let mut op = assign(index, index, 1, &[]);
                 let record = Arc::get_mut(&mut op.group).expect("fresh group");
-                record.closure = Closure::Explicit(seen);
+                record.closure = Closure::Prefix;
                 op
             };
             cell.add(&op);
@@ -612,5 +656,217 @@ mod tests {
             ids(std::slice::from_ref(&ops[501]))
         );
         assert!(replacers(&cell, &ops[99_999]).is_empty());
+    }
+
+    #[test]
+    fn a_redo_relinks_in_the_log_of_each_actors_history() {
+        let (mut cell, ops) = chain(100_000);
+        let late = assign(100_000, 0, 2, &[]);
+        cell.add(&late);
+        cell.remove(&late);
+        super::SAW.with(|count| count.set(0));
+        cell.add(&late);
+        let work = super::SAW.with(std::cell::Cell::get);
+        assert_eq!(cell.disposition(&late), Some(Disposition::Concurrent));
+        assert!(replacers(&cell, &late).is_empty());
+        assert_eq!(
+            replacers(&cell, &ops[0]),
+            ids(std::slice::from_ref(&ops[1]))
+        );
+        assert!(work <= 64, "a redo compared {work} contributions");
+    }
+
+    /// A placement in its own group by `actor` at `height`, whose author saw exactly `saw`.
+    fn placement(
+        operation: Operation,
+        counter: usize,
+        height: usize,
+        actor: u8,
+        saw: &[&OpRef],
+    ) -> OpRef {
+        let mut op = assign(counter, height, actor, saw);
+        let record = Arc::get_mut(&mut op.group).expect("fresh group");
+        let id = format!("{}:0", record.id);
+        record.operations = vec![match operation {
+            Operation::SequenceInsert {
+                container_id,
+                element_id,
+                after_position_id,
+                value,
+                ..
+            } => Operation::SequenceInsert {
+                id,
+                container_id,
+                element_id,
+                after_position_id,
+                value,
+            },
+            Operation::SequenceMove {
+                container_id,
+                element_id,
+                after_position_id,
+                ..
+            } => Operation::SequenceMove {
+                id,
+                container_id,
+                element_id,
+                after_position_id,
+            },
+            Operation::TreeInsert {
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                value,
+                ..
+            } => Operation::TreeInsert {
+                id,
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                value,
+            },
+            Operation::TreeMove {
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            } => Operation::TreeMove {
+                id,
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+            },
+            other => other,
+        }];
+        op
+    }
+
+    fn sequence_insert(element: &str) -> Operation {
+        Operation::SequenceInsert {
+            id: String::new(),
+            container_id: String::new(),
+            element_id: element.to_owned(),
+            after_position_id: None,
+            value: CanonicalValue::Null,
+        }
+    }
+
+    fn sequence_move(element: &str) -> Operation {
+        Operation::SequenceMove {
+            id: String::new(),
+            container_id: String::new(),
+            element_id: element.to_owned(),
+            after_position_id: None,
+        }
+    }
+
+    fn tree_insert(node: &str) -> Operation {
+        Operation::TreeInsert {
+            id: String::new(),
+            container_id: String::new(),
+            node_id: node.to_owned(),
+            parent_node_id: None,
+            after_position_id: None,
+            value: CanonicalValue::Null,
+        }
+    }
+
+    fn tree_move(node: &str, parent: &str) -> Operation {
+        Operation::TreeMove {
+            id: String::new(),
+            container_id: String::new(),
+            node_id: node.to_owned(),
+            parent_node_id: Some(parent.to_owned()),
+            after_position_id: None,
+        }
+    }
+
+    #[test]
+    fn concurrent_sequence_moves_are_one_elements_conflict() {
+        let insert = placement(sequence_insert("e"), 0, 0, 1, &[]);
+        let element = "e".to_owned();
+        let left = placement(sequence_move(&element), 1, 1, 2, &[&insert]);
+        let right = placement(sequence_move(&element), 1, 1, 3, &[&insert]);
+        let mut state = super::super::sequence::SequenceState::default();
+        for op in [&insert, &left, &right] {
+            state.add(op);
+        }
+        let held = state
+            .contributions(&element)
+            .expect("the element's placements");
+        assert_eq!(held.page(true, 0, 64).0, 2);
+        assert_eq!(held.page(false, 0, 64).0, 3);
+        assert_eq!(state.disposition(&right), Some(Disposition::Current));
+        assert_eq!(state.disposition(&left), Some(Disposition::Concurrent));
+        assert_eq!(state.disposition(&insert), Some(Disposition::Replaced));
+        state.remove(&right);
+        assert_eq!(state.disposition(&left), Some(Disposition::Current));
+        assert_eq!(state.disposition(&right), None);
+    }
+
+    #[test]
+    fn a_placement_the_cycle_law_refused_is_discarded() {
+        let a = placement(tree_insert("a"), 0, 0, 1, &[]);
+        let b = placement(tree_insert("b"), 1, 0, 2, &[]);
+        let (a_node, b_node) = ("a".to_owned(), "b".to_owned());
+        let a_under_b = placement(tree_move(&a_node, &b_node), 2, 1, 3, &[&a, &b]);
+        let b_under_a = placement(tree_move(&b_node, &a_node), 3, 1, 4, &[&a, &b]);
+        let mut state = super::super::tree::TreeState::default();
+        for op in [&a, &b, &a_under_b, &b_under_a] {
+            state.add(op);
+        }
+        let discarded: Vec<String> = state
+            .discarded()
+            .into_iter()
+            .map(|(op, _)| op.id().to_owned())
+            .collect();
+        assert_eq!(
+            discarded.len(),
+            1,
+            "the cycle law refuses one of the two moves"
+        );
+        let (refused, kept, refused_insert, kept_insert) = if discarded[0] == a_under_b.id() {
+            (&a_under_b, &b_under_a, &a, &b)
+        } else {
+            (&b_under_a, &a_under_b, &b, &a)
+        };
+        assert_eq!(state.disposition(refused), Some(Disposition::Discarded));
+        assert_eq!(state.disposition(kept), Some(Disposition::Current));
+        assert_eq!(
+            state.disposition(refused_insert),
+            Some(Disposition::Current),
+            "the refused node renders at its next candidate"
+        );
+        assert_eq!(state.disposition(kept_insert), Some(Disposition::Replaced));
+        let held = state.contributions(&b_node).expect("b's placements");
+        assert_eq!(held.page(false, 0, 64).0, 2);
+    }
+
+    /// Counted walk work of an element's deepest page of placements: O(log H + page).
+    #[test]
+    fn a_page_of_one_elements_placements_costs_the_log_of_its_history() {
+        let insert = placement(sequence_insert("e"), 0, 0, 1, &[]);
+        let element = "e".to_owned();
+        let mut state = super::super::sequence::SequenceState::default();
+        state.add(&insert);
+        let mut previous = insert;
+        for counter in 1..100_000 {
+            let next = placement(sequence_move(&element), counter, counter, 1, &[]);
+            let mut next = next;
+            Arc::get_mut(&mut next.group).expect("fresh group").closure = Closure::Prefix;
+            state.add(&next);
+            previous = next;
+        }
+        let held = state
+            .contributions(&element)
+            .expect("the element's placements");
+        assert_eq!(held.page(true, 0, 64).0, 1);
+        assert_eq!(state.disposition(&previous), Some(Disposition::Current));
+        let work = held.page_work(false, 100_000 - 64, 64);
+        assert!(work <= 64 + 24, "a deep page examined {work}");
     }
 }

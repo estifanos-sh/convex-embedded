@@ -704,11 +704,13 @@ export class Field<
       }),
       sequence: (read) => ({
         get: (args) => read("get", args),
+        operation: { list: (args) => read("operation.list", args) },
         list: (args) => read("list", args),
         position: { capture: (args) => read("position.capture", args) },
       }),
       tree: (read) => ({
         get: (args) => read("get", args),
+        operation: { list: (args) => read("operation.list", args) },
         list: (args) => read("list", args),
         position: { capture: (args) => read("position.capture", args) },
       }),
