@@ -72,6 +72,96 @@ async fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
     remote_write_release.notify_one();
 }
 
+/// The storage thread's half of a page write the actor started: on the first gate it writes the
+/// attempt, and on the second it commits the page (`true`) or never does (`false`). The receiver
+/// is the active write's completion, which outlives the actor that awaited it.
+fn gated_page_write(
+    store: &Arc<storage::EmbeddedStore>,
+    page: storage::RemotePageWrite,
+    receipt: storage::RemotePageReceipt,
+) -> (
+    std::sync::mpsc::Sender<bool>,
+    std::thread::JoinHandle<()>,
+    ActiveRemoteWrite,
+) {
+    let (gate, gated) = std::sync::mpsc::channel::<bool>();
+    let (written, landed) = oneshot::channel();
+    let subscription = page.subscription.clone();
+    let thread = {
+        let store = Arc::clone(store);
+        std::thread::spawn(move || {
+            gated.recv().unwrap();
+            store
+                .remote()
+                .page()
+                .attempt()
+                .write(&page.subscription, &receipt.page_id)
+                .unwrap();
+            if gated.recv().unwrap() {
+                let applied = store.remote().page().receipt().write(&page, &receipt);
+                written.send(applied).ok();
+            }
+        })
+    };
+    let active = ActiveRemoteWrite {
+        future: Box::pin(async move {
+            landed
+                .await
+                .unwrap_or_else(|_| Err(storage::StorageError::Unsatisfiable("dropped".to_owned())))
+        }),
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription,
+    };
+    (gate, thread, active)
+}
+
+async fn attempt_written(store: &Arc<storage::EmbeddedStore>, subscription: &str) {
+    let store = Arc::clone(store);
+    let subscription = subscription.to_owned();
+    tokio::task::spawn_blocking(move || {
+        while store
+            .remote()
+            .page()
+            .attempt()
+            .read(&subscription)
+            .unwrap()
+            .is_none()
+        {
+            std::thread::yield_now();
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// A fresh store over `path` resolves `subscription`'s page from its receipt alone: committed
+/// pages need no repull and show their rows, uncommitted ones are pending and show none.
+fn assert_fresh_store_resolves(path: &std::path::Path, subscription: &str, committed: bool) {
+    let reopened = reopen_documents_store(path);
+    let mut driver = test_driver(
+        Arc::clone(&reopened),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+    );
+    driver.resolve_attempts().unwrap();
+    assert_eq!(driver.recovery_pending.contains(subscription), !committed);
+    let receipt = reopened
+        .remote()
+        .page()
+        .receipt()
+        .read(subscription)
+        .unwrap();
+    assert_eq!(receipt.is_some(), committed);
+    let row = reopened
+        .remote()
+        .projection()
+        .read("documents", "srv1")
+        .unwrap();
+    assert_eq!(row.is_some(), committed);
+}
+
 /// The native actor exits on close while its page write is still on the storage thread and a
 /// pull is queued behind it. The queued pull must settle rather than hang, and whether the write
 /// lands before or never after the exit, a fresh store resolves the page from its receipt alone.
@@ -82,69 +172,20 @@ async fn a_native_actor_exit_racing_a_page_write_leaves_a_resolvable_page() {
         let store = reopen_documents_store(&path);
         let (page, receipt) = documents_page_at("srv1", "documents:1");
         let subscription = page.subscription.clone();
-        let (gate, gated) = std::sync::mpsc::channel::<bool>();
-        let (written, landed) = oneshot::channel();
-        let storage_thread = {
-            let store = Arc::clone(&store);
-            let receipt = receipt.clone();
-            std::thread::spawn(move || {
-                gated.recv().unwrap();
-                store
-                    .remote()
-                    .page()
-                    .attempt()
-                    .write(&page.subscription, &receipt.page_id)
-                    .unwrap();
-                if gated.recv().unwrap() {
-                    let applied = store.remote().page().receipt().write(&page, &receipt);
-                    written.send(applied).ok();
-                }
-            })
-        };
+        let (gate, storage_thread, active) = gated_page_write(&store, page, receipt);
 
         let trace = Arc::new(Mutex::new(TransportTrace {
             auto_respond_to_mutations: true,
             ..TransportTrace::default()
         }));
-        let mut driver = test_driver(
-            Arc::clone(&store),
-            TraceTransport {
-                trace: Arc::clone(&trace),
-            },
-        );
+        let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
         driver.session.connected = true;
-        driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
-            future: Box::pin(async move {
-                landed.await.unwrap_or_else(|_| {
-                    Err(storage::StorageError::Unsatisfiable("dropped".to_owned()))
-                })
-            }),
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
-            subscription: subscription.clone(),
-        });
+        driver.subscriptions.writes.active = Some(active);
         let handle = driver.handle();
         let actor = tokio::spawn(driver.run(|_| {}));
         tokio::task::yield_now().await;
         gate.send(true).unwrap();
-        tokio::task::spawn_blocking({
-            let store = Arc::clone(&store);
-            let subscription = subscription.clone();
-            move || {
-                while store
-                    .remote()
-                    .page()
-                    .attempt()
-                    .read(&subscription)
-                    .unwrap()
-                    .is_none()
-                {
-                    std::thread::yield_now();
-                }
-            }
-        })
-        .await
-        .unwrap();
+        attempt_written(&store, &subscription).await;
         let queued = tokio::spawn({
             let handle = handle.clone();
             async move { handle.pull_once().await }
@@ -165,35 +206,7 @@ async fn a_native_actor_exit_racing_a_page_write_leaves_a_resolvable_page() {
         gate.send(lands).unwrap();
         storage_thread.join().unwrap();
         drop(store);
-
-        let reopened = reopen_documents_store(&path);
-        let mut driver = test_driver(
-            Arc::clone(&reopened),
-            TraceTransport {
-                trace: Arc::new(Mutex::new(TransportTrace::default())),
-            },
-        );
-        driver.resolve_attempts().unwrap();
-        assert_eq!(driver.recovery_pending.contains(&subscription), !lands);
-        assert_eq!(
-            reopened
-                .remote()
-                .page()
-                .receipt()
-                .read(&subscription)
-                .unwrap()
-                .is_some(),
-            lands
-        );
-        assert_eq!(
-            reopened
-                .remote()
-                .projection()
-                .read("documents", "srv1")
-                .unwrap()
-                .is_some(),
-            lands
-        );
+        assert_fresh_store_resolves(&path, &subscription, lands);
     }
 }
 

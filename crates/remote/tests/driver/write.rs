@@ -856,3 +856,75 @@ fn retained_replay_pauses_the_remote_write_lane() {
     assert!(driver.subscriptions.writes.active.is_none());
     assert!(driver.subscriptions.writes.pending.contains_key("watch"));
 }
+
+/// The server re-delivers a subscription at the cursor it already committed, with different
+/// content, and that second write is the uncertain one. Only the page identity tells the two
+/// apart: the reopened store must repull, never treat the first page's receipt as the second's.
+#[tokio::test]
+async fn a_reopened_driver_repulls_an_uncertain_page_that_shares_the_committed_cursor() {
+    let path = storage::testkit::Scratch::path("remote-same-cursor-second-uncertain.db");
+    let (committed, committed_receipt) = documents_page_at("srv1", "documents:1");
+    let (uncertain, uncertain_receipt) = documents_page_at("srv2", "documents:1");
+    let subscription = committed.subscription.clone();
+    {
+        let store = reopen_documents_store(&path);
+        let attempts = store.remote().page().attempt();
+        attempts
+            .write(&subscription, &committed_receipt.page_id)
+            .unwrap();
+        store
+            .remote()
+            .page()
+            .receipt()
+            .write(&committed, &committed_receipt)
+            .unwrap();
+        attempts
+            .write(&subscription, &uncertain_receipt.page_id)
+            .unwrap();
+    }
+
+    let reopened = reopen_documents_store(&path);
+    let mut driver = test_driver(
+        Arc::clone(&reopened),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+    );
+    driver.resolve_attempts().unwrap();
+    assert!(
+        driver.recovery_pending.contains(&subscription),
+        "the committed page's receipt was taken for the uncertain page at the same cursor"
+    );
+    let projection = |id: &str| {
+        reopened
+            .remote()
+            .projection()
+            .read("documents", id)
+            .unwrap()
+            .is_some()
+    };
+    assert!(projection("srv1"));
+    assert!(!projection("srv2"));
+
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: subscription.clone(),
+        write: RemoteWrite::Page(uncertain, uncertain_receipt.clone()),
+    });
+    driver
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
+    driver.drive_write(WriteAdmission::Next).await.unwrap();
+    assert!(driver.recovery_pending.is_empty());
+    assert!(projection("srv2"));
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read(&subscription)
+            .unwrap(),
+        Some(uncertain_receipt)
+    );
+}
