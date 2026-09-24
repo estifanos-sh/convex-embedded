@@ -210,7 +210,6 @@
   },
   "scripts": {
     "build": "node scripts/build.ts",
-    "build:ts": "vp pack",
     "prepack": "vp run build",
     "mobile": "node scripts/mobile.ts",
     "mobile:android": "node scripts/mobile.ts android",
@@ -239,7 +238,7 @@
     "bench": "tsx tests/bench/commands/run.ts",
     "bench:causal": "tsx tests/bench/commands/causal.ts",
     "bench:wal-fence": "vitest run --config tests/vite.config.ts --project wal-fence",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@napi-rs/wasm-runtime": "catalog:",
@@ -254,7 +253,6 @@
     "@napi-rs/cli": "catalog:",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",
-    "@typescript/native-preview": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",

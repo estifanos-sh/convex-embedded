@@ -2,4 +2,11 @@ import { defineConfig } from "vite-plus";
 
 import tsdownConfig from "./tsdown.config.js";
 
-export default defineConfig({ pack: tsdownConfig });
+export default defineConfig({
+  pack: tsdownConfig,
+  run: {
+    tasks: {
+      "build:ts": { command: "vp pack", input: [{ auto: true }, "!dist/**"] },
+    },
+  },
+});

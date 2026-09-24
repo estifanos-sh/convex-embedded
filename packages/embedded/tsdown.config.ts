@@ -10,7 +10,7 @@ import {
 
 import { fileURLToPath } from "node:url";
 
-import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
+import { transformWithOxc } from "vite-plus";
 import { defineConfig } from "vite-plus/pack";
 
 const { version } = JSON.parse(
@@ -45,7 +45,7 @@ const main = defineConfig({
     vite: "src/vite.ts",
   },
   format: "esm",
-  dts: true,
+  dts: { tsconfig: "tsconfig.build.json" },
   // Clean only artifacts this config can replace. `dist/wasm` comes from the separate wasm script
   // and must survive `vp pack`.
   clean: [
@@ -194,19 +194,17 @@ function pruneEmptyDirectory(directory: URL): void {
  */
 const bunAddon = defineConfig({
   clean: false,
-  dts: true,
+  dts: { tsconfig: "tsconfig.build.json" },
   entry: { "bun/native": "src/bun/addon.ts" },
   format: "esm",
   hooks: {
-    "build:done": () => {
+    "build:done": async () => {
       const addonSource = new URL("./src/bun/addon.ts", import.meta.url);
-      writeFileSync(
-        new URL("./dist/bun/native.mjs", import.meta.url),
-        transpileModule(readFileSync(addonSource, "utf8"), {
-          compilerOptions: { module: ModuleKind.ESNext, target: ScriptTarget.ESNext },
-          fileName: fileURLToPath(addonSource),
-        }).outputText,
+      const { code } = await transformWithOxc(
+        readFileSync(addonSource, "utf8"),
+        fileURLToPath(addonSource),
       );
+      writeFileSync(new URL("./dist/bun/native.mjs", import.meta.url), code);
     },
   },
   deps: { neverBundle: [/\.node$/] },
@@ -214,7 +212,7 @@ const bunAddon = defineConfig({
 
 const metro = defineConfig({
   clean: false,
-  dts: true,
+  dts: { tsconfig: "tsconfig.build.json" },
   entry: { metro: "src/metro.ts" },
   format: ["esm", "cjs"],
   target: "node20.19",
@@ -225,7 +223,7 @@ const metro = defineConfig({
 // entries in `main`, and emit matching require targets for schemas imported by those configs.
 const config = defineConfig({
   clean: false,
-  dts: true,
+  dts: { tsconfig: "tsconfig.build.json" },
   entry: {
     schema: "src/schema.ts",
     values: "src/values.ts",

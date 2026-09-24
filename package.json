@@ -30,7 +30,6 @@
     "bench:merge:smoke": "cargo bench -p merge --bench engine -- engine/text_apply_linear/64 --exact --sample-size 10 --warm-up-time 0.01 --measurement-time 0.05 --noplot && cargo bench -p merge --bench engine -- engine/text_apply_concurrent_reverse/1024 --exact --sample-size 10 --warm-up-time 0.01 --measurement-time 0.05 --noplot && cargo bench -p storage --bench merge -- storage/merge/ --sample-size 10 --warm-up-time 0.01 --measurement-time 0.05 --noplot",
     "deploy:demo": "vp run @estifanos-sh/convex-embedded#build:ts && vp run @estifanos-sh/convex-embedded#wasm && vp exec convex deploy --cmd 'vp run build:browser:vite' --cmd-url-env-var-name VITE_CONVEX_URL && vp exec static-hosting deploy --skip-build --skip-convex --dist demos/browser/vite/dist",
     "upload:demo": "vp run upload:browser:vite",
-    "bindings": "node packages/embedded/scripts/contract.ts && vp exec convex codegen --component-dir packages/embedded/src/component --typecheck disable && vp fmt packages/embedded/src/component/_generated && vp run @estifanos-sh/convex-embedded#build:ts && touch convex/convex.config.ts",
     "dev:convex": "vp run @estifanos-sh/convex-embedded#build:ts && vp exec convex dev",
     "dev:expo": "pnpm --filter @estifanos-sh/convex-embedded-demo-expo start",
     "dev:expo:optimized": "pnpm --filter @estifanos-sh/convex-embedded-demo-expo start:optimized",

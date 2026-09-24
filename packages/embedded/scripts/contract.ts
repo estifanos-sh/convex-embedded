@@ -2,12 +2,29 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { posix, resolve } from "node:path";
-import type * as TypeScript from "typescript";
+import {
+  isClassDeclaration,
+  isExpressionWithTypeArguments,
+  isFunctionDeclaration,
+  isIdentifier,
+  isInterfaceDeclaration,
+  isTypeAliasDeclaration,
+  isTypeQueryNode,
+  isTypeReferenceNode,
+  isVariableStatement,
+  SyntaxKind,
+  type ClassDeclaration,
+  type FunctionDeclaration,
+  type InterfaceDeclaration,
+  type Node,
+  type TypeAliasDeclaration,
+  type VariableStatement,
+} from "typescript/unstable/ast";
+import { API, SymbolFlags, type Symbol as CheckerSymbol } from "typescript/unstable/sync";
+import { parseSync } from "vite-plus";
 import { workspaceVp } from "../../../config/workspace.ts";
 
-type TypeScriptApi = typeof TypeScript;
 type JsonObject = Record<string, unknown>;
 
 interface SourceMutation {
@@ -31,12 +48,85 @@ interface WireSurface extends JsonObject {
   errors: string[];
 }
 
+interface Span {
+  end: number;
+  start: number;
+  verbatim: boolean;
+}
+
 type NamedDeclaration =
-  | TypeScript.ClassDeclaration
-  | TypeScript.FunctionDeclaration
-  | TypeScript.InterfaceDeclaration
-  | TypeScript.TypeAliasDeclaration
-  | TypeScript.VariableStatement;
+  | ClassDeclaration
+  | FunctionDeclaration
+  | InterfaceDeclaration
+  | TypeAliasDeclaration
+  | VariableStatement;
+
+/**
+ * The invariant every contract ID rests on: it hashes normalized tokens, never a compiler's
+ * printed output. Comments are dropped, whitespace between tokens collapses to one space, and
+ * literal text stays verbatim, so the digest is independent of the TypeScript compiler, its
+ * printer, and its version; only an edit to the source itself rotates it.
+ */
+class TokenSource {
+  readonly #spans: Span[] = [];
+  readonly text: string;
+
+  constructor(file: string, text: string) {
+    this.text = text;
+    const parsed = parseSync(file, text);
+    const error = parsed.errors[0];
+    if (error) throw new Error(`${file} does not parse: ${error.message}`);
+    for (const { start, end } of parsed.comments) this.#spans.push({ start, end, verbatim: false });
+    this.#collect(parsed.program);
+    this.#spans.sort((left, right) => left.start - right.start);
+  }
+
+  normalize(start = 0, end = this.text.length): string {
+    let output = "";
+    let pendingSpace = false;
+    const write = (value: string) => {
+      if (pendingSpace && output.length > 0) output += " ";
+      pendingSpace = false;
+      output += value;
+    };
+    let next = this.#spans.findIndex((span) => span.end > start);
+    if (next < 0) next = this.#spans.length;
+    let index = start;
+    while (index < end) {
+      const span = this.#spans[next];
+      if (span !== undefined && span.start <= index) {
+        next += 1;
+        if (span.verbatim) write(this.text.slice(index, Math.min(span.end, end)));
+        else pendingSpace = true;
+        index = Math.max(index, span.end);
+        continue;
+      }
+      const current = this.text[index] ?? "";
+      index += 1;
+      if (/\s/.test(current)) pendingSpace = true;
+      else write(current);
+    }
+    return output;
+  }
+
+  #collect(value: unknown): void {
+    if (typeof value !== "object" || value === null) return;
+    if (Array.isArray(value)) {
+      for (const item of value) this.#collect(item);
+      return;
+    }
+    const node = value as JsonObject;
+    if (
+      (node.type === "Literal" || node.type === "TemplateElement" || node.type === "JSXText") &&
+      typeof node.start === "number" &&
+      typeof node.end === "number"
+    ) {
+      this.#spans.push({ start: node.start, end: node.end, verbatim: true });
+      return;
+    }
+    for (const child of Object.values(node)) this.#collect(child);
+  }
+}
 
 const root = resolve(import.meta.dirname, "../../..");
 const descriptor = JSON.parse(readFileSync(resolve(root, "protocol/embedded.json"), "utf8"));
@@ -131,7 +221,12 @@ for (const [path, content] of outputs) {
 if (!check && changed) {
   execFileSync(
     workspaceVp(),
-    ["fmt", ...[...outputs.keys()].filter((path) => path.endsWith(".ts"))],
+    [
+      "fmt",
+      ...[...outputs.keys()].filter(
+        (path) => path.endsWith(".ts") && !path.includes("/_generated/"),
+      ),
+    ],
     {
       cwd: root,
       stdio: "inherit",
@@ -262,18 +357,16 @@ function hostedSurface(): unknown {
  * outputs of this digest, so reaching them would make the digest depend on itself.
  */
 function importClosure(roots: string[]): string[] {
-  const ts = readTypeScript();
   const seen = new Set<string>();
   const visit = (file: string) => {
     if (seen.has(file) || file.includes("/_generated/") || file.includes("/src/contract/")) return;
     seen.add(file);
-    const source = ts.createSourceFile(file, sourceText(file), ts.ScriptTarget.ESNext, false);
-    for (const statement of source.statements) {
+    for (const statement of parseSync(file, sourceText(file)).program.body) {
       const specifier =
-        (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
-        statement.moduleSpecifier !== undefined &&
-        ts.isStringLiteral(statement.moduleSpecifier)
-          ? statement.moduleSpecifier.text
+        statement.type === "ImportDeclaration" ||
+        statement.type === "ExportAllDeclaration" ||
+        statement.type === "ExportNamedDeclaration"
+          ? statement.source?.value
           : undefined;
       if (specifier === undefined || !specifier.startsWith(".")) continue;
       const target = posix.join(posix.dirname(file), specifier).replace(/\.js$/, "");
@@ -385,11 +478,8 @@ function storageSurface(): unknown {
 }
 
 function typescriptImplementations(files: string[]): Array<{ file: string; source: string }> {
-  const ts = readTypeScript();
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
   return files.sort(compareStrings).map((file) => {
-    const source = ts.createSourceFile(file, sourceText(file), ts.ScriptTarget.ESNext, true);
-    return { file, source: printer.printFile(source) };
+    return { file, source: new TokenSource(file, sourceText(file)).normalize() };
   });
 }
 
@@ -743,155 +833,127 @@ function applySourceMutation(file: string, source: string): string {
   return source.replace(sourceMutation.before, sourceMutation.after);
 }
 
-/**
- * Routes the program's reads through the same mutation hook as {@link sourceText}, so
- * `--test-source-mutation` reaches the declaration closure and not only the implementation
- * sources. Without it the compiler reads its own files straight from disk, and no test can
- * perturb a declaration at all: half the hashed surface would be unprovable either way.
- */
-function declarationHost(
-  ts: TypeScriptApi,
-  options: TypeScript.CompilerOptions,
-): TypeScript.CompilerHost {
-  const host = ts.createCompilerHost(options, true);
-  const readFile = host.readFile.bind(host);
-  const rootPrefix = `${root}/`;
-  host.readFile = (fileName) => {
-    const source = readFile(fileName);
-    if (source === undefined || !fileName.startsWith(rootPrefix)) return source;
-    return applySourceMutation(fileName.slice(rootPrefix.length), source);
-  };
-  host.getSourceFile = (fileName, languageVersion) => {
-    const source = host.readFile(fileName);
-    // Parent pointers: the closure calls getSourceFile() and getText() on the nodes it reaches.
-    return source === undefined
-      ? undefined
-      : ts.createSourceFile(fileName, source, languageVersion, true);
-  };
-  return host;
-}
-
 function typescriptDeclarations(entries: DeclarationRoot[]): ContractDeclaration[] {
-  const ts = readTypeScript();
-  const paths = entries.map(({ file }) => resolve(root, file));
-  const options: TypeScript.CompilerOptions = {
-    allowJs: false,
-    noEmit: true,
-    skipLibCheck: true,
-    target: ts.ScriptTarget.ESNext,
-  };
-  const program = ts.createProgram(paths, options, declarationHost(ts, options));
-  const checker = program.getTypeChecker();
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
-  /**
-   * Every reached declaration participates except TypeScript's own standard library. `Promise`,
-   * `Uint8Array`, and `ReadonlyArray` are the host language rather than this ABI: Rust, Swift, and
-   * Kotlin implement them natively and never read `lib.es5.d.ts`, so no edit to one changes what
-   * crosses a boundary. Hashing them made a TypeScript upgrade rotate all three local IDs and
-   * demand a WASM and native rebuild for nothing — 258 of the browser surface's 336 declarations
-   * were standard library against 78 that were ours.
-   *
-   * Dependency declarations are deliberately kept. `StoreSchema` embeds `ValidatorJSON` from the
-   * `convex` peer dependency by structure and the Rust binding decodes exactly that shape, so a
-   * change to it is a real ABI change. Excluding node_modules wholesale would silence it, and a
-   * binary that loads against a shape it cannot decode is worse than one rebuild too many.
-   */
-  const abiSource = (node: TypeScript.Node) =>
-    !program.isSourceFileDefaultLibrary(node.getSourceFile());
-  const declarations = new Map<string, ContractDeclaration>();
-  const visited = new Set<string>();
-
-  const addSymbol = (input: TypeScript.Symbol | undefined): void => {
-    let symbol = input;
-    if (!symbol) return;
-    if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-    const key = `${symbol.name}:${symbol.declarations?.[0]?.getSourceFile().fileName}:${symbol.declarations?.[0]?.pos}`;
-    if (visited.has(key)) return;
-    visited.add(key);
-    for (const declaration of symbol.declarations ?? []) {
-      if (!abiSource(declaration)) continue;
-      const file = declaration.getSourceFile();
-      const printed = printer.printNode(ts.EmitHint.Unspecified, declaration, file);
-      // Dedupe key only; the hashed value is `{ kind, text }`, so the absolute path stays out of
-      // the surface while remaining correct for a declaration resolved outside the repo root.
-      declarations.set(`${file.fileName}:${declaration.pos}`, {
-        kind: ts.SyntaxKind[declaration.kind],
-        text: printed,
-      });
-      visitTypeReferences(declaration);
-    }
-  };
-  const visitTypeReferences = (node: TypeScript.Node): void => {
-    const visit = (child: TypeScript.Node): void => {
-      if (
-        ts.isTypeReferenceNode(child) ||
-        ts.isExpressionWithTypeArguments(child) ||
-        ts.isTypeQueryNode(child)
-      ) {
-        const name = ts.isTypeQueryNode(child)
-          ? child.exprName
-          : ts.isExpressionWithTypeArguments(child)
-            ? child.expression
-            : child.typeName;
-        addSymbol(checker.getSymbolAtLocation(name));
-      }
-      ts.forEachChild(child, visit);
+  const config = resolve(root, "tsconfig.contract.json");
+  const rootPrefix = `${root}/`;
+  const api = new API({
+    cwd: root,
+    fs: {
+      fileExists: (fileName) => (fileName === config ? true : undefined),
+      // The program reads through the same mutation hook as {@link sourceText}, so
+      // `--test-source-mutation` reaches the declaration closure and not only the implementations.
+      readFile: (fileName) => {
+        if (fileName === config) {
+          return JSON.stringify({
+            compilerOptions: {
+              module: "esnext",
+              moduleResolution: "bundler",
+              noEmit: true,
+              skipLibCheck: true,
+              target: "esnext",
+            },
+            files: entries.map(({ file }) => resolve(root, file)),
+          });
+        }
+        const file = fileName.startsWith(rootPrefix) ? fileName.slice(rootPrefix.length) : "";
+        return sourceMutation?.file === file ? sourceText(file) : undefined;
+      },
+    },
+  });
+  try {
+    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
+    if (!project) throw new Error("contract declaration program did not open");
+    const { checker, program } = project;
+    /**
+     * Every reached declaration participates except TypeScript's own standard library. `Promise`,
+     * `Uint8Array`, and `ReadonlyArray` are the host language rather than this ABI: Rust, Swift,
+     * and Kotlin implement them natively and never read `lib.es5.d.ts`, so no edit to one changes
+     * what crosses a boundary.
+     *
+     * Dependency declarations are deliberately kept. `StoreSchema` embeds `ValidatorJSON` from the
+     * `convex` peer dependency by structure and the Rust binding decodes exactly that shape, so a
+     * change to it is a real ABI change. Excluding node_modules wholesale would silence it, and a
+     * binary that loads against a shape it cannot decode is worse than one rebuild too many.
+     */
+    const declarations = new Map<string, ContractDeclaration>();
+    const visited = new Set<number>();
+    const sources = new Map<string, TokenSource>();
+    const tokens = (fileName: string, text: string): TokenSource => {
+      const cached = sources.get(fileName);
+      if (cached) return cached;
+      const parsed = new TokenSource(fileName, text);
+      sources.set(fileName, parsed);
+      return parsed;
     };
-    ts.forEachChild(node, visit);
-  };
-  for (const { file, names } of entries) {
-    const source = program.getSourceFile(resolve(root, file));
-    if (!source) throw new Error(`contract source ${file} was not loaded`);
-    for (const name of names) {
-      const declaration = source.statements.find(
-        (statement): statement is NamedDeclaration =>
-          (ts.isClassDeclaration(statement) ||
-            ts.isFunctionDeclaration(statement) ||
-            ts.isInterfaceDeclaration(statement) ||
-            ts.isTypeAliasDeclaration(statement) ||
-            ts.isVariableStatement(statement)) &&
-          declarationName(ts, statement) === name,
-      );
-      if (!declaration) throw new Error(`contract declaration ${name} is missing from ${file}`);
-      const nameNode = declarationNameNode(ts, declaration);
-      if (!nameNode) throw new Error(`contract declaration ${name} has no name in ${file}`);
-      addSymbol(checker.getSymbolAtLocation(nameNode));
+
+    const addSymbol = (input: CheckerSymbol | undefined): void => {
+      if (!input) return;
+      const symbol = input.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(input) : input;
+      if (visited.has(symbol.id)) return;
+      visited.add(symbol.id);
+      for (const handle of symbol.declarations) {
+        const declaration = handle.resolve(project);
+        if (!declaration) throw new Error(`declaration of ${symbol.name} did not resolve`);
+        const file = declaration.getSourceFile();
+        if (program.isSourceFileDefaultLibrary(file)) continue;
+        const start = declaration.getStart(file);
+        // Dedupe key only; the hashed value is `{ kind, text }`, so the absolute path stays out of
+        // the surface while remaining correct for a declaration resolved outside the repo root.
+        declarations.set(`${file.fileName}:${start}`, {
+          kind: SyntaxKind[declaration.kind],
+          text: tokens(file.fileName, file.text).normalize(start, declaration.end),
+        });
+        visitTypeReferences(declaration);
+      }
+    };
+    const visitTypeReferences = (node: Node): void => {
+      const names: Node[] = [];
+      const visit = (child: Node): void => {
+        const name = isTypeQueryNode(child)
+          ? child.exprName
+          : isExpressionWithTypeArguments(child)
+            ? child.expression
+            : isTypeReferenceNode(child)
+              ? child.typeName
+              : undefined;
+        if (name) names.push(name);
+        child.forEachChild(visit);
+      };
+      node.forEachChild(visit);
+      // One checker round trip per declaration rather than one per reference.
+      if (names.length > 0)
+        for (const symbol of checker.getSymbolAtLocation(names)) addSymbol(symbol);
+    };
+    for (const { file, names } of entries) {
+      const source = program.getSourceFile(resolve(root, file));
+      if (!source) throw new Error(`contract source ${file} was not loaded`);
+      for (const name of names) {
+        const nameNode = source.statements
+          .filter(
+            (statement): statement is NamedDeclaration =>
+              isClassDeclaration(statement) ||
+              isFunctionDeclaration(statement) ||
+              isInterfaceDeclaration(statement) ||
+              isTypeAliasDeclaration(statement) ||
+              isVariableStatement(statement),
+          )
+          .map(declarationNameNode)
+          .find((node) => node !== undefined && isIdentifier(node) && node.text === name);
+        if (!nameNode) throw new Error(`contract declaration ${name} is missing from ${file}`);
+        addSymbol(checker.getSymbolAtLocation(nameNode));
+      }
     }
+    return [...declarations.values()].sort((left, right) =>
+      compareStrings(`${left.kind}:${left.text}`, `${right.kind}:${right.text}`),
+    );
+  } finally {
+    api.close();
   }
-  return [...declarations.values()].sort((left, right) =>
-    compareStrings(`${left.kind}:${left.text}`, `${right.kind}:${right.text}`),
-  );
 }
 
-function declarationName(ts: TypeScriptApi, declaration: NamedDeclaration): string | undefined {
-  const name = declarationNameNode(ts, declaration);
-  if (!name) return undefined;
-  return ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)
-    ? name.text
-    : name.getText();
-}
-
-function declarationNameNode(
-  ts: TypeScriptApi,
-  declaration: NamedDeclaration,
-): TypeScript.DeclarationName | TypeScript.BindingName | undefined {
-  if (ts.isVariableStatement(declaration)) return declaration.declarationList.declarations[0]?.name;
+function declarationNameNode(declaration: NamedDeclaration): Node | undefined {
+  if (isVariableStatement(declaration)) return declaration.declarationList.declarations[0]?.name;
   return declaration.name;
-}
-
-function readTypeScript(): TypeScriptApi {
-  const store = resolve(root, "node_modules/.pnpm");
-  const packages = readdirSync(store)
-    .filter((entry) => entry.startsWith("typescript@"))
-    .sort();
-  // The declaration closure requires createProgram/createPrinter, which TypeScript 7 does not
-  // expose. Resolve the installed TypeScript 6 package explicitly.
-  const packageDir = packages.filter((entry) => entry.startsWith("typescript@6.")).at(-1);
-  if (!packageDir)
-    throw new Error("TypeScript 6 is required to derive contract surfaces; run vp install");
-  return createRequire(resolve(store, packageDir, "node_modules/typescript/package.json"))(
-    "typescript",
-  ) as TypeScriptApi;
 }
 
 function contractId(value: unknown): string {

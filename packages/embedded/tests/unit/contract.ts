@@ -112,6 +112,38 @@ const wireId = (mutation?: readonly [string, string, string]) => {
   return (JSON.parse(result.stdout) as { wire: string }).wire;
 };
 
+const storageId = (after?: string) => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "packages/embedded/scripts/contract.ts",
+      "--print-contract-ids",
+      ...(after === undefined
+        ? []
+        : [
+            "--test-source-mutation",
+            "packages/embedded/src/storage/native.ts",
+            "export interface NativeClock {\n  read(): number;",
+            after,
+          ]),
+    ],
+    { cwd: resolve(import.meta.dirname, "../../../.."), encoding: "utf8" },
+  );
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  return (JSON.parse(result.stdout) as { storage: string }).storage;
+};
+
+test("a binding declaration edit rotates the storage contract", () => {
+  expect(storageId("export interface NativeClock {\n  read(): bigint;")).not.toBe(storageId());
+}, 60_000);
+
+test("a binding declaration comment and whitespace do not rotate the storage contract", () => {
+  expect(storageId("export interface NativeClock {\n  // control\n  read():   number;")).toBe(
+    storageId(),
+  );
+}, 60_000);
+
 test.each([
   {
     name: "the admission chain law",

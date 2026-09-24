@@ -2,7 +2,13 @@ import { defineConfig } from "vite-plus";
 
 import { defaultProjects } from "./packages/embedded/tests/config/projects.js";
 
-const ignorePatterns = [".agents/**", ".claude/**", "**/convex/_generated/**", "vendor/**"];
+const ignorePatterns = [
+  ".agents/**",
+  ".claude/**",
+  "**/convex/_generated/**",
+  "packages/embedded/src/component/_generated/**",
+  "vendor/**",
+];
 
 export default defineConfig({
   fmt: {
@@ -33,6 +39,24 @@ export default defineConfig({
         },
       },
     ],
+  },
+  run: {
+    tasks: {
+      // Each `&&` step caches on the files it reads, so an unchanged component skips contract
+      // generation, codegen, and the package build. `dist/` is this task's output, never its input.
+      "bindings:generate": {
+        command:
+          "node packages/embedded/scripts/contract.ts && convex codegen --component-dir packages/embedded/src/component --typecheck disable && vp run @estifanos-sh/convex-embedded#build:ts",
+        input: [{ auto: true }, "!packages/embedded/dist/**"],
+      },
+      // `convex dev` resolves the component through `dist/` and only rebundles when its config
+      // changes, so the touch runs on every invocation, cache hit or not.
+      bindings: {
+        command: "touch convex/convex.config.ts",
+        cache: false,
+        dependsOn: ["bindings:generate"],
+      },
+    },
   },
   staged: {
     "*": "vp check --fix",

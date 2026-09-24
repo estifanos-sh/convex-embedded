@@ -9,12 +9,7 @@ catalogMode: prefer
 
 catalog:
   "@types/node": ^25.9.1
-  # 6.x, not 7: this dependency is consumed as a *library* by tsdown's declaration emit and by the
-  # contract printer, and TypeScript 7 is the Go rewrite whose root entry is a version stub with no
-  # createProgram/createPrinter. The compiler that type-checks this repo is already 7, via
-  # oxlint-tsgolint; nothing here needs the 7.x package.
-  typescript: ^6
-  "@typescript/native-preview": latest
+  typescript: ~7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@0.3.0
   vitest: 4.1.11
   vite-plus: 0.3.0

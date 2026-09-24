@@ -42,6 +42,6 @@
     "@types/react-test-renderer": "catalog:",
     "react-test-renderer": "catalog:",
     "tsx": "^4.20.6",
-    "typescript": "~5.9.2"
+    "typescript": "catalog:"
   }
 }
