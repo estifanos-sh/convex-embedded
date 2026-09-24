@@ -65,6 +65,11 @@ export function delivery(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[]
   };
 }
 
+/**
+ * A group's edits are drawn freely or as one publication retracted in its own group: a root-map
+ * key assigned a tree (value 160) or a map (164) the group creates, then retracted, which free
+ * draws reach too rarely for the retraction-coverage law to be exercised.
+ */
 function authored(tc: hegel.TestCase): {
   kind: Kind;
   frames: { frame: Uint8Array; index: number }[];
@@ -77,7 +82,13 @@ function authored(tc: hegel.TestCase): {
       gs.tuples(
         byte(),
         byte(),
-        gs.arrays(gs.tuples(byte(), byte(), byte(), byte(), byte()), { minSize: 1, maxSize: 3 }),
+        gs.oneOf(
+          gs.arrays(gs.tuples(byte(), byte(), byte(), byte(), byte()), { minSize: 1, maxSize: 3 }),
+          gs.tuples(gs.sampledFrom([160, 164]), byte()).map(([value, key]) => [
+            [0, 0, key, 0, value],
+            [0, 1, key, 0, 0],
+          ]),
+        ),
       ),
       { minSize: 1, maxSize: GROUPS },
     ),

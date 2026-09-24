@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 
 import { Arena } from "../../src/component/merge/arena";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { Checkpoint, Frame } from "../../src/merge/frame";
+import { Checkpoint, Frame, ROOT } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import { Refusal } from "../../src/merge/refusal";
 import { delivery, history, settings, type Kind } from "../testkit/merge/history";
@@ -140,70 +140,187 @@ test("TypeScript and Rust engines agree on any history of any field kind", () =>
   expect(cases).toBeGreaterThan(0);
 }, 600_000);
 
+type Author = (kind: string, steps: string) => (string | null)[];
+
+const native = (): { apply: Apply; author: Author } => {
+  const { testkitMergeApply: apply, testkitMergeAuthor: author } = nativeModule() as unknown as {
+    testkitMergeApply?: Apply;
+    testkitMergeAuthor?: Author;
+  };
+  if (apply === undefined || author === undefined) {
+    throw new Error("build the native artifact with testkit");
+  }
+  return { apply, author };
+};
+
+/** `frames` with the height each is placed at, in placement order. */
+const placed = (frames: readonly Frame[]) =>
+  frames
+    .map((frame) => ({ frame, height: Arena.record(frame).height }))
+    .sort((left, right) => Number(left.height - right.height));
+
 /**
- * The shadow values index, folded at every cut a fold could land on, reads any drawn history of a
- * doc's root map as the component's `State` does.
+ * The values index folded at every cut a fold could land on, each read as the containers it
+ * holds; `undefined` for a history it does not keep (a container other than a cell or a map).
  */
-test("the values index reads any root map history as the component does", async () => {
-  let indexed = 0;
+const indexed = async (
+  frames: readonly Frame[],
+): Promise<Record<string, unknown>[] | undefined> => {
+  const pages = new Map<string, ArrayBuffer>();
+  const load = async (digest: string) => pages.get(digest);
+  const order = placed(frames);
+  if ((await Arena.values("", order, load)) === undefined) return undefined;
+  const cuts: Record<string, unknown>[] = [];
+  for (let cut = 0; cut <= order.length; cut += 1) {
+    let root = "";
+    pages.clear();
+    for (const part of [order.slice(0, cut), order.slice(cut)]) {
+      const next = await Arena.values(root, part, load);
+      if (next === undefined) throw new Error("the index refused a cell or map history");
+      for (const page of next.pages) pages.set(page.digest, page.bytes);
+      root = next.root;
+    }
+    cuts.push(await Arena.observations(root, load));
+  }
+  return cuts;
+};
+
+/** What `State` reads for the containers the index keeps: every assigned cell and nonempty map. */
+const kept = (engine: FieldEngine): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const [container, observation] of Object.entries(engine.materialized("doc").table)) {
+    if (observation.kind === "map" && observation.entries.length > 0) out[container] = observation;
+    if (observation.kind === "cell" && observation.assigned) out[container] = observation;
+  }
+  return out;
+};
+
+/**
+ * The values index, folded at every cut a fold could land on, reads any drawn history of a doc
+ * as the component's `State` and the Rust engine do. The index keeps no container lifecycle, so a
+ * history that creates containers is compared on its root map alone.
+ */
+test("the values index, TypeScript and Rust read any doc history alike", async () => {
+  const { apply } = native();
+  let compared = 0;
+  let republished = 0;
   await hegel.testAsync(async (tc) => {
     const { kind, frames: raw } = delivery(tc);
     if (kind !== "doc") return;
-    // The index is fed in placement order; height order is one, whatever order they arrived in.
-    const frames = raw
-      .map((frame) => Frame.decode(frame))
-      .sort((left, right) => Number(Arena.record(left).height - Arena.record(right).height));
-    const placed = (part: readonly Frame[]) =>
-      part.map((frame) => ({ frame, height: Arena.record(frame).height }));
-    const pages = new Map<string, ArrayBuffer>();
-    const load = async (digest: string) => pages.get(digest);
-    // Excluded until the index agrees: a group that assigns a key and then retracts it. The
-    // retraction's author cut holds its own earlier assignment, so the one that assignment
-    // replaced is not covered and renders again in `State`; the index drops it.
-    const reassigned = frames.some(({ group }) =>
-      group.operations.some(
-        (operation, index) =>
-          operation.type === "mapRetract" &&
-          group.operations
-            .slice(0, index)
-            .some(
-              (earlier) =>
-                earlier.type === "mapAssign" &&
-                earlier.containerId === operation.containerId &&
-                earlier.key === operation.key,
-            ),
-      ),
-    );
-    // The index keeps no container lifecycle, so it reads only histories of the root map.
+    const frames = raw.map((frame) => Frame.decode(frame));
+    const cuts = await indexed(frames);
+    if (cuts === undefined) return;
+    compared += 1;
+    const engine = new FieldEngine(0n);
+    for (const { frame } of placed(frames)) engine.import(frame.bytes.slice().buffer, "doc");
+    expect(rust(apply, "doc", raw).observed).toEqual(plain(engine.materialized("doc").table));
     const nested = frames.some(({ group }) =>
       group.operations.some((operation) => operation.type === "containerCreate"),
     );
-    if (reassigned || nested) return;
-    if ((await Arena.values("", placed(frames), load)) === undefined) return;
-    indexed += 1;
-    const engine = new FieldEngine(0n);
-    for (const frame of frames) engine.import(frame.bytes.slice().buffer, "doc");
-    const expected: Record<string, unknown> = {};
-    for (const [container, observation] of Object.entries(engine.materialized("doc").table)) {
-      if (observation.kind === "map" && observation.entries.length > 0) {
-        expected[container] = observation;
-      }
-      if (observation.kind === "cell" && observation.assigned) expected[container] = observation;
+    if (
+      frames.some(({ group }) =>
+        group.operations.some(
+          (operation, at) =>
+            operation.type === "containerCreate" &&
+            group.operations.slice(at).some((later) => later.type === "mapRetract"),
+        ),
+      )
+    ) {
+      republished += 1;
     }
-    for (let cut = 0; cut <= frames.length; cut += 1) {
-      let root = "";
-      pages.clear();
-      for (const part of [frames.slice(0, cut), frames.slice(cut)]) {
-        const next = await Arena.values(root, placed(part), load);
-        if (next === undefined) throw new Error("the index refused a cell or map history");
-        for (const page of next.pages) pages.set(page.digest, page.bytes);
-        root = next.root;
-      }
-      expect(await Arena.observations(root, load), `cut ${cut}`).toEqual(expected);
+    const expected = kept(engine);
+    for (const [cut, observed] of cuts.entries()) {
+      if (nested) expect(observed[ROOT], `cut ${cut}`).toEqual(expected[ROOT]);
+      else expect(observed, `cut ${cut}`).toEqual(expected);
     }
   }, settings(60));
-  expect(indexed).toBeGreaterThan(0);
+  expect(compared).toBeGreaterThan(0);
+  expect(republished).toBeGreaterThan(0);
 }, 600_000);
+
+/** Every order `count` groups can be delivered in. */
+const permutations = (count: number): number[][] =>
+  count === 0
+    ? [[]]
+    : permutations(count - 1).flatMap((shorter) =>
+        Array.from({ length: count }, (_, at) => shorter.toSpliced(at, 0, count - 1)),
+      );
+
+// Root-map edits for `testkitMergeAuthor`: `[0, action, key, 0, value]` targets the root, an even
+// action assigns and an odd one retracts, key 0 is "a" and 1 is "b", value 0 and 8 are the
+// integers 0 and 1, 160 publishes a new tree and 164 a new map.
+const assign = (key: number, value: number) => [0, 0, key, 0, value];
+const retract = (key: number) => [0, 1, key, 0, 0];
+const TREE = 160;
+const MAP = 164;
+
+/**
+ * The retraction law's shrunk counterexamples: a retraction covers its own group's earlier
+ * assignment and every assignment its author saw replaced, and nothing it did not see, so each
+ * history reads the same in both engines and the values index under every delivery order.
+ */
+test.each([
+  {
+    name: "a retraction covers its own group's assignment beside a concurrent retraction",
+    steps: [
+      [0, 0, [assign(0, 0)]],
+      [0, 0, [retract(0)]],
+      [1, 1, [assign(0, TREE), retract(0)]],
+    ],
+    entries: [],
+  },
+  {
+    name: "a retraction covers a publication its author saw replaced",
+    steps: [
+      [0, 0, [assign(1, TREE)]],
+      [0, 0, [assign(1, 0), retract(1)]],
+    ],
+    entries: [],
+  },
+  {
+    name: "a later group's retraction covers a replaced publication and its replacer",
+    steps: [
+      [0, 0, [assign(1, MAP)]],
+      [0, 0, [assign(1, 8)]],
+      [1, 0, [retract(1)]],
+    ],
+    entries: [],
+  },
+  {
+    name: "a retraction leaves the replacer it did not see",
+    steps: [
+      [0, 0, [assign(1, MAP)]],
+      [1, 0, [retract(1)]],
+      [0, 0, [assign(1, 8)]],
+    ],
+    entries: [{ key: "b", value: { type: "integer", value: "1" } }],
+  },
+])("retraction: $name", async ({ steps, entries }) => {
+  const { apply, author } = native();
+  const authored = author("doc", JSON.stringify(steps)).map((frame) => {
+    if (frame === null) throw new Error("a pinned step authors nothing");
+    return unhex(frame);
+  });
+  const root = { kind: "map", entries };
+  for (const order of permutations(authored.length)) {
+    const delivered = order.flatMap((index) => authored[index] ?? []);
+    const applied = delivered.map(() => "applied");
+    const left = typescript("doc", delivered);
+    expect({ order, root: left.observed, verdicts: left.verdicts }).toMatchObject({
+      order,
+      root: { [ROOT]: root },
+      verdicts: applied,
+    });
+    expect({ order, ...rust(apply, "doc", delivered) }).toEqual({ order, ...left });
+    const cuts = await indexed(delivered.map((frame) => Frame.decode(frame)));
+    for (const observed of cuts ?? []) {
+      expect({ order, root: plain(observed[ROOT] ?? { kind: "map", entries: [] }) }).toEqual({
+        order,
+        root,
+      });
+    }
+  }
+});
 
 /**
  * A carried checkpoint refuses a frame whose context root its leaves do not digest to, whatever

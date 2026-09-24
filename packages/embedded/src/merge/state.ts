@@ -728,7 +728,8 @@ export class State {
    * What each retraction consumes, frozen at the cut its author could see.
    *
    * The cut is the retraction's transitive dependencies plus its own group's earlier operations —
-   * not whatever has since been delivered. That is what makes a retraction stable: it consumes the
+   * not whatever has since been delivered — and the retraction covers what the cut holds whether
+   * or not it renders there. That is what makes a retraction stable: it consumes the
    * adds its author observed and no others, so revealing a hidden group later cannot retroactively
    * widen it, and hiding one cannot retroactively narrow it.
    */
@@ -753,9 +754,9 @@ export class State {
           operations: source.group.operations.slice(0, authored),
         });
       }
-      const view = this.visibleFrom(cut);
-      const active = this.active(view, coverage);
-      const visible = view.filter((item) => referencesAreActive(item.operation, active));
+      // Every contribution the author saw, rendered or not: activation follows delivery, so a
+      // contribution whose container the author saw dormant is still one it retracted.
+      const visible = this.visibleFrom(cut);
       // A retraction cannot consume an add another retraction in the same view already consumed.
       const alreadyRetracted = retractedIds(visible, coverage);
       const covered: string[] = [];

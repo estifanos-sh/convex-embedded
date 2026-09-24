@@ -11,7 +11,7 @@
 use std::env;
 
 use hegel::generators as gs;
-use hegel::{tuples, HealthCheck, Settings, TestCase};
+use hegel::{tuples, Generator, HealthCheck, Settings, TestCase};
 use merge::{
     decode_group,
     protocol::{ContainerKind, Group},
@@ -51,21 +51,29 @@ pub(crate) fn settings(cases: u64) -> Settings {
 }
 
 /// A history drawn as a collection of steps, so the shrinker removes whole groups and edits.
+///
+/// A group's edits are drawn freely or as one publication retracted in its own group: a root-map
+/// key assigned a tree (value 160) or a map (164) the group creates, then retracted. Free draws
+/// reach that pair too rarely for the retraction-coverage law to be exercised.
 pub(crate) fn steps(tc: &TestCase) -> Vec<Step> {
     let most = usize::try_from(setting("HEGEL_GROUPS", 16)).expect("a group bound");
     tc.draw(
         gs::vecs(tuples!(
             gs::integers::<u8>(),
             gs::integers::<u8>(),
-            gs::vecs(tuples!(
-                gs::integers::<u8>(),
-                gs::integers::<u8>(),
-                gs::integers::<u8>(),
-                gs::integers::<u8>(),
-                gs::integers::<u8>(),
-            ))
-            .min_size(1)
-            .max_size(3),
+            hegel::one_of!(
+                gs::vecs(tuples!(
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                ))
+                .min_size(1)
+                .max_size(3),
+                tuples!(gs::sampled_from(vec![160_u8, 164]), gs::integers::<u8>())
+                    .map(|(value, key)| vec![(0, 0, key, 0, value), (0, 1, key, 0, 0)]),
+            ),
         ))
         .min_size(1)
         .max_size(most),

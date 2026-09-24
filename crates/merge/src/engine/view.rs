@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{referenced_containers, ContainerKind, Engine, OpRef, Operation, Priority};
+use super::{Engine, OpRef, Operation, Priority};
 
 /// Every operation the author of this one had already merged, plus its own earlier ordinals.
 fn author_view(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
@@ -75,58 +75,6 @@ fn push_ordinary(record: &Arc<super::GroupRecord>, upto: usize, into: &mut Vec<O
     }
 }
 
-/// The author's view narrowed to operations whose container references all resolve.
-fn resolved_view(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
-    let view = author_view(engine, source);
-    let active = active_containers(engine, &view);
-    view.into_iter()
-        .filter(|op| {
-            referenced_containers(op.operation())
-                .iter()
-                .all(|reference| active.contains(reference))
-        })
-        .collect()
-}
-
-fn active_containers(engine: &Engine, view: &[OpRef]) -> HashSet<String> {
-    let creates: Vec<(String, ContainerKind, String)> = view
-        .iter()
-        .filter_map(|op| match op.operation() {
-            Operation::ContainerCreate { id, kind, owner } => {
-                Some((id.clone(), *kind, owner.operation_id.clone()))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut active: HashSet<String> = engine.root_kinds.keys().cloned().collect();
-    loop {
-        let mut additions = Vec::new();
-        for container in &active {
-            let kind = engine.root_kinds.get(container).copied().or_else(|| {
-                creates
-                    .iter()
-                    .find(|(id, _, _)| id == container)
-                    .map(|(_, kind, _)| *kind)
-            });
-            let Some(kind) = kind else { continue };
-            let scoped: Vec<&OpRef> = view
-                .iter()
-                .filter(|op| op.operation().container_id() == Some(container.as_str()))
-                .collect();
-            let materialized = materialized_ids(kind, &scoped, &engine.coverage);
-            for (id, _, owner) in &creates {
-                if !active.contains(id) && materialized.contains(owner.as_str()) {
-                    additions.push(id.clone());
-                }
-            }
-        }
-        if additions.is_empty() {
-            return active;
-        }
-        active.extend(additions);
-    }
-}
-
 fn covered(coverage: &PersistentMap<String, Vec<String>>, ops: &[&OpRef]) -> HashSet<String> {
     ops.iter()
         .filter(|op| {
@@ -141,50 +89,6 @@ fn covered(coverage: &PersistentMap<String, Vec<String>>, ops: &[&OpRef]) -> Has
         .collect()
 }
 
-fn materialized_ids<'a>(
-    kind: ContainerKind,
-    scoped: &[&'a OpRef],
-    coverage: &PersistentMap<String, Vec<String>>,
-) -> HashSet<&'a str> {
-    match kind {
-        ContainerKind::Cell => scoped
-            .iter()
-            .filter(|op| matches!(op.operation(), Operation::CellAssign { .. }))
-            .max_by_key(|op| op.priority())
-            .map(|op| HashSet::from([op.id()]))
-            .unwrap_or_default(),
-        ContainerKind::Set => {
-            let removed = covered(coverage, scoped);
-            scoped
-                .iter()
-                .filter(|op| matches!(op.operation(), Operation::SetAdd { .. }))
-                .map(|op| op.id())
-                .filter(|id| !removed.contains(*id))
-                .collect()
-        }
-        ContainerKind::Map => {
-            let removed = covered(coverage, scoped);
-            let mut winners: HashMap<&str, &OpRef> = HashMap::new();
-            for op in scoped {
-                let Operation::MapAssign { id, key, .. } = op.operation() else {
-                    continue;
-                };
-                if removed.contains(id.as_str()) {
-                    continue;
-                }
-                if winners
-                    .get(key.as_str())
-                    .is_none_or(|previous| previous.priority() < op.priority())
-                {
-                    winners.insert(key.as_str(), op);
-                }
-            }
-            winners.into_values().map(OpRef::id).collect()
-        }
-        _ => HashSet::new(),
-    }
-}
-
 /// What a set retraction authored against this view covers.
 pub(super) fn set_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
     let Operation::SetRetract {
@@ -195,7 +99,7 @@ pub(super) fn set_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let ops = resolved_view(engine, source);
+    let ops = author_view(engine, source);
     let borrowed: Vec<&OpRef> = ops.iter().collect();
     let removed = covered(&engine.coverage, &borrowed);
     ops.iter()
@@ -223,7 +127,7 @@ pub(super) fn map_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let ops = resolved_view(engine, source);
+    let ops = author_view(engine, source);
     let borrowed: Vec<&OpRef> = ops.iter().collect();
     let removed = covered(&engine.coverage, &borrowed);
     ops.iter()

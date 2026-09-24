@@ -183,6 +183,11 @@ A `contribution` is one retained assignment to a slot (a cell, or one map key). 
 pages a slot's contributions in the default projection's priority order, each with its own
 `disposition`: `current` (rendered), `concurrent` (no live contribution's author saw it, and the
 projection prefers another), `replaced` (a live contribution's author saw it), or `retracted`.
+A retraction covers every contribution to its slot that its author saw and had not seen covered —
+the groups its context names and its own group's earlier operations, since a group applies in
+order — whether or not that contribution rendered, so a replaced one and one publishing a dormant
+container are covered too; a container published and retracted in one group is never live, and
+the slot reads the same under every delivery order.
 `operation.list({ maximal: true })` pages the slot's conflict: its `current` and `concurrent`
 contributions. `field.operation.get` answers one operation token, and
 `field.operation.replacement.list` pages the contributions that directly replaced it. Every page

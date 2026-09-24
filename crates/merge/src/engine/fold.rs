@@ -147,15 +147,12 @@ impl Engine {
                     | Operation::TextMarkRetract { .. }
             );
             // A container this group created is active in its author's view from the operation
-            // that published it, and a retraction or mark later in the group is frozen against
-            // that view — so activation catches up before one is read off the state.
+            // that published it, and a mark later in the group is frozen against that view — so
+            // activation catches up before one is read off the state.
             if created
                 && matches!(
                     op.operation(),
-                    Operation::SetRetract { .. }
-                        | Operation::MapRetract { .. }
-                        | Operation::TextMarkAssign { .. }
-                        | Operation::TextMarkRetract { .. }
+                    Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. }
                 )
             {
                 self.sync_activity();
@@ -443,20 +440,22 @@ impl Engine {
         }
     }
 
+    // Coverage reads `raw`, not `out`: a retraction covers what its author saw whether or not it
+    // renders now, and what renders now follows activation as delivered, not as the author saw it.
     fn set_members(
         &self,
         container_id: &str,
         value: &CanonicalValue,
         known: Option<&OpRef>,
     ) -> Vec<String> {
-        match self.slots.get(container_id).map(|slot| &slot.out) {
+        match self.slots.get(container_id).map(|slot| &slot.raw) {
             Some(KindState::Set(state)) => state.members_of(value, known),
             _ => Vec::new(),
         }
     }
 
     fn map_members(&self, container_id: &str, key: &str, known: Option<&OpRef>) -> Vec<String> {
-        match self.slots.get(container_id).map(|slot| &slot.out) {
+        match self.slots.get(container_id).map(|slot| &slot.raw) {
             Some(KindState::Map(state)) => state.members_of(key, known),
             _ => Vec::new(),
         }
