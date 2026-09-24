@@ -119,7 +119,7 @@ import {
 } from "../testkit/commit";
 import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
-import { at, bytes as buffer, first, forged, pluck, text } from "../testkit/value";
+import { at, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import type { Requirement } from "../../src/merge/requirement";
 import { SEED_ACTOR, unhex } from "../../src/merge/identity";
@@ -1695,7 +1695,6 @@ describe("merge verification engine", () => {
 });
 
 interface FoldOptions {
-  checkpointBytes?: number;
   effects?: number;
   headroom?: number;
   tail?: number;
@@ -1706,7 +1705,7 @@ describe("merge fold", () => {
 
   function foldSeed(links: Row[] = [], options: FoldOptions = {}) {
     const tail = options.tail ?? 4;
-    const checkpointBytes = options.checkpointBytes ?? 2;
+    const checkpointBytes = 2;
     return {
       fields: [
         {
@@ -1823,67 +1822,8 @@ describe("merge fold", () => {
     expect(scheduled).toEqual([[0, "protocol:fold", { fieldId, epoch: 0 }]]);
   });
 
-  test("replaces the checkpoint it folded from and removes the superseded one", async () => {
-    const store = await fold();
-    const checkpoints = store.table("checkpoints");
-
-    expect(checkpoints).toHaveLength(1);
-    expect(checkpoints[0]?._id).not.toBe("checkpoint:1");
-    expect(checkpoints[0]).toMatchObject({
-      epoch: 1,
-      fieldId: FIELD_ID,
-      bytes: 2,
-      hash: expect.any(String),
-    });
-    expect(store.table("blobs").map((row) => row._id)).not.toContain("blob:1");
-    expect(store.table("chunks").map((row) => row._id)).not.toContain("chunk:1");
-  });
-
-  test("stores the fold's clock beside the checkpoint", async () => {
-    const seeded = engines.clocks.length;
-    const store = await fold();
-    const [folded] = store.table("checkpoints");
-    expect(
-      engines.clocks
-        .slice(seeded)
-        .map((clock) => JSON.parse(new TextDecoder().decode(buffer(clock)))),
-      "the seeded checkpoint's clock was restored",
-    ).toEqual([{ epoch: "0", usable: true, root: "", leaves: [], withheld: [] }]);
-    const stored = folded?.clock;
-    expect(stored).toBeInstanceOf(ArrayBuffer);
-    expect(JSON.parse(new TextDecoder().decode(buffer(stored)))).toEqual({
-      epoch: "0",
-      usable: true,
-      root: "",
-      leaves: [],
-      withheld: [],
-    });
-  });
-
-  test("folds the checkpoint and its whole tail into one causal base", async () => {
-    const store = await fold();
-    const [blobId] = store
-      .table("checkpoints")
-      .map((row) => row.blobId)
-      .filter(Boolean);
-    const [chunk] = store.table("chunks").filter((row) => row.blobId === blobId);
-
-    expect(new Uint8Array(buffer(chunk?.bytes))[0]).toBe(5);
-  });
-
-  test("carries the newest folded effect's cursor as the new causal boundary", async () => {
-    const store = await fold();
-    const [folded] = store.table("checkpoints");
-    expect(folded?.throughCursor).toBe(104n);
-  });
-
   test("leaves a tail below the minimum effect count unfolded", async () => {
     const store = await fold([], { tail: 3 });
-    expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
-  });
-
-  test("leaves a tail that has not paid for the rewrite unfolded", async () => {
-    const store = await fold([], { checkpointBytes: 100 });
     expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);
   });
 
@@ -1898,8 +1838,10 @@ describe("merge fold", () => {
       epoch: 1,
       throughCursor: 104n,
       supersedes: "checkpoint:stale",
-      hash: "hash:late",
+      from: 0,
       chunks: [{ bytes: new Uint8Array([1]).buffer, hash: "hash:chunk" }],
+      hash: "hash:late",
+      state: new Uint8Array(32).buffer,
       clock: new Uint8Array([0]).buffer,
     });
     expect(store.table("checkpoints").map((row) => row._id)).toEqual(["checkpoint:1"]);

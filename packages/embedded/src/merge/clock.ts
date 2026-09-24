@@ -280,6 +280,48 @@ export class Clock {
     bytes: ArrayBuffer,
     frames: readonly { readonly id: string; readonly context: Context }[],
   ): Clock {
+    const { clock, withheld } = Clock.#stored(bytes);
+    const unresolved = new Set(withheld);
+    const ids = new Set(frames.map(({ id }) => id));
+    if (withheld.some((id) => !ids.has(id))) {
+      throw new Error("clock snapshot withholds a group its checkpoint does not hold");
+    }
+    for (const { id, context } of frames) {
+      if (unresolved.has(id)) continue;
+      clock.#heights.set(id, Clock.#height(context));
+    }
+    return clock;
+  }
+
+  /**
+   * A stored clock carried over the groups appended after its checkpoint, without the
+   * checkpoint's frames. Each appended group was placed when it was appended, so it is applied at
+   * one past the greatest height its context claims rather than resolved again against heights
+   * the checkpoint alone knows. `undefined` when the stored clock withholds a group: releasing it
+   * needs the frame it withholds.
+   */
+  static extend(
+    stored: ArrayBuffer | undefined,
+    groups: readonly {
+      readonly group: ClockGroup;
+      readonly epoch: bigint;
+      readonly context: Context;
+    }[],
+  ): ArrayBuffer | undefined {
+    const restored = stored === undefined ? undefined : Clock.#stored(stored);
+    if (restored !== undefined && restored.withheld.length > 0) return undefined;
+    const clock = restored?.clock ?? new Clock(groups[0]?.epoch ?? 0n);
+    for (const { group, context } of groups) {
+      if (clock.#usable) clock.apply(group, { height: Clock.#height(context), dependencies: [] });
+    }
+    return clock.encode(groups.map(({ group }) => group.id));
+  }
+
+  static #height(context: Context): bigint {
+    return context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n;
+  }
+
+  static #stored(bytes: ArrayBuffer): { clock: Clock; withheld: string[] } {
     const { epoch, usable, root, leaves, withheld } =
       record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
     if (
@@ -302,21 +344,9 @@ export class Clock {
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf);
     }
-    const unresolved = new Set(withheld);
-    const ids = new Set(frames.map(({ id }) => id));
-    if (withheld.some((id) => !ids.has(id))) {
-      throw new Error("clock snapshot withholds a group its checkpoint does not hold");
-    }
-    for (const { id, context } of frames) {
-      if (unresolved.has(id)) continue;
-      clock.#heights.set(
-        id,
-        context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n,
-      );
-    }
     clock.#root = root;
     clock.#usable = usable;
-    return clock;
+    return { clock, withheld };
   }
 
   get epoch(): bigint {

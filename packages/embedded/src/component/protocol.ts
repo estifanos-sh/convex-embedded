@@ -1,6 +1,5 @@
 import { v } from "convex/values";
 
-import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Blobs } from "./blob";
 import { Commit } from "./commit";
@@ -119,8 +118,8 @@ export const fold = internalAction({
       ...args,
       throughCursor: folded.through,
       supersedes: folded.supersedes,
-      hash: await bytesHash(folded.bytes),
-      chunks: await Blobs.split(folded.bytes),
+      from: folded.base?.from ?? 0,
+      ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
       clock: folded.clock,
     });
     return null;
@@ -132,7 +131,11 @@ export const foldRead = internalQuery({
   returns: v.union(
     v.null(),
     v.object({
-      bytes: v.bytes(),
+      base: v.union(
+        v.null(),
+        v.object({ blobId: v.id("blobs"), from: v.number(), state: v.bytes() }),
+      ),
+      rest: v.bytes(),
       clock: v.bytes(),
       through: v.int64(),
       supersedes: v.union(v.id("checkpoints"), v.null()),
@@ -146,8 +149,10 @@ export const foldWrite = internalMutation({
     ...foldArgs,
     throughCursor: v.int64(),
     supersedes: v.union(v.id("checkpoints"), v.null()),
-    hash: v.string(),
+    from: v.number(),
     chunks: v.array(v.object({ bytes: v.bytes(), hash: v.string() })),
+    hash: v.string(),
+    state: v.bytes(),
     clock: v.bytes(),
   },
   returns: v.null(),
