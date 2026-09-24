@@ -25,6 +25,8 @@ impl Engine {
     /// waits on its dependencies; once every leaf is applied the root either resolves or names a
     /// context no replica can hold, and the latter stays withheld.
     fn schedule(&mut self, id: &str) {
+        #[cfg(any(test, feature = "testkit"))]
+        self.examined.set(self.examined.get() + 1);
         let Some(group) = self.withheld.get(id) else {
             return;
         };

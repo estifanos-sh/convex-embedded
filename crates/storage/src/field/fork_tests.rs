@@ -226,3 +226,27 @@ fn a_refused_update_on_a_fork_rolls_back_and_a_retry_commits() {
     assert_eq!(base.checkpoint_bytes(), held);
 }
 
+
+/// Law: a field hydrated from frames it already verified replays them without digesting a
+/// context root again: its hashing does not grow with the history it replays. Counted on the
+/// engine's one hash counter.
+#[test]
+fn a_hydrated_history_replays_without_deriving_its_roots_again() {
+    let hashed = |groups: u64| {
+        let held = history(groups).checkpoint_bytes();
+        let before = merge::hashing::hashes();
+        let mut cold = MergeField::default();
+        cold.admit_hydrated(MergeFieldKind::Text, &held)
+            .expect("hydrate the held frames");
+        cold.materialize(MergeFieldKind::Text)
+            .expect("materialize the hydrated field");
+        merge::hashing::hashes() - before
+    };
+    let small = hashed(100);
+    let large = hashed(1_500);
+    println!("cost matrix: cold open text groups=100 hashes={small} | groups=1500 hashes={large}");
+    assert!(
+        large <= small.max(1) * 2,
+        "hydrating verified groups hashed with the history: {small} at 100, {large} at 1,500"
+    );
+}

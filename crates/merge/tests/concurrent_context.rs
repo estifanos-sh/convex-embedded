@@ -275,16 +275,16 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
             engine.deliver(&invalid).unwrap();
         }
         let valid = group(B, 0, None, "B", &[]);
-        let before = engine.contexts_resolved();
+        let before = engine.groups_examined();
         let mut transaction = engine.transaction();
         transaction.deliver(&valid).unwrap();
         assert!(transaction.engine().applied(&valid.id));
-        transaction.engine().contexts_resolved() - before
+        transaction.engine().groups_examined() - before
     };
     let small = measure(4_000);
     let large = measure(100_000);
     eprintln!(
-        "cost matrix: admit past irreparable contexts rejected=4000 resolved={small} | rejected=100000 resolved={large}"
+        "cost matrix: admit past irreparable contexts refused=4000 examined={small} | refused=100000 examined={large}"
     );
     assert!(
         large < small.max(1) * 4,

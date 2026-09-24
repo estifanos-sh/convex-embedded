@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 /// The SHA-256 of `parts` concatenated in order.
 #[must_use]
 pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     HASHES.with(|count| count.set(count.get() + 1));
     let mut hash = Sha256::new();
     for part in parts {
@@ -22,10 +22,17 @@ pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     hash.finalize().into()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 thread_local! {
     /// Digests taken on this thread, for counted-work gates.
     pub(crate) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// SHA-256 digests taken on this thread: the hashing work a cost gate counts.
+#[cfg(any(test, feature = "testkit"))]
+#[must_use]
+pub fn hashes() -> usize {
+    HASHES.with(std::cell::Cell::get)
 }
 
 pub mod domain {

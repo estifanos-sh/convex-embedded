@@ -199,6 +199,7 @@ fn result_path_paths(rows: usize) -> Vec<u8> {
 }
 
 #[test]
+#[cfg(feature = "testkit")]
 #[ignore = "release-only 1k/10k candidate throughput gate"]
 fn candidate_cold_and_warm_stress_preserves_every_row() {
     const MERGE_COPY_PHASE_TRANSITIONS: usize = 3;
@@ -226,15 +227,11 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             assert_eq!(count, Some(i64::try_from(expected).unwrap()));
         }
 
-        let warm_started = Instant::now();
+        let warm_started = store.vm_steps();
         let warm = support::prepare_migration(&store, &target).unwrap();
         assert!(!warm.required);
         store.setup(&target).unwrap();
-        let warm_ms = warm_started.elapsed().as_secs_f64() * 1_000.0;
-        assert!(
-            warm_ms < 2_000.0,
-            "{rows}-row warm open took {warm_ms:.2}ms"
-        );
+        let warm_steps = store.vm_steps() - warm_started;
         assert!(
             timing.copied_records >= rows,
             "candidate copy omitted originated documents"
@@ -252,19 +249,19 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             timing.materialized_records.div_ceil(512) + 1
         );
         eprintln!(
-            "candidate_stress rows={rows} cold_ms={:.2} warm_ms={warm_ms:.2} copy_steps={} materialize_steps={} rows_per_second={:.0}",
+            "cost matrix: candidate open rows={rows} cold_ms={:.2} warm_vm_steps={warm_steps} copy_steps={} materialize_steps={} rows_per_second={:.0}",
             timing.cold_ms,
             timing.copy_steps,
             timing.materialize_steps,
             f64::from(u32::try_from(rows).unwrap()) / (timing.cold_ms / 1_000.0)
         );
-        measurements.push((rows, warm_ms));
+        measurements.push((rows, warm_steps));
     }
-    let (_, small_warm_ms) = measurements[0];
-    let (_, large_warm_ms) = measurements[1];
+    let (_, small_warm) = measurements[0];
+    let (_, large_warm) = measurements[1];
     assert!(
-        large_warm_ms <= small_warm_ms * 15.0 + 5.0,
-        "10k warm-open growth regressed beyond the checked 1k baseline"
+        large_warm <= small_warm * 2,
+        "10k warm-open growth regressed beyond the checked 1k baseline: {small_warm} -> {large_warm} SQL steps"
     );
 }
 

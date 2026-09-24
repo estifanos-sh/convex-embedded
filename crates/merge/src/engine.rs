@@ -430,6 +430,9 @@ pub struct Engine {
     actors: PersistentOrdSet<Arc<str>>,
     /// Groups admission turned away, with why; none of their operations ever folds.
     refused: PersistentMap<String, Refusal>,
+    /// Groups admission has examined: the work a cost gate counts.
+    #[cfg(any(test, feature = "testkit"))]
+    examined: std::cell::Cell<usize>,
 }
 
 impl Engine {
@@ -470,6 +473,8 @@ impl Engine {
             chain_last: None,
             actors: PersistentOrdSet::new(),
             refused: PersistentMap::new(),
+            #[cfg(any(test, feature = "testkit"))]
+            examined: std::cell::Cell::new(0),
         };
         for container in containers {
             engine.ensure_slot(&container.id, container.kind);
@@ -490,6 +495,14 @@ impl Engine {
     #[must_use]
     pub fn context_root(&self) -> Option<[u8; 32]> {
         self.context.root()
+    }
+
+    /// How many groups admission has examined: each delivery judged and each withheld group
+    /// scheduled. A group turned away is never examined again.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn groups_examined(&self) -> usize {
+        self.examined.get()
     }
 
     /// The read work a text or tree container has spent since last asked, clearing it: what a

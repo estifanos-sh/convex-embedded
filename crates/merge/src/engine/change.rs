@@ -717,6 +717,11 @@ impl ChangeCommit<'_> {
                 values,
             })
         };
+        // Each item's neighbours are read off the text after the whole delivery, so inserts are
+        // listed in the order they render and retracts after them: every left neighbour an item
+        // names is then already placed by the time a reader applies it.
+        let mut inserts = Vec::new();
+        let mut retracts = Vec::new();
         for operation in edits {
             match operation {
                 Operation::TextInsert {
@@ -739,18 +744,21 @@ impl ChangeCommit<'_> {
                     else {
                         continue;
                     };
-                    items.push(item(
-                        left,
-                        right,
-                        Vec::new(),
-                        vec![TextRun {
-                            text: text.clone(),
-                            scalars: vec![ScalarRun {
-                                operation_id: operation_id.clone(),
-                                scalar_offset: 0,
-                                count,
+                    inserts.push((
+                        after.text_visible_rank(id, &first),
+                        item(
+                            left,
+                            right,
+                            Vec::new(),
+                            vec![TextRun {
+                                text: text.clone(),
+                                scalars: vec![ScalarRun {
+                                    operation_id: operation_id.clone(),
+                                    scalar_offset: 0,
+                                    count,
+                                }],
                             }],
-                        }],
+                        ),
                     ));
                 }
                 Operation::TextRetract { scalar_ids, .. } => {
@@ -768,7 +776,7 @@ impl ChangeCommit<'_> {
                     let Some((left, right)) = after.text_visible_neighbours(id, first, last) else {
                         continue;
                     };
-                    items.push(item(
+                    retracts.push(item(
                         left,
                         right,
                         ScalarRun::coalesce(removed.iter().map(String::as_str))?,
@@ -778,6 +786,9 @@ impl ChangeCommit<'_> {
                 _ => {}
             }
         }
+        inserts.sort_by_key(|(rank, _)| *rank);
+        items.extend(inserts.into_iter().map(|(_, item)| item));
+        items.extend(retracts);
         Ok(())
     }
 
@@ -1357,6 +1368,214 @@ mod tests {
         apply_text(&items, &mut scalars);
         assert_eq!(scalars, rendered_ids(&after));
         assert!(item_is_last(items.last().expect("last item")));
+    }
+
+    /// The rendered text as a model: each scalar in order with its marks by key.
+    type Marked = Vec<(String, BTreeMap<String, String>)>;
+
+    fn marked_model(engine: &Engine) -> Marked {
+        engine
+            .materialized()
+            .text("field")
+            .expect("text")
+            .iter()
+            .map(|scalar| {
+                let marks = scalar
+                    .marks
+                    .iter()
+                    .map(|mark| {
+                        (
+                            mark.key.clone(),
+                            format!("{}={:?}", mark.operation_id, mark.value),
+                        )
+                    })
+                    .collect();
+                (scalar.scalar_id.clone(), marks)
+            })
+            .collect()
+    }
+
+    /// Apply derived text and mark items to a model of the text before them.
+    fn apply_marked(items: &[ChangeItem], model: &mut Marked) -> Result<(), String> {
+        for item in items {
+            match item {
+                ChangeItem::Text(change) => {
+                    let removed: Vec<String> =
+                        change.removed.iter().flat_map(ScalarRun::ids).collect();
+                    // A scalar a text item removes and places again keeps its marks: only a mark
+                    // item changes them.
+                    let kept: HashMap<String, BTreeMap<String, String>> = model
+                        .iter()
+                        .filter(|(scalar, _)| removed.contains(scalar))
+                        .cloned()
+                        .collect();
+                    model.retain(|(scalar, _)| !removed.contains(scalar));
+                    let at = match change.left.as_ref() {
+                        None => 0,
+                        Some(left) => {
+                            model
+                                .iter()
+                                .position(|(scalar, _)| scalar == left)
+                                .ok_or_else(|| {
+                                    format!("left neighbour {left} is not in the text")
+                                })?
+                                + 1
+                        }
+                    };
+                    let inserted: Vec<(String, BTreeMap<String, String>)> = change
+                        .values
+                        .iter()
+                        .flat_map(|run| run.scalars.iter().flat_map(ScalarRun::ids))
+                        .map(|scalar| {
+                            let marks = kept.get(&scalar).cloned().unwrap_or_default();
+                            (scalar, marks)
+                        })
+                        .collect();
+                    model.splice(at..at, inserted);
+                }
+                ChangeItem::TextMark(change) => {
+                    for scalar in change.scalars.iter().flat_map(ScalarRun::ids) {
+                        let Some((_, marks)) = model.iter_mut().find(|(held, _)| *held == scalar)
+                        else {
+                            continue;
+                        };
+                        match &change.value {
+                            Some(entry) => {
+                                marks.insert(
+                                    change.key.clone(),
+                                    format!("{}={:?}", entry.operation_id, entry.value),
+                                );
+                            }
+                            None => {
+                                marks.remove(&change.key);
+                            }
+                        }
+                    }
+                }
+                other => return Err(format!("a text delivery derived {}", type_name(other))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Law: for any delivery that inserts into, retracts from, and marks one text, the change
+    /// derived from its operations against a kept baseline applies to the text before to give
+    /// the text after — the same text the whole-engine comparison reaches — except for marks on
+    /// scalars the delivery itself inserts, which the edits path leaves to a read.
+    #[test]
+    fn mixed_edits_derive_what_the_whole_comparison_derives() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut draw = move |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % u64::try_from(bound.max(1)).expect("bound")).expect("draw")
+        };
+        for history in 0..24 {
+            let mut engine = engine(ContainerKind::Text);
+            let seed = group(
+                ACTOR,
+                1,
+                Vec::new(),
+                vec![Operation::TextInsert {
+                    id: format!("{ACTOR}:1:0"),
+                    container_id: "field".to_owned(),
+                    after_scalar_id: None,
+                    text: "abcdefghijklmnopqrstuvwxyz".to_owned(),
+                }],
+            );
+            engine.deliver(&seed).expect("seed");
+            let mut last = seed.id.clone();
+            for counter in 2..40_u64 {
+                let rendered = rendered_ids(&engine);
+                let run = |draw: &mut dyn FnMut(usize) -> usize, longest: usize| {
+                    let start = draw(rendered.len());
+                    let length = 1 + draw(longest);
+                    rendered[start..(start + length).min(rendered.len())].to_vec()
+                };
+                let mut operations = Vec::new();
+                for ordinal in 0..1 + draw(3) {
+                    let id = format!("{ACTOR}:{counter}:{ordinal}");
+                    let operation = match (draw(3), rendered.is_empty()) {
+                        (_, true) | (0, _) => Operation::TextInsert {
+                            id,
+                            container_id: "field".to_owned(),
+                            after_scalar_id: (!rendered.is_empty() && draw(4) > 0)
+                                .then(|| rendered[draw(rendered.len())].clone()),
+                            text: "XYZ"[..1 + draw(3)].to_owned(),
+                        },
+                        (1, _) => Operation::TextRetract {
+                            id,
+                            container_id: "field".to_owned(),
+                            scalar_ids: run(&mut draw, 4),
+                        },
+                        _ => Operation::TextMarkAssign {
+                            id,
+                            container_id: "field".to_owned(),
+                            scalar_ids: run(&mut draw, 6),
+                            key: ["bold", "italic"][draw(2)].to_owned(),
+                            value: CanonicalValue::Boolean {
+                                value: draw(2) == 0,
+                            },
+                            affinity: Some(TextMarkAffinity {
+                                start: crate::protocol::MarkBoundaryAffinity::Fixed,
+                                end: crate::protocol::MarkBoundaryAffinity::Fixed,
+                            }),
+                        },
+                    };
+                    operations.push(operation);
+                }
+                let delivery = group(ACTOR, counter, vec![last.clone()], operations);
+                let baseline = engine
+                    .changes()
+                    .baseline(std::slice::from_ref(&delivery))
+                    .expect("baseline");
+                let mut after = engine.clone();
+                after.deliver(&delivery).expect("delivery");
+                assert!(
+                    after.applied(&delivery.id),
+                    "history {history} group {counter}"
+                );
+                let touched = touched_containers(&delivery);
+                let edits = after
+                    .changes()
+                    .since(&baseline, ordinary(counter), 7, Some(&touched))
+                    .expect("edits derivation");
+                let whole = derive(&engine, &after, ordinary(counter));
+                let expected = marked_model(&after);
+                let inserted: HashSet<String> = expected
+                    .iter()
+                    .map(|(scalar, _)| scalar.clone())
+                    .filter(|scalar| scalar.starts_with(&format!("{ACTOR}:{counter}:")))
+                    .collect();
+                let unmark_inserted = |model: &Marked| -> Marked {
+                    model
+                        .iter()
+                        .map(|(scalar, marks)| {
+                            let marks = if inserted.contains(scalar) {
+                                BTreeMap::new()
+                            } else {
+                                marks.clone()
+                            };
+                            (scalar.clone(), marks)
+                        })
+                        .collect()
+                };
+                for (path, items) in [("edits", &edits), ("whole", &whole)] {
+                    let mut model = marked_model(&engine);
+                    if let Err(error) = apply_marked(items, &mut model) {
+                        panic!("history {history} group {counter}: the {path} derivation of {delivery:?} does not apply: {error}\n{items:?}");
+                    }
+                    assert_eq!(
+                        unmark_inserted(&model),
+                        unmark_inserted(&expected),
+                        "history {history} group {counter}: the {path} derivation of {delivery:?}"
+                    );
+                }
+                engine = after;
+                last = delivery.id;
+            }
+        }
     }
 
     /// A mark toggle over sixteen scalars, derived against a kept baseline: its items, the

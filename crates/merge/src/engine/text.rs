@@ -439,6 +439,11 @@ impl TextState {
         self.key(id).is_some_and(|key| self.shown(&key))
     }
 
+    /// How many visible scalars render before `id`.
+    pub(super) fn visible_rank(&self, id: &str) -> Option<usize> {
+        self.order.visible_before(&self.key(id)?)
+    }
+
     /// The visible scalars, with their marks, from the first to the last rank `scalars` span:
     /// what a mark over them can change, read by rank rather than by rendering the text.
     pub(super) fn marked_span(&self, scalars: &[String]) -> Vec<MaterializedTextScalar> {

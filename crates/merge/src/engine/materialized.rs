@@ -427,6 +427,11 @@ impl<'a> Materialized<'a> {
             .is_some_and(|state| state.renders_scalar(scalar))
     }
 
+    /// Where `scalar` renders among the visible scalars of `container_id`.
+    pub(super) fn text_visible_rank(self, container_id: &str, scalar: &str) -> Option<usize> {
+        self.text_state(container_id)?.visible_rank(scalar)
+    }
+
     /// The visible scalars with their marks across the span `scalars` names in `container_id`.
     pub(super) fn text_marked_span(
         self,

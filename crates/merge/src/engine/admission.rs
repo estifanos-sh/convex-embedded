@@ -172,6 +172,8 @@ impl Engine {
         group: &Group,
         later: &HashSet<String>,
     ) -> Result<(), Refusal> {
+        #[cfg(any(test, feature = "testkit"))]
+        self.examined.set(self.examined.get() + 1);
         if group.context_root.is_none() {
             return Ok(());
         }
