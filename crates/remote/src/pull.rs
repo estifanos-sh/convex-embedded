@@ -96,6 +96,7 @@ pub struct PullMerge {
     pub field: String,
     pub kind: MergeFieldKind,
     pub epoch: i64,
+    pub lineage: [u8; 32],
     pub lazy: bool,
     pub checkpoint: Option<PullCheckpoint>,
     pub latest_cursor: Option<String>,
@@ -111,6 +112,7 @@ struct PullMergeWire {
     kind: MergeFieldKind,
     #[serde(deserialize_with = "Integral::decode")]
     epoch: i64,
+    lineage: String,
     #[serde(default)]
     lazy: Option<bool>,
     #[serde(default)]
@@ -150,12 +152,35 @@ impl TryFrom<PullMergeWire> for PullMerge {
                 ));
             }
         }
+        let nibble = |byte: u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        };
+        let lineage = (wire.lineage.len() == 64)
+            .then(|| {
+                let mut key = [0_u8; 32];
+                for (slot, pair) in key
+                    .iter_mut()
+                    .zip(wire.lineage.as_bytes().as_chunks::<2>().0)
+                {
+                    *slot = nibble(pair[0])? << 4 | nibble(pair[1])?;
+                }
+                Some(key)
+            })
+            .flatten()
+            .ok_or_else(|| {
+                RemoteError::Protocol(
+                    "embedded:pull merge lineage must be a lowercase 32-byte hex key".to_owned(),
+                )
+            })?;
         Ok(Self {
             table: wire.table,
             id: wire.row_id,
             field: wire.field,
             kind: wire.kind,
             epoch: wire.epoch,
+            lineage,
             lazy,
             checkpoint: wire.checkpoint,
             latest_cursor: wire.latest_cursor,
@@ -569,14 +594,14 @@ mod tests {
     #[test]
     fn decode_reads_a_lazy_manifest_and_refuses_one_carrying_history() {
         let lazy = merge(&json!({
-            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
             "epoch": 2, "lazy": true,
         }))
         .unwrap();
         assert!(lazy.lazy);
         assert!(lazy.latest_cursor.is_none());
         assert!(merge(&json!({
-            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
             "epoch": 2, "lazy": true, "latestCursor": "cursor-9",
         }))
         .is_err());
@@ -587,7 +612,7 @@ mod tests {
         let effect = |id: &str, cursor: &str| json!({ "effectId": id, "cursor": cursor, "bytes": { "$bytes": "AQ==" }, "hash": "h" });
         let entry = |after: JsonValue, effects: Vec<JsonValue>| {
             json!({
-                "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
                 "epoch": 2, "latestCursor": "cursor-9",
                 "recent": { "after": after, "effects": effects },
             })
@@ -622,7 +647,7 @@ mod tests {
     #[test]
     fn decode_reads_a_merge_change_and_its_checkpoint_manifest() {
         let merge = merge(&json!({
-            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
             "epoch": 2, "latestCursor": "cursor-9",
             "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" },
         }))
@@ -650,7 +675,7 @@ mod tests {
     fn decode_rejects_a_malformed_checkpoint_manifest_or_cursor() {
         let entry = |checkpoint: JsonValue, cursor: JsonValue| {
             json!({
-                "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
                 "epoch": 2, "latestCursor": cursor, "checkpoint": checkpoint,
             })
         };
@@ -769,7 +794,7 @@ mod tests {
     #[test]
     fn decode_allows_a_merge_cursor_without_a_checkpoint() {
         let merge = merge(&json!({
-            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text", "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
             "epoch": 0, "latestCursor": "cursor-1",
         }))
         .unwrap();

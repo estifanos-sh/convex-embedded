@@ -60,8 +60,10 @@ export const mergeCheckpointManifestValidator = v.object({
 });
 
 /**
- * A field's manifest as a pull carries it. A `lazy` entry is a field the query did not disclose:
- * epoch and kind alone, so a replica can hold the field. `recent` is the newest applied effects,
+ * A field's manifest as a pull carries it. `lineage` is the field's canonical lineage key: the
+ * key the deployment recorded first, which every replica scopes the field's identities by. A
+ * `lazy` entry is a field the query did not disclose: epoch, kind, and lineage alone, so a
+ * replica can hold the field. `recent` is the newest applied effects,
  * so a replica only that far behind needs no history round trip; `after` is the cursor it follows.
  */
 export const pullMergeValidator = v.object({
@@ -70,6 +72,7 @@ export const pullMergeValidator = v.object({
   field: v.string(),
   kind: mergeKindValidator,
   epoch: v.number(),
+  lineage: v.string(),
   lazy: v.optional(v.literal(true)),
   checkpoint: v.optional(mergeCheckpointManifestValidator),
   latestCursor: v.optional(v.string()),

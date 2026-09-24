@@ -1,9 +1,12 @@
 import { expect, test } from "vitest";
 
+import { api } from "../../src/component/_generated/api";
+import { Fields } from "../../src/component/merge/field";
+
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
-import { unhex } from "../../src/merge/identity";
+import { Lineage, unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 
 const ACTOR = "aabbccddeeff00112233445566778899";
@@ -40,4 +43,35 @@ test("a group authored for one field is refused by another as foreignField", asy
     data: { code: "EMBEDDED_INADMISSIBLE", refusal: "foreignField" },
   });
   expect((await host.push([await first(own, "own:1")])).result.outcome).toBe("applied");
+});
+
+test("a field's canonical lineage is the provisional key its creating push recorded, else its final key", async () => {
+  const host = new Host();
+  const created: Address = { table: "documents", rowId: "documents:created", field: "body" };
+  const pulled: Address = { table: "documents", rowId: "documents:pulled", field: "body" };
+  const request = await host.request([await first(created, "created:1")]);
+  if (request.kind !== "apply") throw new Error("expected an apply request");
+  const inserted: typeof request = {
+    ...request,
+    settlement: {
+      ...request.settlement,
+      inserts: [{ table: created.table, id: created.rowId, ordinal: 0 }],
+    },
+  };
+  await host.measure((ctx) => ctx.runMutation(api.protocol.commit, { request: inserted }));
+
+  const identity = await Lineage.identity(null);
+  const provisional = await Lineage.provisional(
+    unhex(identity.slice(3)),
+    request.settlement.mutationId,
+    0,
+    created.table,
+    created.field,
+  );
+  const canonical = (at: Address) =>
+    host.convex.run(async (ctx) => await new Fields(ctx).canonical(at));
+  expect(await canonical(created)).toBe(
+    await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+  );
+  expect(await canonical(pulled)).toBe(await Lineage.key({ kind: "final", ...pulled }));
 });

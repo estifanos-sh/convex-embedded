@@ -143,6 +143,7 @@ fn page(
             field: "body".into(),
             kind: MergeFieldKind::Text,
             epoch: 1,
+            lineage: [0x1c; 32],
             checkpoint,
             effects,
             accepted_cursor: None,

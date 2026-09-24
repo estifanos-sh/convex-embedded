@@ -1,9 +1,9 @@
 {
-  "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8",
+  "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815",
   "runtime": {
     "schemaHash": "schema-parity",
     "moduleGraphHash": "module-parity",
-    "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+    "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
   },
   "requests": {
     "pull": [
@@ -13,7 +13,7 @@
           "request": {
             "kind": "identity",
             "contractIds": [
-              "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             ]
           }
         }
@@ -28,7 +28,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             }
           }
         }
@@ -43,7 +43,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             },
             "table": "documents",
             "rowId": "documents:1",
@@ -64,7 +64,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             },
             "table": "documents",
             "rowId": "documents:1",
@@ -84,7 +84,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             },
             "path": "/paginationOpts/cursor",
             "boundary": {
@@ -107,7 +107,7 @@
           "clientRuntime": {
             "schemaHash": "schema-parity",
             "moduleGraphHash": "module-parity",
-            "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+            "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
           },
           "functionName": "documents:write",
           "args": { "title": "hello", "insertId": "local:1", "scheduleId": "local:schedule:1" },
@@ -197,7 +197,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             },
             "resultHash": "result:1",
             "inserts": [{ "mutationId": "mutation:1", "ordinal": 0, "table": "documents" }],
@@ -276,7 +276,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+              "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
             }
           }
         }
@@ -293,7 +293,7 @@
           "runtime": {
             "schemaHash": "schema-parity",
             "moduleGraphHash": "module-parity",
-            "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+            "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
           }
         }
       },
@@ -306,7 +306,7 @@
           "runtime": {
             "schemaHash": "schema-parity",
             "moduleGraphHash": "module-parity",
-            "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+            "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
           }
         }
       }
@@ -315,7 +315,7 @@
   "responses": {
     "identity": {
       "identity": null,
-      "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+      "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
     },
     "pull": {
       "live": {
@@ -336,6 +336,7 @@
             "field": "body",
             "kind": "text",
             "epoch": 2,
+            "lineage": "1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c",
             "checkpoint": {
               "id": "checkpoint:1",
               "epoch": 2,
@@ -507,7 +508,7 @@
         "runtime": {
           "schemaHash": "schema-parity",
           "moduleGraphHash": "module-parity",
-          "contractId": "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8"
+          "contractId": "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815"
         }
       }
     },

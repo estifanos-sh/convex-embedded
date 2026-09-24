@@ -282,6 +282,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return { finalKey, prior };
   }
 
+  /**
+   * The field's canonical lineage key: the key recorded first. A provisional key is recorded only
+   * by the push that also inserts the row, so a field never recorded is canonical under its
+   * final key.
+   */
+  async canonical(at: Address): Promise<string> {
+    const { finalKey, prior } = await this.#lineage(at);
+    return prior?.key ?? finalKey;
+  }
+
   /** The epoch a field's lineage stands at, or `undefined` for a field never seen. */
   async epoch(at: Address): Promise<number | undefined> {
     return (await this.#lineage(at)).prior?.epoch;

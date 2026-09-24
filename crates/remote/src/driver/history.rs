@@ -576,6 +576,7 @@ fn change(
         field: merge.field.clone(),
         kind: merge.kind,
         epoch: merge.epoch,
+        lineage: merge.lineage,
         checkpoint,
         effects,
         accepted_cursor,

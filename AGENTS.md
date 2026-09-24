@@ -160,6 +160,11 @@ these:
 - Identity: `move` keeps an element's or node's identity. Concurrent moves converge on one
   winner, and a cycle is broken by `treeCycle`.
 - Epoch: a restore re-keys content into a new epoch. A token or group from another epoch rejects.
+- Lineage: a field's canonical lineage key is the first one the deployment records for it. That
+  is the provisional key when the push that inserts the row also writes the field; otherwise it
+  is the final key. Every pulled manifest discloses the key, and a replica adopts it as the scope
+  of every token it mints for the field. A field this replica neither created nor pulled is
+  `EMBEDDED_LINEAGE_PENDING`, and nothing is authored into it until a pull discloses the key.
 - Field scope: a group belongs to exactly one field and epoch. An actor writes one field at one
   epoch, and a group names its actor. A token from another field rejects at authoring
   (`scopeMismatch`), and a forged token names nothing (`unknownIdentity`, `unknownGroup`). Every

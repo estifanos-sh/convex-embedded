@@ -1921,6 +1921,7 @@ impl Txn<'_> {
         let Some((local_id, pending_delete)) = self.pull_target(change, now_ms)? else {
             return Ok(None);
         };
+        self.merge_lineage_adopt(change, &local_id)?;
         let Some((mut manifest, mut materialized, epoch)) =
             self.pull_manifest(change, &local_id)?
         else {

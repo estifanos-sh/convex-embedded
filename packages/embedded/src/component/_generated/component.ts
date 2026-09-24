@@ -135,7 +135,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8";
+                  contractId: "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -210,7 +210,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8";
+                  contractId: "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -503,7 +503,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:0bed7921a8a1688f6493ff30daa25d046fd8ec5c769714930a939381ac8663d8";
+            contractId: "sha256:a31fec03c16fe75a5f71b1b4cac4bb98d679afc0cc42e2b50a721cf4a6140815";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -533,6 +533,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: "text" | "count" | "doc" | "set";
             latestCursor?: string;
             lazy?: true;
+            lineage: string;
             recent?: {
               after: string | null;
               effects: Array<{

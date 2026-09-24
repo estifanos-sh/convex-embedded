@@ -122,7 +122,7 @@ import * as fn from "../testkit/registered";
 import { at, bytes as buffer, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import type { Requirement } from "../../src/merge/requirement";
-import { SEED_ACTOR, unhex } from "../../src/merge/identity";
+import { Lineage, SEED_ACTOR, unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -899,12 +899,19 @@ describe("merge maintenance", () => {
     // A tail that fits the listed bound travels whole; past it, the newest commit's run is what
     // overflows the recent window, so only the cursor is carried.
     const run = Array.from({ length: 33 }, (_, index) => effect(index, 2n, index));
+    const lineage = await Lineage.key({
+      kind: "final",
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+    });
     expect(await manifest([effect(33, 1n, 0), ...run])).toEqual({
       table: "documents",
       rowId: "documents:1",
       field: "body",
       kind: "text",
       epoch: 1,
+      lineage,
       latestCursor: "00000000000000000002",
     });
     const oversized = [effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1, 16 * 1024)];
@@ -914,6 +921,7 @@ describe("merge maintenance", () => {
       field: "body",
       kind: "text",
       epoch: 1,
+      lineage,
       latestCursor: "00000000000000000002",
     });
     expect(await manifest([effect(0, 1n, 0), effect(1, 2n, 0), effect(2, 2n, 1)])).toMatchObject({

@@ -31,6 +31,11 @@ pub enum StorageError {
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
+    /// A field this replica neither created nor has pulled: the deployment has not yet disclosed
+    /// the canonical lineage its identities are scoped by, so nothing is authored into it.
+    #[error("merge field {0} awaits its canonical lineage from a pull")]
+    LineagePending(String),
+
     /// An append no admitting path takes, named by the one refusal vocabulary.
     #[error("merge admission refused {0}")]
     Inadmissible(merge::Refusal),
@@ -69,6 +74,7 @@ impl StorageError {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
+            Self::LineagePending(_) => "EMBEDDED_LINEAGE_PENDING",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -94,6 +100,7 @@ impl StorageError {
             | Self::IncompatibleStore(_)
             | Self::InvalidCursor(_)
             | Self::InvalidIdent(_)
+            | Self::LineagePending(_)
             | Self::ReservedColumn(_)
             | Self::Unsatisfiable(_) => false,
         }

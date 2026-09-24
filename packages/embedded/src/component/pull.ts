@@ -139,6 +139,7 @@ export class Pull {
             field: field.field,
             kind: field.kind,
             epoch: field.epoch,
+            lineage: await this.#fields.canonical(field),
           };
           if (row.disclosedFields !== undefined && !row.disclosedFields.includes(fieldName)) {
             return { ...address, lazy: true };
