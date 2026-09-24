@@ -1,0 +1,634 @@
+import { ConvexError } from "convex/values";
+import { describe, expect, test } from "vitest";
+
+import { FieldEngine } from "../../src/component/merge/engine";
+import { bytesHash } from "../../src/lib/hash";
+import type { ContainerRef, FieldValue, SequenceEntry } from "../../src/merge/binding";
+import { Update } from "../../src/merge/frame";
+import { hex } from "../../src/merge/identity";
+import type { PlanGroup } from "../../src/merge/plan";
+import { tables, Writer } from "../../src/runtime/database";
+import { Ids } from "../../src/runtime/doc";
+import { Field } from "../../src/runtime/field";
+import { Staged } from "../../src/runtime/transaction";
+import type { NativeStore } from "../../src/storage/native";
+import type { Store } from "../../src/storage/store";
+import type { MergeFieldPort, StoreSchema } from "../../src/storage/types";
+import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
+import { branded } from "../testkit/id";
+import { ref } from "../testkit/merge/container";
+import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { temporaryPath as tmp } from "../testkit/runtime";
+
+/**
+ * The spreadsheet workload. One `sheet` field holds the row order and the column order as
+ * sequences whose elements carry stable labels, and the cells as maps keyed `row|column` by those
+ * labels, sharded so each projects under Convex's field bound. A move changes an element's place,
+ * never its identity, so a cell keyed by labels follows its row and column wherever they move.
+ * A formula requires the range of rows it read and every cell it read, so it lands only on the
+ * values it was computed from.
+ */
+const schema: StoreSchema = {
+  hash: "d".repeat(64),
+  tables: [
+    {
+      name: "sheets",
+      placement: "replicated",
+      columns: [],
+      indexes: [],
+      mergeFields: [{ field: "sheet", kind: "doc", projection: { type: "any" } }],
+    },
+  ],
+};
+const rowId = "sheets|00000000000040008000000000000001";
+const hosted = "sheets:s1";
+const row = branded("sheets", rowId);
+/** Rows or cells per seed group, under the 256-operation group bound. */
+const CHUNK = 200;
+/** Cell shards: a Convex object holds at most 1024 fields. */
+const SHARDS = 64;
+const shard = (label: string) => `c${Number(label.slice(1)) % SHARDS}`;
+const cellKey = (rowLabel: string, column: string) => `${rowLabel}|${column}`;
+/** A row or column label: every element of either order carries a string. */
+const label = (value: FieldValue<unknown>): string => (typeof value === "string" ? value : fail());
+type SheetGroup = PlanGroup<"map", FieldValue<unknown>>;
+type Entry = SequenceEntry<unknown, FieldValue<unknown>>;
+
+/** Calls into the store's merge port, and the bytes they answered: a device read's counted work. */
+class Counted {
+  calls = 0;
+  bytes = 0;
+
+  port(port: MergeFieldPort): MergeFieldPort {
+    const wrap = <T extends object>(target: T): T =>
+      new Proxy(target, {
+        get: (object, key, receiver) => {
+          const value: unknown = Reflect.get(object, key, receiver);
+          if (typeof value === "function") {
+            return (...args: unknown[]) => {
+              this.calls += 1;
+              const result: unknown = Reflect.apply(value, object, args);
+              if (result instanceof Promise)
+                return result.then((answer: unknown) => {
+                  this.bytes += size(answer);
+                  return answer;
+                });
+              return typeof result === "object" && result !== null ? wrap(result) : result;
+            };
+          }
+          return typeof value === "object" && value !== null ? wrap(value) : value;
+        },
+      });
+    return wrap(port);
+  }
+}
+
+function size(value: unknown): number {
+  return (
+    JSON.stringify(value, (_key, item: unknown) =>
+      item instanceof ArrayBuffer
+        ? item.byteLength
+        : typeof item === "bigint"
+          ? item.toString()
+          : item,
+    )?.length ?? 0
+  );
+}
+
+class World {
+  readonly host = new Host();
+  readonly log: Array<{ update: ArrayBuffer; origin: Device }> = [];
+  cost: Cost | undefined;
+  #effects = 0;
+
+  async publish(origin: Device, update: ArrayBuffer): Promise<void> {
+    const pushed = await this.host.push([
+      await effect(update.slice(0), `effect:${(this.#effects += 1)}`),
+    ]);
+    expect(pushed.result.outcome).toBe("applied");
+    this.cost = pushed.cost;
+    this.log.push({ update: update.slice(0), origin });
+  }
+
+  component(): unknown {
+    const engine = new FieldEngine();
+    for (const { update } of this.log) engine.replay(update);
+    return engine.materialize("doc");
+  }
+
+  async groups(): Promise<number> {
+    return await this.host.convex.run(async (ctx) => {
+      const held = await ctx.db
+        .query("fields")
+        .withIndex("by_table_and_rowid_and_field", (q) =>
+          q.eq("table", "sheets").eq("rowId", hosted).eq("field", "sheet"),
+        )
+        .unique();
+      if (held === null) return 0;
+      return (
+        await ctx.db
+          .query("groups")
+          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+            q.eq("fieldId", held._id).eq("epoch", held.epoch),
+          )
+          .collect()
+      ).length;
+    });
+  }
+}
+
+class Device {
+  #delivered = 0;
+
+  private constructor(
+    readonly store: Store<NativeStore>,
+    readonly world: World,
+    readonly sheet: Field<unknown, "map">,
+    readonly counted: Counted,
+  ) {}
+
+  static async open(name: string, world: World): Promise<Device> {
+    const store = await openNativeStore(nativeModule().Store, tmp(`spreadsheet_${name}.db`));
+    await store.setup(schema);
+    await store.commit({
+      deletes: [],
+      docWrites: [{ table: "sheets", id: rowId, data: { sheet: {} }, cols: {}, creationTime: 1 }],
+      freshIds: [{ table: "sheets", id: rowId }],
+      idMappings: [
+        {
+          table: "sheets",
+          localId: rowId,
+          convexId: hosted,
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+    const holder: { device?: Device } = {};
+    const counted = new Counted();
+    const sheet = await Field.open<unknown, "map">(
+      counted.port(native(store)),
+      { table: "sheets", rowId, field: "sheet", kind: "doc" },
+      async (update) => {
+        const device = holder.device ?? fail();
+        await world.publish(device, update);
+        await device.land(update);
+      },
+    );
+    const device = new Device(store, world, sheet, counted);
+    holder.device = device;
+    return device;
+  }
+
+  async land(update: ArrayBuffer): Promise<void> {
+    const staged = new Staged();
+    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
+    await writer.field.merge("sheets", row, "sheet", { update });
+    await this.store.commit(staged.batch());
+  }
+
+  async sync(): Promise<void> {
+    for (; this.#delivered < this.world.log.length; this.#delivered += 1) {
+      const entry = this.world.log[this.#delivered];
+      if (entry === undefined || entry.origin === this) continue;
+      await this.land(entry.update);
+    }
+  }
+
+  async value(): Promise<unknown> {
+    return await this.store.merge.value.read({ table: "sheets", rowId, field: "sheet" });
+  }
+
+  async container<K extends "map" | "sequence">(key: string, kind: K) {
+    const target = ref((await this.sheet.root.get({ key }))?.value, kind);
+    const held = await this.sheet.container.get({ ref: target });
+    if (!held || held.state !== "active") throw new Error(`${key} is not active`);
+    return { target, handle: held.handle };
+  }
+
+  /** `count` entries of the `rows` or `cols` order from `index`, found by rank. */
+  async page(order: "rows" | "cols", index: number, count: number): Promise<Entry[]> {
+    const { handle } = await this.container(order, "sequence");
+    const position = await handle.position.capture({ index: BigInt(index), affinity: "right" });
+    const page = await handle.list({ position, paginationOpts: { numItems: count, cursor: null } });
+    return page.page as Entry[];
+  }
+
+  async all(order: "rows" | "cols"): Promise<Entry[]> {
+    const { handle } = await this.container(order, "sequence");
+    const entries: Entry[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await handle.list({ paginationOpts: { numItems: 64, cursor } });
+      entries.push(...(page.page as Entry[]));
+      if (page.isDone) return entries;
+      cursor = page.continueCursor;
+    }
+  }
+
+  async entry(label: string, order: "rows" | "cols" = "rows"): Promise<Entry> {
+    return (await this.all(order)).find(({ value }) => value === label) ?? fail();
+  }
+
+  async cell(rowLabel: string, column: string): Promise<FieldValue<unknown> | null> {
+    const { handle } = await this.container(shard(rowLabel), "map");
+    return (await handle.get({ key: cellKey(rowLabel, column) }))?.value ?? null;
+  }
+
+  async close(): Promise<void> {
+    await this.sheet.close();
+    await this.store.close();
+  }
+}
+
+/** The rows `r0…`, the columns `k0…`, and a value in column `k0` of every row. */
+async function seed(device: Device, rows: number, columns: number): Promise<void> {
+  await device.sheet.author((group: SheetGroup) => {
+    group.map.assign({ target: group.root, key: "rows", value: group.sequence() });
+    group.map.assign({ target: group.root, key: "cols", value: group.sequence() });
+    for (let index = 0; index < SHARDS; index += 1)
+      group.map.assign({ target: group.root, key: `c${index}`, value: group.map() });
+    return null;
+  });
+  const orders = {
+    rows: (await device.container("rows", "sequence")).target,
+    cols: (await device.container("cols", "sequence")).target,
+  };
+  const shards = await Promise.all(
+    Array.from(
+      { length: SHARDS },
+      async (_, index) => (await device.container(`c${index}`, "map")).target,
+    ),
+  );
+  await device.sheet.author((group: SheetGroup) => {
+    for (let index = 0; index < columns; index += 1)
+      group.sequence.insert({ target: orders.cols.id, at: { type: "end" }, value: `k${index}` });
+    return null;
+  });
+  for (let start = 0; start < rows; start += CHUNK) {
+    const end = Math.min(rows, start + CHUNK);
+    await device.sheet.author((group: SheetGroup) => {
+      for (let index = start; index < end; index += 1)
+        group.sequence.insert({ target: orders.rows.id, at: { type: "end" }, value: `r${index}` });
+      return null;
+    });
+    await device.sheet.author((group: SheetGroup) => {
+      for (let index = start; index < end; index += 1)
+        group.map.assign({
+          target: (shards[index % SHARDS] ?? fail()).id,
+          key: cellKey(`r${index}`, "k0"),
+          value: index,
+        });
+      return null;
+    });
+  }
+}
+
+async function shardOf(device: Device, rowLabel: string): Promise<ContainerRef<unknown, "map">> {
+  return (await device.container(shard(rowLabel), "map")).target;
+}
+
+/** Set one cell; `guarded` requires its row still where the author saw it. */
+async function edit(
+  device: Device,
+  rowLabel: string,
+  column: string,
+  value: string | number,
+  guarded = false,
+) {
+  const cells = await shardOf(device, rowLabel);
+  const rows = (await device.container("rows", "sequence")).target;
+  const seen = guarded
+    ? await device.sheet.observation.get({
+        sequence: rows,
+        element: (await device.entry(rowLabel)).id,
+      })
+    : undefined;
+  return (group: SheetGroup) => {
+    if (seen !== undefined) group.require(seen, "operation");
+    group.map.assign({ target: cells.id, key: cellKey(rowLabel, column), value });
+    return null;
+  };
+}
+
+/** Insert row `label` after the row at `index`, or first. */
+async function insertRow(device: Device, index: number | undefined, label: string) {
+  const rows = (await device.container("rows", "sequence")).target;
+  const after = index === undefined ? undefined : (await device.page("rows", index, 1))[0];
+  return (group: SheetGroup) => {
+    group.sequence.insert({
+      target: rows.id,
+      at: after === undefined ? { type: "start" } : { type: "after", anchor: after.positionId },
+      value: label,
+    });
+    return null;
+  };
+}
+
+async function moveRow(device: Device, element: Entry, index: number | undefined) {
+  const rows = (await device.container("rows", "sequence")).target;
+  const after = index === undefined ? undefined : (await device.page("rows", index, 1))[0];
+  return (group: SheetGroup) => {
+    group.sequence.move({
+      target: rows.id,
+      element: element.id,
+      at: after === undefined ? { type: "start" } : { type: "after", anchor: after.positionId },
+    });
+    return null;
+  };
+}
+
+async function remove(device: Device, order: "rows" | "cols", element: Entry) {
+  const target = (await device.container(order, "sequence")).target;
+  return (group: SheetGroup) => {
+    group.sequence.retract({ target: target.id, element: element.id });
+    return null;
+  };
+}
+
+async function insertColumn(device: Device, label: string) {
+  const cols = (await device.container("cols", "sequence")).target;
+  return (group: SheetGroup) => {
+    group.sequence.insert({ target: cols.id, at: { type: "end" }, value: label });
+    return null;
+  };
+}
+
+/**
+ * `SUM` of column `column` over the rows at `[from, to)` into cell `target|column`, requiring the
+ * range of rows and every cell it read.
+ */
+async function formula(device: Device, from: number, to: number, column: string, target: string) {
+  const { target: rows, handle } = await device.container("rows", "sequence");
+  const range = {
+    from: await handle.position.capture({ index: BigInt(from), affinity: "left" }),
+    to: await handle.position.capture({ index: BigInt(to), affinity: "right" }),
+  };
+  const members = await device.sheet.observation.get({ sequence: rows, range });
+  const read = await device.page("rows", from, to - from);
+  const cells = await Promise.all(
+    read.map(async ({ value }) => {
+      const name = label(value);
+      const map = await shardOf(device, name);
+      return {
+        seen: await device.sheet.observation.get({ map, key: cellKey(name, column) }),
+        value: Number((await device.cell(name, column)) ?? 0),
+      };
+    }),
+  );
+  const into = await shardOf(device, target);
+  const labels = read.map(({ value }) => label(value));
+  const sum = cells.reduce((total, { value }) => total + value, 0);
+  return {
+    sum,
+    plan: (group: SheetGroup) => {
+      group.require(members, "members");
+      for (const { seen } of cells) group.require(seen, "operation");
+      group.map.assign({
+        target: into.id,
+        key: cellKey(target, column),
+        value: { formula: `SUM(${labels.join(",")};${column})`, value: sum },
+      });
+      return null;
+    },
+  };
+}
+
+const refused = (error: unknown) =>
+  error instanceof ConvexError &&
+  error.data.code === "EMBEDDED_INADMISSIBLE" &&
+  error.data.refusal === "requirementNotHeld";
+
+type Sheet = Record<string, unknown>;
+const labels = (value: unknown, order: "rows" | "cols") =>
+  ((value as Sheet)[order] as unknown[] | undefined) ?? [];
+const cells = (value: unknown): Record<string, unknown> =>
+  Object.assign(
+    {},
+    ...Array.from(
+      { length: SHARDS },
+      (_, index) => ((value as Sheet)[`c${index}`] ?? {}) as Record<string, unknown>,
+    ),
+  );
+/** Cells whose row or column is no longer in the sheet: retained, and listed rather than lost. */
+const orphans = (value: unknown) => {
+  const rows = new Set(labels(value, "rows").map(String));
+  const cols = new Set(labels(value, "cols").map(String));
+  return Object.keys(cells(value))
+    .filter((key) => {
+      const [rowLabel = "", column = ""] = key.split("|");
+      return !rows.has(rowLabel) || !cols.has(column);
+    })
+    .sort();
+};
+
+describe("spreadsheet workload", () => {
+  test("concurrent edits, moves, inserts, and deletes converge, and identities survive moves", async () => {
+    const world = new World();
+    const a = await Device.open("converge_a", world);
+    const b = await Device.open("converge_b", world);
+    const job = await Device.open("converge_job", world);
+    await seed(a, 20, 3);
+    await b.sync();
+    await job.sync();
+    const before = await a.entry("r5");
+
+    await a.sheet.author(await moveRow(a, before, undefined));
+    await a.sheet.author(await remove(a, "rows", await a.entry("r7")));
+    await b.sheet.author(await edit(b, "r5", "k0", "edited by b"));
+    await b.sheet.author(await insertRow(b, 2, "r100"));
+    await b.sheet.author(await edit(b, "r100", "k1", "new row"));
+    await job.sheet.author(await insertColumn(job, "k3"));
+    await job.sheet.author(await moveRow(job, await job.entry("r9"), 0));
+    await job.sheet.author(await edit(job, "r9", "k3", "job"));
+
+    for (const device of [a, b, job]) await device.sync();
+    const values = await Promise.all([a, b, job].map((device) => device.value()));
+    for (const value of values) expect(value).toEqual(world.component());
+    const [value] = values;
+    const rows = labels(value, "rows").map(String);
+    expect(rows[0]).toBe("r5");
+    expect(rows).not.toContain("r7");
+    expect(rows).toContain("r100");
+    expect(labels(value, "cols")).toEqual(["k0", "k1", "k2", "k3"]);
+    expect(cells(value)[cellKey("r5", "k0")]).toBe("edited by b");
+    expect(cells(value)[cellKey("r9", "k3")]).toBe("job");
+    for (const device of [a, b, job]) {
+      const after = await device.entry("r5");
+      expect(after.id).toEqual(before.id);
+      expect(after.positionId).not.toEqual(before.positionId);
+    }
+    // The deleted row's cell is retained and listed as an orphan, never dropped silently.
+    expect(orphans(value)).toEqual([cellKey("r7", "k0")]);
+    for (const device of [a, b, job]) await device.close();
+  });
+
+  test("an edit to a row deleted concurrently is kept and listed; a guarded one is refused and lands nothing", async () => {
+    const world = new World();
+    const a = await Device.open("orphan_a", world);
+    const b = await Device.open("orphan_b", world);
+    await seed(a, 8, 2);
+    await b.sync();
+    const unguarded = await edit(b, "r3", "k1", "late");
+    const guarded = await edit(b, "r4", "k1", "late", true);
+    await a.sheet.author(await remove(a, "rows", await a.entry("r3")));
+    await a.sheet.author(await remove(a, "rows", await a.entry("r4")));
+
+    await b.sheet.author(unguarded);
+    const groups = await world.groups();
+    const before = await b.value();
+    await expect(b.sheet.author(guarded)).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    expect(await b.value()).toEqual(before);
+
+    await a.sync();
+    await b.sync();
+    const value = await a.value();
+    expect(await b.value()).toEqual(value);
+    expect(value).toEqual(world.component());
+    expect(cells(value)[cellKey("r3", "k1")]).toBe("late");
+    expect(cells(value)[cellKey("r4", "k1")]).toBeUndefined();
+    expect(orphans(value)).toEqual(
+      [cellKey("r3", "k0"), cellKey("r3", "k1"), cellKey("r4", "k0")].sort(),
+    );
+    await a.close();
+    await b.close();
+  });
+
+  test("a formula lands only on the range and cells it read; a refused one lands nothing", async () => {
+    const world = new World();
+    const a = await Device.open("formula_a", world);
+    const b = await Device.open("formula_b", world);
+    await seed(a, 12, 2);
+    await b.sync();
+
+    const expectRefused = async (device: Device, plan: (group: SheetGroup) => null) => {
+      const groups = await world.groups();
+      const before = await device.value();
+      await expect(device.sheet.author(plan)).rejects.toSatisfy(refused);
+      expect(await world.groups()).toBe(groups);
+      expect(await device.value()).toEqual(before);
+      await device.sync();
+    };
+
+    // A concurrent edit of a cell the formula read.
+    const stale = await formula(a, 1, 4, "k0", "r10");
+    await b.sheet.author(await edit(b, "r2", "k0", 100));
+    await expectRefused(a, stale.plan);
+
+    // A row inserted inside the range, and a member moved out of it.
+    const inserted = await formula(a, 1, 4, "k0", "r10");
+    await b.sync();
+    await b.sheet.author(await insertRow(b, 1, "r200"));
+    await expectRefused(a, inserted.plan);
+    const moved = await formula(a, 1, 4, "k0", "r10");
+    await b.sync();
+    await b.sheet.author(await moveRow(b, await b.entry("r2"), 10));
+    await expectRefused(a, moved.plan);
+
+    // An edit outside the range does not disturb it; the re-read formula lands.
+    const fresh = await formula(a, 1, 4, "k0", "r10");
+    await b.sync();
+    await b.sheet.author(await edit(b, "r11", "k0", 7));
+    await a.sheet.author(fresh.plan);
+    await a.sync();
+    await b.sync();
+    const value = await b.value();
+    expect(value).toEqual(world.component());
+    expect(value).toEqual(await a.value());
+    expect(cells(value)[cellKey("r10", "k0")]).toEqual({
+      formula: expect.stringContaining("SUM(") as unknown,
+      value: fresh.sum,
+    });
+    await a.close();
+    await b.close();
+  });
+
+  test("counted cost of a cell edit, row insert and move, formula, and range read at 100 vs 8k rows", async () => {
+    const costs: Record<number, Record<string, Cost>> = {};
+    const reads: Record<number, { calls: number; bytes: number }> = {};
+    // Finding: a doc field projects into its row as a Convex value, and a Convex array holds at most
+    // 8192 items, so one sequence of rows stops there; 8k is the largest single ordered sheet.
+    for (const size of [100, 8_000]) {
+      const world = new World();
+      const device = await Device.open(`cost_${size}`, world);
+      await seed(device, size, 2);
+      await world.host.folds();
+      const measure = async (operation: () => Promise<unknown>) => {
+        await operation();
+        return world.cost ?? fail();
+      };
+      const middle = Math.floor(size / 2);
+      costs[size] = {
+        edit: await measure(async () => device.sheet.author(await edit(device, "r1", "k1", 1))),
+        insert: await measure(async () =>
+          device.sheet.author(await insertRow(device, middle, "r900000")),
+        ),
+        move: await measure(async () =>
+          device.sheet.author(
+            await moveRow(device, (await device.page("rows", 3, 1))[0] ?? fail(), middle),
+          ),
+        ),
+        formula: await measure(async () =>
+          device.sheet.author((await formula(device, middle, middle + 3, "k0", "r2")).plan),
+        ),
+      };
+      // A range read: sixty-four rows by rank from the middle, and each of their cells.
+      const from = Math.max(0, middle - 32);
+      await device.page("rows", from, 64);
+      const [calls, bytes] = [device.counted.calls, device.counted.bytes];
+      const page = await device.page("rows", from, 64);
+      expect(page).toHaveLength(64);
+      for (const { value } of page) await device.cell(label(value), "k0");
+      reads[size] = { calls: device.counted.calls - calls, bytes: device.counted.bytes - bytes };
+      await device.close();
+    }
+    console.table(
+      Object.entries(costs).flatMap(([size, measured]) =>
+        Object.entries(measured).map(([operation, cost]) => ({ size, operation, ...cost })),
+      ),
+    );
+    console.table(reads);
+    const small = costs[100] ?? fail();
+    const large = costs[8_000] ?? fail();
+    for (const operation of ["edit", "insert", "move", "formula"]) {
+      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
+      expect(l.documentsWritten, operation).toBe(s.documentsWritten);
+    }
+    // Findings, pinned so a regression past them or a fix under them is seen. What an edit and an
+    // insert read grows by about half from 100 to 8k rows, and a move's by more than double,
+    // though the documents they read do not; a formula carries requirements, and a requirement is
+    // judged on the folded field, so what it reads follows the sheet (the requirement finding).
+    const bounds = { edit: [2, 1.6], insert: [2, 1.6], move: [2, 3], formula: [32, 64] } as const;
+    for (const [operation, [documents, bytes]] of Object.entries(bounds)) {
+      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
+      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + documents);
+      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead * bytes);
+    }
+    const [readSmall, readLarge] = [reads[100] ?? fail(), reads[8_000] ?? fail()];
+    expect(readLarge.calls).toBe(readSmall.calls);
+    expect(readLarge.bytes).toBeLessThanOrEqual(readSmall.bytes * 1.25);
+  }, 1_200_000);
+});
+
+function fail(): never {
+  throw new Error("missing value");
+}
+
+async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
+  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const payload = update.slice(0);
+  const hash = await bytesHash(payload);
+  return {
+    effectId: id,
+    actorId: hex(frames[0]?.actor ?? new Uint8Array(16)),
+    table: "sheets",
+    rowId: hosted,
+    field: "sheet",
+    kind: "doc",
+    payload,
+    hash,
+    intent: { op: "merge", updateHash: hash },
+  };
+}

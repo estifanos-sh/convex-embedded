@@ -110,6 +110,35 @@ unsupported or untested. The claim is not made.
 | Store close fences deferred commits and reports a failed sync or shutdown checkpoint.                                                                                                           | **N** `crates/storage/tests/shutdown_sync.rs`; `tests/unit/coordinator.ts` "a store close that fails its shutdown sync answers the close request with the error"                                                            |
 | Fenced writes survive OPFS worker termination.                                                                                                                                                  | `tests/browser/runtime.ts` "keeps every fenced write when its OPFS worker is terminated mid-write"                                                                                                                          |
 
+## Spreadsheet workload
+
+`tests/storage/spreadsheet.ts` runs native devices and a job against the component under
+convex-test, which is the only acknowledger. One `sheet` doc field holds the row and column
+orders as sequences of labelled elements. Cells live in maps keyed `row|column` by those labels.
+A move changes a row's place, never its identity, so its cells follow it.
+
+| Operation         | Sequential law                              | Concurrent pairs                                                                                      | Invariant and retained facts                                                            | Identity and requirements                                                 | Authorization, undo, scope                                      | Measured cost, 100 vs 8k rows (host)                          |
+| ----------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------- |
+| cell edit         | the cell holds the value                    | two edits of one cell: one current, the other retained; an edit of a row deleted concurrently is kept | no cell is lost: a cell whose row or column is gone is retained and listed as an orphan | keyed by row and column labels; a guarded edit requires its row as placed | undo is another assignment; one group, all or nothing           | 9 documents; 15 KB to 22 KB                                   |
+| row insert        | the row appears after its anchor            | commutes with edits; concurrent inserts at one gap both land in a converged order                     | orders converge on every device and the component                                       | the element's identity is its insert                                      | undo is a retraction                                            | 10 documents; 16 KB to 23 KB                                  |
+| row move / delete | the row changes place, or leaves the order  | a move during an edit keeps the edit on the row; a delete during an edit leaves an orphaned cell      | the moved row keeps its element identity                                                | a move keeps the element and makes a new placement                        | a delete's undo is a re-insert; the orphan is listed until then | move: 10 to 11 documents; 16 KB to 38 KB                      |
+| formula           | the cell holds the sum of the range it read | an edit of a read cell, an insert into the range, or a move of a member: the formula is refused       | a formula lands only on the values it was computed from                                 | requires the row range (members) and every cell it read                   | refusal is resolved by re-reading and recomputing               | 13 to 32 documents; 18 KB to 862 KB (the requirement finding) |
+| range read        | 64 rows by rank and their cells             | —                                                                                                     | —                                                                                       | positions by rank                                                         | —                                                               | device: 196 port calls, 88 KB at both sizes                   |
+
+A refused formula or guarded edit lands nothing: the hosted group count and the device's value are
+unchanged. Without the range requirement, a formula lands over an inserted row. Without the row
+requirement, a guarded edit lands on a deleted row.
+
+**Findings.**
+
+- A doc field projects into its row as a Convex value, and a Convex array holds at most 8192 items.
+  A single ordered sheet therefore stops at 8192 rows. A 10k-row sheet in one sequence fails at
+  commit.
+- What a cell edit or row insert reads on the host grows by about half from 100 to 8k rows, and a
+  move's by more than double, though the documents read do not.
+- A formula's cost follows the sheet: a requirement is judged on the folded field. This is the
+  same root cause as the inventory finding.
+
 ## Explicit non-guarantees
 
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
