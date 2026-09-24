@@ -163,7 +163,9 @@ these:
 - Lineage: a field's canonical lineage key is the provisional key its row's insertion derives when
   a replica inserted the row, whenever the field is first written. That is the key its creator
   authored under offline. Any other field's canonical key is its final key. Every pulled manifest
-  discloses the key, and a replica adopts it as the scope of every token it mints for the field.
+  discloses the key, including a manifest with no history for a field whose key is not its final
+  one: a pull row names each merge field's kind for that. A replica adopts the key as the scope of
+  every token it mints for the field.
   A token minted under a key the replica later superseded is refused as `scopeMismatch`. There
   is no alias: a token proves the one scope it was minted in, and a key with two spellings would
   make a group's lineage ambiguous once frames carry it. A field this replica neither created

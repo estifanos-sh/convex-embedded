@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { api } from "../../src/component/_generated/api";
 import { Fields } from "../../src/component/merge/field";
 
+import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { bytesHash } from "../../src/lib/hash";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
@@ -105,4 +106,53 @@ test("an offline creator's provisional key stays canonical when its insert push 
   expect(await host.convex.run(async (ctx) => await new Fields(ctx).canonical(created))).toBe(
     await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
   );
+});
+
+test("a pull discloses a replica-inserted row's canonical key for a field with no history", async () => {
+  const host = new Host();
+  const created: Address = { table: "documents", rowId: "documents:fresh", field: "body" };
+  const other: Address = { table: "documents", rowId: "documents:server", field: "body" };
+  const insert = await host.request([]);
+  if (insert.kind !== "apply") throw new Error("expected an apply request");
+  await host.measure((ctx) =>
+    ctx.runMutation(api.protocol.commit, {
+      request: {
+        ...insert,
+        settlement: {
+          ...insert.settlement,
+          inserts: [{ table: created.table, id: created.rowId, ordinal: 0 }],
+        },
+      },
+    }),
+  );
+  const pulled = await host.convex.query(api.protocol.pull, {
+    runtime: {
+      schemaHash: "schema",
+      moduleGraphHash: "modules",
+      contractId: CURRENT_WIRE_CONTRACT_ID,
+    },
+    rows: [created, other].map(({ table, rowId }) => ({
+      table,
+      rowId,
+      fields: {},
+      mergeFields: ["body"],
+      mergeKinds: ["text" as const],
+    })),
+  });
+  const identity = await Lineage.identity(null);
+  const provisional = await Lineage.provisional(
+    unhex(identity.slice(3)),
+    insert.settlement.mutationId,
+    0,
+    created.table,
+    created.field,
+  );
+  expect(pulled.merge).toEqual([
+    {
+      ...created,
+      kind: "text",
+      epoch: 0,
+      lineage: await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+    },
+  ]);
 });

@@ -1199,3 +1199,32 @@ fn a_field_neither_created_nor_pulled_refuses_to_author_until_its_lineage_is_dis
         Err(error @ StorageError::LineagePending(_)) if error.code() == "EMBEDDED_LINEAGE_PENDING"
     ));
 }
+
+#[test]
+fn a_non_creator_writes_a_history_less_field_first_under_its_disclosed_canonical_lineage() {
+    let store = EmbeddedStore::open(
+        tmp_path("membership_history_less_lineage.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let mut page = merge_pull(SERVER_ID, &text_checkpoint("unused"), 1.0);
+    page.merge = vec![RemoteMergeChange {
+        table: "issues".into(),
+        document_id: SERVER_ID.into(),
+        field: "body".into(),
+        kind: MergeFieldKind::Text,
+        epoch: 0,
+        lineage: [0x2d; 32],
+        checkpoint: None,
+        effects: Vec::new(),
+        accepted_cursor: None,
+        lazy: false,
+    }];
+    store.remote().page().write(&page).unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    assert_eq!(authored_lineage(&store, &local_id).unwrap(), [0x2d; 32]);
+}

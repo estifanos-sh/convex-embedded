@@ -18,7 +18,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { changeValidator, pullMergeValidator } from "../component/model";
+import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { replayRuntimeValidator } from "./replay";
@@ -95,6 +95,8 @@ const trackedRowValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
+  /** The kind of each `mergeFields` entry, in order. */
+  mergeKinds: v.array(mergeKindValidator),
   /**
    * The merge fields the query disclosed, when narrower than `mergeFields`. A field outside it is
    * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do

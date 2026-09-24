@@ -258,6 +258,7 @@ describe("server surface", () => {
                     rowId: "documents:1",
                     fields: { _id: "documents:1" },
                     mergeFields: ["body"],
+                    mergeKinds: ["text"],
                   },
                 ],
               };
@@ -405,7 +406,13 @@ describe("server surface", () => {
     });
     await pull(ctx, { request });
     expect(rowsSeen).toEqual([
-      [expect.objectContaining({ mergeFields: ["body"], disclosedFields: [] })],
+      [
+        expect.objectContaining({
+          mergeFields: ["body"],
+          mergeKinds: ["text"],
+          disclosedFields: [],
+        }),
+      ],
     ]);
 
     rowsSeen.length = 0;
@@ -415,7 +422,9 @@ describe("server surface", () => {
       handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
     });
     await pull(ctx, { request });
-    expect(rowsSeen).toEqual([[expect.objectContaining({ mergeFields: ["body"] })]]);
+    expect(rowsSeen).toEqual([
+      [expect.objectContaining({ mergeFields: ["body"], mergeKinds: ["text"] })],
+    ]);
     expect(rowsSeen[0]).toEqual([
       expect.not.objectContaining({ disclosedFields: expect.anything() }),
     ]);
@@ -468,7 +477,12 @@ describe("server surface", () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
     const probe = causalQueryProbe([
-      { table: "documents", rowId: "documents:1", fields: {}, mergeFields: ["body"] },
+      {
+        table: "documents",
+        rowId: "documents:1",
+        fields: {},
+        mergeFields: ["body"],
+      },
     ]);
 
     await expect(
@@ -696,6 +710,7 @@ describe("server surface", () => {
           body: document.body,
         },
         mergeFields: ["body"],
+        mergeKinds: ["text"],
       },
       {
         table: "documents",
@@ -708,6 +723,7 @@ describe("server surface", () => {
           body: authorization.body,
         },
         mergeFields: ["body"],
+        mergeKinds: ["text"],
       },
     ]);
     for (const row of listed(at(result, "rows")))
@@ -804,6 +820,7 @@ describe("server surface", () => {
         fields: { _id, _creationTime, owner, title },
         // Replication covers every declared field; the disclosed `fields` above never hydrate body.
         mergeFields: ["body"],
+        mergeKinds: ["text"],
       })),
     });
   });
@@ -1050,6 +1067,7 @@ describe("server surface", () => {
           rowId: hosted._id,
           fields: { ...hosted, body: { blocks: [] }, title: "what" },
           mergeFields: ["body", "title"],
+          mergeKinds: ["doc", "text"],
         },
       ],
     });
@@ -1069,7 +1087,13 @@ describe("server surface", () => {
     };
   };
   const runComponentPull = async (
-    rows: Array<{ table: string; rowId: string; fields: unknown; mergeFields: string[] }>,
+    rows: Array<{
+      table: string;
+      rowId: string;
+      fields: unknown;
+      mergeFields: string[];
+      mergeKinds: ("count" | "doc" | "set" | "text")[];
+    }>,
   ): Promise<{ changes: Array<{ plainHash: string; fields: unknown }> }> =>
     pullChanges(
       await fn.invoke(
@@ -1096,7 +1120,13 @@ describe("server surface", () => {
     const base = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", body: "v1" };
     const [{ plainHash }] = (
       await runComponentPull([
-        { table: "documents", rowId: "documents:1", fields: base, mergeFields: ["body"] },
+        {
+          table: "documents",
+          rowId: "documents:1",
+          fields: base,
+          mergeFields: ["body"],
+          mergeKinds: ["text"],
+        },
       ])
     ).changes;
     expect(plainHash).toBe(await hashDocument(base, ["body"]));
@@ -1109,7 +1139,13 @@ describe("server surface", () => {
     const hashOf = async (fields: unknown) =>
       (
         await runComponentPull([
-          { table: "documents", rowId: "documents:1", fields, mergeFields: ["body"] },
+          {
+            table: "documents",
+            rowId: "documents:1",
+            fields,
+            mergeFields: ["body"],
+            mergeKinds: ["text"],
+          },
         ])
       ).changes.map((change) => change.plainHash);
     const hashBefore = await hashOf(before);
@@ -1137,7 +1173,7 @@ describe("server surface", () => {
       cacheCtx,
       component,
       cacheRuntime,
-      rows.map((row) => ({ ...row, mergeFields: [] })),
+      rows.map((row) => ({ ...row, mergeFields: [], mergeKinds: [] })),
       authored,
     );
 
@@ -2329,6 +2365,7 @@ describe("server surface", () => {
         // A query that discloses no field still replicates the table's declared fields, as lazy
         // manifests.
         mergeFields: ["body", "title"],
+        mergeKinds: ["text", "text"],
         disclosedFields: [],
       },
       {
@@ -2341,6 +2378,7 @@ describe("server surface", () => {
           title: childDocument.title,
         },
         mergeFields: ["body", "title"],
+        mergeKinds: ["text", "text"],
         disclosedFields: ["title"],
       },
     ]);
@@ -3029,6 +3067,7 @@ describe("server surface", () => {
       revisions,
       snapshots: [],
       mergeFields: [],
+      mergeKinds: [],
     };
     interface Range {
       eq(field: string, value: unknown): Range;

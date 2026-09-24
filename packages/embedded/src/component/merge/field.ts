@@ -293,6 +293,11 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return prior?.key ?? (await this.#provisional(at)) ?? finalKey;
   }
 
+  /** The final key the field's address derives, which a replica can derive itself. */
+  final(at: Address): Promise<string> {
+    return lineage.key({ kind: "final", ...at });
+  }
+
   /** Record who inserted a row, once, so each of its fields derives its provisional key. */
   async insert(
     this: Fields<MutationCtx>,

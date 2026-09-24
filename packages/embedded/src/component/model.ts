@@ -33,6 +33,8 @@ export const rowInputValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   mergeFields: v.array(v.string()),
+  /** The kind of each `mergeFields` entry, in order, so a field with no history still names one. */
+  mergeKinds: v.array(mergeKindValidator),
   disclosedFields: v.optional(v.array(v.string())),
   openedFields: v.optional(v.array(v.string())),
 });

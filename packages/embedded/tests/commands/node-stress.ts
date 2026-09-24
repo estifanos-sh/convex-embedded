@@ -167,6 +167,7 @@ function schema(target: boolean) {
         placement: "device" as const,
         columns: target ? [{ name: "value" }] : [],
         mergeFields: [],
+        mergeKinds: [],
         localFields: [],
         indexes: [],
       },

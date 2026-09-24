@@ -878,6 +878,7 @@ describe("merge maintenance", () => {
           rowId: "documents:1",
           fields: { _id: "documents:1" },
           mergeFields: ["body"],
+          mergeKinds: ["text"],
         },
       ],
     };

@@ -123,6 +123,9 @@ export class Pull {
    * its live cursor, nor its recent effects.
    */
   async #merge(rows: readonly Row[]): Promise<Manifest[]> {
+    if (rows.some((row) => row.mergeKinds.length !== row.mergeFields.length)) {
+      throw new Error("Embedded pull rows must name one kind per merge field.");
+    }
     if (rows.some((row) => row.mergeFields.length > MAX_MERGE_FIELDS_PER_ROW)) {
       throw new Error(
         `Embedded pull accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
@@ -130,9 +133,21 @@ export class Pull {
     }
     const manifests = await Promise.all(
       rows.flatMap((row) =>
-        row.mergeFields.map(async (fieldName): Promise<Manifest | undefined> => {
+        row.mergeFields.map(async (fieldName, index): Promise<Manifest | undefined> => {
           const field = await this.#fields.read({ ...row, field: fieldName });
-          if (!field || field.detached) return undefined;
+          if (field?.detached) return undefined;
+          if (!field) {
+            // A field with no history still has a canonical lineage, and a replica that writes it
+            // first must author under that key: a row a replica inserted is not canonical under
+            // the final key a puller would otherwise derive.
+            const at = { table: row.table, rowId: row.rowId, field: fieldName };
+            const kind = row.mergeKinds[index];
+            const epoch = await this.#fields.epoch(at);
+            if (kind === undefined || epoch !== undefined) return undefined;
+            const lineage = await this.#fields.canonical(at);
+            const final = await this.#fields.final(at);
+            return lineage === final ? undefined : { ...at, kind, epoch: 0, lineage };
+          }
           const address = {
             table: field.table,
             rowId: field.rowId,

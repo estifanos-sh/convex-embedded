@@ -236,6 +236,11 @@ export class Capture implements HostedWriter {
           // it. The disclosed `fields` above govern what this query returns and materialises, and
           // which fields' history the pull carries.
           mergeFields: declared,
+          mergeKinds: declared.map((field) => {
+            const definition = this.installation.mergeFields.get(table)?.get(field);
+            if (definition === undefined) throw new Error(`Unknown merge field ${table}.${field}.`);
+            return definition.kind;
+          }),
           ...(hidesMergeFields(declared, fields) ? { disclosedFields: fields } : {}),
         });
         this.assertBound();
