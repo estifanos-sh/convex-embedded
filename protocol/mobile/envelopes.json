@@ -1,5 +1,5 @@
 {
-  "bridgeContractId": "sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9",
+  "bridgeContractId": "sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1",
   "requests": [
     {
       "name": "ordinary arguments",
@@ -14,7 +14,7 @@
         null
       ],
       "buffers": [],
-      "text": "{\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"operation\":\"query\",\"json\":\"[{\\\"table\\\":\\\"notes\\\",\\\"rowId\\\":\\\"note-1\\\"},true,42,null]\",\"buffers\":[]}"
+      "text": "{\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"operation\":\"query\",\"json\":\"[{\\\"table\\\":\\\"notes\\\",\\\"rowId\\\":\\\"note-1\\\"},true,42,null]\",\"buffers\":[]}"
     },
     {
       "name": "buffer argument",
@@ -26,7 +26,7 @@
         }
       ],
       "buffers": [[1, 2, 3]],
-      "text": "{\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"operation\":\"blob.write\",\"json\":\"[\\\"key\\\",{\\\"$buffer\\\":0}]\",\"buffers\":[\"AQID\"]}"
+      "text": "{\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"operation\":\"blob.write\",\"json\":\"[\\\"key\\\",{\\\"$buffer\\\":0}]\",\"buffers\":[\"AQID\"]}"
     },
     {
       "name": "bigint argument",
@@ -37,7 +37,7 @@
         }
       ],
       "buffers": [],
-      "text": "{\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"operation\":\"merge.change.list\",\"json\":\"[{\\\"$integer\\\":\\\"9007199254740993\\\"}]\",\"buffers\":[]}"
+      "text": "{\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"operation\":\"merge.change.list\",\"json\":\"[{\\\"$integer\\\":\\\"9007199254740993\\\"}]\",\"buffers\":[]}"
     },
     {
       "name": "float markers",
@@ -57,7 +57,7 @@
         }
       ],
       "buffers": [],
-      "text": "{\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"operation\":\"commit\",\"json\":\"[{\\\"$float\\\":\\\"7ff8000000000000\\\"},{\\\"$float\\\":\\\"7ff0000000000000\\\"},{\\\"$float\\\":\\\"fff0000000000000\\\"},{\\\"$float\\\":\\\"8000000000000000\\\"}]\",\"buffers\":[]}"
+      "text": "{\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"operation\":\"commit\",\"json\":\"[{\\\"$float\\\":\\\"7ff8000000000000\\\"},{\\\"$float\\\":\\\"7ff0000000000000\\\"},{\\\"$float\\\":\\\"fff0000000000000\\\"},{\\\"$float\\\":\\\"8000000000000000\\\"}]\",\"buffers\":[]}"
     }
   ],
   "responses": [
@@ -69,7 +69,7 @@
       },
       "buffers": [],
       "error": null,
-      "text": "{\"ok\":true,\"json\":\"{\\\"ok\\\":true}\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\"}"
+      "text": "{\"ok\":true,\"json\":\"{\\\"ok\\\":true}\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\"}"
     },
     {
       "name": "buffer response",
@@ -81,7 +81,7 @@
       },
       "buffers": [[4, 5]],
       "error": null,
-      "text": "{\"ok\":true,\"json\":\"{\\\"value\\\":{\\\"$buffer\\\":0}}\",\"buffers\":[\"BAU=\"],\"error\":null,\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\"}"
+      "text": "{\"ok\":true,\"json\":\"{\\\"value\\\":{\\\"$buffer\\\":0}}\",\"buffers\":[\"BAU=\"],\"error\":null,\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\"}"
     },
     {
       "name": "integer and float markers",
@@ -105,7 +105,7 @@
       ],
       "buffers": [],
       "error": null,
-      "text": "{\"ok\":true,\"json\":\"[{\\\"$integer\\\":\\\"9007199254740993\\\"},{\\\"$float\\\":\\\"7ff8000000000000\\\"},{\\\"$float\\\":\\\"7ff0000000000000\\\"},{\\\"$float\\\":\\\"fff0000000000000\\\"},{\\\"$float\\\":\\\"8000000000000000\\\"}]\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\"}"
+      "text": "{\"ok\":true,\"json\":\"[{\\\"$integer\\\":\\\"9007199254740993\\\"},{\\\"$float\\\":\\\"7ff8000000000000\\\"},{\\\"$float\\\":\\\"7ff0000000000000\\\"},{\\\"$float\\\":\\\"fff0000000000000\\\"},{\\\"$float\\\":\\\"8000000000000000\\\"}]\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\"}"
     },
     {
       "name": "structured native error",
@@ -116,7 +116,7 @@
         "code": "storage",
         "message": "write rejected"
       },
-      "text": "{\"ok\":false,\"json\":\"null\",\"buffers\":[],\"error\":{\"code\":\"storage\",\"message\":\"write rejected\"},\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\"}"
+      "text": "{\"ok\":false,\"json\":\"null\",\"buffers\":[],\"error\":{\"code\":\"storage\",\"message\":\"write rejected\"},\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\"}"
     }
   ],
   "malformed": [
@@ -126,11 +126,11 @@
     },
     {
       "name": "trailing frame",
-      "text": "{\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"operation\":\"query\",\"json\":\"[{\\\"table\\\":\\\"notes\\\",\\\"rowId\\\":\\\"note-1\\\"},true,42,null]\",\"buffers\":[]}x"
+      "text": "{\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"operation\":\"query\",\"json\":\"[{\\\"table\\\":\\\"notes\\\",\\\"rowId\\\":\\\"note-1\\\"},true,42,null]\",\"buffers\":[]}x"
     },
     {
       "name": "unknown envelope field",
-      "text": "{\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"operation\":\"query\",\"json\":\"[{\\\"table\\\":\\\"notes\\\",\\\"rowId\\\":\\\"note-1\\\"},true,42,null]\",\"buffers\":[],\"extra\":1}"
+      "text": "{\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"operation\":\"query\",\"json\":\"[{\\\"table\\\":\\\"notes\\\",\\\"rowId\\\":\\\"note-1\\\"},true,42,null]\",\"buffers\":[],\"extra\":1}"
     }
   ],
   "contractRejections": [
@@ -146,11 +146,11 @@
     },
     {
       "name": "trailing response",
-      "text": "{\"ok\":true,\"json\":\"{\\\"ok\\\":true}\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\"}x"
+      "text": "{\"ok\":true,\"json\":\"{\\\"ok\\\":true}\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\"}x"
     },
     {
       "name": "unknown response field",
-      "text": "{\"ok\":true,\"json\":\"{\\\"ok\\\":true}\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:e435ac22ce1306a3d3919aba176804b7e222ca770a42ddfbb35392227b80e8d9\",\"extra\":1}"
+      "text": "{\"ok\":true,\"json\":\"{\\\"ok\\\":true}\",\"buffers\":[],\"error\":null,\"bridgeContractId\":\"sha256:7cff825af307c82f05dddc6f5db33e19b9fea7e6ec7162ca15db03dbedd1baf1\",\"extra\":1}"
     }
   ],
   "responseContractRejections": [
