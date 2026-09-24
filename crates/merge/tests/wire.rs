@@ -89,8 +89,9 @@ fn an_empty_group_is_refused() {
         .find(|case| case["expected"]["status"] == "valid")
         .expect("a valid vector");
     let mut frame = bytes(valid["fullHex"].as_str().expect("fullHex"));
-    frame[68] = 0;
-    frame[69] = 0;
+    let count = merge::Prelude::offset("operationCount").expect("count");
+    frame[count] = 0;
+    frame[count + 1] = 0;
     assert!(matches!(
         decode_group(&frame),
         Err(WireError::EmptyGroup | WireError::DeclaredLengthMismatch | WireError::TrailingBytes)
@@ -286,7 +287,7 @@ mod authoring {
         ];
         for (name, operation) in cases {
             let frame = encode_group(&header(), &[operation]).expect("encodes");
-            assert_eq!(&frame[70..], expected(name), "{name}");
+            assert_eq!(&frame[merge::Prelude::BYTES..], expected(name), "{name}");
         }
     }
 
@@ -771,7 +772,7 @@ mod fixtures {
 
     use super::{bytes, corpus};
 
-    const PRELUDE_BYTES: usize = 70;
+    const PRELUDE_BYTES: usize = merge::Prelude::BYTES;
 
     fn refusal(code: &str) -> WireError {
         match code {
@@ -792,7 +793,8 @@ mod fixtures {
     fn framed(body: &[u8]) -> Vec<u8> {
         let mut frame = vec![0_u8; PRELUDE_BYTES];
         frame[19] = 1;
-        frame[68..70].copy_from_slice(&1_u16.to_be_bytes());
+        let count = merge::Prelude::offset("operationCount").expect("count");
+        frame[count..count + 2].copy_from_slice(&1_u16.to_be_bytes());
         frame.extend_from_slice(body);
         let declared = u32::try_from(frame.len()).expect("frame length");
         frame[..4].copy_from_slice(&declared.to_be_bytes());

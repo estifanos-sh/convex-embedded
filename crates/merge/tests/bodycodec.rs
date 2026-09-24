@@ -116,6 +116,9 @@ struct PushMember {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FrameRecipe {
+    /// The frame's prelude from its parts; it declares the length the whole recipe assembles.
+    #[serde(default)]
+    prelude: Option<PreludeSource>,
     #[serde(default)]
     hex: Option<String>,
     #[serde(default)]
@@ -124,6 +127,15 @@ struct FrameRecipe {
     count: Option<usize>,
     #[serde(default)]
     scalar_series: Option<ScalarSeries>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreludeSource {
+    group_id: String,
+    epoch: String,
+    context_root: String,
+    operation_count: u16,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -139,6 +151,21 @@ impl PushMember {
     fn bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         for part in &self.recipe {
+            if let Some(prelude) = &part.prelude {
+                bytes.extend(
+                    merge::Prelude {
+                        declared_bytes: 0,
+                        group_id: decode_hex(&prelude.group_id).try_into().expect("group id"),
+                        epoch: prelude.epoch.parse().expect("epoch"),
+                        context_root: decode_hex(&prelude.context_root)
+                            .try_into()
+                            .expect("context root"),
+                        operation_count: prelude.operation_count,
+                    }
+                    .encode(),
+                );
+                continue;
+            }
             match (&part.hex, &part.repeat_hex, part.count, &part.scalar_series) {
                 (Some(hex), None, None, None) => bytes.extend(decode_hex(hex)),
                 (None, Some(repeat_hex), Some(count), None) => {
@@ -164,6 +191,14 @@ impl PushMember {
                 }
                 _ => panic!("invalid frame recipe"),
             }
+        }
+        if self
+            .recipe
+            .first()
+            .is_some_and(|part| part.prelude.is_some())
+        {
+            let declared = u32::try_from(bytes.len()).expect("frame length");
+            bytes[..4].copy_from_slice(&declared.to_be_bytes());
         }
         bytes
     }
@@ -239,16 +274,31 @@ fn push_vu32(bytes: &mut Vec<u8>, value: u32) {
 /// The smallest complete frame carrying `body` as `operation_count` operations: the prelude the
 /// corpus fixes for every group, then the body, with the declared length written last.
 fn complete_group(body: &[u8], operation_count: u16) -> Vec<u8> {
-    let mut frame = vec![0, 0, 0, 0];
-    frame.extend_from_slice(&[0x11; 16]);
-    frame.extend_from_slice(&7_u64.to_be_bytes());
-    frame.extend_from_slice(&3_u64.to_be_bytes());
-    frame.extend_from_slice(&[0x22; 32]);
-    frame.extend_from_slice(&operation_count.to_be_bytes());
+    let mut group_id = [0x11_u8; 24];
+    group_id[16..].copy_from_slice(&7_u64.to_be_bytes());
+    let mut frame = merge::Prelude {
+        declared_bytes: u32::try_from(merge::Prelude::BYTES + body.len())
+            .expect("frame length fits"),
+        group_id,
+        epoch: 3,
+        context_root: [0x22; 32],
+        operation_count,
+    }
+    .encode()
+    .to_vec();
     frame.extend_from_slice(body);
-    let length = u32::try_from(frame.len()).expect("frame length fits");
-    frame[..4].copy_from_slice(&length.to_be_bytes());
     frame
+}
+
+/// The byte range of one prelude part.
+fn section(name: &str) -> std::ops::Range<usize> {
+    let at = merge::Prelude::offset(name).expect("prelude part");
+    let width = merge::Prelude::SECTIONS
+        .iter()
+        .find(|(part, _)| *part == name)
+        .expect("prelude part")
+        .1;
+    at..at + width
 }
 
 fn framed_operation(body: &[u8]) -> Vec<u8> {
@@ -337,7 +387,12 @@ fn assert_frame_identity(name: &str, frame: &[u8], group: &merge::protocol::Grou
     );
     assert_eq!(
         group.epoch,
-        u64::from_be_bytes(frame[28..36].try_into().expect("eight epoch bytes")).to_string(),
+        u64::from_be_bytes(
+            frame[section("epoch")]
+                .try_into()
+                .expect("eight epoch bytes")
+        )
+        .to_string(),
         "{name}"
     );
     assert_eq!(
@@ -347,12 +402,16 @@ fn assert_frame_identity(name: &str, frame: &[u8], group: &merge::protocol::Grou
     );
     assert_eq!(
         group.context_root.map(|root| hex(&root)),
-        Some(hex(&frame[36..68])),
+        Some(hex(&frame[section("contextRoot")])),
         "{name}"
     );
     assert_eq!(
         group.operations.len(),
-        usize::from(u16::from_be_bytes([frame[68], frame[69]])),
+        usize::from(u16::from_be_bytes(
+            frame[section("operationCount")]
+                .try_into()
+                .expect("two count bytes")
+        )),
         "{name}"
     );
     for (ordinal, operation) in group.operations.iter().enumerate() {
@@ -641,8 +700,13 @@ fn the_shipped_encoder_writes_back_every_valid_production_value_vector() {
             }],
         )
         .unwrap_or_else(|error| panic!("{}: {error:?}", vector.name));
-        // Seventy prelude bytes, then the operation tag and the root address.
-        assert_eq!(hex(&authored[72..]), vector.input_hex, "{}", vector.name);
+        // The prelude, then the operation tag and the root address.
+        assert_eq!(
+            hex(&authored[merge::Prelude::BYTES + 2..]),
+            vector.input_hex,
+            "{}",
+            vector.name
+        );
         written += 1;
     }
     assert_eq!(written, expected_count);

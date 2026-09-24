@@ -201,7 +201,8 @@ fn a_requirement_spends_an_ordinal_after_every_contribution() {
     let group = decode_group(&frame).expect("decodes");
     assert_eq!(group.operations.len(), 1);
     assert!(group.operations[0].id().ends_with(":0"));
-    assert_eq!(u16::from_be_bytes([frame[68], frame[69]]), 2);
+    let count = merge::Prelude::offset("operationCount").expect("count");
+    assert_eq!(u16::from_be_bytes([frame[count], frame[count + 1]]), 2);
 }
 
 fn text(value: &str) -> CanonicalValue {
@@ -382,8 +383,15 @@ fn a_restore_carries_requirements_into_the_new_epoch_untouched() {
             .unwrap_or_else(|error| panic!("{}: {error:?}", case.name));
         let carried = Checkpoint::decode(&rekeyed).expect("rekeyed checkpoint");
         let carried = carried.frames()[0];
-        assert_eq!(&carried[28..36], &9_u64.to_be_bytes(), "{}", case.name);
-        assert_eq!(&carried[68..], &frame[68..], "{}", case.name);
+        let epoch = merge::Prelude::offset("epoch").expect("epoch");
+        let count = merge::Prelude::offset("operationCount").expect("count");
+        assert_eq!(
+            &carried[epoch..epoch + 8],
+            &9_u64.to_be_bytes(),
+            "{}",
+            case.name
+        );
+        assert_eq!(&carried[count..], &frame[count..], "{}", case.name);
         decode_group(carried).unwrap_or_else(|error| panic!("{}: {error:?}", case.name));
     }
 }

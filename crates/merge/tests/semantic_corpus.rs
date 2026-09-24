@@ -517,13 +517,18 @@ fn context(group: &Group, all: &[Group], heights: &HashMap<String, u64>) -> Vec<
 
 /// A frame declaring no operations: the encoder refuses to write one, so it is spelled here.
 fn empty_frame(header: &GroupHeader) -> Vec<u8> {
-    let mut frame = vec![0, 0, 0, 70];
-    frame.extend_from_slice(&header.actor);
-    frame.extend_from_slice(&header.counter.to_be_bytes());
-    frame.extend_from_slice(&header.epoch.to_be_bytes());
-    frame.extend_from_slice(&header.context_root);
-    frame.extend_from_slice(&[0, 0]);
-    frame
+    let mut group_id = [0_u8; 24];
+    group_id[..16].copy_from_slice(&header.actor);
+    group_id[16..].copy_from_slice(&header.counter.to_be_bytes());
+    merge::Prelude {
+        declared_bytes: u32::try_from(merge::Prelude::BYTES).expect("prelude length"),
+        group_id,
+        epoch: header.epoch,
+        context_root: header.context_root,
+        operation_count: 0,
+    }
+    .encode()
+    .to_vec()
 }
 
 fn frame(
