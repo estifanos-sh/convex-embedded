@@ -10,6 +10,8 @@
 
 use napi_derive::napi;
 
+pub mod binding;
+
 #[global_allocator]
 static HEAP: ::testkit::Heap = ::testkit::Heap::new();
 

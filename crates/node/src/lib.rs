@@ -27,8 +27,6 @@ pub mod schedule;
 pub mod schema;
 #[cfg(feature = "testkit")]
 pub mod testkit;
-#[cfg(test)]
-mod tests;
 pub mod upload;
 pub mod wal;
 

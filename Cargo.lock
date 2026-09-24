@@ -1464,6 +1464,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "node",
  "remote",
  "serde_json",
  "storage",

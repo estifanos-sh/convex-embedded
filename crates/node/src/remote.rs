@@ -28,8 +28,6 @@ use crate::lane::lock;
 use crate::lane::{store_closed, Inner, Lane};
 #[cfg(target_arch = "wasm32")]
 use crate::remote::browser::{NapiBrowserTransport, NapiBrowserUploader};
-#[cfg(not(test))]
-use crate::remote::store::LaneStore;
 
 #[napi(object)]
 pub struct JsRemoteStartOptions {
@@ -158,7 +156,6 @@ pub struct JsRemoteTick {
 mod browser;
 mod store;
 
-#[cfg(test)]
 pub(crate) use store::LaneStore;
 
 type Notify = ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>;
@@ -657,29 +654,4 @@ pub(crate) fn integral_ms(value: f64) -> napi::Result<i64> {
 )]
 pub(crate) fn remote_error(e: RemoteError) -> napi::Error {
     napi::Error::from_reason(format!("[convex-embedded:{}] {e}", e.code()))
-}
-
-#[cfg(test)]
-mod error_tests {
-    use remote::RemoteError;
-    use storage::StorageError;
-
-    use super::remote_error;
-
-    #[test]
-    fn remote_storage_commit_indeterminate_keeps_registered_code() {
-        let error = RemoteError::Storage(StorageError::CommitIndeterminate(Box::new(
-            StorageError::Unsatisfiable("commit result unavailable".to_owned()),
-        )));
-        assert!(remote_error(error)
-            .reason
-            .starts_with("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] "));
-    }
-
-    #[test]
-    fn remote_protocol_error_uses_registered_replication_code() {
-        assert!(remote_error(RemoteError::Protocol("bad page".to_owned()))
-            .reason
-            .starts_with("[convex-embedded:EMBEDDED_REPLICATION] "));
-    }
 }
