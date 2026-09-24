@@ -282,7 +282,7 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
             let mut transaction = engine.transaction();
             transaction.deliver(&valid).unwrap();
             assert!(transaction.engine().applied(&valid.id));
-            let _ = transaction.rollback();
+            assert!(!transaction.rollback().applied(&valid.id));
             samples.push(started.elapsed());
         }
         samples.sort_unstable();
