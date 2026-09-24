@@ -135,6 +135,24 @@ A `Transaction` is the atomic boundary across several fields and rows:
 update beside its row writes, so they commit, push, settle, and roll back as one. Only committed
 groups exist; a refused or abandoned transaction spends no actor counter.
 
+A hosted job or bot has no device, so the component authors for it: `protocol.author` takes one
+field address, the same intent a device carries (`splice`, count `add`, set `add` or `delete`),
+and an `action` key the job fixes before it runs, and derives the group itself. Its actor is the
+field epoch's hosted writer, derived from the field address and epoch under a reserved prefix
+whose UUID version nibble is zero, so no device draw can equal it; one hosted actor per field epoch
+keeps actor growth to one context leaf however many jobs write. A job names no actor, counter, or
+context: the counter is one past the hosted writer's greatest held group, and the context is
+everything the field holds when the group is authored, read and written in one Convex transaction,
+so the group carries no requirement and a concurrent append retries the whole authoring under OCC.
+The group passes the same admission and settlement as a device's and is applied when the
+mutation commits; devices pull it like any other group, and a device whose witness it advances
+rebases. The action is the group's effect id: a retry with the same action and intent answers the
+group already applied and authors nothing, and the same action with another intent is refused. A
+refused group throws before anything is written, so it spends no counter. A device effect that
+names a hosted actor is refused as `actorMismatch`, like one naming the seed actor. A component
+function is reachable only from the application's own server code, so a job is authorized by
+being application code; it never runs on a client's behalf without the application's own check.
+
 Use `assign` for cell, map, and text-mark contributions; `add` for count and set
 contributions; `insert` for sequence, text, and tree content; `move` for a new ordered placement;
 and `retract` for causal absence. `capture`, `locate`, and `subscribe` are local mechanics and

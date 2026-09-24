@@ -11,3 +11,4 @@ export const FIELD_LINEAGE_KEY = registered("convex-embedded/merge/field-lineage
 export const PROVISIONAL_FIELD_LINEAGE = registered(
   "convex-embedded/merge/provisional-field-lineage",
 );
+export const HOSTED_WRITER = registered("convex-embedded/merge/hosted-writer");

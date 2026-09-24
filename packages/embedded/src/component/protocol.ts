@@ -8,6 +8,8 @@ import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
 import {
+  authorRequestValidator,
+  authoredValidator,
   changeValidator,
   commitRequestValidator,
   effectWireValidator,
@@ -45,6 +47,12 @@ export const commit = mutation({
   args: { request: commitRequestValidator },
   returns: settlementValidator,
   handler: (ctx, args) => new Commit(ctx).apply(args.request),
+});
+
+export const author = mutation({
+  args: authorRequestValidator.fields,
+  returns: authoredValidator,
+  handler: (ctx, args) => new Commit(ctx).author(args),
 });
 
 export const pull = query({

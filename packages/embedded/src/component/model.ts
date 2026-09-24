@@ -106,6 +106,36 @@ export const mergeEffectValidator = v.object({
   ),
 });
 
+/**
+ * A hosted job's authoring request: one field, the intent a device would carry, and the action key
+ * the job fixed before it ran. It names no actor, counter, or context; the component owns them.
+ */
+export const authorRequestValidator = v.object({
+  table: v.string(),
+  rowId: v.string(),
+  field: v.string(),
+  kind: mergeKindValidator,
+  action: v.string(),
+  intent: v.union(
+    v.object({
+      op: v.literal("splice"),
+      index: v.number(),
+      delete: v.number(),
+      insert: v.string(),
+    }),
+    v.object({ op: v.literal("add"), delta: v.number() }),
+    v.object({ op: v.union(v.literal("add"), v.literal("delete")), value: v.any() }),
+  ),
+});
+
+export const authoredValidator = v.object({
+  groupId: v.string(),
+  actorId: v.string(),
+  counter: v.string(),
+  /** False when the action was already applied and this call authored nothing. */
+  applied: v.boolean(),
+});
+
 export const runtimeValidator = v.object({
   schemaHash: v.string(),
   moduleGraphHash: v.string(),

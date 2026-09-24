@@ -24,6 +24,23 @@ import type { FunctionReference } from "convex/server";
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
     protocol: {
+      author: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          action: string;
+          field: string;
+          intent:
+            | { delete: number; index: number; insert: string; op: "splice" }
+            | { delta: number; op: "add" }
+            | { op: "add" | "delete"; value: any };
+          kind: "text" | "count" | "doc" | "set";
+          rowId: string;
+          table: string;
+        },
+        { actorId: string; applied: boolean; counter: string; groupId: string },
+        Name
+      >;
       causalRead: FunctionReference<
         "query",
         "internal",
@@ -135,7 +152,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0e06b76cd29f6472843a68b8f0a631d27cfeadcf092a1aaafdbcb75f9f042eef";
+                  contractId: "sha256:7e04d7eb2d47af7b4e96abecb514f439c2ecfc565689100274d8ccd8ddd77e05";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -210,7 +227,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:0e06b76cd29f6472843a68b8f0a631d27cfeadcf092a1aaafdbcb75f9f042eef";
+                  contractId: "sha256:7e04d7eb2d47af7b4e96abecb514f439c2ecfc565689100274d8ccd8ddd77e05";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -501,7 +518,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:0e06b76cd29f6472843a68b8f0a631d27cfeadcf092a1aaafdbcb75f9f042eef";
+            contractId: "sha256:7e04d7eb2d47af7b4e96abecb514f439c2ecfc565689100274d8ccd8ddd77e05";
             moduleGraphHash: string;
             schemaHash: string;
           };
