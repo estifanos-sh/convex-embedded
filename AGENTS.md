@@ -180,7 +180,10 @@ its files byte for byte, which are its export for the build whose layout it name
 `store.recovery().cut().read(at)` takes one `FieldCut` of a held field inside one read
 transaction: the stored checkpoint, the acknowledged tail after it, the pending and rejected
 drafts beside them, the accepted clock, the `state` checkpoint the history folds to, and a
-`digest` over the rest; groups at an ended epoch travel beside it as `stranded`. `FieldCut::decode` refuses a cut whose digest, hashes, settlements, group
+`digest` over the rest; groups at an ended epoch travel beside it as `stranded`. A cut lists its
+history in canonical order — causal height, one past the deepest group a group's context reaches,
+then group id — and carries nothing replica-local, so replicas that hold the same history export
+byte-identical cuts, and a restored cut exports byte-identically again. `FieldCut::decode` refuses a cut whose digest, hashes, settlements, group
 epochs, or state disagree with the history it carries. `store.recovery().cut().restore(at, cut)`
 reinstates only the cut's own field, only while that field is absent or still at the cut's epoch,
 through the ordinary `MergeRestore` commit and its checks; drafts are carried, never restored.

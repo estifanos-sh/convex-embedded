@@ -253,7 +253,7 @@ fn a_corrupted_cut_refuses() {
     let good: serde_json::Value = serde_json::from_slice(&cut.encode()).unwrap();
 
     let mut digest = good.clone();
-    digest["version"] = serde_json::json!(cut.version + 1);
+    digest["acceptedCursor"] = serde_json::json!("tampered");
     assert!(FieldCut::decode(&serde_json::to_vec(&digest).unwrap()).is_err());
 
     let mut state = good.clone();

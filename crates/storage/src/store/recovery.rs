@@ -227,6 +227,8 @@ impl Txn<'_> {
                 Ok(())
             },
         )?;
+        let tail = crate::types::canonical_order(tail)?;
+        let drafts = crate::types::canonical_order(drafts)?;
         let state = FieldCut::fold(manifest.kind, checkpoint.as_ref(), &tail)?;
         FieldCut {
             table: manifest.table,
@@ -234,7 +236,6 @@ impl Txn<'_> {
             field: manifest.field,
             kind: manifest.kind,
             epoch: manifest.epoch,
-            version: manifest.version,
             accepted_cursor: manifest.accepted_cursor,
             clock: manifest.accepted_frontier,
             checkpoint,

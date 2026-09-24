@@ -1,19 +1,61 @@
-//! Long-offline divergence: devices that share one pulled field go offline, each authors a long
-//! divergent history against it, and then all reconnect through one deployment order. Every device
-//! converges on the same field, and every group any of them committed is applied everywhere.
+//! Long-offline divergence: devices that share pulled fields go offline, each authors a long
+//! divergent history, and then all reconnect through one deployment order.
 //!
-//! The workload is seeded, so a run is reproducible; its cost is reported as counted work.
+//! The workload is seeded, so a run replays exactly. Over a text field and a document field
+//! holding a map and a sequence, it certifies that
+//! - every device converges on the same fields and exports byte-identical cuts of them;
+//! - every group the deployment acknowledged is applied on every device;
+//! - a group the deployment rejects mid-branch takes its descendants with it, and they stay on
+//!   their author as rejected drafts, exported, never replayed;
+//! - a device that restores a field offline moves it to a new epoch: its earlier drafts are
+//!   stranded and its later ones stand on that epoch, which the deployment's order never carries,
+//!   and all of them stay exportable on that device.
+//!
+//! Its cost is reported as counted work: groups, bytes held and exchanged, and allocations.
 
 mod support;
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use storage::*;
 use support::*;
 
-const DEVICES: usize = 3;
-const OFFLINE_COMMITS: usize = 150;
+struct Counting;
+
+static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+const SERVER: &str = "server";
 
 fn schema() -> StoreSchema {
+    let field = |field: &str, kind| MergeFieldDef {
+        field: field.into(),
+        kind,
+        optional: false,
+        projection: None,
+        member: None,
+    };
     StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -22,13 +64,10 @@ fn schema() -> StoreSchema {
             placement: TablePlacement::Replicated,
             local_fields: vec![],
             columns: vec![],
-            merge_fields: vec![MergeFieldDef {
-                field: "body".into(),
-                kind: MergeFieldKind::Text,
-                optional: false,
-                projection: None,
-                member: None,
-            }],
+            merge_fields: vec![
+                field("body", MergeFieldKind::Text),
+                field("doc", MergeFieldKind::Doc),
+            ],
             document: None,
             indexes: vec![],
         }],
@@ -57,9 +96,75 @@ fn splice(row: &str, index: i64, delete: i64, insert: &str) -> MergeOp {
     }
 }
 
-/// The shared starting point: a deployment's fold of "base" at epoch 1.
-fn base() -> RemoteMergeCheckpoint {
+/// Authors one plan into `row`'s document and commits it.
+fn author(store: &EmbeddedStore, row: &str, commands: &Value) -> Vec<MergeWireOp> {
+    let executed = store
+        .merge()
+        .author()
+        .execute(
+            MergeFieldAuthorRequest {
+                table: "issues".into(),
+                row_id: row.into(),
+                field: "doc".into(),
+                kind: MergeFieldKind::Doc,
+            },
+            MergeAuthorPlan::from_json(
+                &json!({"commands": commands, "result": {"type": "null"}}).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "issues".into(),
+                        document_id: row.into(),
+                    },
+                    field: "doc".into(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge {
+                        update: executed.update,
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap()
+        .merge_ops
+}
+
+fn carried(bytes: &[u8]) -> RemoteMergeCheckpoint {
+    let bytes = merge::checkpoint::Checkpoint::decode(bytes)
+        .unwrap()
+        .rekey(1)
+        .unwrap();
+    RemoteMergeCheckpoint {
+        hash: merge::bytes::hex(&Sha256::digest(&bytes)),
+        bytes,
+        through_cursor: None,
+    }
+}
+
+/// The shared starting point, a deployment's fold at epoch 1: a body of "base", and a document
+/// whose `list` is an empty sequence.
+fn base() -> (RemoteMergeCheckpoint, RemoteMergeCheckpoint) {
     let origin = store("divergence_origin.db");
+    origin
+        .id()
+        .write(&IdMapping {
+            table: "issues".into(),
+            local_id: "o".into(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "origin".into(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .unwrap();
     origin
         .doc()
         .commit(
@@ -77,58 +182,85 @@ fn base() -> RemoteMergeCheckpoint {
             &CommitOptions::default(),
         )
         .unwrap();
-    let body = origin
+    author(
+        &origin,
+        "o",
+        &json!([
+            {"type": "containerCreate", "slot": 0, "kind": "sequence"},
+            {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "list",
+             "value": {"type": "container", "kind": "sequence",
+                       "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+        ]),
+    );
+    let fields = origin
         .merge()
         .materialization()
         .read("issues", "o", &[])
-        .unwrap()
-        .remove(0);
-    let bytes = merge::checkpoint::Checkpoint::decode(&body.bytes)
-        .unwrap()
-        .rekey(1)
         .unwrap();
-    RemoteMergeCheckpoint {
-        hash: merge::bytes::hex(&Sha256::digest(&bytes)),
-        bytes,
-        through_cursor: None,
+    let bytes = |name: &str| {
+        fields
+            .iter()
+            .find(|field| field.field == name)
+            .unwrap()
+            .bytes
+            .clone()
+    };
+    (carried(&bytes("body")), carried(&bytes("doc")))
+}
+
+struct Order {
+    body: Vec<RemoteMergeEffect>,
+    doc: Vec<RemoteMergeEffect>,
+}
+
+fn change(
+    field: &str,
+    checkpoint: &RemoteMergeCheckpoint,
+    kind: MergeFieldKind,
+    effects: &[RemoteMergeEffect],
+) -> RemoteMergeChange {
+    RemoteMergeChange {
+        table: "issues".into(),
+        document_id: SERVER.into(),
+        field: field.into(),
+        kind,
+        epoch: 1,
+        checkpoint: Some(checkpoint.clone()),
+        effects: effects.to_vec(),
+        accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
+        lazy: false,
     }
 }
 
 fn page(
-    checkpoint: &RemoteMergeCheckpoint,
-    effects: Vec<RemoteMergeEffect>,
+    base: &(RemoteMergeCheckpoint, RemoteMergeCheckpoint),
+    order: &Order,
     cursor: &str,
 ) -> RemotePageWrite {
-    let accepted = effects.last().map(|effect| effect.cursor.clone());
     RemotePageWrite {
         subscription: "issues:merge:{}".into(),
         members: vec![RemoteMember {
             table: "issues".into(),
-            server_document_id: "server".into(),
+            server_document_id: SERVER.into(),
         }],
         projections: vec![AuthoritativeRow {
             table: "issues".into(),
             local_document_id: None,
-            server_document_id: "server".into(),
+            server_document_id: SERVER.into(),
             plain_hash: "plain".into(),
             projection_hash: "projection".into(),
             current_root_id: None,
             current_node_id: None,
-            row: Some(r#"{"_id":"server","_creationTime":1,"body":""}"#.into()),
+            row: Some(format!(
+                r#"{{"_id":"{SERVER}","_creationTime":1,"body":"","doc":null}}"#
+            )),
             logical_clock: Some(1.0),
             received_time: 10,
         }],
-        merge: vec![RemoteMergeChange {
-            table: "issues".into(),
-            document_id: "server".into(),
-            field: "body".into(),
-            kind: MergeFieldKind::Text,
-            epoch: 1,
-            checkpoint: Some(checkpoint.clone()),
-            effects,
-            accepted_cursor: accepted,
-            lazy: false,
-        }],
+        merge: vec![
+            change("body", &base.0, MergeFieldKind::Text, &order.body),
+            change("doc", &base.1, MergeFieldKind::Doc, &order.doc),
+        ],
         blobs: Vec::new(),
         cursor: Some(cursor.into()),
         received_time: 10,
@@ -149,18 +281,7 @@ impl Seed {
     }
 }
 
-fn frames(state: &[u8]) -> Vec<Vec<u8>> {
-    let mut frames: Vec<Vec<u8>> = merge::checkpoint::Checkpoint::decode(state)
-        .unwrap()
-        .frames()
-        .iter()
-        .map(|frame| frame.to_vec())
-        .collect();
-    frames.sort();
-    frames
-}
-
-fn body(store: &EmbeddedStore) -> String {
+fn row_of(store: &EmbeddedStore) -> Value {
     let page = store
         .doc()
         .page()
@@ -169,141 +290,309 @@ fn body(store: &EmbeddedStore) -> String {
             ..ReadSpec::default()
         })
         .unwrap();
-    parse_docs(&page)[0]["body"].as_str().unwrap().to_owned()
+    parse_docs(&page).remove(0)
 }
 
-#[test]
-fn devices_offline_for_long_divergent_histories_converge_without_losing_an_acknowledged_group() {
-    let checkpoint = base();
-    let devices: Vec<EmbeddedStore> = (0..DEVICES)
-        .map(|device| store(&format!("divergence_device_{device}.db")))
+/// The document's `list` container, as this device's own token for it.
+fn list(store: &EmbeddedStore, row: &str) -> Value {
+    let result = store
+        .merge()
+        .materialized()
+        .read(
+            &FieldAt::new("issues", row, "doc"),
+            MergeMaterializedReadRequest::from_json(
+                &json!({"address": {"kind": "map"}, "method": "get", "args": {"key": "list"}})
+                    .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let entry: Value = serde_json::from_str(&result.into_json()).unwrap();
+    entry["value"]["id"].clone()
+}
+
+fn effects(ops: &[&MergeWireOp]) -> Vec<RemoteMergeEffect> {
+    ops.iter()
+        .enumerate()
+        .map(|(position, op)| RemoteMergeEffect {
+            effect_id: op.effect_id.clone(),
+            cursor: format!("cursor:{position:08}"),
+            payload: op.payload.clone(),
+            hash: op.hash.clone(),
+        })
+        .collect()
+}
+
+fn cut(store: &EmbeddedStore, row: &str, field: &str) -> FieldCut {
+    let cut = store
+        .recovery()
+        .cut()
+        .read(&FieldAt::new("issues", row, field))
+        .unwrap();
+    FieldCut::decode(&cut.encode()).unwrap()
+}
+
+struct Report {
+    groups: usize,
+    exchanged: usize,
+    held: usize,
+    allocations_per_group: u64,
+}
+
+fn refusing() -> CommitOptions {
+    terminal_options(
+        MutationCall {
+            args: "{}".into(),
+            mutation_id: "refused".into(),
+            name: "issues:edit".into(),
+        },
+        "null",
+        false,
+        Some((
+            r#"{"mutationId":"refused","commitSeq":0,"merge":[]}"#.into(),
+            1,
+        )),
+    )
+}
+
+#[allow(clippy::too_many_lines, reason = "one workload, read top to bottom")]
+fn diverge(devices: usize, commits: usize) -> Report {
+    let base = base();
+    let stores: Vec<EmbeddedStore> = (0..devices)
+        .map(|device| store(&format!("divergence_{devices}_{commits}_{device}.db")))
         .collect();
-    let mut row = String::new();
-    for device in &devices {
-        device
+    let empty = Order {
+        body: Vec::new(),
+        doc: Vec::new(),
+    };
+    for store in &stores {
+        store
             .remote()
             .page()
-            .write(&page(&checkpoint, Vec::new(), "cursor:base"))
+            .write(&page(&base, &empty, "cursor:base"))
             .unwrap();
-        row = parse_docs(
-            &device
-                .doc()
-                .page()
-                .read(&ReadSpec {
-                    table: "issues".into(),
-                    ..ReadSpec::default()
-                })
-                .unwrap(),
-        )[0]["_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
     }
+    let row = row_of(&stores[0])["_id"].as_str().unwrap().to_owned();
+    let middle = commits / 2;
 
-    // Offline: each device authors its own long history against its own view of the field.
+    // Offline. Device 0's branch is refused at its middle; device 1 restores its body there.
     let mut seed = Seed(0x5eed);
-    let mut acknowledged: Vec<Vec<MergeWireOp>> = vec![Vec::new(); DEVICES];
-    for (device, store) in devices.iter().enumerate() {
+    let mut body: Vec<Vec<MergeWireOp>> = vec![Vec::new(); devices];
+    let mut doc: Vec<Vec<MergeWireOp>> = vec![Vec::new(); devices];
+    let mut refused_seq = 0;
+    for (device, store) in stores.iter().enumerate() {
+        let list = list(store, &row);
         let mut length: i64 = 4;
-        for commit in 0..OFFLINE_COMMITS {
+        for commit in 0..commits {
             let index = i64::try_from(seed.next(u64::try_from(length).unwrap() + 1)).unwrap();
             let delete = if commit % 5 == 4 {
                 (length - index).min(2)
             } else {
                 0
             };
-            let insert = format!("{device}{}", commit % 10);
-            let result = store
+            let refused = device == 0 && commit == middle;
+            let committed = store
                 .doc()
                 .commit(
                     WriteBatch {
-                        merge_ops: vec![splice(&row, index, delete, &insert)],
+                        merge_ops: vec![splice(
+                            &row,
+                            index,
+                            delete,
+                            &format!("{device}{}", commit % 10),
+                        )],
                         ..WriteBatch::default()
                     },
-                    &CommitOptions::default(),
+                    &if refused {
+                        refusing()
+                    } else {
+                        CommitOptions::default()
+                    },
                 )
                 .unwrap();
+            if refused {
+                refused_seq = committed.commit_seq;
+            }
             length += 2 - delete;
-            acknowledged[device].extend(result.merge_ops);
+            body[device].extend(committed.merge_ops);
+            if device == 1 && commit == middle {
+                let at = FieldAt::new("issues", &row, "body");
+                let cut = store.recovery().cut().read(&at).unwrap();
+                store.recovery().cut().restore(&at, &cut).unwrap();
+                // The restore reinstates the acknowledged history alone: the base.
+                length = 4;
+            }
+            let command = if commit % 3 == 0 {
+                json!({"type": "mapAssign", "slot": 0, "target": {"type": "root"},
+                       "key": format!("k{}", commit % 7),
+                       "value": {"type": "string", "value": format!("{device}:{commit}")}})
+            } else {
+                json!({"type": "sequenceInsert", "slot": 0,
+                       "target": {"type": "external", "token": list},
+                       "anchor": {"type": if commit % 2 == 0 { "start" } else { "end" }},
+                       "value": {"type": "string", "value": format!("{device}:{commit}")}})
+            };
+            doc[device].extend(author(store, &row, &json!([command])));
         }
     }
-    for (device, store) in devices.iter().enumerate() {
-        let inventory = store.recovery().inventory().list(None, 64).unwrap();
-        assert_eq!(
-            inventory.entries[0].groups.pending,
-            u64::try_from(OFFLINE_COMMITS).unwrap(),
-            "device {device} holds its whole offline history as drafts"
-        );
-    }
+    stores[0]
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "refused".into(),
+            expected_commit_seq: refused_seq,
+            now_ms: 2,
+            outcome: RemoteSettlementOutcome::Rejected {
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+            },
+        })
+        .unwrap();
 
-    // Reconnect: the deployment orders every device's history, one device's after another's, and
-    // every device pulls that one order.
-    let order: Vec<RemoteMergeEffect> = acknowledged
+    // Reconnect: the deployment orders what it acknowledged. Device 0's refused group and every
+    // group after it, and device 1's body, whose epoch is not the deployment's, never enter it.
+    let acknowledged_body: Vec<&MergeWireOp> = body
         .iter()
-        .flatten()
         .enumerate()
-        .map(|(position, op)| RemoteMergeEffect {
-            effect_id: op.effect_id.clone(),
-            cursor: format!("cursor:{position:06}"),
-            payload: op.payload.clone(),
-            hash: op.hash.clone(),
+        .flat_map(|(device, ops)| match device {
+            0 => &ops[..middle],
+            1 => &ops[..0],
+            _ => &ops[..],
         })
         .collect();
-    let exchanged: usize = order.iter().map(|effect| effect.payload.len()).sum();
-    for device in &devices {
-        device
+    let acknowledged_doc: Vec<&MergeWireOp> = doc.iter().flatten().collect();
+    let order = Order {
+        body: effects(&acknowledged_body),
+        doc: effects(&acknowledged_doc),
+    };
+    let exchanged: usize = order
+        .body
+        .iter()
+        .chain(&order.doc)
+        .map(|effect| effect.payload.len())
+        .sum();
+    let groups = order.body.len() + order.doc.len();
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    for store in &stores {
+        store
             .remote()
             .page()
-            .write(&page(&checkpoint, order.clone(), "cursor:reconnect"))
+            .write(&page(&base, &order, "cursor:reconnect"))
             .unwrap();
     }
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
 
-    let at = FieldAt::new("issues", &row, "body");
-    let converged = body(&devices[0]);
-    let mut held_bytes = 0;
-    for (device, store) in devices.iter().enumerate() {
-        assert_eq!(body(store), converged, "device {device} converges");
-        let cut = FieldCut::decode(&store.recovery().cut().read(&at).unwrap().encode()).unwrap();
-        assert!(
-            cut.drafts.is_empty(),
-            "device {device} has nothing left to push"
+    let reference_doc = cut(&stores[devices - 1], &row, "doc");
+    let reference_body = cut(&stores[devices - 1], &row, "body");
+    let mut held = 0;
+    for (device, store) in stores.iter().enumerate() {
+        let doc_cut = cut(store, &row, "doc");
+        assert_eq!(
+            doc_cut.encode(),
+            reference_doc.encode(),
+            "device {device} doc cut"
         );
-        let applied: std::collections::HashSet<&str> = cut
+        assert!(doc_cut.drafts.is_empty());
+        let body_cut = cut(store, &row, "body");
+        match device {
+            0 => {
+                assert_eq!(
+                    body_cut.state, reference_body.state,
+                    "device 0 body converges"
+                );
+                assert_eq!(
+                    body_cut.drafts.len(),
+                    commits - middle,
+                    "the refused group and its descendants stay on their author"
+                );
+                assert!(body_cut
+                    .drafts
+                    .iter()
+                    .all(|group| group.status == "rejected"));
+            }
+            1 => {
+                assert_eq!(body_cut.epoch, 2, "device 1's restore moved its body on");
+                assert_eq!(body_cut.stranded.len(), middle + 1);
+                assert_eq!(body_cut.drafts.len(), commits - middle - 1);
+            }
+            _ => assert_eq!(
+                body_cut.encode(),
+                reference_body.encode(),
+                "device {device} body cut"
+            ),
+        }
+        let applied: std::collections::HashSet<&str> = doc_cut
             .tail
             .iter()
+            .chain(if device == 1 {
+                &[][..]
+            } else {
+                &body_cut.tail[..]
+            })
             .map(|group| group.effect_id.as_str())
             .collect();
-        for op in acknowledged.iter().flatten() {
+        for op in acknowledged_doc.iter().chain(if device == 1 {
+            &[][..]
+        } else {
+            &acknowledged_body[..]
+        }) {
             assert!(
                 applied.contains(op.effect_id.as_str()),
                 "device {device} lost acknowledged group {}",
                 op.effect_id
             );
         }
-        // A replica's state lists its groups in the order it admitted them, so replicas agree on
-        // the set of groups, not on their order.
-        assert_eq!(
-            frames(&cut.state),
-            frames(&devices[0].recovery().cut().read(&at).unwrap().state)
-        );
-        let inventory = store.recovery().inventory().list(None, 64).unwrap();
-        assert_eq!(inventory.entries[0].disposition, FieldDisposition::Settled);
-        held_bytes = cut.state.len();
+        held = held.max(doc_cut.state.len() + body_cut.state.len());
     }
-    // Every device authored at every position it saw, and each device's own groups survive in
-    // the converged text.
-    for device in 0..DEVICES {
-        assert!(converged.contains(&device.to_string()));
+    Report {
+        groups,
+        exchanged,
+        held,
+        allocations_per_group: allocations / u64::try_from(groups * devices).unwrap().max(1),
     }
-    assert_eq!(
-        held_bytes,
-        checkpoint.bytes.len() + exchanged + 4 * order.len(),
-        "each device holds exactly the base and every group once, framed: no amplification"
-    );
+}
+
+#[test]
+fn devices_offline_for_long_divergent_histories_converge_without_losing_an_acknowledged_group() {
+    let report = diverge(3, 150);
+    assert_eq!(report.groups, 150 / 2 + 150 + 3 * 150);
     println!(
-        "divergence: {DEVICES} devices x {OFFLINE_COMMITS} offline commits; {} groups, {exchanged} \
-         payload bytes exchanged, {held_bytes} state bytes held, {} converged characters",
-        order.len(),
-        converged.chars().count()
+        "divergence 3x150: {} groups, {} bytes exchanged, {} bytes held, {} allocations per \
+         group per device",
+        report.groups, report.exchanged, report.held, report.allocations_per_group
     );
+}
+
+/// The sweep the gate names: counted bytes and allocations per group as devices and offline
+/// branches grow.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release-only scale sweep")]
+fn the_divergence_sweep_reports_counted_cost_per_group() {
+    // `DIVERGENCE_SWEEP=16x1000,...` runs chosen points; the largest outlasts a test timeout.
+    let points = std::env::var("DIVERGENCE_SWEEP").map_or_else(
+        |_| vec![(3, 150), (8, 500)],
+        |points| {
+            points
+                .split(',')
+                .map(|point| {
+                    let (devices, commits) = point.split_once('x').unwrap();
+                    (devices.parse().unwrap(), commits.parse().unwrap())
+                })
+                .collect()
+        },
+    );
+    for (devices, commits) in points {
+        let report = diverge(devices, commits);
+        println!(
+            "divergence {devices}x{commits}: {} groups, {} bytes exchanged ({} per group), {} \
+             bytes held, {} allocations per group per device",
+            report.groups,
+            report.exchanged,
+            report.exchanged / report.groups,
+            report.held,
+            report.allocations_per_group
+        );
+    }
 }

@@ -149,7 +149,6 @@ pub struct FieldCut {
     pub field: String,
     pub kind: MergeFieldKind,
     pub epoch: i64,
-    pub version: i64,
     pub accepted_cursor: Option<String>,
     /// The accepted frontier: the clock the canonical history reaches.
     #[serde(with = "hex_bytes")]
@@ -208,8 +207,13 @@ impl FieldCut {
         if cut.digested()? != cut.digest {
             return Err(refused("digest does not cover its contents"));
         }
-        if cut.epoch < 0 || cut.version < 1 {
-            return Err(refused("epoch or version is out of range"));
+        if cut.epoch < 0 {
+            return Err(refused("epoch is out of range"));
+        }
+        if canonical_order(cut.tail.clone())? != cut.tail
+            || canonical_order(cut.drafts.clone())? != cut.drafts
+        {
+            return Err(refused("its history is not in canonical order"));
         }
         let canonical = |group: &CutGroup| {
             matches!(
@@ -272,6 +276,28 @@ impl FieldCut {
             bytes: Some(self.state.clone()),
         }
     }
+}
+
+/// Groups in the one order every replica holding them agrees on: by causal height — one past the
+/// deepest group its context reaches — then by group id. A group stands above everything its
+/// context covers, so the order is topological, and it depends only on the groups themselves.
+pub(crate) fn canonical_order(groups: Vec<CutGroup>) -> Result<Vec<CutGroup>, StorageError> {
+    let mut keyed = groups
+        .into_iter()
+        .map(|group| {
+            let decoded = merge::decode_group(&group.payload)
+                .map_err(|_| refused("a group is not canonical"))?;
+            let height = decoded
+                .context
+                .iter()
+                .map(|leaf| leaf.terminal_height)
+                .max()
+                .map_or(1, |deepest| deepest.saturating_add(1));
+            Ok(((height, decoded.id), group))
+        })
+        .collect::<Result<Vec<_>, StorageError>>()?;
+    keyed.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(keyed.into_iter().map(|(_, group)| group).collect())
 }
 
 /// A canonical group that names `epoch`.
