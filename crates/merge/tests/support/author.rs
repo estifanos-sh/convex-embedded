@@ -23,11 +23,13 @@ impl AuthorSource for Observed {
 
     fn sequence(&self, container: &str) -> Option<AuthorSequence> {
         let elements = self.sequences.get(container)?;
-        Some(AuthorSequence {
-            order: elements.clone(),
-            placements: elements.iter().map(|at| (*at, *at)).collect(),
-            current: elements.iter().map(|at| (*at, *at)).collect(),
-        })
+        let mut sequence = AuthorSequence::default();
+        let mut after = None;
+        for element in elements {
+            sequence.place(after.as_ref(), *element, *element);
+            after = Some(*element);
+        }
+        Some(sequence)
     }
 
     fn tree(&self, _: &str) -> Option<AuthorTree> {

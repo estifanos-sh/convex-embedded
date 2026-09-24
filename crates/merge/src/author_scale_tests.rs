@@ -167,7 +167,8 @@ fn text_authoring_visits_stay_bounded_from_4k_to_100k_scalars() {
 
 struct Placed {
     kind: ContainerKind,
-    order: Vec<RawPosition>,
+    sequence: AuthorSequence,
+    tree: AuthorTree,
 }
 
 impl AuthorSource for Placed {
@@ -180,20 +181,27 @@ impl AuthorSource for Placed {
     }
 
     fn sequence(&self, _: &str) -> Option<AuthorSequence> {
-        (self.kind == ContainerKind::Sequence).then(|| AuthorSequence {
-            order: self.order.clone(),
-            placements: self.order.iter().map(|at| (*at, *at)).collect(),
-            current: self.order.iter().map(|at| (*at, *at)).collect(),
-        })
+        (self.kind == ContainerKind::Sequence).then(|| self.sequence.clone())
     }
 
     fn tree(&self, _: &str) -> Option<AuthorTree> {
-        (self.kind == ContainerKind::Tree).then(|| AuthorTree {
-            nodes: self.order.iter().copied().collect(),
-            children: std::iter::once((None, self.order.clone())).collect(),
-            placements: self.order.iter().map(|at| (*at, *at)).collect(),
-            current: self.order.iter().map(|at| (*at, *at)).collect(),
-        })
+        (self.kind == ContainerKind::Tree).then(|| self.tree.clone())
+    }
+}
+
+fn placed(kind: ContainerKind, order: &[RawPosition]) -> Placed {
+    let mut sequence = AuthorSequence::default();
+    let mut tree = AuthorTree::default();
+    let mut after = None;
+    for placement in order {
+        sequence.place(after.as_ref(), *placement, *placement);
+        tree.place(None, after.as_ref(), *placement, *placement);
+        after = Some(*placement);
+    }
+    Placed {
+        kind,
+        sequence,
+        tree,
     }
 }
 
@@ -209,10 +217,7 @@ fn move_visits(kind: ContainerKind, count: usize) -> usize {
             context: Vec::new(),
         },
         kind,
-        Arc::new(Placed {
-            kind,
-            order: order.clone(),
-        }),
+        Arc::new(placed(kind, &order)),
     )
     .expect("author opens");
     let position = author
@@ -239,7 +244,6 @@ fn move_visits(kind: ContainerKind, count: usize) -> usize {
 }
 
 #[test]
-#[ignore = "red: sequence and tree placement still scan their orders; remaining gap"]
 fn sequence_and_tree_moves_visit_the_edit_not_the_document() {
     let visits: Vec<(ContainerKind, usize, usize)> = [ContainerKind::Sequence, ContainerKind::Tree]
         .into_iter()
