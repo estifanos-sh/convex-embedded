@@ -37,6 +37,19 @@ export default defineSchema({
     .index("by_tokenhash", ["tokenHash"])
     .index("by_expiresat", ["expiresAt"]),
 
+  /**
+   * The provenance of a row a replica inserted: who inserted it, under which mutation and
+   * ordinal. Every merge field of the row is canonical under the provisional key it derives,
+   * whenever the field is first written.
+   */
+  insertions: defineTable({
+    table: v.string(),
+    rowId: v.string(),
+    identityKey: v.string(),
+    mutationId: v.string(),
+    ordinal: v.number(),
+  }).index("by_table_and_rowid", ["table", "rowId"]),
+
   lineages: defineTable({
     key: v.string(),
     finalKey: v.string(),

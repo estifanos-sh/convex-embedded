@@ -110,6 +110,9 @@ export class Commit {
     }
 
     if (request.kind === "apply") {
+      for (const insert of request.settlement.inserts) {
+        await this.#fields.insert(insert, request.settlement.mutationId);
+      }
       if (request.verification.kind === "unsupported") {
         throw new ConvexError({
           code: "EMBEDDED_UNSUPPORTED_WITNESS",

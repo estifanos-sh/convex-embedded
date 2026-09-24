@@ -75,3 +75,34 @@ test("a field's canonical lineage is the provisional key its creating push recor
   );
   expect(await canonical(pulled)).toBe(await Lineage.key({ kind: "final", ...pulled }));
 });
+
+test("an offline creator's provisional key stays canonical when its insert push did not write the field", async () => {
+  const host = new Host();
+  const created: Address = { table: "documents", rowId: "documents:later", field: "body" };
+  const insert = await host.request([]);
+  if (insert.kind !== "apply") throw new Error("expected an apply request");
+  await host.measure((ctx) =>
+    ctx.runMutation(api.protocol.commit, {
+      request: {
+        ...insert,
+        settlement: {
+          ...insert.settlement,
+          inserts: [{ table: created.table, id: created.rowId, ordinal: 0 }],
+        },
+      },
+    }),
+  );
+  expect((await host.push([await first(created, "later:1")])).result.outcome).toBe("applied");
+
+  const identity = await Lineage.identity(null);
+  const provisional = await Lineage.provisional(
+    unhex(identity.slice(3)),
+    insert.settlement.mutationId,
+    0,
+    created.table,
+    created.field,
+  );
+  expect(await host.convex.run(async (ctx) => await new Fields(ctx).canonical(created))).toBe(
+    await Lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) }),
+  );
+});

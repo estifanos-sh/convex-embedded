@@ -283,13 +283,52 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
   }
 
   /**
-   * The field's canonical lineage key: the key recorded first. A provisional key is recorded only
-   * by the push that also inserts the row, so a field never recorded is canonical under its
+   * The field's canonical lineage key. A field of a row a replica inserted is canonical under the
+   * provisional key its insertion derives, whenever the field is first written, because that is
+   * the key its creator authored under while offline. Any other field is canonical under its
    * final key.
    */
   async canonical(at: Address): Promise<string> {
     const { finalKey, prior } = await this.#lineage(at);
-    return prior?.key ?? finalKey;
+    return prior?.key ?? (await this.#provisional(at)) ?? finalKey;
+  }
+
+  /** Record who inserted a row, once, so each of its fields derives its provisional key. */
+  async insert(
+    this: Fields<MutationCtx>,
+    row: { table: string; id: string; ordinal: number },
+    mutationId: string,
+  ): Promise<void> {
+    const existing = await this.ctx.db
+      .query("insertions")
+      .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.id))
+      .unique();
+    if (existing !== null) return;
+    const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
+    await this.ctx.db.insert("insertions", {
+      table: row.table,
+      rowId: row.id,
+      identityKey: identity.slice(3),
+      mutationId,
+      ordinal: row.ordinal,
+    });
+  }
+
+  /** The provisional key a replica-inserted row's field is canonical under, or `undefined`. */
+  async #provisional(at: Address): Promise<string | undefined> {
+    const insertion = await this.ctx.db
+      .query("insertions")
+      .withIndex("by_table_and_rowid", (q) => q.eq("table", at.table).eq("rowId", at.rowId))
+      .unique();
+    if (insertion === null) return undefined;
+    const provisional = await lineage.provisional(
+      unhex(insertion.identityKey),
+      insertion.mutationId,
+      insertion.ordinal,
+      at.table,
+      at.field,
+    );
+    return await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
   }
 
   /** The epoch a field's lineage stands at, or `undefined` for a field never seen. */
@@ -312,18 +351,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const { table, rowId, field } = at;
     const { finalKey, prior } = await this.#lineage(at);
     const insert = settlement?.inserts.find((row) => row.table === table && row.id === rowId);
-    let key = finalKey;
-    if (insert !== undefined && settlement !== undefined) {
-      const identity = await lineage.identity(await this.ctx.auth.getUserIdentity());
-      const provisional = await lineage.provisional(
-        unhex(identity.slice(3)),
-        settlement.mutationId,
-        insert.ordinal,
-        table,
-        field,
-      );
-      key = await lineage.key({ kind: "provisional", digest: unhex(provisional.slice(3)) });
-    }
+    const key = (await this.#provisional(at)) ?? finalKey;
     if (prior) {
       if (insert !== undefined && prior.key !== key)
         throw new Error("merge field lineage cannot be rebound.");
