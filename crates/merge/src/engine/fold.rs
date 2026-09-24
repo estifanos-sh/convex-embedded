@@ -210,10 +210,15 @@ impl Engine {
             // names. Order-independent, unlike a delivery prefix.
             Closure::Clock(
                 group
-                    .context
-                    .iter()
-                    .map(|leaf| (leaf.actor, leaf.through_counter))
-                    .collect(),
+                    .context_root
+                    .and_then(|root| self.context.cut(&root))
+                    .unwrap_or_else(|| {
+                        group
+                            .context
+                            .iter()
+                            .map(|leaf| (leaf.actor, *leaf))
+                            .collect()
+                    }),
             )
         } else {
             Closure::Explicit(self.closure_of(&dependencies))

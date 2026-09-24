@@ -247,7 +247,7 @@ pub struct ClockRoot {
     pub maximum_height: u64,
 }
 
-fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
+pub(crate) fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
     (actor[depth / 8] >> (7 - depth % 8)) & 1
 }
 
@@ -255,7 +255,7 @@ fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
 /// what makes memoizing them a derivation detail rather than a second definition: a sparse clock
 /// over one or two actors is mostly empty siblings, and the engine rederives its root once per
 /// applied group.
-fn empty_subtree(depth: usize) -> [u8; 32] {
+pub(crate) fn empty_subtree(depth: usize) -> [u8; 32] {
     static EMPTY: std::sync::OnceLock<[[u8; 32]; 129]> = std::sync::OnceLock::new();
     EMPTY.get_or_init(|| {
         let mut table = [[0u8; 32]; 129];
@@ -272,7 +272,7 @@ fn empty_subtree(depth: usize) -> [u8; 32] {
 /// root over leaves already seen, which is what resolving a concurrent author's context asks
 /// for, then costs the join alone. The chain is a derivation detail: it computes exactly what the
 /// recursion below computes for a one-leaf slice.
-fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
+pub(crate) fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
     const REMEMBERED_CHAINS: usize = 4096;
     thread_local! {
         static CHAINS: std::cell::RefCell<std::collections::HashMap<(ActorClockLeaf, usize), [u8; 32]>> =

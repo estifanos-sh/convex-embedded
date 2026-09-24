@@ -13,11 +13,19 @@ use sha2::{Digest, Sha256};
 /// The SHA-256 of `parts` concatenated in order.
 #[must_use]
 pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
+    #[cfg(test)]
+    HASHES.with(|count| count.set(count.get() + 1));
     let mut hash = Sha256::new();
     for part in parts {
         hash.update(part);
     }
     hash.finalize().into()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Digests taken on this thread, for counted-work gates.
+    pub(crate) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub mod domain {

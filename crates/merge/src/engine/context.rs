@@ -20,11 +20,30 @@
 //! on one clock share one cut, which is joined once. `packages/embedded/src/merge/clock.ts` is the
 //! same law.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use imbl::{HashMap, OrdMap};
 
-use crate::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
+use super::clock_tree::ClockTree;
+use crate::checkpoint::{context_digest, ActorClockLeaf, CausalScope};
+
+/// One distinct authored context: its leaves, shared by every group authored on it, and its trie,
+/// derived when a later context is verified against it.
+#[derive(Clone)]
+struct Cut {
+    leaves: OrdMap<[u8; 16], ActorClockLeaf>,
+    tree: std::sync::OnceLock<ClockTree>,
+}
+
+impl Cut {
+    fn tree(&self) -> &ClockTree {
+        self.tree.get_or_init(|| {
+            self.leaves
+                .values()
+                .fold(ClockTree::default(), |tree, leaf| tree.with(leaf))
+        })
+    }
+}
 
 /// What a recognized root resolves to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,8 +68,11 @@ pub(super) struct ContextClock {
     cuts: HashMap<([u8; 16], u64), Option<[u8; 32]>>,
     /// Each distinct authored context by its root. A group authored on this whole clock shares
     /// its map, so a single-writer history stores no cut of its own.
-    contexts: HashMap<[u8; 32], OrdMap<[u8; 16], ActorClockLeaf>>,
+    contexts: HashMap<[u8; 32], Cut>,
     work: Cell<Work>,
+    /// The trie over `leaves` as of the last root, and the leaves applied since, folded in when a
+    /// root is next asked for.
+    tree: RefCell<(ClockTree, Vec<ActorClockLeaf>)>,
     /// Derived from `leaves` when first asked for: a root is 129 hashes, and a clock that only
     /// ever applies never needs one.
     root: OnceCell<[u8; 32]>,
@@ -72,20 +94,41 @@ impl ContextClock {
             cuts: HashMap::new(),
             contexts: HashMap::new(),
             work: Cell::new(Work::default()),
+            tree: RefCell::new((ClockTree::default(), Vec::new())),
             root: OnceCell::new(),
             usable: true,
         }
     }
 
+    fn current_tree(&self) -> ClockTree {
+        let mut tree = self.tree.borrow_mut();
+        let (current, pending) = &mut *tree;
+        for leaf in pending.drain(..) {
+            *current = current.with(&leaf);
+        }
+        current.clone()
+    }
+
     fn current_root(&self) -> [u8; 32] {
-        *self.root.get_or_init(|| digest(&self.scope, &self.leaves))
+        *self
+            .root
+            .get_or_init(|| context_digest(&self.scope, &self.current_tree().root()))
+    }
+
+    /// The leaves of the context that digests to `root`, shared with every group authored on it.
+    pub(super) fn cut(&self, root: &[u8; 32]) -> Option<OrdMap<[u8; 16], ActorClockLeaf>> {
+        self.contexts.get(root).map(|cut| cut.leaves.clone())
     }
 
     /// Resolve the context a group claims: its leaves must all be applied at the heights they
     /// name and, when `verify` is set, digest to `root`. A group replayed from frames this replica
     /// already verified once skips the digest; its placement still comes from the leaves.
+    ///
+    /// A resolved context is interned by its root. A root already interned with these leaves is
+    /// verified without hashing; a new one is hashed from the trie of its heaviest head's cut,
+    /// which the closure law puts below it, so only the leaves that cut lacks are hashed.
     pub(super) fn resolve(
-        &self,
+        &mut self,
         root: &[u8; 32],
         claimed: &[ActorClockLeaf],
         verify: bool,
@@ -105,15 +148,39 @@ impl ContextClock {
         if !prefix_closed && !self.closed(&leaves) {
             return None;
         }
-        if verify {
-            let derived = if prefix_closed {
-                self.current_root()
+        let interned = self
+            .contexts
+            .get(root)
+            .is_some_and(|cut| cut.leaves == leaves);
+        if !interned {
+            let tree = if prefix_closed {
+                Some(self.current_tree())
+            } else if verify {
+                Some(self.derive(&leaves))
             } else {
-                digest(&self.scope, &leaves)
+                None
             };
-            if derived != *root {
-                return None;
+            if verify {
+                let derived = if prefix_closed {
+                    self.current_root()
+                } else {
+                    tree.as_ref()
+                        .map(|tree| context_digest(&self.scope, &tree.root()))?
+                };
+                if derived != *root {
+                    return None;
+                }
             }
+            let leaves = if prefix_closed {
+                self.leaves.clone()
+            } else {
+                leaves.clone()
+            };
+            let cut = Cut {
+                leaves,
+                tree: tree.map(std::sync::OnceLock::from).unwrap_or_default(),
+            };
+            self.contexts.insert(*root, cut);
         }
         Some(Context {
             prefix_closed,
@@ -134,6 +201,25 @@ impl ContextClock {
     /// The leaves that root digests, sorted by actor.
     pub(super) fn leaves(&self) -> Option<Vec<ActorClockLeaf>> {
         self.usable.then(|| self.leaves.values().copied().collect())
+    }
+
+    /// The trie over `claimed`, from the trie of its heaviest head's cut: the closure law puts that
+    /// cut below `claimed`, so only the leaves it lacks or holds older are hashed.
+    fn derive(&self, claimed: &OrdMap<[u8; 16], ActorClockLeaf>) -> ClockTree {
+        let base = claimed
+            .values()
+            .max_by_key(|leaf| leaf.terminal_height)
+            .and_then(|head| self.cuts.get(&(head.actor, head.through_counter)))
+            .and_then(|root| root.as_ref())
+            .and_then(|root| self.contexts.get(root));
+        let (tree, held) = match base {
+            Some(cut) => (cut.tree().clone(), Some(&cut.leaves)),
+            None => (ClockTree::default(), None),
+        };
+        claimed
+            .values()
+            .filter(|leaf| held.and_then(|held| held.get(&leaf.actor)) != Some(*leaf))
+            .fold(tree, |tree, leaf| tree.with(leaf))
     }
 
     /// Whether `claimed` is downward closed over the cuts of the groups it names.
@@ -162,7 +248,7 @@ impl ContextClock {
             if !joined.insert(*root) {
                 return true;
             }
-            let Some(cut) = self.contexts.get(root) else {
+            let Some(cut) = self.contexts.get(root).map(|cut| &cut.leaves) else {
                 return false;
             };
             work.heads += 1;
@@ -187,7 +273,7 @@ impl ContextClock {
     #[cfg(test)]
     pub(super) fn work(&self) -> Work {
         Work {
-            stored: self.contexts.values().map(OrdMap::len).sum(),
+            stored: self.contexts.values().map(|cut| cut.leaves.len()).sum(),
             ..self.work.get()
         }
     }
@@ -210,12 +296,14 @@ impl ContextClock {
         };
         if let Some(root) = root {
             if !self.contexts.contains_key(&root) {
-                let cut = if self.leaves.values().eq(claimed.iter()) {
-                    self.leaves.clone()
-                } else {
-                    claimed.iter().map(|leaf| (leaf.actor, *leaf)).collect()
-                };
-                self.contexts.insert(root, cut);
+                let leaves = claimed.iter().map(|leaf| (leaf.actor, *leaf)).collect();
+                self.contexts.insert(
+                    root,
+                    Cut {
+                        leaves,
+                        tree: std::sync::OnceLock::new(),
+                    },
+                );
             }
         }
         self.cuts.insert((actor, counter), root);
@@ -228,6 +316,7 @@ impl ContextClock {
         if counter >= leaf.through_counter {
             leaf.through_counter = counter;
             leaf.terminal_height = height;
+            self.tree.get_mut().1.push(*leaf);
         }
         self.root = OnceCell::new();
     }
@@ -248,12 +337,6 @@ pub(super) struct Work {
 #[must_use]
 pub fn empty_context_root(epoch: u64) -> [u8; 32] {
     ContextClock::new(epoch).current_root()
-}
-
-fn digest(scope: &CausalScope, leaves: &OrdMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {
-    let leaves: Vec<ActorClockLeaf> = leaves.values().copied().collect();
-    let clock = actor_clock_root(&leaves).expect("a map keyed by actor cannot repeat one");
-    context_digest(scope, &clock)
 }
 
 /// Sixteen actor bytes from the hex spelling the wire decoder produces.
