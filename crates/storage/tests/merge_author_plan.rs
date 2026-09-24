@@ -29,6 +29,7 @@ fn a_text_insert_plan_initializes_the_field_manifest() {
             field: "body".into(),
             kind: MergeFieldKind::Text,
             optional: false,
+            paged: false,
             projection: None,
             member: None,
         }],

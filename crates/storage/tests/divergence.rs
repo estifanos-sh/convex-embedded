@@ -54,6 +54,7 @@ fn schema() -> StoreSchema {
         kind,
         optional: false,
         projection: None,
+        paged: false,
         member: None,
     };
     StoreSchema {

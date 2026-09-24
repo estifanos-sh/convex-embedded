@@ -61,6 +61,7 @@ fn schema() -> StoreSchema {
                 kind: MergeFieldKind::Text,
                 optional: false,
                 projection: None,
+                paged: false,
                 member: None,
             }],
             document: None,

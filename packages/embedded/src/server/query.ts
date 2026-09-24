@@ -24,7 +24,6 @@ import { currentRuntime } from "../contract/wire";
 import { replayRuntimeValidator } from "./replay";
 import { pointerPart } from "../schema/id";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
-import { capability } from "../schema/document";
 import { Capture, memberKey } from "./capture";
 import { componentPath, referencePath } from "./hosted";
 import type { Embedded } from "./define";
@@ -66,6 +65,7 @@ export type QueryDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator | void;
   returns?: PropertyValidators | GenericValidator | void;
   merge?: QueryMergeDisclosure;
+  opened?: QueryMergeDisclosure;
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
@@ -222,7 +222,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         };
         const result = await handler(appCtx, authoredArgs);
         if (transport === undefined) return result;
-        const rows = discloseCapabilities(capture.read(), result);
+        const rows = openFields(capture.read(), definition.opened);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
         }
@@ -422,47 +422,27 @@ export function projectRevision(
     : { ...fields, value: projectWireDoc(placements, table, value) };
 }
 
-/**
- * A query that returns a capability for a field is the subscription that replicates it: the
- * field it hands out is disclosed on its row even when the handler did not materialize it, so an
- * open handle receives the field's history without reading it on every execution.
- */
-function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
-  const granted = new Map<string, Set<string>>();
-  const visit = (value: unknown, depth: number) => {
-    if (depth > MAX_CAPABILITY_DEPTH || typeof value !== "object" || value === null) return;
-    if (value instanceof ArrayBuffer) return;
-    const handed = capability(value);
-    if (handed !== undefined) {
-      const key = memberKey(handed.table, handed.rowId);
-      granted.set(key, (granted.get(key) ?? new Set()).add(handed.field));
-      return;
-    }
-    for (const child of Array.isArray(value) ? value : Object.values(value)) {
-      visit(child, depth + 1);
-    }
-  };
-  visit(result, 0);
-  if (granted.size === 0) return rows;
+function openFields(rows: QueryRow[], opened: QueryMergeDisclosure | undefined): QueryRow[] {
+  if (opened === undefined) return rows;
   return rows.map((row) => {
-    const fields = granted.get(memberKey(row.table, row.rowId));
-    if (fields === undefined) return row;
-    const opened = { openedFields: row.mergeFields.filter((field) => fields.has(field)) };
+    const declared = opened[row.table];
+    if (declared === undefined) return row;
+    const fields = new Set(declared);
+    const openedFields = row.mergeFields.filter((field) => fields.has(field));
+    if (openedFields.length === 0) return row;
     const { disclosedFields } = row;
-    if (disclosedFields === undefined) return { ...row, ...opened };
+    if (disclosedFields === undefined) return { ...row, openedFields };
     const disclosed = [
       ...disclosedFields,
-      ...row.mergeFields.filter((field) => fields.has(field) && !disclosedFields.includes(field)),
+      ...openedFields.filter((field) => !disclosedFields.includes(field)),
     ];
     if (disclosed.length === row.mergeFields.length) {
       const { disclosedFields: _all, ...whole } = row;
-      return { ...whole, ...opened };
+      return { ...whole, openedFields };
     }
-    return { ...row, disclosedFields: disclosed, ...opened };
+    return { ...row, disclosedFields: disclosed, openedFields };
   });
 }
-
-const MAX_CAPABILITY_DEPTH = 16;
 
 export async function completeQueryRows(
   ctx: GenericQueryCtx<GenericDataModel>,

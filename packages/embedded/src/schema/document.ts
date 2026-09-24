@@ -1,3 +1,5 @@
+import type { Value } from "convex/values";
+
 declare const projectionWitness: unique symbol;
 
 export type MergeFieldCapabilityKind = "countField" | "docField" | "setField" | "textField";
@@ -11,7 +13,16 @@ export interface MergeFieldCapability<Kind extends MergeFieldCapabilityKind, Val
 }
 
 /** A declared collaborative document field and its application projection. @typeParam Projection Document value shape. */
-export type DocFieldCapability<Projection = unknown> = MergeFieldCapability<"docField", Projection>;
+export type DocFieldCapability<Projection extends Value = Value> = MergeFieldCapability<
+  "docField",
+  Projection
+>;
+
+/** @internal */
+export type DocFieldValidatorValue<Projection extends Value = Value> = Pick<
+  DocFieldCapability<Projection>,
+  keyof DocFieldCapability<Projection>
+>;
 /** A declared collaborative text field. */
 export type TextFieldCapability = MergeFieldCapability<"textField", string>;
 /** A declared collaborative counter field, read and authored as `bigint`. */
@@ -65,7 +76,7 @@ function fieldCapability<Kind extends MergeFieldCapabilityKind, Value>(
  * @param field Declared document field name.
  * @returns An immutable capability consumed by embedded mutation APIs.
  */
-export function docField<Projection>(
+export function docField<Projection extends Value>(
   table: string,
   rowId: string,
   field: string,

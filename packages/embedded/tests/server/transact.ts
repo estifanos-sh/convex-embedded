@@ -41,6 +41,7 @@ async function effect(
     actorId: hex(actor),
     ...at,
     kind: "doc",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

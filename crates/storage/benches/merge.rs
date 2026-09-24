@@ -25,6 +25,7 @@ fn schema_for(kind: MergeFieldKind) -> StoreSchema {
                 field: "body".into(),
                 kind,
                 optional: false,
+                paged: false,
                 projection: None,
                 member: None,
             }],

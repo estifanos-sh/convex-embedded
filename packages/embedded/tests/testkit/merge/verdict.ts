@@ -124,6 +124,7 @@ async function structuralEffect(frame: Uint8Array, kind: Kind, index: number) {
     rowId: "documents:1",
     field: "body",
     kind,
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

@@ -250,6 +250,7 @@ export class Commit {
         actorId,
         ...at,
         kind: request.kind,
+        paged: found?.paged === true,
         payload,
         hash: await bytesHash(payload),
         intent: request.intent,
@@ -407,20 +408,21 @@ export class Commit {
     if (intent.op === "initialize" && effect.actorId !== SEED_ACTOR) {
       throw new Error("merge initialization must use the reserved seed actor.");
     }
-    if (found && found.kind !== effect.kind) {
-      throw new Error("merge field kind or epoch does not match the active field.");
+    // `paged` and `kind` come from the schema-bound push artifact whose runtime digest this
+    // protocol verified; the first effect fixes both on the field row and later effects may not
+    // change either.
+    if (found && (found.kind !== effect.kind || (found.paged === true) !== effect.paged)) {
+      throw new Error("merge field kind, storage, or epoch does not match the active field.");
     }
     // A deleted row's field is detached: its root is no longer live, so an append is refused in
     // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
     if (found?.detached) throw this.#inadmissible("targetNotLive");
     const field =
       found ??
-      (await this.#fields.create(
-        effect,
-        effect.kind,
-        (await this.#fields.epoch(effect)) ?? 0,
-        true,
-      ));
+      (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0, {
+        slots: true,
+        paged: effect.paged,
+      }));
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.

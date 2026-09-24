@@ -682,6 +682,7 @@ fn js_merge_field(value: &serde_json::Value) -> napi::Result<JsMergeField> {
         field: text(value, "field")?,
         kind: text(value, "kind")?,
         optional: value.get("optional").and_then(serde_json::Value::as_bool),
+        paged: value.get("paged").and_then(serde_json::Value::as_bool),
         projection: value.get("projection").cloned(),
         member: value.get("member").cloned(),
     })
@@ -892,6 +893,7 @@ fn assert_commit_result_converter(corpus: &serde_json::Value) {
                 row_id: "documents:1".to_owned(),
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
+                paged: false,
                 payload: vec![1, 2, 3],
                 hash: "hash:1".to_owned(),
                 intent: serde_json::from_str(intent).expect("intent is JSON"),

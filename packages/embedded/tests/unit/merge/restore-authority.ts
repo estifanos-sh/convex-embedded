@@ -71,6 +71,7 @@ const effect = async (
     rowId,
     field: "body",
     kind: "doc",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

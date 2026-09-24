@@ -844,6 +844,7 @@ fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreS
             local_fields: vec![],
             columns: vec![],
             merge_fields: vec![MergeFieldDef {
+                paged: false,
                 field: "body".into(),
                 kind,
                 optional,
@@ -853,6 +854,136 @@ fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreS
             document: None,
             indexes: vec![],
         }],
+    }
+}
+
+#[test]
+fn a_paged_merge_field_materializes_as_a_capability() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_merge_paged.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    let mut schema = merge_note_schema('e', false, MergeFieldKind::Doc);
+    schema.tables[0].merge_fields[0].paged = true;
+    store.setup(&schema).unwrap();
+    commit(&store, note_write(&store, r#"{"title":"draft"}"#));
+
+    let row = read_doc(&store, "notes", "n1").expect("row");
+    assert_eq!(
+        row["body"],
+        serde_json::json!({
+            "field": "body",
+            "kind": "docField",
+            "rowId": "n1",
+            "table": "notes",
+        })
+    );
+}
+
+#[test]
+fn a_push_insert_preserves_lineage_for_first_local_author() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("rs_merge_push_insert_lineage.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    let mut schema = merge_note_schema('e', false, MergeFieldKind::Doc);
+    schema.tables[0].merge_fields[0].paged = true;
+    store.setup(&schema).unwrap();
+    let mut batch = note_write(&store, r#"{"title":"draft"}"#);
+    batch.fresh_ids.push(RowKey {
+        table: "notes".into(),
+        document_id: "n1".into(),
+    });
+    let options = CommitOptions::decode(
+        Some("local"),
+        Some("mutation-1".into()),
+        None,
+        None,
+        None,
+        Some(r#"{"mutationId":"mutation-1","commitSeq":0,"merge":[]}"#.into()),
+        Some(1),
+        false,
+        false,
+    )
+    .expect("push options");
+    store.doc().commit(batch, &options).expect("insert");
+
+    let authored = store
+        .merge()
+        .author()
+        .execute(
+            MergeFieldAuthorRequest {
+                table: "notes".into(),
+                row_id: "n1".into(),
+                field: "body".into(),
+                kind: MergeFieldKind::Doc,
+            },
+            MergeAuthorPlan::from_json(
+                r#"{"commands":[{"type":"containerCreate","slot":0,"kind":"text"},{"type":"mapAssign","slot":1,"target":{"type":"root"},"key":"body","value":{"type":"container","kind":"text","ref":{"type":"slot","slot":0,"output":"container"}}}],"result":{"type":"null"}}"#,
+            )
+            .expect("plan"),
+        )
+        .expect("first local author");
+    let applied = store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "notes".into(),
+                        document_id: "n1".into(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge {
+                        update: authored.update,
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::decode(
+                Some("local"),
+                Some("mutation-2".into()),
+                None,
+                None,
+                None,
+                Some(r#"{"mutationId":"mutation-2","commitSeq":0,"merge":[]}"#.into()),
+                Some(2),
+                false,
+                false,
+            )
+            .expect("push options"),
+        )
+        .expect("apply authored update");
+    assert!(applied.merge_ops[0].paged);
+}
+
+#[test]
+fn a_paged_merge_field_must_be_a_required_document() {
+    for (optional, kind) in [(true, MergeFieldKind::Doc), (false, MergeFieldKind::Text)] {
+        let store = EmbeddedStore::open(
+            storage::testkit::Scratch::path("rs_merge_invalid_paged.db")
+                .to_str()
+                .unwrap(),
+            "",
+            "",
+        )
+        .unwrap();
+        let mut schema = merge_note_schema('f', optional, kind);
+        schema.tables[0].merge_fields[0].paged = true;
+        assert!(store
+            .setup(&schema)
+            .unwrap_err()
+            .to_string()
+            .contains("must be a required document"));
     }
 }
 
@@ -979,6 +1110,7 @@ fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
         field: "tags".into(),
         kind: MergeFieldKind::Set,
         optional: true,
+        paged: false,
         projection: None,
         member: Some(serde_json::json!({ "type": "string" })),
     });

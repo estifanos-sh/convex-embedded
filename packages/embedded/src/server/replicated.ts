@@ -7,7 +7,6 @@ import {
   type DefaultArgsForOptionalValidator,
   type DocumentByName,
   type GenericDataModel,
-  type GenericDatabaseWriter,
   type GenericMutationCtx,
   type GenericQueryCtx,
   type RegisteredMutation,
@@ -19,7 +18,7 @@ import { v, type GenericId, type GenericValidator, type PropertyValidators } fro
 
 import { Summary } from "../merge/summary";
 import { docField, type DocFieldCapability } from "../schema/document";
-import type { MergeIntentWriter } from "../schema/field";
+import type { EmbeddedDatabaseWriter, MergeIntentWriter } from "../schema/field";
 import type { Embedded } from "./define";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery, type QueryMergeDisclosure } from "./query";
@@ -28,7 +27,7 @@ export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
 > & {
-  db: GenericDatabaseWriter<DataModel> & MergeIntentWriter;
+  db: EmbeddedDatabaseWriter<DataModel> & MergeIntentWriter;
 };
 
 type ArgsValidator = PropertyValidators | void | GenericValidator;
@@ -75,6 +74,9 @@ type DocAuthorize<
   Table extends TableNamesInDataModel<DataModel>,
 > = (ctx: GenericQueryCtx<DataModel>, id: GenericId<Table>, summary?: Summary) => unknown;
 
+type FieldProjection<Value> =
+  Value extends DocFieldCapability<infer Projection> ? Projection : Value;
+
 type EmbeddedDocFunctions<
   DataModel extends GenericDataModel,
   Table extends TableNamesInDataModel<DataModel>,
@@ -83,7 +85,7 @@ type EmbeddedDocFunctions<
   [K in Field]: RegisteredQuery<
     "public",
     { id: GenericId<Table> },
-    Promise<DocFieldCapability<DocumentByName<DataModel, Table>[Field]>>
+    Promise<DocFieldCapability<FieldProjection<DocumentByName<DataModel, Table>[Field]>>>
   >;
 } & {
   [K in `${Field}Apply`]: RegisteredMutation<
@@ -144,8 +146,9 @@ export class Replicated<DataModel extends GenericDataModel> {
     RegisteredQuery<"public", never, unknown> | RegisteredMutation<"public", never, unknown>
   > {
     return {
-      [field]: this.query({
+      [field]: replicatedQuery(queryGeneric, this.installation, {
         merge: { [table]: [] },
+        opened: { [table]: [field] },
         args: { id: v.id(table) },
         returns: v.object({
           field: v.string(),
@@ -153,7 +156,7 @@ export class Replicated<DataModel extends GenericDataModel> {
           rowId: v.string(),
           table: v.string(),
         }),
-        handler: async (ctx, args) => {
+        handler: async (ctx: GenericQueryCtx<DataModel>, args: { id: GenericId<Table> }) => {
           await authorize(ctx, args.id);
           return docField(table, args.id, field);
         },

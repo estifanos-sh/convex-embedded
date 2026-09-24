@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
  */
 const engines = vi.hoisted(() => {
   const created: string[] = [];
+  let materialized = 0;
   /** The clock each checkpoint import was handed, `undefined` for a checkpoint folded without one. */
   const clocks: unknown[] = [];
   /**
@@ -74,10 +75,13 @@ const engines = vi.hoisted(() => {
       },
       groupHeights: () => inner?.groupHeights() ?? [],
       snapshot: () => inner?.snapshot() ?? new Uint8Array([sources, bytes]),
-      materialize: () => ({ sources, bytes }),
+      materialize: () => {
+        materialized += 1;
+        return { sources, bytes };
+      },
     };
   }
-  return { created, clocks, real, FieldEngine };
+  return { created, clocks, real, FieldEngine, materialized: () => materialized };
 });
 
 vi.mock("../../src/component/merge/engine", async (importOriginal) => {
@@ -982,6 +986,7 @@ async function commitEffect(input: {
   kind: "text" | "count" | "set" | "doc";
   actorId: string;
   intent: unknown;
+  paged?: boolean;
 }): Promise<CommitEffect> {
   const payload = new Uint8Array([1, 2, 3, 4]).buffer;
   return {
@@ -991,6 +996,7 @@ async function commitEffect(input: {
     rowId: "documents:1",
     field: input.field,
     kind: input.kind,
+    paged: input.paged ?? false,
     payload,
     hash: await bytesHash(payload),
     intent: input.intent,
@@ -1009,6 +1015,7 @@ async function structuralEffect(input: {
   context?: Array<{ actorId: string; counter: bigint; height: bigint }>;
   field?: string;
   requirements?: readonly Requirement[];
+  paged?: boolean;
 }): Promise<CommitEffect> {
   const epoch = input.epoch ?? 0n;
   const context = (input.context ?? []).map((leaf) => ({
@@ -1040,6 +1047,7 @@ async function structuralEffect(input: {
     rowId: "documents:1",
     field: input.field ?? "body",
     kind: "doc",
+    paged: input.paged ?? false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
@@ -1054,6 +1062,45 @@ async function settleEffects(effects: CommitEffect[]) {
 }
 
 describe("merge verification engine", () => {
+  test("records paged field updates without deriving the full value", async () => {
+    const store = database({});
+    const before = engines.materialized();
+    const effect = await commitEffect({
+      effectId: "paged:first",
+      field: "body",
+      kind: "doc",
+      paged: true,
+      actorId: SEED_ACTOR,
+      intent: { op: "initialize", value: {} },
+    });
+    await fn.invoke(commit, commitContext(store), { request: commitRequest([effect]) });
+    expect(engines.materialized()).toBe(before);
+    expect(store.table("fields")).toEqual([
+      expect.objectContaining({ field: "body", paged: true }),
+    ]);
+    expect(store.table("fields")[0]).not.toHaveProperty("value");
+    expect(store.table("effects")).toHaveLength(1);
+  });
+
+  test("does not let a later effect change a field's storage placement", async () => {
+    const store = database({});
+    const first = await structuralEffect({
+      effectId: "paged:first",
+      actorId: "00000000000000000000000000000042",
+      counter: 0n,
+      paged: true,
+    });
+    await fn.invoke(commit, commitContext(store), { request: commitRequest([first]) });
+    const next = await structuralEffect({
+      effectId: "inline:next",
+      actorId: "00000000000000000000000000000042",
+      counter: 1n,
+    });
+    await expect(
+      fn.invoke(commit, commitContext(store), { request: commitRequest([next], [], 2) }),
+    ).rejects.toThrow("kind, storage, or epoch");
+  });
+
   test("persists derived hosted lineages and reconciles each provisional identity once", async () => {
     const fixtureBytes = readFileSync(
       new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),

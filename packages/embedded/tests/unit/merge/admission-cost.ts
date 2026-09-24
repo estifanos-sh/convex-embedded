@@ -155,6 +155,7 @@ async function effect(bytes: Uint8Array, kind: MergeKind, effectId: string): Pro
     rowId: "documents:1",
     field: "body",
     kind,
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

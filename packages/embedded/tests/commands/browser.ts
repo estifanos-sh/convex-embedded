@@ -50,6 +50,10 @@ for (const lane of ["browser", "webkit"] as const) {
   runLane(lane, laneTestCounts[lane] - hosted, laneSkipCounts[lane] + hosted, ["--project", lane]);
 }
 
+for (const lane of ["paged-chromium", "paged-webkit"] as const) {
+  runLane(lane, laneTestCounts[lane], 0, ["--project", lane]);
+}
+
 rmSync(reportDir, { force: true, recursive: true });
 if (unhosted !== undefined) {
   const hosted = Object.values(laneHostedCounts).reduce((sum, count) => sum + count, 0);

@@ -184,7 +184,10 @@ impl Txn<'_> {
                 )?
                 .0;
             if let Some(effect) = effect {
-                out.push(merge_wire_op(effect)?);
+                out.push(merge_wire_op(
+                    effect,
+                    self.merge_paged(&value.table, &value.field)?,
+                )?);
             }
         }
         Ok(out)
@@ -215,6 +218,16 @@ impl Txn<'_> {
             .iter()
             .find(|declared| declared.field == field)
             .map(|declared| declared.kind))
+    }
+
+    fn merge_paged(&self, table: &str, field: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .store()
+            .def(table)?
+            .merge_fields
+            .iter()
+            .find(|declared| declared.field == field)
+            .is_some_and(|declared| declared.paged))
     }
 
     pub(super) fn capture_merge_wire_ops(
@@ -281,7 +294,7 @@ impl Txn<'_> {
                     "merge repository intent produced an empty update".to_owned(),
                 )
             })?;
-            out.push(merge_wire_op(effect)?);
+            out.push(merge_wire_op(effect, self.merge_paged(table, &op.field)?)?);
         }
         Ok(out)
     }

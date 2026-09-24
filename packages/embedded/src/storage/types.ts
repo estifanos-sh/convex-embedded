@@ -220,6 +220,7 @@ export interface CommitMergeWireOp {
   rowId: string;
   field: string;
   kind: MergeFieldKind;
+  paged: boolean;
   payload: string;
   hash: string;
   intentJson: string;

@@ -5,7 +5,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
-import { v } from "convex/values";
+import { v, type Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
@@ -24,7 +24,12 @@ import type { RemoteSurface, StoreSchema } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
-import { textField, type TextFieldCapability } from "../../src/schema/document";
+import {
+  docField,
+  textField,
+  type DocFieldCapability,
+  type TextFieldCapability,
+} from "../../src/schema/document";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
 import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
@@ -265,6 +270,75 @@ const listMergeDocuments = makeFunctionReference<
   Array<{ body: string; title: string }>
 >("documents:list");
 
+const pagedSchema = defineEmbeddedSchema({
+  documents: replicatedTable({
+    body: e.doc(v.object({ body: v.optional(v.any()) }), { storage: "paged" }),
+    title: v.string(),
+  }),
+});
+type PagedDataModel = DataModelFromSchemaDefinition<typeof pagedSchema>;
+const pagedFunctions = defineFunctions<PagedDataModel>().replicated;
+const pagedModules = {
+  create: pagedFunctions.mutation({
+    args: { title: v.string() },
+    handler: (ctx, args) => ctx.db.insert("documents", { title: args.title }),
+  }),
+  createPair: pagedFunctions.mutation({
+    args: { first: v.string(), second: v.string() },
+    handler: async (ctx, args) => {
+      await ctx.db.insert("documents", { title: args.first });
+      return ctx.db.insert("documents", { title: args.second });
+    },
+  }),
+  list: pagedFunctions.query({
+    args: {},
+    handler: (ctx) => ctx.db.query("documents").collect(),
+  }),
+  get: pagedFunctions.query({
+    args: { id: v.id("documents") },
+    handler: (ctx, { id }) => ctx.db.get("documents", id),
+  }),
+  body: pagedFunctions.query({
+    merge: { documents: [] },
+    args: { id: v.id("documents") },
+    handler: (_ctx, { id }) => docField("documents", id, "body"),
+  }),
+  bodyApply: pagedFunctions.mutation({
+    merge: { documents: [] },
+    args: { id: v.id("documents"), update: v.bytes() },
+    handler: async (ctx, { id, update }) => {
+      await ctx.db.field.merge("documents", id, "body", { update });
+      return null;
+    },
+  }),
+};
+const createPagedDocument = makeFunctionReference<"mutation", { title: string }, string>(
+  "documents:create",
+);
+const createPagedPair = makeFunctionReference<
+  "mutation",
+  { first: string; second: string },
+  string
+>("documents:createPair");
+const listPagedDocuments = makeFunctionReference<
+  "query",
+  Record<string, never>,
+  Array<{ body: DocFieldCapability<{ body?: Value }>; title: string }>
+>("documents:list");
+const pagedBody = makeFunctionReference<
+  "query",
+  { id: string },
+  DocFieldCapability<{ body?: Value }>
+>("documents:body");
+const getPagedDocument = makeFunctionReference<
+  "query",
+  { id: string },
+  { body: DocFieldCapability<{ body?: Value }>; title: string }
+>("documents:get");
+const pagedBodyApply = makeFunctionReference<"mutation", { id: string; update: ArrayBuffer }, null>(
+  "documents:bodyApply",
+);
+
 describe("current embedded client", () => {
   test("devtools resets only a failed local store before reopening the client", async () => {
     let starts = 0;
@@ -472,6 +546,169 @@ describe("current embedded client", () => {
       await field.close();
       expect(statuses).toEqual(["ready", "closed"]);
     } finally {
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("a watched frozen paged row returned directly can cross a worker boundary", async () => {
+    const path = Scratch.path(`convex-embedded-paged-proxy-${crypto.randomUUID()}.sqlite3`);
+    const client = new ConvexEmbeddedClient({
+      schema: pagedSchema,
+      modules: { documents: pagedModules },
+      path,
+      native: nativeModule(),
+    });
+    let stop: (() => void) | undefined;
+    try {
+      await client.open();
+      const id = await client.mutation(createPagedDocument, { title: "paged" });
+      const watch = client.watch(getPagedDocument, { id });
+      stop = watch.onUpdate(() => undefined);
+      await waitUntil(() => watch.localQueryResult() !== undefined);
+      const row = watch.localQueryResult();
+      expect(row?.body).toEqual(docField("documents", id, "body"));
+      expect(Object.isFrozen(row)).toBe(true);
+      expect(structuredClone(row)).toEqual(row);
+      const channel = new MessageChannel();
+      try {
+        const received = new Promise<unknown>((resolve) => {
+          channel.port2.onmessage = (event) => resolve(event.data);
+        });
+        channel.port1.postMessage(row);
+        await expect(received).resolves.toEqual(row);
+      } finally {
+        channel.port1.close();
+        channel.port2.close();
+      }
+    } finally {
+      stop?.();
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("refuses an over-envelope inline row before any write of its mutation lands", async () => {
+    const path = Scratch.path(`convex-embedded-inline-envelope-${crypto.randomUUID()}.sqlite3`);
+    const client = new ConvexEmbeddedClient({
+      schema: pagedSchema,
+      modules: { documents: pagedModules },
+      path,
+      native: nativeModule(),
+    });
+    try {
+      await client.open();
+      await expect(
+        client.mutation(createPagedPair, { first: "kept?", second: "x".repeat(1024 * 1024) }),
+      ).rejects.toThrow(/maximum size/);
+      await expect(client.query(listPagedDocuments, {})).resolves.toEqual([]);
+      await client.mutation(createPagedPair, { first: "a", second: "b" });
+      await expect(client.query(listPagedDocuments, {})).resolves.toHaveLength(2);
+    } finally {
+      await client.close();
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("keeps paged field content out of ordinary row reactivity and reopens bounded reads", async () => {
+    const path = Scratch.path(`convex-embedded-paged-field-${crypto.randomUUID()}.sqlite3`);
+    const native = nativeModule();
+    let client = new ConvexEmbeddedClient({
+      schema: pagedSchema,
+      modules: { documents: pagedModules },
+      path,
+      native,
+    });
+    let closeField: (() => Promise<void>) | undefined;
+    try {
+      await client.open();
+      const id = await client.mutation(createPagedDocument, { title: "paged" });
+      await expect(client.query(getPagedDocument, { id })).resolves.toMatchObject({
+        body: docField("documents", id, "body"),
+        title: "paged",
+      });
+      await expect(client.query(listPagedDocuments, {})).resolves.toEqual([
+        {
+          _creationTime: expect.any(Number),
+          _id: id,
+          body: docField("documents", id, "body"),
+          title: "paged",
+        },
+      ]);
+
+      const watch = client.watch(listPagedDocuments, {});
+      let rowUpdates = 0;
+      const stopRows = watch.onUpdate(() => {
+        rowUpdates += 1;
+      });
+      await waitUntil(() => watch.localQueryResult()?.length === 1);
+      const beforeContent = rowUpdates;
+
+      const field = await client.doc({
+        apply: pagedBodyApply,
+        args: { id },
+        capability: pagedBody,
+      });
+      closeField = () => field.close();
+      let fieldChanges = 0;
+      const stopField = field.change.subscribe({ listener: () => (fieldChanges += 1) });
+      const receipt = await field.author((group) => {
+        const body = group.text();
+        group.map.assign({ target: group.root, key: "body", value: body });
+        group.text.insert({ target: body, at: { type: "start" }, text: "durable text" });
+        return { body };
+      });
+      await field.flush();
+      await settleHost();
+      expect(fieldChanges).toBeGreaterThan(0);
+      expect(rowUpdates).toBe(beforeContent);
+      const rows = await client.query(listPagedDocuments, {});
+      expect(rows).toEqual([
+        {
+          _creationTime: expect.any(Number),
+          _id: id,
+          body: docField("documents", id, "body"),
+          title: "paged",
+        },
+      ]);
+      expect(JSON.stringify(rows)).not.toContain("durable text");
+
+      const opened = await field.container.get({ ref: { id: receipt.result.body, kind: "text" } });
+      if (!opened || opened.state !== "active") throw new Error("paged text is not active");
+      await expect(
+        opened.handle.list({ paginationOpts: { numItems: 1, cursor: null } }),
+      ).resolves.toMatchObject({ page: [{ text: "durable text" }] });
+
+      stopField();
+      stopRows();
+      await field.close();
+      closeField = undefined;
+      await client.close();
+      client = new ConvexEmbeddedClient({
+        schema: pagedSchema,
+        modules: { documents: pagedModules },
+        path,
+        native,
+      });
+      await client.open();
+      const reopenedField = await client.doc({
+        apply: pagedBodyApply,
+        args: { id },
+        capability: pagedBody,
+      });
+      closeField = () => reopenedField.close();
+      const body = await reopenedField.root.get({ key: "body" });
+      if (!body?.value || typeof body.value !== "object") {
+        throw new Error("reopened paged body is missing");
+      }
+      const reference = body.value as { id: typeof receipt.result.body; kind: "text" };
+      const reopened = await reopenedField.container.get({ ref: reference });
+      if (!reopened || reopened.state !== "active") throw new Error("reopened text is not active");
+      await expect(
+        reopened.handle.list({ paginationOpts: { numItems: 1, cursor: null } }),
+      ).resolves.toMatchObject({ page: [{ text: "durable text" }] });
+    } finally {
+      await closeField?.();
       await client.close();
       rmSync(path, { force: true });
     }

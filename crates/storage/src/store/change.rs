@@ -1328,6 +1328,7 @@ mod tests {
                         field: "body".to_owned(),
                         kind: MergeFieldKind::Doc,
                         optional: false,
+                        paged: false,
                         projection: None,
                         member: None,
                     }],

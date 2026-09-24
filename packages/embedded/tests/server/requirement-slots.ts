@@ -211,6 +211,7 @@ async function push(host: Host, authored: Frame, id: string): Promise<string> {
     actorId: authored.group.actorId,
     ...at,
     kind: "doc",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

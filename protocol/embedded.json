@@ -79,7 +79,7 @@
     "errors": ["EMBEDDED_PROTOCOL_MISMATCH"],
     "validators": {
       "pullArgs": "sha256:a0205f62a5df47be4f2d4122c5277d550f64031ecf29f8d306e01339c01a1158",
-      "pushArgs": "sha256:7ac556f2f167746a4f3e9202cc227d24be4801d9c6a1a92269827a505efb7f77",
+      "pushArgs": "sha256:e340662acf18c5d30939e25009c1700d99b2c67a7ec491fbef078dca139d0370",
       "uploadArgs": "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
       "pullReturns": "sha256:89703b1d04b4c5572f03a73348163538d6f0966654a7e34773638c4505e81440",
       "pushReturns": "sha256:5e828bb23da8d83653e5029e647d41a9cc63c3b7e895a74465830c461654c623",

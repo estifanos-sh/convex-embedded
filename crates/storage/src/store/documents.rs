@@ -664,6 +664,7 @@ impl Txn<'_> {
                     "rowId": op.row_id,
                     "field": op.field,
                     "kind": op.kind.as_wire(),
+                    "paged": op.paged,
                     "actorId": op.actor_id,
                     "hash": op.hash,
                     "intent": op.intent,

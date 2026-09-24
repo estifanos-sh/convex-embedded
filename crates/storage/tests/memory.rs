@@ -44,6 +44,7 @@ fn merge_schema() -> StoreSchema {
                 field: "body".into(),
                 kind: MergeFieldKind::Text,
                 optional: false,
+                paged: false,
                 projection: None,
                 member: None,
             }],

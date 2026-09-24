@@ -1,6 +1,15 @@
 import { v } from "convex/values";
-import type { GenericValidator, VArray, VFloat64, VString } from "convex/values";
+import type {
+  GenericValidator,
+  VArray,
+  VFloat64,
+  VLiteral,
+  VObject,
+  VString,
+  Value,
+} from "convex/values";
 
+import type { DocFieldValidatorValue } from "./document";
 import {
   fieldMeta,
   type EmbeddedAnnotatedValidator,
@@ -31,19 +40,38 @@ type Annotation<Meta extends EmbeddedFieldMeta> = Meta extends { merge: unknown 
   ? EmbeddedMergeValidator
   : unknown;
 
+type PagedFieldValidator<Projection extends Value> = VObject<
+  DocFieldValidatorValue<Projection>,
+  {
+    field: VString;
+    kind: VLiteral<"docField">;
+    rowId: VString;
+    table: VString;
+  }
+>;
+
+type PagedEmbeddedValue<T extends GenericValidator> = EmbeddedValue<T, "replicated", true> & {
+  readonly asOptional: never;
+};
+
 // Convex keeps `asOptional` off the declared surface, like `json`; the wrapper re-stamps the
 // optional copy so the annotation survives `v.optional`-style use.
 function annotate<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
   validator: T,
   meta: Meta,
+  allowOptional = true,
 ): EmbeddedAnnotatedValidator<T, Meta["placement"], Annotation<Meta>> {
   if (fieldMeta.decode(validator) !== undefined) {
     throw new Error("embedded field annotations cannot be combined");
   }
-  const optional: unknown = Reflect.get(validator, "asOptional");
-  if (typeof optional !== "function") throw new Error("validator has no asOptional");
+  const asOptional: unknown = Reflect.get(validator, "asOptional");
+  if (typeof asOptional !== "function") throw new Error("validator has no asOptional");
   Object.defineProperty(validator, "asOptional", {
-    value: () => annotate(optional.call(validator), meta),
+    value: allowOptional
+      ? () => annotate(asOptional.call(validator), meta)
+      : () => {
+          throw new Error("paged document fields cannot be optional");
+        },
   });
   Object.freeze(meta);
   return fieldMeta.write(validator, meta);
@@ -67,11 +95,37 @@ function count(): EmbeddedValue<VFloat64, "replicated", true> {
  */
 function doc<T extends GenericValidator & { isOptional: "required" }>(
   projection: T,
-): EmbeddedValue<T, "replicated", true> {
-  return annotate(projection, {
-    merge: { kind: "doc", projection: validatorJson(projection) },
-    placement: "replicated",
-  });
+): EmbeddedValue<T, "replicated", true>;
+function doc<T extends GenericValidator & { isOptional: "required" }>(
+  projection: T,
+  options: { storage: "paged" },
+): PagedEmbeddedValue<PagedFieldValidator<T["type"]>>;
+function doc<T extends GenericValidator & { isOptional: "required" }>(
+  projection: T,
+  options?: { storage: "paged" },
+):
+  | EmbeddedValue<T, "replicated", true>
+  | EmbeddedValue<PagedFieldValidator<T["type"]>, "replicated", true> {
+  const meta = {
+    merge: {
+      kind: "doc" as const,
+      projection: validatorJson(projection),
+      ...(options?.storage === "paged" ? { paged: true as const } : {}),
+    },
+    placement: "replicated" as const,
+  };
+  return options?.storage === "paged"
+    ? (annotate(
+        v.object({
+          field: v.string(),
+          kind: v.literal("docField"),
+          rowId: v.string(),
+          table: v.string(),
+        }) as PagedFieldValidator<T["type"]>,
+        meta,
+        false,
+      ) as PagedEmbeddedValue<PagedFieldValidator<T["type"]>>)
+    : annotate(projection, meta);
 }
 
 /**

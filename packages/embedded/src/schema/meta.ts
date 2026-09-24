@@ -33,7 +33,7 @@ export type EmbeddedFieldPlacement = "replicated" | "remote" | "local";
 export type EmbeddedMergeMeta =
   | { kind: "text" }
   | { kind: "count" }
-  | { kind: "doc"; projection: ValidatorJSON }
+  | { kind: "doc"; projection: ValidatorJSON; paged?: true }
   | { kind: "set"; member: ValidatorJSON };
 
 export type EmbeddedMergeKind = EmbeddedMergeMeta["kind"];

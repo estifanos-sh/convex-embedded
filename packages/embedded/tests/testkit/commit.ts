@@ -11,6 +11,7 @@ export type CommitEffect = {
   rowId: string;
   field: string;
   kind: "text" | "count" | "set" | "doc";
+  paged: boolean;
   payload: ArrayBuffer;
   hash: string;
   intent: unknown;

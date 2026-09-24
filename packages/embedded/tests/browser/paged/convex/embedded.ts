@@ -1,0 +1,12 @@
+import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
+
+import { components } from "../../../../../../convex/_generated/api";
+import { embeddedManifest } from "./embedded.generated";
+import schema from "./schema";
+
+const embedded = defineEmbedded({
+  component: components.embedded,
+  manifest: embeddedManifest,
+  schema,
+});
+export const { replicated } = embedded;

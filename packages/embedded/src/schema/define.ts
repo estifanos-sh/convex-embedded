@@ -43,6 +43,7 @@ import {
 import { sha256Text } from "../lib/sha";
 import { omitFields, sortJson } from "../lib/hash";
 import type { StoreSchema, TableDef } from "../storage/types";
+import type { DocFieldCapability } from "./document";
 
 /** Placement assigned to a table materialized by an embedded client. */
 export type EmbeddedTablePlacement = "replicated" | "local";
@@ -88,6 +89,11 @@ type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Ta
 type ValidatorPlacement<Value> =
   Value extends EmbeddedValidator<infer Placement> ? Placement : "replicated";
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
+type IsPaged<Value> = Value extends GenericValidator
+  ? Exclude<Value["type"], undefined> extends DocFieldCapability
+    ? true
+    : false
+  : false;
 type TableFields<Table> =
   Table extends TableDefinition<
     VObject<unknown, infer Fields, OptionalProperty, string>,
@@ -111,7 +117,9 @@ type TablePlacementType<Table> =
 type ServerFields<Fields extends EmbeddedFields> = {
   [
     Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
-      ? never
+      ? IsPaged<Fields[Field]> extends true
+        ? Field
+        : never
       : ValidatorPlacement<Fields[Field]> extends "local"
         ? never
         : Field
@@ -557,9 +565,25 @@ function root(path: string): string {
 function projectTableForServer(name: string, table: TableDefinition): TableDefinition {
   const fields = objectFields(table, name);
   const projected = Object.fromEntries(
-    Object.entries(fields).filter(([, field]) => {
+    Object.entries(fields).flatMap(([fieldName, field]) => {
       const meta = fieldMeta.decode(field);
-      return meta?.placement !== "local" && meta?.placement !== "replicated";
+      if (meta?.placement === "local") return [];
+      if (meta?.placement !== "replicated") return [[fieldName, field]];
+      return meta.merge.kind === "doc" && meta.merge.paged === true
+        ? [
+            [
+              fieldName,
+              v.optional(
+                v.object({
+                  field: v.string(),
+                  kind: v.literal("docField"),
+                  rowId: v.string(),
+                  table: v.string(),
+                }),
+              ),
+            ],
+          ]
+        : [];
     }),
   );
   let result: TableDefinition = defineTable(projected);

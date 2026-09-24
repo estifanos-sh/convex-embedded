@@ -26,6 +26,7 @@ fn open(path: &std::path::Path) -> EmbeddedStore {
                     kind: MergeFieldKind::Doc,
                     optional: false,
                     projection: None,
+                    paged: false,
                     member: None,
                 }],
                 local_fields: Vec::new(),

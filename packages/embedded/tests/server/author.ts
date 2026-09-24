@@ -49,6 +49,7 @@ async function device(
     actorId: hex(actor),
     ...at,
     kind,
+    paged: false,
     payload,
     hash: await bytesHash(payload),
     intent,

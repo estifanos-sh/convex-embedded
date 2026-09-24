@@ -239,6 +239,7 @@ async function effect(id: string, update: ArrayBuffer, effectId: string): Promis
     rowId: hostedId(id),
     field: "links",
     kind: "doc",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

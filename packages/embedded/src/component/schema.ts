@@ -71,6 +71,7 @@ export default defineSchema({
     rowId: v.string(),
     field: v.string(),
     kind: mergeKindValidator,
+    paged: v.optional(v.literal(true)),
     epoch: v.number(),
     detached: v.boolean(),
     createdAt: v.number(),

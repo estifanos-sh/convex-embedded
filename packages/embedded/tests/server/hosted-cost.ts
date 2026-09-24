@@ -80,6 +80,7 @@ class Typist {
       actorId: this.actorId,
       ...this.at,
       kind: "text",
+      paged: false,
       payload,
       hash,
       intent:
@@ -141,6 +142,7 @@ class Adder {
       actorId: this.actorId,
       ...this.at,
       kind: this.kind,
+      paged: false,
       payload,
       hash,
       intent:

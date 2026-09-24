@@ -562,6 +562,7 @@ async function effect(field: FieldName, update: ArrayBuffer, id: string): Promis
     rowId: hosted,
     field,
     kind: KIND[field],
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

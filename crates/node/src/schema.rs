@@ -43,6 +43,7 @@ pub struct JsLocalField {
 
 #[napi(object)]
 pub struct JsMergeField {
+    pub paged: Option<bool>,
     pub field: String,
     pub kind: String,
     pub optional: Option<bool>,
@@ -117,6 +118,7 @@ impl JsMergeField {
     pub(crate) fn decode(self) -> napi::Result<MergeFieldDef> {
         let kind = merge_field_kind(&self.kind)?;
         Ok(MergeFieldDef {
+            paged: self.paged.unwrap_or(false),
             field: self.field,
             kind,
             optional: self.optional.unwrap_or(false),

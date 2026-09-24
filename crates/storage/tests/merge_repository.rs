@@ -25,6 +25,7 @@ fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore
                     field: "body".to_owned(),
                     kind,
                     optional: false,
+                    paged: false,
                     projection: None,
                     member: None,
                 }],
@@ -188,6 +189,7 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
                 field: "body".to_owned(),
                 kind,
                 optional: false,
+                paged: false,
                 projection: None,
                 member: None,
             }],
@@ -360,6 +362,7 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
         field: "title".to_owned(),
         kind: MergeFieldKind::Text,
         optional: false,
+        paged: false,
         projection: None,
         member: None,
     });
@@ -442,6 +445,7 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
         field: "note".to_owned(),
         kind: MergeFieldKind::Doc,
         optional: false,
+        paged: false,
         projection: None,
         member: None,
     }];

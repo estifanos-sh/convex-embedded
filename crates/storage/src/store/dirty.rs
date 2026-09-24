@@ -220,7 +220,7 @@ impl Txn<'_> {
         }
         let ids = [id.to_owned()];
         let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
-        self.materialize_merge_row_with_manifests(fields, id, stored, &manifests)
+        self.materialize_merge_row_with_manifests(&table.name, fields, id, stored, &manifests)
     }
 
     pub(super) fn materialize_merge_rows_fields(
@@ -236,13 +236,20 @@ impl Txn<'_> {
         let manifests = self.merge_manifests_page_read(&table.name, &ids, fields)?;
         docs.iter()
             .map(|(id, stored)| {
-                self.materialize_merge_row_with_manifests(fields, id, stored, &manifests)
+                self.materialize_merge_row_with_manifests(
+                    &table.name,
+                    fields,
+                    id,
+                    stored,
+                    &manifests,
+                )
             })
             .collect()
     }
 
     fn materialize_merge_row_with_manifests(
         &self,
+        table: &str,
         fields: &[crate::types::MergeFieldDef],
         id: &str,
         stored: &str,
@@ -260,8 +267,23 @@ impl Txn<'_> {
         };
         let by_field = manifests.get(id);
         for field in fields {
-            let value = by_field
-                .and_then(|fields| fields.get(&field.field))
+            let manifest = by_field.and_then(|fields| fields.get(&field.field));
+            if field.paged {
+                if manifest.is_some() || !field.optional {
+                    set_json_path(
+                        &mut object,
+                        &field.field,
+                        serde_json::json!({
+                            "field": field.field,
+                            "kind": "docField",
+                            "rowId": id,
+                            "table": table,
+                        }),
+                    );
+                }
+                continue;
+            }
+            let value = manifest
                 .map(|manifest| self.merge_repository_value_for_manifest(manifest, field.kind))
                 .transpose()?
                 .flatten();

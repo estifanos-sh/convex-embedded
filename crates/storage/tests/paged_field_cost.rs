@@ -46,6 +46,7 @@ fn store() -> EmbeddedStore {
                     kind: MergeFieldKind::Doc,
                     optional: false,
                     projection: None,
+                    paged: false,
                     member: None,
                 }],
                 local_fields: Vec::new(),

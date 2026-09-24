@@ -90,6 +90,7 @@ export const mergeEffectValidator = v.object({
   rowId: v.string(),
   field: v.string(),
   kind: mergeKindValidator,
+  paged: v.boolean(),
   payload: v.bytes(),
   hash: v.string(),
   intent: v.union(

@@ -1,6 +1,43 @@
 import { record } from "../lib/record";
 import { hashValue } from "../lib/hash";
 import type { EmbeddedMergeKind } from "./meta";
+import type { DocFieldCapability } from "./document";
+import type {
+  DocumentByName,
+  GenericDataModel,
+  GenericDatabaseWriter,
+  TableNamesInDataModel,
+  WithoutSystemFields,
+} from "convex/server";
+import type { GenericId } from "convex/values";
+
+type PagedInsertValue<Value> = Value extends undefined
+  ? undefined
+  : Value extends DocFieldCapability
+    ? never
+    : Value extends ArrayBuffer | readonly unknown[]
+      ? Value
+      : Value extends object
+        ? EmbeddedInsertDocument<Value>
+        : Value;
+
+export type EmbeddedInsertDocument<Document> = {
+  [
+    Field in keyof Document as Exclude<Document[Field], undefined> extends DocFieldCapability
+      ? never
+      : Field
+  ]: PagedInsertValue<Document[Field]>;
+};
+
+export interface EmbeddedDatabaseWriter<DataModel extends GenericDataModel> extends Omit<
+  GenericDatabaseWriter<DataModel>,
+  "insert"
+> {
+  insert<Table extends TableNamesInDataModel<DataModel>>(
+    table: Table,
+    value: EmbeddedInsertDocument<WithoutSystemFields<DocumentByName<DataModel, Table>>>,
+  ): Promise<GenericId<Table>>;
+}
 
 /** The merge intents `ctx.db` accepts inside a mutation, hosted and embedded alike. */
 /** The intent a hosted job authors: the same shape a device carries for one field kind. */

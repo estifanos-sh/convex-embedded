@@ -2,7 +2,6 @@ import { EmbeddedUnsupportedError } from "../lib/error";
 import type {
   DocumentByName as Doc,
   GenericDatabaseReader,
-  GenericDatabaseWriter,
   GenericDataModel,
   SystemDataModel,
   TableNamesInDataModel,
@@ -22,8 +21,11 @@ import type {
 import { hashDocument } from "../lib/hash";
 import { fileMetadata } from "../storage/file";
 import { record } from "../lib/record";
+import { capability, docField } from "../schema/document";
 import { disclosedFields, type DisclosureMap } from "../schema/disclosure";
 import {
+  type EmbeddedDatabaseWriter,
+  type EmbeddedInsertDocument,
   type HostedAuthored,
   type HostedIntent,
   type MergeIntentWriter,
@@ -368,7 +370,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
  */
 export class Writer<DM extends GenericDataModel>
   extends Reader<DM>
-  implements GenericDatabaseWriter<DM>, MergeIntentWriter
+  implements EmbeddedDatabaseWriter<DM>, MergeIntentWriter
 {
   declare protected readonly store: WriterStore;
   readonly vars = { commitTs: commitTsPlaceholder };
@@ -442,13 +444,23 @@ export class Writer<DM extends GenericDataModel>
 
   insert<T extends TableNamesInDataModel<DM>>(
     table: T,
-    value: WithoutSystemFields<Doc<DM, T>>,
+    value: EmbeddedInsertDocument<WithoutSystemFields<Doc<DM, T>>>,
   ): Promise<Id<T>> {
     const { view, writes } = this;
     const id = this.ids.fresh(table);
-    const fields = record(value) ?? {};
-    assertNoSystemFieldConflict("insert", fields);
     const def = tableDef(this.schema, table, view);
+    const fields = { ...record(value) };
+    for (const merge of def.mergeFields ?? []) {
+      if (merge.kind !== "doc" || merge.paged !== true) continue;
+      const expected = docField(def.name, id, merge.field);
+      if (hasFieldPath(fields, merge.field)) {
+        throw new Error(
+          `insert: ${def.name}.${merge.field} docField capability is produced by the row address`,
+        );
+      }
+      assignFieldPath(fields, merge.field, expected);
+    }
+    assertNoSystemFieldConflict("insert", fields);
     if (view === "device" && def.placement !== "device") {
       throw new Error(`Local functions cannot insert replicated table ${String(table)}.`);
     }
@@ -575,12 +587,12 @@ export class Writer<DM extends GenericDataModel>
   private stage(
     def: TableDef,
     id: string,
-    data: Record<string, unknown>,
+    visible: Record<string, unknown>,
     creationTime: number,
     options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
     if (def.placement === "replicated") {
-      const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(data, field));
+      const forbidden = (def.localFields ?? []).find(({ field }) => Object.hasOwn(visible, field));
       if (forbidden !== undefined) {
         throw new Error(
           `Replicated document write contains device-only field ${def.name}.${forbidden.field}.`,
@@ -588,7 +600,14 @@ export class Writer<DM extends GenericDataModel>
       }
     }
     if (def.document)
-      validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
+      validateJson(visible, ordinaryDocument(def.document, mergeFields(def)), def.name);
+    const data = Value.clone(visible);
+    let paged = false;
+    for (const field of def.mergeFields ?? []) {
+      if (field.kind !== "doc" || field.paged !== true) continue;
+      paged = true;
+      assignFieldPath(data, field.field, {});
+    }
     const { writes } = this;
     writes.deletes.get(def.name)?.delete(id);
     let docWrites = writes.docWrites.get(def.name);
@@ -609,6 +628,11 @@ export class Writer<DM extends GenericDataModel>
         ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       },
     });
+    if (paged) {
+      let views = writes.deviceViews.get(def.name);
+      if (!views) writes.deviceViews.set(def.name, (views = new Map()));
+      views.set(id, { ...Value.clone(visible), _id: id, _creationTime: creationTime });
+    }
   }
 
   /** The table a merge intent targets, once the row and the field's declared kind admit it. */
@@ -665,6 +689,7 @@ export class Writer<DM extends GenericDataModel>
     const bytes = new Uint8Array(change.update);
     if (bytes.byteLength === 0) throw new Error(`field.merge: update must not be empty`);
     const update = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const paged = pagedMerge(def, field);
     // An undisclosed field with a manifest never renders here: its seed is ignored once the field
     // holds history, and nothing this function can read shows its value, so staging the whole
     // projection would cost the size of the field on every group.
@@ -683,20 +708,22 @@ export class Writer<DM extends GenericDataModel>
       });
       return;
     }
-    const seeded = await this.read(table, id, { field }, false);
+    const seeded = paged ? current : await this.read(table, id, { field }, false);
     if (!seeded) throw new Error(`field.merge: document not found: ${id}`);
     const op: MergeOp = {
       table: def.name,
       id,
       field,
-      seed: mergeSeed(seeded, field, kind),
+      seed: paged ? {} : mergeSeed(seeded, field, kind),
       kind: "field.merge",
       update,
     };
-    const projection = await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
-      ...this.writes.mergeOps,
-      op,
-    ]);
+    const projection = paged
+      ? docField(def.name, id, field)
+      : await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
+          ...this.writes.mergeOps,
+          op,
+        ]);
     this.contribute(def, seeded, field, projection, op, op.seed);
   }
 
@@ -818,6 +845,11 @@ function mergeKind(def: TableDef, field: string): MergeKind | undefined {
   return def.mergeFields?.find((candidate) => candidate.field === field)?.kind;
 }
 
+function pagedMerge(def: TableDef, field: string): boolean {
+  const merge = def.mergeFields?.find((candidate) => candidate.field === field);
+  return merge?.kind === "doc" && merge.paged === true;
+}
+
 function mergeSeed(document: Record<string, unknown>, field: string, kind: MergeKind): unknown {
   const value = fieldValue(document, field);
   return Value.clone(value === undefined ? emptyMergeValue(kind) : value);
@@ -829,6 +861,15 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
   for (const meta of def.mergeFields ?? []) {
     const initial = fieldValue(value, meta.field);
     if (initial === undefined) continue;
+    if (
+      meta.kind === "doc" &&
+      meta.paged === true &&
+      capability(initial, "docField") === undefined
+    ) {
+      throw new Error(
+        `insert: ${def.name}.${meta.field} paged document must be its docField capability`,
+      );
+    }
     if (meta.kind === "count" && (typeof initial !== "number" || !Number.isFinite(initial))) {
       throw new Error(`insert: ${def.name}.${meta.field} initial count must be a finite number`);
     }
@@ -839,6 +880,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
     }
     if (
       meta.kind === "doc" &&
+      meta.paged !== true &&
       (typeof initial !== "object" ||
         initial === null ||
         Array.isArray(initial) ||
@@ -895,6 +937,28 @@ function withValueAtPath(
   }
   Value.put(cursor, last, Value.clone(next));
   return root;
+}
+
+function hasFieldPath(value: Record<string, unknown>, field: string): boolean {
+  const segments = field.split(".");
+  const last = segments.pop();
+  if (last === undefined) return false;
+  let cursor: Record<string, unknown> | undefined = value;
+  for (const segment of segments) cursor = Value.plain(cursor?.[segment]);
+  return cursor !== undefined && Object.hasOwn(cursor, last);
+}
+
+function assignFieldPath(value: Record<string, unknown>, field: string, next: unknown): void {
+  const segments = field.split(".");
+  const last = segments.pop();
+  if (last === undefined) return;
+  let cursor = value;
+  for (const segment of segments) {
+    const child = Value.plain(cursor[segment]);
+    cursor[segment] = child ?? {};
+    cursor = cursor[segment] as Record<string, unknown>;
+  }
+  cursor[last] = Value.clone(next);
 }
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {

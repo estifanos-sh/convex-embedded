@@ -450,8 +450,89 @@ describe("server surface", () => {
     await pull(ctx, { request });
     expect(
       rowsSeen[0],
-      "a capability the query hands out discloses its field for replication",
-    ).toEqual([expect.not.objectContaining({ disclosedFields: expect.anything() })]);
+      "ordinary query results do not turn a stable capability address into content reactivity",
+    ).toEqual([expect.objectContaining({ mergeFields: ["body"], disclosedFields: [] })]);
+  });
+
+  test("returns paged addresses without materializing or subscribing an ordinary row query", async () => {
+    const pagedSchema = defineEmbeddedSchema({
+      documents: replicatedTable({
+        body: e.doc(v.object({ title: v.optional(v.string()) }), { storage: "paged" }),
+        owner: v.string(),
+      }),
+    });
+    const embedded = defineEmbedded({ component, schema: pagedSchema });
+    const body = docField("documents", "documents:1", "body");
+    const document = {
+      _id: "documents:1",
+      _creationTime: 1,
+      body,
+      owner: "owner-1",
+    };
+    const read = embedded.replicated.query({
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
+    });
+    let materializeCalls = 0;
+    const result = await fn.invoke(
+      read,
+      {
+        ...documentQueryContext(document),
+        runQuery: async (reference: unknown) => {
+          if (reference === component.protocol.materialize) materializeCalls += 1;
+          throw new Error("Unexpected query.");
+        },
+      },
+      {
+        embeddedTransport: {
+          kind: "capture",
+          installation,
+          stack: [],
+          topLevel: true,
+        },
+      },
+    );
+
+    expect(materializeCalls).toBe(0);
+    expect(at(result, "result", "body")).toEqual(body);
+    expect(at(result, "rows")).toEqual([
+      expect.objectContaining({
+        disclosedFields: [],
+        fields: document,
+        mergeFields: ["body"],
+      }),
+    ]);
+    expect(at(result, "rows", 0)).not.toHaveProperty("openedFields");
+
+    const { body: open } = embedded.replicated.doc("documents", "body", {
+      authorize: async (ctx, id) => {
+        if ((await ctx.db.get("documents", id)) === null) throw new Error("missing");
+      },
+    });
+    const opened = await fn.invoke(
+      open,
+      {
+        ...documentQueryContext(document),
+        runQuery: async () => {
+          throw new Error("Unexpected query.");
+        },
+      },
+      {
+        id: document._id,
+        embeddedTransport: {
+          kind: "capture",
+          installation,
+          stack: [],
+          topLevel: true,
+        },
+      },
+    );
+    expect(at(opened, "result")).toEqual(body);
+    expect(at(opened, "rows")).toEqual([
+      expect.objectContaining({ openedFields: ["body"], mergeFields: ["body"] }),
+    ]);
+    expect(at(opened, "rows", 0)).not.toHaveProperty("disclosedFields");
   });
 
   test("reports a causal read outside captured app-query membership as stale", async () => {

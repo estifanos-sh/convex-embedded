@@ -28,6 +28,7 @@ async function first(at: Address, effectId: string): Promise<MergeEffect> {
     actorId: ACTOR,
     ...at,
     kind: "text",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

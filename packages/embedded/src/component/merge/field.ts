@@ -364,13 +364,14 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     at: Address,
     kind: MergeKind,
     epoch: number,
-    slots = false,
+    { slots = false, paged = false }: { readonly slots?: boolean; readonly paged?: boolean } = {},
   ): Promise<Field> {
     const id = await this.ctx.db.insert("fields", {
       table: at.table,
       rowId: at.rowId,
       field: at.field,
       kind,
+      ...(paged ? { paged: true as const } : {}),
       epoch,
       detached: false,
       ...(slots ? { slotsEpoch: epoch } : {}),

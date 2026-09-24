@@ -34,6 +34,7 @@ async function effect(at: Address, authored: Frame, id: string): Promise<MergeEf
     actorId: hex(authored.actor),
     ...at,
     kind: "doc",
+    paged: false,
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },

@@ -20,6 +20,7 @@ fn schema() -> StoreSchema {
                     kind: MergeFieldKind::Text,
                     optional: false,
                     projection: None,
+                    paged: false,
                     member: None,
                 },
                 MergeFieldDef {
@@ -27,6 +28,7 @@ fn schema() -> StoreSchema {
                     kind: MergeFieldKind::Text,
                     optional: false,
                     projection: None,
+                    paged: false,
                     member: None,
                 },
             ],

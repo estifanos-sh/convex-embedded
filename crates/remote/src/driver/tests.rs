@@ -3521,6 +3521,7 @@ fn documents_merge_schema() -> storage::StoreSchema {
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
                 optional: false,
+                paged: false,
                 projection: None,
                 member: None,
             }],

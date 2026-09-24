@@ -5,6 +5,7 @@ import { benchProject } from "./config/bench.js";
 import { browserProject } from "./config/browser.js";
 import { webkitProject } from "./config/webkit.js";
 import { pagedFieldBrowserProject, pagedFieldWebkitProject } from "./config/paged-field.js";
+import { pagedProjects } from "./config/paged.js";
 import {
   causalProject,
   costProject,
@@ -33,6 +34,7 @@ export default defineConfig({
       webkitProject,
       pagedFieldBrowserProject,
       pagedFieldWebkitProject,
+      ...pagedProjects,
     ],
   },
 });

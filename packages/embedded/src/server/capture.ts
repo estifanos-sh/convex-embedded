@@ -14,6 +14,7 @@ import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
+import { docField } from "../schema/document";
 import { ProjectedQuery } from "./hosted";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure, QueryRow } from "./query";
@@ -101,6 +102,8 @@ export class Capture implements HostedWriter {
     this.assertReplicatedWrite(table, value);
     this.assertHostedMergeInsert(table, value);
     const id = await this.writer().insert(table, this.plainValue(table, value));
+    const capabilities = this.pagedCapabilities(table, id);
+    if (Object.keys(capabilities).length > 0) await this.writer().patch(table, id, capabilities);
     this.recordInitialMerge(table, id, value);
     const key = memberKey(table, id);
     if (!this.touched.has(key)) {
@@ -138,7 +141,11 @@ export class Capture implements HostedWriter {
     const replaced = restore
       ? value
       : this.withPreservedRemoteMerge(table, value, await this.row(table, id));
-    await this.writer().replace(table, id, this.plainValue(table, replaced));
+    await this.writer().replace(
+      table,
+      id,
+      this.withPagedCapabilities(table, id, this.plainValue(table, replaced)),
+    );
     this.rows.delete(memberKey(table, id));
     if (restore) this.restoreGrants.delete(memberKey(table, id));
   }
@@ -186,14 +193,20 @@ export class Capture implements HostedWriter {
     const rows = values.map((value) => projectWireDoc(this.installation.placements, table, value));
     const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
     const fields = disclosedFields(this.disclosure, table, declared);
+    const paged = new Set(
+      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
+        merge.kind === "doc" && merge.paged === true ? [field] : [],
+      ),
+    );
+    const hydratedFields = fields.filter((field) => !paged.has(field));
     const required = new Map(
       [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
-        merge.optional !== true && fields.includes(field) ? [[field, merge.kind]] : [],
+        merge.optional !== true && hydratedFields.includes(field) ? [[field, merge.kind]] : [],
       ),
     );
     const missing = rows.flatMap((row) =>
       typeof row._id === "string" && !this.overlays.has(memberKey(table, row._id))
-        ? [{ table, rowId: row._id, fields }]
+        ? [{ table, rowId: row._id, fields: hydratedFields }]
         : [],
     );
     // The component materializes a bounded number of rows and fields per read; a wider page is
@@ -202,10 +215,10 @@ export class Capture implements HostedWriter {
       1,
       Math.min(
         MAX_MATERIALIZE_ROWS,
-        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, fields.length)),
+        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, hydratedFields.length)),
       ),
     );
-    for (let start = 0; fields.length > 0 && start < missing.length; start += batch) {
+    for (let start = 0; hydratedFields.length > 0 && start < missing.length; start += batch) {
       const rows = missing.slice(start, start + batch);
       const hydrated = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
         rows,
@@ -222,6 +235,9 @@ export class Capture implements HostedWriter {
       if (typeof row._id !== "string" || typeof row._creationTime !== "number") return row;
       const key = memberKey(table, row._id);
       const materialized = { ...row, ...this.overlays.get(key) };
+      for (const field of paged) {
+        assignFieldPath(materialized, field, docField(table, row._id, field));
+      }
       for (const [field, value] of this.initialMerge.get(key) ?? []) {
         assignFieldPath(materialized, field, value);
       }
@@ -231,17 +247,17 @@ export class Capture implements HostedWriter {
           table,
           rowId: row._id,
           fields: visible,
-          // Replication scope: a client that subscribes to this table replicates every declared
-          // merge field, so a second client holds the body manifest without any query asking for
-          // it. The disclosed `fields` above govern what this query returns and materialises, and
-          // which fields' history the pull carries.
+          // Paged addresses remain outside pull scope until a field query names them in
+          // openedFields.
           mergeFields: declared,
           mergeKinds: declared.map((field) => {
             const definition = this.installation.mergeFields.get(table)?.get(field);
             if (definition === undefined) throw new Error(`Unknown merge field ${table}.${field}.`);
             return definition.kind;
           }),
-          ...(hidesMergeFields(declared, fields) ? { disclosedFields: fields } : {}),
+          ...(hidesMergeFields(declared, hydratedFields)
+            ? { disclosedFields: hydratedFields }
+            : {}),
         });
         this.assertBound();
       }
@@ -406,6 +422,26 @@ export class Capture implements HostedWriter {
     return plain;
   }
 
+  private pagedCapabilities(table: string, id: string): GenericDocument {
+    const value: GenericDocument = {};
+    for (const [field, merge] of this.installation.mergeFields.get(table) ?? []) {
+      if (merge.kind === "doc" && merge.paged === true) {
+        assignFieldPath(value, field, docField(table, id, field));
+      }
+    }
+    return value;
+  }
+
+  private withPagedCapabilities<T extends GenericDocument>(table: string, id: string, value: T): T {
+    const next = { ...value };
+    for (const [field, merge] of this.installation.mergeFields.get(table) ?? []) {
+      if (merge.kind === "doc" && merge.paged === true) {
+        assignFieldPath(next, field, docField(table, id, field));
+      }
+    }
+    return next;
+  }
+
   private withPreservedRemoteMerge(
     table: string,
     value: GenericDocument,
@@ -423,7 +459,9 @@ export class Capture implements HostedWriter {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
-    for (const [field, { kind }] of declared) {
+    for (const [field, merge] of declared) {
+      if (merge.kind === "doc" && merge.paged === true) continue;
+      const { kind } = merge;
       const initialValue = fieldValue(value, field);
       if (
         initialValue !== undefined &&
