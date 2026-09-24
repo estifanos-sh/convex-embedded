@@ -1,0 +1,628 @@
+import { ConvexError } from "convex/values";
+import { describe, expect, test } from "vitest";
+
+import { FieldEngine } from "../../src/component/merge/engine";
+import { bytesHash } from "../../src/lib/hash";
+import type { FieldValue, GroupId, TextRun, TreeEntry } from "../../src/merge/binding";
+import { Update } from "../../src/merge/frame";
+import { hex } from "../../src/merge/identity";
+import type { PlanGroup, PlanScalarRun } from "../../src/merge/plan";
+import { tables, Writer } from "../../src/runtime/database";
+import { Ids } from "../../src/runtime/doc";
+import { Field } from "../../src/runtime/field";
+import { Staged } from "../../src/runtime/transaction";
+import type { NativeStore } from "../../src/storage/native";
+import type { Store } from "../../src/storage/store";
+import type { StoreSchema } from "../../src/storage/types";
+import { Host, type Cost, type MergeEffect } from "../testkit/hosted";
+import { branded } from "../testkit/id";
+import { ref } from "../testkit/merge/container";
+import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { temporaryPath as tmp } from "../testkit/runtime";
+import { forged } from "../testkit/value";
+
+/**
+ * The structured-editor workload. The document's outline is a tree whose nodes are blocks; a list
+ * or table is a block whose children are its items or cells. Each block's data is a map, sharded
+ * over the root, holding its kind, its heading title, and its own text container. A move changes
+ * a block's place in the tree, never its node, map, or text. A split moves the tail of a block's
+ * text into a new block; a merge appends a block's whole text to another, standing on the text it
+ * read, and retires it. A text container is the scope of its marks.
+ */
+const schema: StoreSchema = {
+  hash: "b".repeat(64),
+  tables: [
+    {
+      name: "documents",
+      placement: "replicated",
+      columns: [],
+      indexes: [],
+      mergeFields: [{ field: "doc", kind: "doc", projection: { type: "any" } }],
+    },
+  ],
+};
+const rowId = "documents|00000000000040008000000000000001";
+const hosted = "documents:d1";
+const row = branded("documents", rowId);
+/**
+ * Blocks per seed group: seven operations each, under the 256-operation group bound. It divides
+ * both measured sizes, so every seed group is the same size: an operation's host reads include
+ * its actor's previous group and the groups it names, and the cost compared is the document's.
+ */
+const CHUNK = 25;
+const SHARDS = 64;
+const block = (index: number) => `b${index}`;
+const shard = (id: string) => `m${Number(id.slice(1)) % SHARDS}`;
+type Group = PlanGroup<"map", FieldValue<unknown>>;
+type Node = TreeEntry<unknown, FieldValue<unknown>>;
+
+class World {
+  readonly host = new Host();
+  readonly log: Array<{ update: ArrayBuffer; origin: Device }> = [];
+  cost: Cost | undefined;
+  #effects = 0;
+
+  async publish(origin: Device, update: ArrayBuffer): Promise<void> {
+    const pushed = await this.host.push([
+      await effect(update.slice(0), `effect:${(this.#effects += 1)}`),
+    ]);
+    expect(pushed.result.outcome).toBe("applied");
+    this.cost = pushed.cost;
+    this.log.push({ update: update.slice(0), origin });
+  }
+
+  component(): unknown {
+    const engine = new FieldEngine();
+    for (const { update } of this.log) engine.replay(update);
+    return engine.materialize("doc");
+  }
+
+  async groups(): Promise<number> {
+    return await this.host.convex.run(async (ctx) => {
+      const held = await ctx.db
+        .query("fields")
+        .withIndex("by_table_and_rowid_and_field", (q) =>
+          q.eq("table", "documents").eq("rowId", hosted).eq("field", "doc"),
+        )
+        .unique();
+      if (held === null) return 0;
+      return (
+        await ctx.db
+          .query("groups")
+          .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+            q.eq("fieldId", held._id).eq("epoch", held.epoch),
+          )
+          .collect()
+      ).length;
+    });
+  }
+}
+
+class Device {
+  #delivered = 0;
+
+  private constructor(
+    readonly store: Store<NativeStore>,
+    readonly world: World,
+    readonly doc: Field<unknown, "map">,
+  ) {}
+
+  static async open(name: string, world: World): Promise<Device> {
+    const store = await openNativeStore(nativeModule().Store, tmp(`structured_${name}.db`));
+    await store.setup(schema);
+    await store.commit({
+      deletes: [],
+      docWrites: [{ table: "documents", id: rowId, data: { doc: {} }, cols: {}, creationTime: 1 }],
+      freshIds: [{ table: "documents", id: rowId }],
+      idMappings: [
+        {
+          table: "documents",
+          localId: rowId,
+          convexId: hosted,
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+    const holder: { device?: Device } = {};
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "documents", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        const device = holder.device ?? fail();
+        await world.publish(device, update);
+        await device.land(update);
+      },
+    );
+    const device = new Device(store, world, doc);
+    holder.device = device;
+    return device;
+  }
+
+  async land(update: ArrayBuffer): Promise<void> {
+    const staged = new Staged();
+    const writer = new Writer(this.store, tables(schema), new Ids(), staged);
+    await writer.field.merge("documents", row, "doc", { update });
+    await this.store.commit(staged.batch());
+  }
+
+  async sync(): Promise<void> {
+    for (; this.#delivered < this.world.log.length; this.#delivered += 1) {
+      const entry = this.world.log[this.#delivered];
+      if (entry === undefined || entry.origin === this) continue;
+      await this.land(entry.update);
+    }
+  }
+
+  async value(): Promise<unknown> {
+    return await this.store.merge.value.read({ table: "documents", rowId, field: "doc" });
+  }
+
+  async outline() {
+    const target = ref((await this.doc.root.get({ key: "outline" }))?.value, "tree");
+    const held = await this.doc.container.get({ ref: target });
+    if (!held || held.state !== "active") throw new Error("outline is not active");
+    return { target, handle: held.handle };
+  }
+
+  async children(parent: Node | null): Promise<Node[]> {
+    const { handle } = await this.outline();
+    const nodes: Node[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await handle.list({
+        parentNodeId: parent?.id ?? null,
+        paginationOpts: { numItems: 64, cursor },
+      });
+      nodes.push(...page.page);
+      if (page.isDone) return nodes;
+      cursor = page.continueCursor;
+    }
+  }
+
+  /** The block's node, searched from the root through `depth` levels. */
+  async node(id: string, depth = 2): Promise<Node> {
+    let level: Node[] = await this.children(null);
+    for (let step = 0; step <= depth; step += 1) {
+      const found = level.find(({ value }) => value === id);
+      if (found !== undefined) return found;
+      const next: Node[] = [];
+      for (const parent of level) next.push(...(await this.children(parent)));
+      level = next;
+    }
+    return fail();
+  }
+
+  async data(id: string) {
+    const shardRef = ref((await this.doc.root.get({ key: shard(id) }))?.value, "map");
+    const held = await this.doc.container.get({ ref: shardRef });
+    if (!held || held.state !== "active") throw new Error("shard is not active");
+    const entry = await held.handle.get({ key: id });
+    if (entry === null) return undefined;
+    const target = ref(entry.value, "map");
+    const map = await this.doc.container.get({ ref: target });
+    if (!map || map.state !== "active") return undefined;
+    return { shard: shardRef, target, handle: map.handle };
+  }
+
+  async text(id: string) {
+    const data = (await this.data(id)) ?? fail();
+    const target = ref((await data.handle.get({ key: "t" }))?.value, "text");
+    const held = await this.doc.container.get({ ref: target });
+    if (!held || held.state !== "active") throw new Error("text is not active");
+    const runs: Array<TextRun<unknown>> = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await held.handle.list({ paginationOpts: { numItems: 64, cursor } });
+      runs.push(...page.page);
+      if (page.isDone) break;
+      cursor = page.continueCursor;
+    }
+    return { target, handle: held.handle, runs, content: runs.map(({ text }) => text).join("") };
+  }
+
+  async close(): Promise<void> {
+    await this.doc.close();
+    await this.store.close();
+  }
+}
+
+/** Blocks `b0…` in order at the outline's root: every fifth a heading, the rest paragraphs. */
+async function seed(device: Device, count: number): Promise<void> {
+  await device.doc.author((group: Group) => {
+    group.map.assign({ target: group.root, key: "outline", value: group.tree() });
+    for (let index = 0; index < SHARDS; index += 1)
+      group.map.assign({ target: group.root, key: `m${index}`, value: group.map() });
+    return null;
+  });
+  const outline = (await device.outline()).target;
+  const shards = await Promise.all(
+    Array.from({ length: SHARDS }, async (_, index) =>
+      ref((await device.doc.root.get({ key: `m${index}` }))?.value, "map"),
+    ),
+  );
+  for (let start = 0; start < count; start += CHUNK) {
+    const end = Math.min(count, start + CHUNK);
+    await device.doc.author((group: Group) => {
+      for (let index = start; index < end; index += 1) {
+        const id = block(index);
+        const data = group.map();
+        const text = group.text();
+        group.map.assign({ target: (shards[index % SHARDS] ?? fail()).id, key: id, value: data });
+        group.map.assign({ target: data, key: "k", value: index % 5 === 0 ? "h" : "p" });
+        group.map.assign({ target: data, key: "t", value: text });
+        group.text.insert({ target: text, at: { type: "start" }, text: `${id} text` });
+        group.tree.insert({ target: outline.id, parent: null, at: { type: "end" }, value: id });
+      }
+      return null;
+    });
+  }
+}
+
+const runs = (read: Array<TextRun<unknown>>, from: number): PlanScalarRun[] => {
+  const out: PlanScalarRun[] = [];
+  let offset = 0;
+  for (const run of read) {
+    for (const scalars of run.scalars) {
+      const skip = Math.max(0, from - offset);
+      if (skip < scalars.count)
+        out.push({
+          operationId: forged(scalars.operationId),
+          scalarOffset: scalars.scalarOffset + skip,
+          count: scalars.count - skip,
+        });
+      offset += scalars.count;
+    }
+  }
+  return out;
+};
+
+async function type(device: Device, id: string, text: string) {
+  const { target } = await device.text(id);
+  return (group: Group) => {
+    group.text.insert({ target: target.id, at: { type: "end" }, text });
+    return null;
+  };
+}
+
+/** Move a block under `parent` (or to the root), keeping its node, data, and text. */
+async function move(device: Device, id: string, parent: string | null) {
+  const { target } = await device.outline();
+  const [node, into] = [await device.node(id), parent === null ? null : await device.node(parent)];
+  return (group: Group) => {
+    group.tree.move({
+      target: target.id,
+      node: node.id,
+      parent: into?.id ?? null,
+      at: { type: "end" },
+    });
+    return null;
+  };
+}
+
+/** Split `id` at `at`: the tail of its text moves into a new block `into` right after it. */
+async function split(device: Device, id: string, at: number, into: string) {
+  const { target: outline } = await device.outline();
+  const node = await device.node(id);
+  const { target, runs: read, content } = await device.text(id);
+  const tail = runs(read, at);
+  const shardRef = (await device.data(id))?.shard ?? fail();
+  const intoShard = ref((await device.doc.root.get({ key: shard(into) }))?.value, "map");
+  expect(shardRef).toBeDefined();
+  return (group: Group) => {
+    const data = group.map();
+    const text = group.text();
+    group.map.assign({ target: intoShard.id, key: into, value: data });
+    group.map.assign({ target: data, key: "k", value: "p" });
+    group.map.assign({ target: data, key: "t", value: text });
+    group.text.insert({ target: text, at: { type: "start" }, text: content.slice(at) });
+    group.text.retract({ target: target.id, scalars: tail });
+    group.tree.insert({
+      target: outline.id,
+      parent: node.parentNodeId,
+      at: { type: "after", anchor: node.positionId },
+      value: into,
+    });
+    return null;
+  };
+}
+
+/**
+ * Merge `from` into `into`: its whole text is appended, then it is retired. The merge stands on
+ * the text it read, so an edit to `from` it has not seen refuses it rather than being dropped.
+ */
+async function merge(device: Device, into: string, from: string) {
+  const { target: outline } = await device.outline();
+  const node = await device.node(from);
+  const source = await device.text(from);
+  const range = {
+    from: await source.handle.position.capture({ index: 0n, affinity: "left" }),
+    to: await source.handle.position.capture({
+      index: BigInt(Array.from(source.content).length),
+      affinity: "right",
+    }),
+  };
+  const seen = await device.doc.observation.get({ text: source.target, range });
+  const target = (await device.text(into)).target;
+  const data = (await device.data(from)) ?? fail();
+  return (group: Group) => {
+    group.require(seen, "members");
+    group.text.insert({ target: target.id, at: { type: "end" }, text: source.content });
+    group.tree.retract({ target: outline.id, node: node.id });
+    group.map.retract({ target: data.shard.id, key: from });
+    return null;
+  };
+}
+
+async function retitle(device: Device, id: string, title: string, basis?: string) {
+  const data = (await device.data(id)) ?? fail();
+  return (group: Group) => {
+    group.map.assign({
+      target: data.target.id,
+      key: "h",
+      value: title,
+      ...(basis === undefined ? {} : { basis }),
+    });
+    return null;
+  };
+}
+
+async function titles(device: Device, id: string) {
+  const data = (await device.data(id)) ?? fail();
+  return await data.handle.operation.list({
+    key: "h",
+    maximal: true,
+    paginationOpts: { numItems: 64, cursor: null },
+  });
+}
+
+async function undo(device: Device, targetGroupId: GroupId<unknown>) {
+  await device.doc.group.visibility.assign({ targetGroupId, visible: false });
+}
+
+const refused = (error: unknown) =>
+  error instanceof ConvexError &&
+  error.data.code === "EMBEDDED_INADMISSIBLE" &&
+  error.data.refusal === "requirementNotHeld";
+
+type Json = Record<string, unknown>;
+type Outline = { id: string; value: unknown; children: Outline[] };
+const blocksOf = (value: unknown): Record<string, Json> =>
+  Object.assign(
+    {},
+    ...Array.from(
+      { length: SHARDS },
+      (_, index) => ((value as Json)[`m${index}`] ?? {}) as Record<string, Json>,
+    ),
+  );
+const outlineOf = (value: unknown): Outline[] => ((value as Json).outline ?? []) as Outline[];
+const flat = (nodes: Outline[]): string[] =>
+  nodes.flatMap((node) => [String(node.value), ...flat(node.children)]);
+/** The document's text in outline order. */
+const prose = (value: unknown) => {
+  const blocks = blocksOf(value);
+  return flat(outlineOf(value))
+    .map((id) => {
+      const text = blocks[id]?.t;
+      return typeof text === "string" ? text : "";
+    })
+    .join("|");
+};
+
+describe("structured-editor workload", () => {
+  test("concurrent edits, nesting moves, and inserts converge, and blocks keep their identity", async () => {
+    const world = new World();
+    const a = await Device.open("converge_a", world);
+    const b = await Device.open("converge_b", world);
+    const job = await Device.open("converge_job", world);
+    await seed(a, 12);
+    await b.sync();
+    await job.sync();
+    const before = await a.node("b5");
+
+    await a.doc.author(await move(a, "b5", "b2"));
+    await a.doc.author(await type(a, "b3", " A"));
+    await b.doc.author(await type(b, "b5", " edited"));
+    await b.doc.author(await type(b, "b3", " B"));
+    await job.doc.author(await move(job, "b6", "b2"));
+
+    for (const device of [a, b, job]) await device.sync();
+    const values = await Promise.all([a, b, job].map((device) => device.value()));
+    for (const value of values) expect(value).toEqual(world.component());
+    const [value] = values;
+    const blocks = blocksOf(value);
+    expect(blocks.b5?.t).toBe("b5 text edited");
+    expect(String(blocks.b3?.t)).toMatch(/^b3 text( A B| B A)$/);
+    const list = outlineOf(value).find((node) => node.value === "b2") ?? fail();
+    expect(new Set(list.children.map((node) => node.value))).toEqual(new Set(["b5", "b6"]));
+    for (const device of [a, b, job]) {
+      const after = await device.node("b5");
+      expect(after.id).toEqual(before.id);
+      expect(after.positionId).not.toEqual(before.positionId);
+    }
+    for (const device of [a, b, job]) await device.close();
+  });
+
+  test("split and merge lose no text, even against concurrent edits; undo restores exactly", async () => {
+    const world = new World();
+    const a = await Device.open("split_a", world);
+    const b = await Device.open("split_b", world);
+    await seed(a, 6);
+    await b.sync();
+    const start = await a.value();
+
+    // A split concurrent with typing into the tail: every character survives, in one of the two.
+    const splitting = await split(a, "b1", 2, "b100");
+    await b.doc.author(await type(b, "b1", "!"));
+    const split1 = await a.doc.author(splitting);
+    await a.sync();
+    await b.sync();
+    const afterSplit = await a.value();
+    expect(await b.value()).toEqual(afterSplit);
+    const joined = `${String(blocksOf(afterSplit).b1?.t)}${String(blocksOf(afterSplit).b100?.t)}`;
+    expect(Array.from(joined).sort()).toEqual(Array.from("b1 text!").sort());
+    expect(flat(outlineOf(afterSplit)).slice(0, 3)).toEqual(["b0", "b1", "b100"]);
+
+    // A merge standing on the text it read is refused by an unseen edit, and lands nothing.
+    const merging = await merge(a, "b3", "b4");
+    await b.doc.author(await type(b, "b4", " late"));
+    const groups = await world.groups();
+    const held = await a.value();
+    await expect(a.doc.author(merging)).rejects.toSatisfy(refused);
+    expect(await world.groups()).toBe(groups);
+    expect(await a.value()).toEqual(held);
+    await a.sync();
+    await a.doc.author(await merge(a, "b3", "b4"));
+    await b.sync();
+    const merged = await b.value();
+    expect(merged).toEqual(await a.value());
+    expect(blocksOf(merged).b3?.t).toBe("b3 textb4 text late");
+    expect(blocksOf(merged).b4).toBeUndefined();
+    expect(flat(outlineOf(merged))).not.toContain("b4");
+
+    // Undo of the split restores b1 exactly and removes the block it made.
+    await undo(a, split1.id);
+    await b.sync();
+    const undone = await a.value();
+    expect(await b.value()).toEqual(undone);
+    expect(blocksOf(undone).b1?.t).toBe("b1 text!");
+    expect(blocksOf(undone).b100).toBeUndefined();
+    expect(prose(undone)).toBe(
+      prose(start).replace("b1 text", "b1 text!").replace("b3 text|b4 text", "b3 textb4 text late"),
+    );
+    expect(undone).toEqual(world.component());
+    await a.close();
+    await b.close();
+  });
+
+  test("a concurrent retitle is a conflict fact with both contributions until a basis-checked resolve", async () => {
+    const world = new World();
+    const a = await Device.open("title_a", world);
+    const b = await Device.open("title_b", world);
+    await seed(a, 6);
+    await b.sync();
+    await a.doc.author(await retitle(a, "b0", "Overview"));
+    await b.doc.author(await retitle(b, "b0", "Summary"));
+    await a.sync();
+    await b.sync();
+    for (const device of [a, b]) {
+      const conflict = await titles(device, "b0");
+      expect(conflict.total).toBe(2n);
+      expect(new Set(conflict.page.map(({ value }) => value))).toEqual(
+        new Set(["Overview", "Summary"]),
+      );
+    }
+    const read = (await titles(a, "b0")).basis;
+    await a.doc.author(await retitle(a, "b0", "Overview and summary", read));
+    await b.sync();
+    for (const device of [a, b]) {
+      const resolved = await titles(device, "b0");
+      expect(resolved.total).toBe(1n);
+      expect(resolved.page[0]?.value).toBe("Overview and summary");
+    }
+    await expect(b.doc.author(await retitle(b, "b0", "stale", read))).rejects.toThrow(/basis/);
+    expect(await a.value()).toEqual(await b.value());
+    await a.close();
+    await b.close();
+  });
+
+  test("marks are scoped to one block's text: a mark across two blocks is refused, and one per block lands", async () => {
+    const world = new World();
+    const a = await Device.open("marks_a", world);
+    await seed(a, 4);
+    const [one, two] = [await a.text("b1"), await a.text("b2")];
+    await expect(
+      a.doc.author((group: Group) => {
+        group.text.mark.assign({
+          target: one.target.id,
+          scalars: [...runs(one.runs, 0), ...runs(two.runs, 0)],
+          key: "bold",
+          value: true,
+          affinity: { start: "fixed", end: "fixed" },
+        });
+        return null;
+      }),
+    ).rejects.toThrow();
+    const bold = await a.doc.author((group: Group) => {
+      for (const text of [one, two])
+        group.text.mark.assign({
+          target: text.target.id,
+          scalars: runs(text.runs, 0),
+          key: "bold",
+          value: true,
+          affinity: { start: "fixed", end: "fixed" },
+        });
+      return null;
+    });
+    for (const id of ["b1", "b2"])
+      for (const run of (await a.text(id)).runs)
+        expect(run.marks.map(({ key }) => key)).toEqual(["bold"]);
+    await undo(a, bold.id);
+    for (const id of ["b1", "b2"])
+      for (const run of (await a.text(id)).runs) expect(run.marks).toEqual([]);
+    await a.close();
+  });
+
+  test("counted host cost per block operation does not follow the block count", async () => {
+    const costs: Record<number, Record<string, Cost>> = {};
+    for (const size of [100, 5_000]) {
+      const world = new World();
+      const device = await Device.open(`cost_${size}`, world);
+      await seed(device, size);
+      await world.host.folds();
+      const measure = async (operation: () => Promise<unknown>) => {
+        await operation();
+        return world.cost ?? fail();
+      };
+      costs[size] = {
+        type: await measure(async () => device.doc.author(await type(device, "b1", "x"))),
+        move: await measure(async () => device.doc.author(await move(device, "b3", "b2"))),
+        split: await measure(async () =>
+          device.doc.author(await split(device, "b7", 2, "b900000")),
+        ),
+        retitle: await measure(async () => device.doc.author(await retitle(device, "b10", "T"))),
+        merge: await measure(async () => device.doc.author(await merge(device, "b11", "b12"))),
+      };
+      await device.close();
+    }
+    console.table(
+      Object.entries(costs).flatMap(([size, measured]) =>
+        Object.entries(measured).map(([operation, cost]) => ({ size, operation, ...cost })),
+      ),
+    );
+    const small = costs[100] ?? fail();
+    const large = costs[5_000] ?? fail();
+    for (const operation of ["type", "move", "split", "retitle"]) {
+      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
+      expect(l.documentsWritten, operation).toBe(s.documentsWritten);
+      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
+      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
+    }
+    // A merge carries a requirement, judged on the folded field (the requirement finding).
+    const [s, l] = [small.merge ?? fail(), large.merge ?? fail()];
+    expect(l.documentsWritten, "merge").toBe(s.documentsWritten);
+    expect(l.bytesRead, "merge").toBeLessThanOrEqual(s.bytesRead * 256);
+  }, 1_800_000);
+});
+
+function fail(): never {
+  throw new Error("missing value");
+}
+
+async function effect(update: ArrayBuffer, id: string): Promise<MergeEffect> {
+  const frames = Update.frames(Update.decode(new Uint8Array(update)));
+  const payload = update.slice(0);
+  const hash = await bytesHash(payload);
+  return {
+    effectId: id,
+    actorId: hex(frames[0]?.actor ?? new Uint8Array(16)),
+    table: "documents",
+    rowId: hosted,
+    field: "doc",
+    kind: "doc",
+    payload,
+    hash,
+    intent: { op: "merge", updateHash: hash },
+  };
+}

@@ -175,6 +175,30 @@ at most 1 MiB. A canvas of this shape at 10k shapes fails at commit
 inside one field cannot lift it. A larger canvas needs several fields or rows, or a field whose
 value stays off the row.
 
+## Structured-editor workload
+
+`tests/storage/structured.ts` runs native devices and a job against the component under
+convex-test, which is the only acknowledger. The outline is a tree of blocks. A list or table is a
+block whose children are its items or cells. Each block's data is a map with its kind, its heading
+title, and its own text container.
+
+| Operation          | Sequential law                                       | Concurrent pairs                                                                                         | Invariant and retained facts                                                          | Identity and requirements                                   | Undo and scope                              | Host cost, 100 vs 5k blocks                                |
+| ------------------ | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------- | ---------------------------------------------------------- |
+| type               | the block's text gains the insert                    | two inserts at one block's end both land, in a converged order                                           | converges on every device and the component                                           | scalars keep their identity                                 | hiding the group                            | 9 documents, 26.8 KB at both                               |
+| move / nest        | the block moves under its new parent                 | concurrent nesting moves converge                                                                        | the block keeps its node, data, and text                                              | a move keeps the node                                       | hiding the move                             | 10 documents, 20.6 KB at both                              |
+| split              | the tail moves into a new block after it             | an insert into the tail during a split: every character survives in one of the two blocks                | no text lost                                                                          | the new block is a new node, map, and text                  | hiding the split restores the block exactly | 10 documents, 20.6 KB at both                              |
+| merge              | the source's text is appended and the source retires | an edit of the source unseen by the merge: refused `requirementNotHeld`, lands nothing; re-read lands it | no text lost                                                                          | requires the source's whole text range as read              | re-read and merge again                     | 15 to 27 documents; 34 KB to 1.28 MB (requirement finding) |
+| retitle (conflict) | the heading's title holds the value                  | two concurrent retitles: both are maximal contributions, on every device                                 | the conflict exposes both until resolved                                              | a resolve names the basis it read; a stale basis is refused | the resolve replaces both                   | 9 documents, 15.4 KB at both                               |
+| mark               | the scalars carry the mark                           | —                                                                                                        | a mark is scoped to one text container: one naming another block's scalars is refused | one mark per block for a cross-block selection              | hiding the group removes every block's mark | —                                                          |
+
+Red checks:
+
+- Without the merge's range requirement, the stale merge lands and drops the edit.
+- A split that does not carry the tail loses characters.
+
+The seed uses equal-size groups at both sizes: an operation's host reads include its actor's
+previous group and the groups it names.
+
 ## Explicit non-guarantees
 
 - **Outcome of a reclaimed replay.** A replica restored from an older copy of its store cannot
