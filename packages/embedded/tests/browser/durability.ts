@@ -6,6 +6,7 @@ import type {
   Ack,
   Recording,
   ReopenResult,
+  Shape,
   SyncFaultResult,
   Verdict,
   Workload,
@@ -91,11 +92,22 @@ async function certify(
   return verdict;
 }
 
-async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
-  const workload: Workload = {
-    ...workloads[name],
+const SHAPES: readonly Shape[] = ["plain", "vacuum", "rearrange", "cancel", "refuse"];
+
+/** Decodes one workload of `protocol/storage/crash.json`. */
+function named(name: keyof typeof workloads): Workload {
+  const shape = SHAPES.find((candidate) => candidate === workloads[name].shape);
+  if (shape === undefined) throw new Error(`${name}: unknown shape ${workloads[name].shape}`);
+  return {
+    commits: workloads[name].commits,
+    every: workloads[name].every,
     durability: workloads[name].durability === "full" ? "full" : "fence",
+    shape,
   };
+}
+
+async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {
+  const workload = named(name);
   const storageId = id(name);
   const recorder = spawn();
   try {
@@ -165,7 +177,7 @@ describe("OPFS crash images", () => {
     "a $durability commit whose WAL flush fails at $mode ends the store instance with a typed error, and its images reopen",
     async ({ durability, mode }) => {
       const storageId = id(`sync-${durability}-${mode}`);
-      const workload: Workload = { ...workloads.fence, durability };
+      const workload: Workload = { ...named("fence"), durability };
       const result = await once<SyncFaultResult>({ op: "syncFault", durability, mode, storageId });
       expect(result.trapped).toBe(false);
       expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");

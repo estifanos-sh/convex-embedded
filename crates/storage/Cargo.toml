@@ -46,7 +46,8 @@ uuid = { version = "1", features = ["rng-getrandom"] }
 
 [dev-dependencies]
 criterion = "0.5"
-# Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown.
+# Test-only: ALTER TABLE probes fail-closed setup; DDL extras exercise checkpoint teardown;
+# integrity_check certifies crash images.
 # Dev-dependency features are not unified into the shipped cdylib build (resolver = "2").
 turso_core = { version = "0.7", default-features = false, features = [
   "fs",
@@ -56,6 +57,7 @@ turso_core = { version = "0.7", default-features = false, features = [
   "ddl-extras",
   "sql-functions-full",
   "test_helper",
+  "integrity-check",
 ] }
 proptest = "1.11"
 insta = "1.48.0"

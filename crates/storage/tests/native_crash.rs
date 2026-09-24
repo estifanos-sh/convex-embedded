@@ -179,13 +179,29 @@ struct Workload {
     commits: i64,
     /// A checkpoint every `every` commits, alternating TRUNCATE and PASSIVE.
     every: i64,
-    vacuum: bool,
+    shape: Shape,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Shape {
+    Plain,
+    /// Every third checkpoint is followed by VACUUM.
+    Vacuum,
+    /// As `Vacuum`, and a table and index older than `t` and `c` are dropped before the first
+    /// VACUUM, so VACUUM moves the surviving roots and rewrites their schema rows.
+    Rearrange,
     /// Checkpoints run as the store runs them, `PRAGMA wal_checkpoint`, and each is first
     /// abandoned by a statement reset after its first step and then run again.
-    cancel: bool,
-    /// A table and index older than `t` and `c` are dropped before the first VACUUM, so VACUUM
-    /// moves the surviving roots and rewrites their schema rows.
-    rearrange: bool,
+    Cancel,
+    /// Every commit is followed by a `journal_mode` change to MVCC, which this build refuses.
+    Refuse,
+}
+
+impl Shape {
+    fn vacuum(self) -> bool {
+        matches!(self, Self::Vacuum | Self::Rearrange)
+    }
 }
 
 impl Workload {
@@ -228,6 +244,60 @@ fn scalar(connection: &Arc<Connection>, sql: &str) -> i64 {
         .unwrap_or(0)
 }
 
+fn rows(connection: &Arc<Connection>, sql: &str) -> Vec<Vec<turso_core::Value>> {
+    connection
+        .query(sql)
+        .unwrap()
+        .unwrap()
+        .run_collect_rows()
+        .unwrap()
+}
+
+/// The engine's integrity check agrees; every schema root is a distinct live page; and each index
+/// yields exactly the table's rows projected to its key, in key order.
+fn coherent(connection: &Arc<Connection>, label: &str) {
+    let check = rows(connection, "PRAGMA integrity_check");
+    assert_eq!(
+        check,
+        vec![vec![turso_core::Value::build_text("ok")]],
+        "{label}: integrity check"
+    );
+    let pages = scalar(connection, "PRAGMA page_count");
+    let schema = rows(
+        connection,
+        "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master WHERE rootpage > 0",
+    );
+    let mut roots: Vec<i64> = schema.iter().map(|row| row[3].as_int().unwrap()).collect();
+    roots.sort_unstable();
+    assert!(
+        roots.windows(2).all(|pair| pair[0] < pair[1])
+            && roots.iter().all(|root| (2..=pages).contains(root)),
+        "{label}: schema roots {roots:?} are not distinct live pages of {pages}"
+    );
+    for row in schema.iter().filter(|row| row[0].to_string() == "index") {
+        let Some(sql) = row
+            .get(4)
+            .map(ToString::to_string)
+            .filter(|sql| sql.contains('('))
+        else {
+            continue;
+        };
+        let table = row[2].to_string();
+        let key = &sql[sql.find('(').unwrap() + 1..sql.rfind(')').unwrap()];
+        let indexed = rows(
+            connection,
+            &format!("SELECT {key}, rowid FROM {table} ORDER BY {key}, rowid"),
+        );
+        let mut scanned = rows(connection, &format!("SELECT {key}, rowid FROM {table}"));
+        scanned.sort();
+        assert_eq!(
+            indexed, scanned,
+            "{label}: index {} diverges from {table}",
+            row[1]
+        );
+    }
+}
+
 fn schema(connection: &Arc<Connection>) {
     connection
         .execute("CREATE TABLE IF NOT EXISTS t (k INTEGER PRIMARY KEY, pad TEXT)")
@@ -251,11 +321,13 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
         kill,
         synced,
     });
-    let (_db, connection) = open(io, &dir.join("store.db"), workload.vacuum);
+    let (_db, connection) = open(io, &dir.join("store.db"), workload.shape.vacuum());
     if workload.durability == Durability::Full {
         connection.execute("PRAGMA synchronous = FULL").unwrap();
     }
-    if workload.rearrange && scalar(&connection, "SELECT COUNT(*) FROM sqlite_master") == 0 {
+    if workload.shape == Shape::Rearrange
+        && scalar(&connection, "SELECT COUNT(*) FROM sqlite_master") == 0
+    {
         connection
             .execute("CREATE TABLE s (k INTEGER PRIMARY KEY, pad TEXT)")
             .unwrap();
@@ -295,6 +367,11 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
         // kill between them leaves a fragment the next child's first ack is appended to.
         acks.write_all(format!("{key}\n").as_bytes()).unwrap();
         acks.sync_all().unwrap();
+        if workload.shape == Shape::Refuse {
+            let before = operations.load(Ordering::SeqCst);
+            assert!(connection.execute("PRAGMA journal_mode = mvcc").is_err());
+            assert_eq!(operations.load(Ordering::SeqCst), before);
+        }
         if key % workload.every == 0 {
             checkpoints += 1;
             let mode = if checkpoints % 2 == 0 {
@@ -302,7 +379,7 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
             } else {
                 TRUNCATE
             };
-            if workload.cancel {
+            if workload.shape == Shape::Cancel {
                 let sql = if mode == PASSIVE {
                     "PRAGMA wal_checkpoint(PASSIVE)"
                 } else {
@@ -315,8 +392,8 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
             } else {
                 connection.checkpoint(mode).unwrap();
             }
-            if workload.vacuum && checkpoints % 3 == 0 {
-                if workload.rearrange {
+            if workload.shape.vacuum() && checkpoints % 3 == 0 {
+                if workload.shape == Shape::Rearrange {
                     connection.execute("DROP TABLE IF EXISTS s").unwrap();
                     connection
                         .execute("CREATE INDEX IF NOT EXISTS t_pad ON t (pad)")
@@ -380,7 +457,11 @@ fn certify(dir: &Path, workload: Workload, label: &str) -> i64 {
     let acked = acknowledged(dir);
     let path = dir.join("store.db");
     let rows = {
-        let (_db, connection) = open(Arc::new(PlatformIO::new().unwrap()), &path, workload.vacuum);
+        let (_db, connection) = open(
+            Arc::new(PlatformIO::new().unwrap()),
+            &path,
+            workload.shape.vacuum(),
+        );
         let tables = scalar(
             &connection,
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('t', 'c')",
@@ -397,6 +478,14 @@ fn certify(dir: &Path, workload: Workload, label: &str) -> i64 {
         } else {
             (0, 0, 0)
         };
+        if workload.shape.vacuum() {
+            coherent(&connection, label);
+        }
+        assert_eq!(
+            rows(&connection, "PRAGMA journal_mode"),
+            vec![vec![turso_core::Value::build_text("wal")]],
+            "{label}: journal mode"
+        );
         schema(&connection);
         assert_eq!(count, max, "{label}: rows are not one gapless prefix");
         assert_eq!(counter, max, "{label}: a transaction landed in part");
@@ -416,7 +505,14 @@ fn certify(dir: &Path, workload: Workload, label: &str) -> i64 {
         connection.checkpoint(TRUNCATE).unwrap();
         max
     };
-    let (_db, connection) = open(Arc::new(PlatformIO::new().unwrap()), &path, workload.vacuum);
+    let (_db, connection) = open(
+        Arc::new(PlatformIO::new().unwrap()),
+        &path,
+        workload.shape.vacuum(),
+    );
+    if workload.shape.vacuum() {
+        coherent(&connection, label);
+    }
     assert_eq!(
         scalar(&connection, "SELECT COUNT(*) FROM t"),
         rows + 1,
@@ -544,6 +640,49 @@ fn a_store_survives_asynchronous_kills() {
     }
     eprintln!("async: {rounds} kills, {recovered} rows recovered at the end");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_store_that_refuses_mvcc_survives_a_kill_at_every_file_operation() {
+    let (total, killed) = sweep("refuse");
+    eprintln!("refuse: {killed} kills over {total} file operations");
+    assert!(killed > 0);
+}
+
+#[test]
+fn coherence_refuses_an_index_that_lost_its_entries() {
+    let dir = scratch("coherence");
+    let path = dir.join("store.db");
+    let (root, size) = {
+        let (_db, connection) = open(Arc::new(PlatformIO::new().unwrap()), &path, true);
+        schema(&connection);
+        connection.execute("CREATE INDEX t_pad ON t (pad)").unwrap();
+        for key in 1..=20 {
+            connection
+                .execute(format!("INSERT INTO t VALUES ({key}, 'p{key}')"))
+                .unwrap();
+        }
+        connection.checkpoint(TRUNCATE).unwrap();
+        coherent(&connection, "intact");
+        (
+            scalar(
+                &connection,
+                "SELECT rootpage FROM sqlite_master WHERE name = 't_pad'",
+            ),
+            scalar(&connection, "PRAGMA page_size"),
+        )
+    };
+    let mut bytes = fs::read(&path).unwrap();
+    let cells = usize::try_from((root - 1) * size + 3).unwrap();
+    bytes[cells..cells + 2].fill(0);
+    fs::write(&path, bytes).unwrap();
+    let (_db, connection) = open(Arc::new(PlatformIO::new().unwrap()), &path, true);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        coherent(&connection, "cut");
+    }));
+    drop(connection);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(refused.is_err());
 }
 
 #[test]

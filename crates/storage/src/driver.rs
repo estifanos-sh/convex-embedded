@@ -345,6 +345,34 @@ mod tests {
         assert!(!driver.transaction_active());
     }
 
+    /// The store owns WAL maintenance, so the engine's auto-checkpoint never runs on a product
+    /// store: past twice the engine's 1000-frame threshold nothing is backfilled into the database
+    /// file and the WAL is never reset.
+    #[test]
+    fn a_product_store_never_auto_checkpoints() {
+        let path = std::env::temp_dir().join(format!("{}-auto-checkpoint", uuid::Uuid::new_v4()));
+        let driver = Driver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
+        driver
+            .execute("CREATE TABLE auto (id INTEGER PRIMARY KEY) STRICT", [])
+            .expect("create table");
+        let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+        let mut frames = driver.wal_frames().unwrap();
+        for id in 1..=2_100 {
+            driver
+                .execute("INSERT INTO auto VALUES (?)", [Value::from_i64(id)])
+                .expect("insert row");
+            let next = driver.wal_frames().unwrap();
+            assert!(next > frames, "the WAL was reset at commit {id}");
+            frames = next;
+        }
+        assert!(frames > 2_000);
+        assert_eq!(std::fs::metadata(&path).map_or(0, |meta| meta.len()), size);
+        drop(driver);
+        for suffix in ["", "-wal"] {
+            std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
+        }
+    }
+
     const SCAN: &str = "SELECT id FROM half_step ORDER BY id";
     const SEEDED: i64 = 512;
 
