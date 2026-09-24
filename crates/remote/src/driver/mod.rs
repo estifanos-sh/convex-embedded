@@ -266,10 +266,7 @@ impl RemoteDriver {
         let resolutions = self.session.store.read(|store| {
             let mut resolutions = Vec::new();
             let mut after = String::new();
-            loop {
-                let Some(attempt) = store.remote().page().attempt().list(&after, 1)?.pop() else {
-                    break;
-                };
+            while let Some(attempt) = store.remote().page().attempt().list(&after, 1)?.pop() {
                 after.clone_from(&attempt.subscription);
                 let resolution = store
                     .remote()

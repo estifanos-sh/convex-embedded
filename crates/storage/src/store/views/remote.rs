@@ -527,6 +527,9 @@ impl PageAttempt<'_> {
                 "remote page attempt list requires 1 to 64 items".to_owned(),
             ));
         }
+        let limit = i64::try_from(num_items).map_err(|_| {
+            StorageError::Unsatisfiable("remote page attempt list size is out of range".to_owned())
+        })?;
         self.store.read(|txn| {
             let mut attempts = Vec::new();
             txn.driver.run_rows(
@@ -534,7 +537,7 @@ impl PageAttempt<'_> {
                 vec![
                     text_value(txn.identity_key),
                     text_value(after),
-                    Value::from_i64(num_items as i64),
+                    Value::from_i64(limit),
                 ],
                 |row| {
                     attempts.push(RemotePageAttempt::decode_row(row)?);

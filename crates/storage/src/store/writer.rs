@@ -168,19 +168,18 @@ impl Txn<'_> {
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
         let manifest = self.ensure_merge_manifest_for(at, kind)?;
-        let state = match self.merge_writer_state_read(at, manifest.epoch)? {
-            Some(state) => state,
-            None => {
-                let state = MergeWriterState {
-                    actor: MergeWriterState::actor()?,
-                    next_counter: Some(0),
-                };
-                self.merge_writer_state_stage(
-                    MergeWriterState::key(&self.identity_key.read(), at, manifest.epoch),
-                    state.clone(),
-                );
-                state
-            }
+        let state = if let Some(state) = self.merge_writer_state_read(at, manifest.epoch)? {
+            state
+        } else {
+            let state = MergeWriterState {
+                actor: MergeWriterState::actor()?,
+                next_counter: Some(0),
+            };
+            self.merge_writer_state_stage(
+                MergeWriterState::key(&self.identity_key.read(), at, manifest.epoch),
+                state.clone(),
+            );
+            state
         };
         let counter = state.next_counter.ok_or_else(|| {
             StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())

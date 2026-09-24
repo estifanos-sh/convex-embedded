@@ -341,6 +341,10 @@ fn identity_bytes(text: &str) -> [u8; OPERATION_ID_BYTES] {
     out
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per operation kind; the match is the wire encoding table"
+)]
 fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<(), EncodeError> {
     match operation {
         AuthoredOperation::ContainerCreate { kind } => {

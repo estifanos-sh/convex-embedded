@@ -60,7 +60,7 @@ fn store(name: &str) -> EmbeddedStore {
     store
 }
 
-fn author(store: &EmbeddedStore, commands: Value, result: Value, mutation: &str) -> Value {
+fn author(store: &EmbeddedStore, commands: &Value, result: &Value, mutation: &str) -> Value {
     let executed = store
         .merge()
         .author()
@@ -114,13 +114,13 @@ fn list_of(name: &str, size: usize) -> (EmbeddedStore, Value) {
     let store = store(name);
     let list = author(
         &store,
-        json!([
+        &json!([
             {"type": "containerCreate", "slot": 0, "kind": "sequence"},
             {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "list",
              "value": {"type": "container", "kind": "sequence",
                        "ref": {"type": "slot", "slot": 0, "output": "container"}}},
         ]),
-        json!({"type": "slot", "slot": 0, "output": "container"}),
+        &json!({"type": "slot", "slot": 0, "output": "container"}),
         "create",
     );
     let mut written = 0;
@@ -139,8 +139,8 @@ fn list_of(name: &str, size: usize) -> (EmbeddedStore, Value) {
             .collect::<Vec<_>>();
         author(
             &store,
-            Value::Array(commands),
-            json!({"type": "null"}),
+            &Value::Array(commands),
+            &json!({"type": "null"}),
             &format!("fill{written}"),
         );
         written += batch;
@@ -148,7 +148,7 @@ fn list_of(name: &str, size: usize) -> (EmbeddedStore, Value) {
     (store, list)
 }
 
-fn read(store: &EmbeddedStore, list: &Value, method: &str, args: Value) -> Value {
+fn read(store: &EmbeddedStore, list: &Value, method: &str, args: &Value) -> Value {
     let result = store
         .merge()
         .materialized()
@@ -177,14 +177,14 @@ fn first_read_after_an_edit(size: usize) -> u64 {
     for step in 0..9 {
         author(
             &store,
-            json!([{
+            &json!([{
                 "type": "sequenceInsert",
                 "slot": 0,
                 "target": {"type": "external", "token": list},
                 "anchor": {"type": "start"},
                 "value": {"type": "string", "value": format!("edit{step}")},
             }]),
-            json!({"type": "null"}),
+            &json!({"type": "null"}),
             &format!("edit{step}"),
         );
         let started = HEAP.thread().blocks;
@@ -192,13 +192,13 @@ fn first_read_after_an_edit(size: usize) -> u64 {
             &store,
             &list,
             "position.capture",
-            json!({"index": (size / 2).to_string(), "affinity": "right"}),
+            &json!({"index": (size / 2).to_string(), "affinity": "right"}),
         );
         let page = read(
             &store,
             &list,
             "list",
-            json!({"position": position, "paginationOpts": {"numItems": 1, "cursor": null}}),
+            &json!({"position": position, "paginationOpts": {"numItems": 1, "cursor": null}}),
         );
         samples.push(HEAP.thread().blocks - started);
         let item = &page["page"][0]["value"];

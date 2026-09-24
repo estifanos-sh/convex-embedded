@@ -191,42 +191,63 @@ fn cases() -> Vec<Case> {
 /// Requirements on placements and ranges: a sequence element, a tree node, a sequence range, and
 /// a text range, each held and each made stale by a later move or retraction.
 fn placed() -> Vec<Case> {
+    [
+        element_placed(),
+        tree_placed(),
+        range_placed(),
+        text_placed(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// A sequence holding elements `a` then `b`.
+fn sequence() -> Vec<(u8, u64, Vec<AuthoredOperation>)> {
+    let list = ordinal(1, 0, 0);
+    let a = ordinal(1, 1, 0);
+    vec![
+        (1, 0, published("list", 4, ContainerKind::Sequence, list)),
+        (
+            1,
+            1,
+            vec![
+                AuthoredOperation::SequenceInsert {
+                    container: Some(list),
+                    after: None,
+                    value: text("a"),
+                },
+                AuthoredOperation::SequenceInsert {
+                    container: Some(list),
+                    after: Some(a),
+                    value: text("b"),
+                },
+            ],
+        ),
+    ]
+}
+
+/// The sequence with `a` moved after `b`.
+fn moved() -> Vec<(u8, u64, Vec<AuthoredOperation>)> {
     let list = ordinal(1, 0, 0);
     let [a, b] = [0, 1].map(|at| ordinal(1, 1, at));
-    let sequence = || {
-        vec![
-            (1, 0, published("list", 4, ContainerKind::Sequence, list)),
-            (
-                1,
-                1,
-                vec![
-                    AuthoredOperation::SequenceInsert {
-                        container: Some(list),
-                        after: None,
-                        value: text("a"),
-                    },
-                    AuthoredOperation::SequenceInsert {
-                        container: Some(list),
-                        after: Some(a),
-                        value: text("b"),
-                    },
-                ],
-            ),
-        ]
-    };
-    let moved = || {
-        let mut history = sequence();
-        history.push((
-            2,
-            0,
-            vec![AuthoredOperation::SequenceMove {
-                container: Some(list),
-                element: a,
-                after: Some(b),
-            }],
-        ));
-        history
-    };
+    let mut history = sequence();
+    history.push((
+        2,
+        0,
+        vec![AuthoredOperation::SequenceMove {
+            container: Some(list),
+            element: a,
+            after: Some(b),
+        }],
+    ));
+    history
+}
+
+/// A sequence element, held and made stale by a later move.
+fn element_placed() -> Vec<Case> {
+    let list = ordinal(1, 0, 0);
+    let a = ordinal(1, 1, 0);
     let element = |evidence| {
         vec![
             touch(),
@@ -237,6 +258,35 @@ fn placed() -> Vec<Case> {
             },
         ]
     };
+    vec![
+        Case {
+            name: "an element held by its insert",
+            kind: "doc",
+            history: sequence(),
+            candidate: element(a),
+            held: true,
+        },
+        Case {
+            name: "an element a later move repositioned",
+            kind: "doc",
+            history: moved(),
+            candidate: element(a),
+            held: false,
+        },
+        Case {
+            name: "an element held by the move that repositioned it",
+            kind: "doc",
+            history: moved(),
+            candidate: element(ordinal(2, 0, 0)),
+            held: true,
+        },
+    ]
+}
+
+/// A sequence range, held and made stale by a later move.
+fn range_placed() -> Vec<Case> {
+    let list = ordinal(1, 0, 0);
+    let [a, b] = [0, 1].map(|at| ordinal(1, 1, at));
     let range = |members: Vec<[u8; 25]>| {
         vec![
             touch(),
@@ -250,6 +300,33 @@ fn placed() -> Vec<Case> {
             },
         ]
     };
+    vec![
+        Case {
+            name: "a sequence range whose members are unchanged",
+            kind: "doc",
+            history: sequence(),
+            candidate: range(vec![a, b]),
+            held: true,
+        },
+        Case {
+            name: "a sequence range a move reordered",
+            kind: "doc",
+            history: moved(),
+            candidate: range(vec![a, b]),
+            held: false,
+        },
+        Case {
+            name: "a sequence range read after the move",
+            kind: "doc",
+            history: moved(),
+            candidate: range(vec![b, ordinal(2, 0, 0)]),
+            held: true,
+        },
+    ]
+}
+
+/// A tree node, held and made stale by a later reparenting move.
+fn tree_placed() -> Vec<Case> {
     let tree = ordinal(1, 0, 0);
     let node = ordinal(1, 1, 0);
     let planted = || {
@@ -299,6 +376,26 @@ fn placed() -> Vec<Case> {
             },
         ]
     };
+    vec![
+        Case {
+            name: "a node held by its insert",
+            kind: "doc",
+            history: planted(),
+            candidate: rooted(),
+            held: true,
+        },
+        Case {
+            name: "a node a later move reparented",
+            kind: "doc",
+            history: replanted(),
+            candidate: rooted(),
+            held: false,
+        },
+    ]
+}
+
+/// Text ranges, held and made stale by a later retraction.
+fn text_placed() -> Vec<Case> {
     let typed = ordinal(1, 0, 0);
     let written = || {
         vec![(
@@ -341,62 +438,6 @@ fn placed() -> Vec<Case> {
         ]
     };
     vec![
-        Case {
-            name: "an element held by its insert",
-            kind: "doc",
-            history: sequence(),
-            candidate: element(a),
-            held: true,
-        },
-        Case {
-            name: "an element a later move repositioned",
-            kind: "doc",
-            history: moved(),
-            candidate: element(a),
-            held: false,
-        },
-        Case {
-            name: "an element held by the move that repositioned it",
-            kind: "doc",
-            history: moved(),
-            candidate: element(ordinal(2, 0, 0)),
-            held: true,
-        },
-        Case {
-            name: "a node held by its insert",
-            kind: "doc",
-            history: planted(),
-            candidate: rooted(),
-            held: true,
-        },
-        Case {
-            name: "a node a later move reparented",
-            kind: "doc",
-            history: replanted(),
-            candidate: rooted(),
-            held: false,
-        },
-        Case {
-            name: "a sequence range whose members are unchanged",
-            kind: "doc",
-            history: sequence(),
-            candidate: range(vec![a, b]),
-            held: true,
-        },
-        Case {
-            name: "a sequence range a move reordered",
-            kind: "doc",
-            history: moved(),
-            candidate: range(vec![a, b]),
-            held: false,
-        },
-        Case {
-            name: "a sequence range read after the move",
-            kind: "doc",
-            history: moved(),
-            candidate: range(vec![b, ordinal(2, 0, 0)]),
-            held: true,
-        },
         Case {
             name: "a text range whose scalars are all shown",
             kind: "text",

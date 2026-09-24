@@ -2,6 +2,11 @@
 //! gates read. Built only with the `testkit` feature, which no shipped artifact enables, so no
 //! shipped artifact carries the counting allocator or these exports; left out of the binding
 //! contract.
+#![expect(
+    clippy::needless_pass_by_value,
+    reason = "a #[napi] export receives each argument as an owned value converted from JS, and \
+              an expect on the function itself goes unfulfilled in the code napi generates for it"
+)]
 
 use napi_derive::napi;
 

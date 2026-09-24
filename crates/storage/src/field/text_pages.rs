@@ -234,87 +234,118 @@ impl TextRoot {
             let name = format!("{label:032x}");
             let entry = match held.get(&name) {
                 Some(entry) if !written && entry.count == *count => entry.clone(),
-                previous => {
-                    let mut leaves = Vec::new();
-                    let mut first = String::new();
-                    let mut leaf: Vec<MaterializedTextScalar> = Vec::new();
-                    let mut flush = |leaf: &mut Vec<MaterializedTextScalar>,
-                                     leaves: &mut Vec<Child>|
-                     -> Result<(), StorageError> {
-                        if !leaf.is_empty() {
-                            let count = leaf.len();
-                            leaves.push(Child {
-                                count,
-                                digest: pages.put(encode(&runs(&std::mem::take(leaf))?)?),
-                                label: None,
-                            });
-                        }
-                        Ok(())
-                    };
-                    located.rebuilt.push(name.clone());
-                    let mut previous_scalar: Option<(String, u16)> = None;
-                    for scalar in scalars(start, *count) {
-                        if first.is_empty() {
-                            first.clone_from(&scalar.scalar_id);
-                        }
-                        if let Some((insert, offset)) =
-                            scalar
-                                .scalar_id
-                                .rsplit_once('/')
-                                .and_then(|(insert, offset)| {
-                                    Some((insert, offset.parse::<u16>().ok()?))
-                                })
-                        {
-                            let continues = !leaf.is_empty()
-                                && previous_scalar.as_ref().is_some_and(|(held, at)| {
-                                    held == insert && at.checked_add(1) == Some(offset)
-                                });
-                            if !continues {
-                                located.starts.push((
-                                    name.clone(),
-                                    insert.to_owned(),
-                                    offset,
-                                    leaves.len(),
-                                ));
-                            }
-                            previous_scalar = Some((insert.to_owned(), offset));
-                        }
-                        let ends = leaf_boundary(&scalar.scalar_id);
-                        leaf.push(scalar);
-                        if ends || leaf.len() == LEAF_MOST {
-                            flush(&mut leaf, &mut leaves)?;
-                        }
-                    }
-                    flush(&mut leaf, &mut leaves)?;
-                    let digest = pages.put(encode(&leaves)?);
-                    // A leaf, or a chunk page, this chunk already held is stored; only the pages
-                    // it did not are new.
-                    if let Some(previous) = previous {
-                        let held: Vec<Child> = fetch(store, &previous.digest).unwrap_or_default();
-                        for page in held
-                            .iter()
-                            .map(|leaf| &leaf.digest)
-                            .chain([&previous.digest])
-                            .filter(|held| {
-                                **held == digest || leaves.iter().any(|leaf| leaf.digest == **held)
-                            })
-                        {
-                            if let Ok(page) = named(page) {
-                                pages.written.remove(&page);
-                            }
-                        }
-                    }
-                    Entry {
-                        digest,
-                        label: name,
-                        first,
-                        count: *count,
-                    }
-                }
+                previous => Self::rebuild(
+                    name,
+                    *count,
+                    scalars(start, *count),
+                    previous,
+                    store,
+                    pages,
+                    located,
+                )?,
             };
             start += count;
             entries.push(entry);
         }
+        let interiors = Self::group(entries, pages)?;
+        Ok(Self {
+            length: start,
+            interiors,
+        })
+    }
+
+    /// Writes one chunk's leaves and chunk page, recording its run starts in `located`.
+    fn rebuild(
+        name: String,
+        count: usize,
+        scalars: Vec<MaterializedTextScalar>,
+        previous: Option<&Entry>,
+        store: &dyn PageStore,
+        pages: &mut Pages<'_>,
+        located: &mut Located,
+    ) -> Result<Entry, StorageError> {
+        let mut leaves = Vec::new();
+        let mut first = String::new();
+        let mut leaf: Vec<MaterializedTextScalar> = Vec::new();
+        let flush = |leaf: &mut Vec<MaterializedTextScalar>,
+                     leaves: &mut Vec<Child>,
+                     pages: &mut Pages<'_>|
+         -> Result<(), StorageError> {
+            if !leaf.is_empty() {
+                let count = leaf.len();
+                leaves.push(Child {
+                    count,
+                    digest: pages.put(encode(&runs(&std::mem::take(leaf))?)?),
+                    label: None,
+                });
+            }
+            Ok(())
+        };
+        located.rebuilt.push(name.clone());
+        let mut previous_scalar: Option<(String, u16)> = None;
+        for scalar in scalars {
+            if first.is_empty() {
+                first.clone_from(&scalar.scalar_id);
+            }
+            if let Some((insert, offset)) = scalar
+                .scalar_id
+                .rsplit_once('/')
+                .and_then(|(insert, offset)| Some((insert, offset.parse::<u16>().ok()?)))
+            {
+                let continues = !leaf.is_empty()
+                    && previous_scalar.as_ref().is_some_and(|(held, at)| {
+                        held == insert && at.checked_add(1) == Some(offset)
+                    });
+                if !continues {
+                    located
+                        .starts
+                        .push((name.clone(), insert.to_owned(), offset, leaves.len()));
+                }
+                previous_scalar = Some((insert.to_owned(), offset));
+            }
+            let ends = leaf_boundary(&scalar.scalar_id);
+            leaf.push(scalar);
+            if ends || leaf.len() == LEAF_MOST {
+                flush(&mut leaf, &mut leaves, pages)?;
+            }
+        }
+        flush(&mut leaf, &mut leaves, pages)?;
+        let digest = pages.put(encode(&leaves)?);
+        if let Some(previous) = previous {
+            Self::keep_held(store, previous, &digest, &leaves, pages);
+        }
+        Ok(Entry {
+            digest,
+            label: name,
+            first,
+            count,
+        })
+    }
+
+    /// A leaf, or a chunk page, this chunk already held is stored; only the pages it did not are
+    /// new.
+    fn keep_held(
+        store: &dyn PageStore,
+        previous: &Entry,
+        digest: &str,
+        leaves: &[Child],
+        pages: &mut Pages<'_>,
+    ) {
+        let held: Vec<Child> = fetch(store, &previous.digest).unwrap_or_default();
+        for page in held
+            .iter()
+            .map(|leaf| &leaf.digest)
+            .chain([&previous.digest])
+            .filter(|held| *held == digest || leaves.iter().any(|leaf| leaf.digest == **held))
+        {
+            if let Ok(page) = named(page) {
+                pages.written.remove(&page);
+            }
+        }
+    }
+
+    /// Groups chunk entries into interior pages at content-defined boundaries.
+    fn group(entries: Vec<Entry>, pages: &mut Pages<'_>) -> Result<Vec<Child>, StorageError> {
         let mut interiors = Vec::new();
         let mut group: Vec<Entry> = Vec::new();
         let flush = |group: &mut Vec<Entry>, interiors: &mut Vec<Child>, pages: &mut Pages<'_>| {
@@ -336,10 +367,7 @@ impl TextRoot {
             }
         }
         flush(&mut group, &mut interiors, pages)?;
-        Ok(Self {
-            length: start,
-            interiors,
-        })
+        Ok(interiors)
     }
 
     pub(crate) fn length(&self) -> usize {

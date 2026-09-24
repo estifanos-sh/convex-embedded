@@ -412,20 +412,7 @@ impl Txn<'_> {
         ),
         StorageError,
     > {
-        crate::types::MergeRepositoryIntent::decode(request)?;
-        if let crate::types::MergeRepositoryIntentKind::Operation(
-            crate::types::MergeOperation::FieldMerge { update },
-        ) = &request.intent
-        {
-            self.merge_member_check(&request.at(), update)?;
-        }
-        let manifest = self.ensure_merge_manifest(request)?;
-        require_held(&manifest)?;
-        if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "merge writer reservation epoch changed before publication".to_owned(),
-            ));
-        }
+        let manifest = self.merge_intent_manifest(request, reservation)?;
         let change_baseline_active = self.merge_change_baseline_active(&request.at())?;
         let cache_key = merge_hydrated_field_key(&manifest);
         let (doc, prior_bytes) = self
@@ -439,19 +426,7 @@ impl Txn<'_> {
             .transpose()?;
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
-        let effect_actor_id = match &request.intent {
-            crate::types::MergeRepositoryIntentKind::Operation(
-                crate::types::MergeOperation::FieldMerge { update },
-            ) => {
-                let actor_id = crate::field::update_actor(update)?;
-                // An actor writes exactly one field at one epoch, and a group's bytes name its
-                // actor but not its field: a group whose actor this store minted for another
-                // field was authored there.
-                self.merge_actor_bind(&request.at(), manifest.epoch, &actor_id)?;
-                actor_id
-            }
-            _ => request.actor_id.clone(),
-        };
+        let effect_actor_id = self.merge_effect_actor(request, manifest.epoch)?;
         let mut doc = doc;
         let payload = crate::field::apply_repository_intent(
             &mut doc,
@@ -486,7 +461,62 @@ impl Txn<'_> {
             append_cursor: None,
             created_time: request.created_time,
         };
-        self.merge_effect_append(&effect)?;
+        let next_manifest =
+            self.merge_intent_publish(request, manifest, &doc, before.as_ref(), &effect)?;
+        let bytes = prior_bytes.saturating_add(effect.payload.len());
+        Ok((Some(effect), next_manifest, doc, bytes))
+    }
+
+    fn merge_intent_manifest(
+        &self,
+        request: &crate::types::MergeRepositoryIntent,
+        reservation: Option<&MergeWriterReservation>,
+    ) -> Result<crate::types::MergeFieldManifest, StorageError> {
+        crate::types::MergeRepositoryIntent::decode(request)?;
+        if let crate::types::MergeRepositoryIntentKind::Operation(
+            crate::types::MergeOperation::FieldMerge { update },
+        ) = &request.intent
+        {
+            self.merge_member_check(&request.at(), update)?;
+        }
+        let manifest = self.ensure_merge_manifest(request)?;
+        require_held(&manifest)?;
+        if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {
+            return Err(StorageError::Unsatisfiable(
+                "merge writer reservation epoch changed before publication".to_owned(),
+            ));
+        }
+        Ok(manifest)
+    }
+
+    fn merge_effect_actor(
+        &self,
+        request: &crate::types::MergeRepositoryIntent,
+        epoch: i64,
+    ) -> Result<String, StorageError> {
+        let crate::types::MergeRepositoryIntentKind::Operation(
+            crate::types::MergeOperation::FieldMerge { update },
+        ) = &request.intent
+        else {
+            return Ok(request.actor_id.clone());
+        };
+        let actor_id = crate::field::update_actor(update)?;
+        // An actor writes exactly one field at one epoch, and a group's bytes name its actor but
+        // not its field: a group whose actor this store minted for another field was authored
+        // there.
+        self.merge_actor_bind(&request.at(), epoch, &actor_id)?;
+        Ok(actor_id)
+    }
+
+    fn merge_intent_publish(
+        &self,
+        request: &crate::types::MergeRepositoryIntent,
+        manifest: crate::types::MergeFieldManifest,
+        doc: &MergeField,
+        before: Option<&merge::engine::ChangeBaseline>,
+        effect: &crate::types::MergeEffectRecord,
+    ) -> Result<crate::types::MergeFieldManifest, StorageError> {
+        self.merge_effect_append(effect)?;
         let mut next_manifest = manifest;
         next_manifest.advance()?;
         next_manifest.frontier = doc.frontier();
@@ -500,8 +530,8 @@ impl Txn<'_> {
             },
             |before| {
                 crate::field::MergeChangeVersion::derive_delivery(
-                    &before,
-                    &doc,
+                    before,
+                    doc,
                     &effect.payload,
                     request.kind,
                     next_manifest.epoch,
@@ -514,7 +544,6 @@ impl Txn<'_> {
             },
         )?;
         self.merge_change_version_write(&request.at(), request.kind, &change)?;
-        let bytes = prior_bytes.saturating_add(effect.payload.len());
-        Ok((Some(effect), next_manifest, doc, bytes))
+        Ok(next_manifest)
     }
 }

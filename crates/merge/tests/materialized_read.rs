@@ -892,7 +892,7 @@ fn every_registered_tree_cycle_keeps_a_real_selected_placement() {
         for delivery in &scenario.deliveries {
             let engine = engine(&Source {
                 name: "cycle".to_owned(),
-                scenario: path.to_owned(),
+                scenario: path.clone(),
                 delivery: delivery.clone(),
                 field_lineage_key_hex: String::new(),
                 epoch: scenario.epoch.clone(),

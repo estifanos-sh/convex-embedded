@@ -103,19 +103,17 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
 }
 
 fn author(store: &EmbeddedStore, commands: Value, result: Value) -> Result<Value, String> {
+    static MUTATIONS: AtomicUsize = AtomicUsize::new(0);
+    let mut body = serde_json::Map::new();
+    body.insert("commands".to_owned(), commands);
+    if !result.is_null() {
+        body.insert("result".to_owned(), result);
+    }
     let executed = store
         .merge()
         .author()
-        .execute(
-            request(),
-            plan(if result.is_null() {
-                json!({ "commands": commands })
-            } else {
-                json!({"commands": commands, "result": result})
-            }),
-        )
+        .execute(request(), plan(Value::Object(body)))
         .map_err(|error| error.to_string())?;
-    static MUTATIONS: AtomicUsize = AtomicUsize::new(0);
     let mutation = MUTATIONS.fetch_add(1, Ordering::Relaxed);
     commit(store, executed.update, &format!("mutation-{mutation}"));
     Ok(executed.result)
@@ -152,7 +150,7 @@ fn run(insert: &Value, offset: u16, count: u32) -> Value {
     json!({"ref": {"type": "externalScalar", "selector": {"operationId": insert, "scalarOffset": offset}}, "count": count})
 }
 
-fn mark(text: &Value, runs: Vec<Value>, value: bool, basis: Option<&str>) -> Value {
+fn mark(text: &Value, runs: &[Value], value: bool, basis: Option<&str>) -> Value {
     let mut command = json!({
         "type": "textMarkAssign",
         "slot": 0,
@@ -201,13 +199,13 @@ fn a_mark_resolution_holds_only_on_scalars_whose_maximal_set_its_basis_still_nam
     let (text, insert) = text(&store);
     author(
         &store,
-        mark(&text, vec![run(&insert, 0, 4)], true, None),
+        mark(&text, &[run(&insert, 0, 4)], true, None),
         Value::Null,
     )
     .expect("wide mark");
     author(
         &store,
-        mark(&text, vec![run(&insert, 1, 2)], false, None),
+        mark(&text, &[run(&insert, 1, 2)], false, None),
         Value::Null,
     )
     .expect("narrow mark");
@@ -217,7 +215,7 @@ fn a_mark_resolution_holds_only_on_scalars_whose_maximal_set_its_basis_still_nam
 
     let refused = author(
         &store,
-        mark(&text, vec![run(&insert, 0, 2)], true, Some(&read)),
+        mark(&text, &[run(&insert, 0, 2)], true, Some(&read)),
         Value::Null,
     )
     .expect_err("a scalar with another conflict refuses the basis");
@@ -225,7 +223,7 @@ fn a_mark_resolution_holds_only_on_scalars_whose_maximal_set_its_basis_still_nam
 
     author(
         &store,
-        mark(&text, vec![run(&insert, 1, 2)], true, Some(&read)),
+        mark(&text, &[run(&insert, 1, 2)], true, Some(&read)),
         Value::Null,
     )
     .expect("the resolution holds on every scalar it names");
@@ -233,7 +231,7 @@ fn a_mark_resolution_holds_only_on_scalars_whose_maximal_set_its_basis_still_nam
 
     let stale = author(
         &store,
-        mark(&text, vec![run(&insert, 1, 1)], false, Some(&read)),
+        mark(&text, &[run(&insert, 1, 1)], false, Some(&read)),
         Value::Null,
     )
     .expect_err("a basis the resolution moved on from is stale");
@@ -246,7 +244,7 @@ fn a_mark_basis_observes_existing_scalars_only() {
     let (text, insert) = text(&store);
     author(
         &store,
-        mark(&text, vec![run(&insert, 0, 4)], true, None),
+        mark(&text, &[run(&insert, 0, 4)], true, None),
         Value::Null,
     )
     .expect("mark");
@@ -268,7 +266,7 @@ fn a_mark_basis_observes_existing_scalars_only() {
     for (offset, count) in [(0, 0), (u16::MAX, 2)] {
         let leaves = author(
             &store,
-            mark(&text, vec![run(&insert, offset, count)], true, Some(&read)),
+            mark(&text, &[run(&insert, offset, count)], true, Some(&read)),
             Value::Null,
         )
         .expect_err("a run with no scalar, or past an insertion's reach, names nothing");
@@ -276,7 +274,7 @@ fn a_mark_basis_observes_existing_scalars_only() {
     }
     author(
         &store,
-        mark(&text, vec![run(&insert, 0, 4)], false, Some(&read)),
+        mark(&text, &[run(&insert, 0, 4)], false, Some(&read)),
         Value::Null,
     )
     .expect("a basis over every marked scalar holds");

@@ -63,45 +63,44 @@ fn rows(store: &EmbeddedStore) -> Vec<serde_json::Value> {
     )
 }
 
-#[test]
-fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
-    let path = storage::testkit::Scratch::path("remote-page-attempt-baseline.db");
+fn reopen(path: &std::path::Path) -> EmbeddedStore {
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
-    let first = snapshot(
-        "issues:list",
-        vec![member(SERVER_ID)],
-        vec![projection(SERVER_ID, "first", 1.0, 1)],
-        "same",
-        1,
-    );
-    let first_id = "a".repeat(64);
+    store
+}
+
+/// Applies the first page under its receipt, then records the second page's attempt and fails
+/// its write: the attempt stays unresolved.
+fn fail_second_page(
+    store: &EmbeddedStore,
+    first: &RemotePageWrite,
+    first_id: &str,
+    second_id: &str,
+) -> RemotePageAttempt {
     store
         .remote()
         .page()
         .attempt()
-        .write("issues:list", &first_id)
+        .write("issues:list", first_id)
         .unwrap();
     store
         .remote()
         .page()
         .receipt()
         .write(
-            &first,
+            first,
             &RemotePageReceipt {
-                page_id: first_id.clone(),
+                page_id: first_id.to_owned(),
             },
         )
         .unwrap();
-
-    let second_id = "b".repeat(64);
     let attempt = store
         .remote()
         .page()
         .attempt()
-        .write("issues:list", &second_id)
+        .write("issues:list", second_id)
         .unwrap();
-    assert_eq!(attempt.previous_page_id.as_deref(), Some(first_id.as_str()));
+    assert_eq!(attempt.previous_page_id.as_deref(), Some(first_id));
     assert_eq!(
         store.remote().page().attempt().unresolved().read().unwrap(),
         Some(attempt.clone())
@@ -114,7 +113,7 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         .write(
             &invalid,
             &RemotePageReceipt {
-                page_id: second_id.clone()
+                page_id: second_id.to_owned()
             }
         )
         .is_err());
@@ -124,10 +123,18 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         .attempt()
         .resolve("issues:list")
         .is_err());
-    drop(store);
+    attempt
+}
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    reopened.setup(&schema()).unwrap();
+/// After reopen the failed attempt is still recorded, the first page is still the baseline, and
+/// the attempt resolves as not applied; a replacement attempt then names the first page.
+fn resolve_failed_page(
+    reopened: &EmbeddedStore,
+    first: &RemotePageWrite,
+    first_id: &str,
+    second_id: &str,
+    attempt: RemotePageAttempt,
+) {
     assert_eq!(
         reopened
             .remote()
@@ -153,7 +160,7 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
             .read("issues:list")
             .unwrap(),
         Some(RemotePageReceipt {
-            page_id: first_id.clone()
+            page_id: first_id.to_owned()
         })
     );
     assert_eq!(
@@ -165,7 +172,7 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
             .as_deref(),
         Some("same")
     );
-    assert_eq!(rows(&reopened)[0]["title"], "first");
+    assert_eq!(rows(reopened)[0]["title"], "first");
     assert_eq!(
         reopened
             .remote()
@@ -179,7 +186,12 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         .remote()
         .page()
         .receipt()
-        .write(&first, &RemotePageReceipt { page_id: second_id })
+        .write(
+            first,
+            &RemotePageReceipt {
+                page_id: second_id.to_owned()
+            }
+        )
         .is_err());
     assert!(reopened
         .remote()
@@ -193,15 +205,14 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         .attempt()
         .write("issues:list", &"c".repeat(64))
         .unwrap();
+    assert_eq!(replacement.previous_page_id.as_deref(), Some(first_id));
+}
+
+/// The abandoned replacement resolves as not applied; a recovered page then applies.
+fn recover_page(path: &std::path::Path) {
+    let reopened = reopen(path);
     assert_eq!(
-        replacement.previous_page_id.as_deref(),
-        Some(first_id.as_str())
-    );
-    drop(reopened);
-    let reopened_again = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    reopened_again.setup(&schema()).unwrap();
-    assert_eq!(
-        reopened_again
+        reopened
             .remote()
             .page()
             .attempt()
@@ -219,21 +230,20 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
     let recovered_receipt = RemotePageReceipt {
         page_id: "d".repeat(64),
     };
-    reopened_again
+    reopened
         .remote()
         .page()
         .attempt()
         .write("issues:list", &recovered_receipt.page_id)
         .unwrap();
-    reopened_again
+    reopened
         .remote()
         .page()
         .receipt()
         .write(&recovered, &recovered_receipt)
         .unwrap();
-    drop(reopened_again);
-    let completed = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
-    completed.setup(&schema()).unwrap();
+    drop(reopened);
+    let completed = reopen(path);
     assert_eq!(
         completed
             .remote()
@@ -244,6 +254,23 @@ fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
         Some(RemotePageAttemptResolution::Applied)
     );
     assert_eq!(rows(&completed)[0]["title"], "recovered");
+}
+
+#[test]
+fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
+    let path = storage::testkit::Scratch::path("remote-page-attempt-baseline.db");
+    let first = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let first_id = "a".repeat(64);
+    let second_id = "b".repeat(64);
+    let attempt = fail_second_page(&reopen(&path), &first, &first_id, &second_id);
+    resolve_failed_page(&reopen(&path), &first, &first_id, &second_id, attempt);
+    recover_page(&path);
 }
 
 #[test]

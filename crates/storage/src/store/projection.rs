@@ -215,40 +215,8 @@ impl Txn<'_> {
             ..StoredPages::new(self, manifest)
         };
         let kept: HashSet<[u8; 32]> = root.digests(&named)?.into_iter().collect();
-        // The superseded root's pages this root no longer names go with it. A root whose pages
-        // cannot all be read (corrupt or already swept) leaves its unreadable remainder to a
-        // later rebuild rather than failing the commit.
-        let released = superseded
-            .map(|root| root.digests(&store).unwrap_or_default())
-            .unwrap_or_default();
-        for digest in released.into_iter().filter(|digest| !kept.contains(digest)) {
-            let mut params = store.key();
-            params.push(Value::Blob(digest.to_vec()));
-            self.driver
-                .execute(sql::merge_state::DELETE_PROJECTION_PAGE, params)?;
-        }
-        // The insertion index follows the chunks: a full build replaces all of it, an update the
-        // rows of the chunks it rebuilt or dropped.
-        if full {
-            self.driver
-                .execute(sql::merge_state::DELETE_PROJECTION_INDEX_FIELD, store.key())?;
-        } else {
-            for label in located.rebuilt.iter().chain(&located.dropped) {
-                let mut params = store.key();
-                params.push(text_value(label));
-                self.driver
-                    .execute(sql::merge_state::DELETE_PROJECTION_INDEX_LABEL, params)?;
-            }
-        }
-        for (label, insert, start, leaf) in &located.starts {
-            let mut params = store.key();
-            params.push(text_value(insert));
-            params.push(Value::from_i64(i64::from(*start)));
-            params.push(text_value(label));
-            params.push(Value::from_i64(i64::try_from(*leaf).unwrap_or(i64::MAX)));
-            self.driver
-                .execute(sql::merge_state::WRITE_PROJECTION_INDEX, params)?;
-        }
+        self.merge_projection_release(&store, superseded, &kept)?;
+        self.merge_projection_index(&store, &located, full)?;
         for (digest, bytes) in pages {
             let mut params = store.key();
             params.push(Value::Blob(digest.to_vec()));
@@ -277,5 +245,57 @@ impl Txn<'_> {
             ],
         )?;
         doc.text_projected(manifest.version)
+    }
+
+    /// The superseded root's pages this root no longer names go with it. A root whose pages
+    /// cannot all be read (corrupt or already swept) leaves its unreadable remainder to a later
+    /// rebuild rather than failing the commit.
+    fn merge_projection_release(
+        &self,
+        store: &StoredPages<'_, '_>,
+        superseded: Option<TextRoot>,
+        kept: &HashSet<[u8; 32]>,
+    ) -> Result<(), StorageError> {
+        let released = superseded
+            .map(|root| root.digests(store).unwrap_or_default())
+            .unwrap_or_default();
+        for digest in released.into_iter().filter(|digest| !kept.contains(digest)) {
+            let mut params = store.key();
+            params.push(Value::Blob(digest.to_vec()));
+            self.driver
+                .execute(sql::merge_state::DELETE_PROJECTION_PAGE, params)?;
+        }
+        Ok(())
+    }
+
+    /// The insertion index follows the chunks: a full build replaces all of it, an update the
+    /// rows of the chunks it rebuilt or dropped.
+    fn merge_projection_index(
+        &self,
+        store: &StoredPages<'_, '_>,
+        located: &Located,
+        full: bool,
+    ) -> Result<(), StorageError> {
+        if full {
+            self.driver
+                .execute(sql::merge_state::DELETE_PROJECTION_INDEX_FIELD, store.key())?;
+        } else {
+            for label in located.rebuilt.iter().chain(&located.dropped) {
+                let mut params = store.key();
+                params.push(text_value(label));
+                self.driver
+                    .execute(sql::merge_state::DELETE_PROJECTION_INDEX_LABEL, params)?;
+            }
+        }
+        for (label, insert, start, leaf) in &located.starts {
+            let mut params = store.key();
+            params.push(text_value(insert));
+            params.push(Value::from_i64(i64::from(*start)));
+            params.push(text_value(label));
+            params.push(Value::from_i64(i64::try_from(*leaf).unwrap_or(i64::MAX)));
+            self.driver
+                .execute(sql::merge_state::WRITE_PROJECTION_INDEX, params)?;
+        }
+        Ok(())
     }
 }
