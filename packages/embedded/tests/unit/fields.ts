@@ -69,7 +69,8 @@ const engines = vi.hoisted(() => {
       placed: () => {
         const groupId = `${author}:${created.length}${sources}`;
         const known = { id: groupId, actorId: author, counter: "0", operations: [], digest: "" };
-        return { groupId, height: 1n, known };
+        const context = { leaves: [], encode: () => new Uint8Array(0) };
+        return { groupId, height: 1n, known, root: "", context };
       },
       groupHeights: () => inner?.groupHeights() ?? [],
       snapshot: () => inner?.snapshot() ?? new Uint8Array([sources, bytes]),
@@ -511,6 +512,11 @@ describe("merge maintenance", () => {
           groupId: `${"aa".repeat(16)}:0`,
           height: 1n,
         }),
+      },
+      // Its cut, so a group standing on it is certified closed from rows.
+      {
+        table: "contexts",
+        value: expect.objectContaining({ fieldId: "field:1", epoch: 2 }),
       },
     ]);
     expect(store.deleted).toEqual([]);

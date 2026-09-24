@@ -362,8 +362,7 @@ export class FieldEngine implements History {
   }
 
   cut(groupId: string): Context | undefined {
-    const held = this.#held.get(groupId);
-    return held === undefined || held.withheld ? undefined : held.frame.context;
+    return this.#clock.cut(groupId);
   }
 
   /**
@@ -484,7 +483,7 @@ export class FieldEngine implements History {
     const { frames } = Checkpoint.decode(FieldEngine.#source(bytes));
     const restored = Clock.decode(
       clock,
-      frames.map(({ group, context }) => ({ id: group.id, context })),
+      frames.map(({ group, root, context }) => ({ id: group.id, root, context })),
     );
     const epoch = frames[0]?.group.epoch;
     if (epoch !== undefined && restored.epoch.toString() !== epoch) {
@@ -503,9 +502,11 @@ export class FieldEngine implements History {
 
   /** Every group this field holds with the height its context resolved to, in delivery order. */
   groupHeights(): Placed[] {
-    return [...this.#held.values()].flatMap(({ group, known, withheld }) => {
+    return [...this.#held.values()].flatMap(({ group, frame, known, withheld }) => {
       const height = withheld ? undefined : this.#clock.height(group.id);
-      return height === undefined ? [] : [{ groupId: group.id, height, known }];
+      return height === undefined
+        ? []
+        : [{ groupId: group.id, height, known, root: frame.root, context: frame.context }];
     });
   }
 
@@ -750,7 +751,13 @@ export class FieldEngine implements History {
     const context = this.#clock.resolve(frame.root, frame.context);
     if (context !== undefined) {
       const known = Known.of(frame, Depth.of(frame.group, this).creates);
-      this.#placed = { groupId: frame.group.id, height: context.height, known };
+      this.#placed = {
+        groupId: frame.group.id,
+        height: context.height,
+        known,
+        root: frame.root,
+        context: frame.context,
+      };
       return true;
     }
     if (this.#clock.missing(frame.context)) throw new DeferredContext();

@@ -105,6 +105,7 @@ impl Engine {
             &group.actor_id,
             &group.counter,
             record.height as u64,
+            group.context_root,
             &group.context,
         );
         for target in &changed_visibility {

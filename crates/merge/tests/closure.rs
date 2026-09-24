@@ -91,7 +91,7 @@ fn every_closure_case_places_exactly_the_certified_cuts() {
             engine.deliver(group).expect("delivers");
             if let Some(code) = step["refused"].as_str() {
                 assert_eq!(
-                    engine.refusal(&group.id).map(|refusal| refusal.code()),
+                    engine.refusal(&group.id).map(merge::Refusal::code),
                     Some(code),
                     "{name}: {delivered}"
                 );

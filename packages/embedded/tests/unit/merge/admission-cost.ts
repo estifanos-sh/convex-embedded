@@ -180,7 +180,13 @@ async function seeded({ kind, history }: Case) {
   for (const [index, group] of history.entries()) {
     engine.replay(group.bytes.slice().buffer);
     await effects.write(field, forged(await effect(group.bytes, kind, `seed:${index}`)), 0, [
-      { groupId: group.group.id, height: BigInt(index + 1), known: Known.of(group) },
+      {
+        groupId: group.group.id,
+        height: BigInt(index + 1),
+        known: Known.of(group),
+        root: group.root,
+        context: group.context,
+      },
     ]);
   }
   const snapshot = engine.snapshot();
