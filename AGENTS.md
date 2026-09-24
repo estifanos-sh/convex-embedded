@@ -237,6 +237,12 @@ these:
   make a group's lineage ambiguous once frames carry it. A field this replica neither created
   nor pulled is `EMBEDDED_LINEAGE_PENDING`, and nothing is authored into it until a pull
   discloses the key.
+- Row deletion: deleting a row detaches its fields. Their history is retained, on the deployment
+  and on every device that held them, for the revisions that can restore the row; nothing renders
+  or pulls it, a fold of it writes nothing, and no later pull or fold resurrects it. A group that
+  reaches a deleted row's field is refused as `targetNotLive`, whether its author authored it
+  before or after the delete, and lands nowhere. Values in other rows that name the deleted row
+  are application data: they are kept as written and never cascade.
 - Field scope: a group belongs to exactly one field and epoch. An actor writes one field at one
   epoch, and a group names its actor. A token from another field rejects at authoring
   (`scopeMismatch`), and a forged token names nothing (`unknownIdentity`, `unknownGroup`). Every

@@ -405,9 +405,12 @@ export class Commit {
     if (intent.op === "initialize" && effect.actorId !== SEED_ACTOR) {
       throw new Error("merge initialization must use the reserved seed actor.");
     }
-    if (found && (found.kind !== effect.kind || found.detached)) {
+    if (found && found.kind !== effect.kind) {
       throw new Error("merge field kind or epoch does not match the active field.");
     }
+    // A deleted row's field is detached: its root is no longer live, so an append is refused in
+    // the one refusal vocabulary rather than failing untyped, and its history stays as it was.
+    if (found?.detached) throw this.#inadmissible("targetNotLive");
     const field =
       found ??
       (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0));
