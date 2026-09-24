@@ -16578,7 +16578,13 @@ fn op_journal_mode_inner(
                     state.active_op_state.journal_mode().sub_state =
                         OpJournalModeSubState::UpdateHeader;
                 } else {
-                    // WAL checkpoint
+                    if state.checkpoint.is_none() {
+                        state.checkpoint = Some(super::CheckpointOwner {
+                            pager: pager.clone(),
+                            database: program.connection.get_database_from_index(*db)?,
+                            automatic: false,
+                        });
+                    }
                     let checkpoint_result = pager.checkpoint(
                         CheckpointMode::Truncate {
                             upper_bound_inclusive: None,
@@ -16587,6 +16593,7 @@ fn op_journal_mode_inner(
                         false, // Don't clear cache yet, we'll do it in Finalize
                     );
                     return_if_io!(checkpoint_result);
+                    state.checkpoint = None;
                     state.active_op_state.journal_mode().sub_state =
                         OpJournalModeSubState::UpdateHeader;
                 }

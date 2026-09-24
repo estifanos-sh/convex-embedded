@@ -4057,6 +4057,7 @@ impl Wal for WalFile {
 
     fn abort_checkpoint(&self) {
         let _ = self.checkpoint_guard.write().take();
+        self.ongoing_checkpoint.write().reset();
         self.reset_internal_states();
     }
 
@@ -4751,7 +4752,6 @@ impl WalFile {
 
     /// Reset connection-private WAL state.
     fn reset_internal_states(&self) {
-        self.ongoing_checkpoint.write().reset();
         self.syncing.store(false, Ordering::Release);
     }
 

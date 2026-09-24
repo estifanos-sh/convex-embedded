@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -132,6 +132,7 @@ impl Record {
 struct CrashIo {
     inner: MemoryIO,
     record: Arc<Mutex<Record>>,
+    read_fault: Arc<AtomicBool>,
 }
 
 impl Clock for CrashIo {
@@ -150,6 +151,7 @@ impl IO for CrashIo {
             inner: self.inner.open_file(path, flags, direct)?,
             path: path.into(),
             record: self.record.clone(),
+            read_fault: self.read_fault.clone(),
         }))
     }
 
@@ -209,6 +211,7 @@ struct CrashFile {
     inner: Arc<dyn File>,
     path: String,
     record: Arc<Mutex<Record>>,
+    read_fault: Arc<AtomicBool>,
 }
 
 impl File for CrashFile {
@@ -221,6 +224,10 @@ impl File for CrashFile {
     }
 
     fn pread(&self, pos: u64, completion: Completion) -> Result<Completion> {
+        if self.read_fault.swap(false, Ordering::SeqCst) {
+            completion.error(CompletionError::IOError(std::io::ErrorKind::Other, "read"));
+            return Ok(completion);
+        }
         self.inner.pread(pos, completion)
     }
 
@@ -2358,4 +2365,120 @@ fn refused_mvcc_journal_mode_leaves_the_wal_store_reopenable() {
         Database::open_file_with_flags(io, &path, OpenFlags::Create, DatabaseOpts::new(), None)
             .unwrap();
     assert_eq!(values(&reopened.connect().unwrap()), [1, 1]);
+}
+
+#[test]
+fn a_statement_failure_cannot_release_an_unowned_checkpoint_on_its_pager() {
+    let Fixture { io, db, connection } = Fixture::new("NORMAL");
+    io.record.lock().unwrap().pending_writes = Some(VecDeque::new());
+    let pager = connection.get_pager();
+    let passive = CheckpointMode::Passive {
+        upper_bound_inclusive: None,
+    };
+    let pending = loop {
+        match pager.checkpoint(passive, SyncMode::Full, true).unwrap() {
+            IOResult::Done(_) => panic!("checkpoint completed before queued database writes"),
+            IOResult::IO(completions) => {
+                if io
+                    .record
+                    .lock()
+                    .unwrap()
+                    .pending_writes
+                    .as_ref()
+                    .unwrap()
+                    .len()
+                    == 2
+                {
+                    break completions;
+                }
+                io.step().unwrap();
+            }
+        }
+    };
+    let abandoned = io.record.lock().unwrap().pending_writes.take().unwrap();
+    connection.execute("PRAGMA synchronous=FULL").unwrap();
+    {
+        let mut record = io.record.lock().unwrap();
+        record.defer_wal = true;
+        record.fault = SyncFault::Completion;
+    }
+    let mut update = connection.query("UPDATE a SET value=3").unwrap().unwrap();
+    let failed = loop {
+        match update.step() {
+            Ok(StepResult::IO) => io.step().unwrap(),
+            Ok(StepResult::Done) => break false,
+            Ok(_) => {}
+            Err(_) => break true,
+        }
+    };
+    assert!(failed);
+    drop(update);
+    io.record.lock().unwrap().defer_wal = false;
+    let other = db.connect().unwrap();
+    other.wal_auto_actions_disable();
+    assert!(matches!(
+        other.checkpoint(PARTIAL),
+        Err(turso_core::LimboError::Busy)
+    ));
+    drop(other);
+    io.record.lock().unwrap().pending_writes = Some(abandoned);
+    pending.wait(io.as_ref()).unwrap();
+    loop {
+        match pager.checkpoint(passive, SyncMode::Full, true).unwrap() {
+            IOResult::Done(_) => break,
+            IOResult::IO(completions) => completions.wait(io.as_ref()).unwrap(),
+        }
+    }
+    io.record.lock().unwrap().pending_writes = None;
+    let writer = db.connect().unwrap();
+    writer.wal_auto_actions_disable();
+    writer.execute("PRAGMA synchronous=FULL").unwrap();
+    writer.execute("UPDATE a SET value=4").unwrap();
+    writer.checkpoint(TRUNCATE).unwrap();
+    assert_eq!(io.record.lock().unwrap().durable().values(), [4, 1]);
+}
+
+#[test]
+fn a_failing_sibling_statement_cannot_release_a_pending_pragma_checkpoint() {
+    for wal in [true, false] {
+        let fixture = Fixture::new("NORMAL");
+        let mut checkpoint = fixture.pending_checkpoint(wal, "PRAGMA wal_checkpoint(TRUNCATE)");
+        fixture.connection.get_pager().clear_page_cache(false);
+        fixture.io.read_fault.store(true, Ordering::SeqCst);
+        let mut read = fixture
+            .connection
+            .query("SELECT value FROM a")
+            .unwrap()
+            .unwrap();
+        let failed = loop {
+            match read.step() {
+                Ok(StepResult::IO | StepResult::Row) => {}
+                Ok(_) => break false,
+                Err(_) => break true,
+            }
+        };
+        assert!(failed);
+        drop(read);
+        assert!(fixture.connection.get_pager().is_checkpointing());
+        assert!(fixture.io.record.lock().unwrap().pending.is_some());
+        let other = fixture.db.connect().unwrap();
+        other.wal_auto_actions_disable();
+        assert!(matches!(
+            other.checkpoint(PARTIAL),
+            Err(turso_core::LimboError::Busy)
+        ));
+        fixture.io.step().unwrap();
+        loop {
+            match checkpoint.step().unwrap() {
+                StepResult::IO => fixture.io.step().unwrap(),
+                StepResult::Row => {}
+                _ => break,
+            }
+        }
+        drop(checkpoint);
+        other.execute("PRAGMA synchronous=FULL").unwrap();
+        other.execute("UPDATE a SET value=4").unwrap();
+        other.checkpoint(TRUNCATE).unwrap();
+        assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [4, 1]);
+    }
 }

@@ -5833,7 +5833,6 @@ impl Pager {
 
     fn reset_internal_states(&self) {
         self.pending_reads.write().clear();
-        *self.checkpoint_state.write() = CheckpointState::default();
         self.syncing.store(false, Ordering::SeqCst);
         self.commit_info.write().reset();
         *self.allocate_page_state.write() = AllocatePageState::Start;

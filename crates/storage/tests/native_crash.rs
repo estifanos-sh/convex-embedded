@@ -177,6 +177,9 @@ struct Workload {
     /// A checkpoint every `every` commits, alternating TRUNCATE and PASSIVE.
     every: i64,
     vacuum: bool,
+    /// Checkpoints run as the store runs them, `PRAGMA wal_checkpoint`, and each is first
+    /// abandoned by a statement reset after its first step and then run again.
+    cancel: bool,
 }
 
 impl Workload {
@@ -191,7 +194,8 @@ impl Workload {
             )
             .env("CRASH_COMMITS", self.commits.to_string())
             .env("CRASH_EVERY", self.every.to_string())
-            .env("CRASH_VACUUM", if self.vacuum { "1" } else { "0" });
+            .env("CRASH_VACUUM", if self.vacuum { "1" } else { "0" })
+            .env("CRASH_CANCEL", if self.cancel { "1" } else { "0" });
     }
 
     fn from_env() -> Self {
@@ -204,6 +208,7 @@ impl Workload {
             commits: var("CRASH_COMMITS").parse().unwrap(),
             every: var("CRASH_EVERY").parse().unwrap(),
             vacuum: var("CRASH_VACUUM") == "1",
+            cancel: var("CRASH_CANCEL") == "1",
         }
     }
 }
@@ -293,13 +298,24 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
         acks.sync_all().unwrap();
         if key % workload.every == 0 {
             checkpoints += 1;
-            connection
-                .checkpoint(if checkpoints % 2 == 0 {
-                    PASSIVE
+            let mode = if checkpoints % 2 == 0 {
+                PASSIVE
+            } else {
+                TRUNCATE
+            };
+            if workload.cancel {
+                let sql = if mode == PASSIVE {
+                    "PRAGMA wal_checkpoint(PASSIVE)"
                 } else {
-                    TRUNCATE
-                })
-                .unwrap();
+                    "PRAGMA wal_checkpoint(TRUNCATE)"
+                };
+                let mut statement = connection.query(sql).unwrap().unwrap();
+                statement.step().unwrap();
+                statement.reset().unwrap();
+                statement.run_collect_rows().unwrap();
+            } else {
+                connection.checkpoint(mode).unwrap();
+            }
             if workload.vacuum && checkpoints % 3 == 0 {
                 connection.execute("VACUUM").unwrap();
             }
@@ -459,6 +475,7 @@ fn a_fenced_store_survives_a_kill_at_every_file_operation() {
             commits: 16,
             every: 3,
             vacuum: false,
+            cancel: false,
         },
         "fence",
     );
@@ -474,6 +491,7 @@ fn a_full_store_survives_a_kill_at_every_file_operation() {
             commits: 16,
             every: 3,
             vacuum: false,
+            cancel: false,
         },
         "full",
     );
@@ -489,10 +507,27 @@ fn a_vacuumed_store_survives_a_kill_at_every_file_operation() {
             commits: 18,
             every: 2,
             vacuum: true,
+            cancel: false,
         },
         "vacuum",
     );
     eprintln!("vacuum: {killed} kills over {total} file operations");
+    assert!(killed > 0);
+}
+
+#[test]
+fn a_store_whose_checkpoints_are_cancelled_survives_a_kill_at_every_file_operation() {
+    let (total, killed) = sweep(
+        Workload {
+            durability: Durability::Fence,
+            commits: 12,
+            every: 2,
+            vacuum: false,
+            cancel: true,
+        },
+        "cancel",
+    );
+    eprintln!("cancel: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
 
@@ -504,6 +539,7 @@ fn a_store_survives_asynchronous_kills() {
         commits: 400,
         every: 7,
         vacuum: false,
+        cancel: false,
     };
     let rounds: u64 = std::env::var("CRASH_ROUNDS")
         .ok()
@@ -532,6 +568,7 @@ fn crash_certify_dir() {
         commits: 0,
         every: 1,
         vacuum: false,
+        cancel: false,
     };
     eprintln!("recovered {}", certify(Path::new(&dir), workload, "probe"));
 }

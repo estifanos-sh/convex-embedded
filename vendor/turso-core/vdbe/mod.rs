@@ -1777,8 +1777,7 @@ impl Program {
                             completion.clone(), err.into(), owner.database.clone(), false,
                         );
                     } else {
-                    let owned_checkpoint = state.checkpoint.is_some();
-                    if owned_checkpoint || pager.is_checkpointing() {
+                    if state.checkpoint.is_some() {
                         // Wrap IO errors that occurred during checkpointing in CheckpointFailed error,
                         // so that abort() knows not to try to rollback the transaction, because the transaction
                         // is already durable in the WAL and hence committed.
@@ -1790,12 +1789,6 @@ impl Program {
                             tracing::error!(
                                 "Abort also failed during checkpoint error handling: {abort_err}"
                             );
-                        }
-                        // The checkpoint still holds the WAL's checkpoint guard and its phase
-                        // state; without releasing them here every later writer waits out its
-                        // busy timeout and the next checkpoint resumes a half-run backfill.
-                        if !owned_checkpoint {
-                            pager.cleanup_after_checkpoint_failure();
                         }
                         return Err(checkpoint_err);
                     }
