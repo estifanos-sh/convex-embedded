@@ -34,6 +34,9 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 pub(super) struct TextOrder {
     pub(super) order: Order<OrderEntry>,
     locations: PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
+    /// The labels of every chunk written since a projection of this order was last recorded: a
+    /// projection's leaves under any other chunk still hold.
+    written: imbl::OrdSet<u128>,
     #[cfg(test)]
     pub(super) work: Arc<super::text_work::TextWork>,
 }
@@ -54,8 +57,10 @@ impl TextOrder {
             })
             .collect::<Vec<_>>();
         let mut locations = PersistentMap::new();
-        self.order
-            .replace(&entries, &mut |chunk| Self::index(&mut locations, chunk));
+        let written = &mut self.written;
+        self.order.replace(&entries, &mut |chunk| {
+            Self::index(&mut locations, written, chunk);
+        });
         self.locations = locations;
     }
 
@@ -78,9 +83,12 @@ impl TextOrder {
             Self::label(&self.locations, predecessor).expect("ordered scalar has a chunk")
         });
         let Self {
-            order, locations, ..
+            order,
+            locations,
+            written,
+            ..
         } = self;
-        let mut index = |chunk: &Chunk<OrderEntry>| Self::index(locations, chunk);
+        let mut index = |chunk: &Chunk<OrderEntry>| Self::index(locations, written, chunk);
         if order.is_empty() {
             order.seed(entry, &mut index);
             let label = order.first().expect("seeded order has a chunk").label;
@@ -127,7 +135,10 @@ impl TextOrder {
         };
         let labels = starts.values().copied().collect::<HashSet<_>>();
         let Self {
-            order, locations, ..
+            order,
+            locations,
+            written,
+            ..
         } = self;
         for label in labels {
             order.edit(
@@ -140,7 +151,7 @@ impl TextOrder {
                         }
                     }
                 },
-                &mut |chunk| Self::index(locations, chunk),
+                &mut |chunk| Self::index(locations, written, chunk),
             );
         }
     }
@@ -261,7 +272,10 @@ impl TextOrder {
             .map(|(_, label)| *label)
             .collect::<HashSet<_>>();
         let Self {
-            order, locations, ..
+            order,
+            locations,
+            written,
+            ..
         } = self;
         for label in labels {
             order.edit(
@@ -274,7 +288,7 @@ impl TextOrder {
                         }
                     }
                 },
-                &mut |chunk| Self::index(locations, chunk),
+                &mut |chunk| Self::index(locations, written, chunk),
             );
         }
     }
@@ -303,12 +317,15 @@ impl TextOrder {
             return;
         };
         let Self {
-            order, locations, ..
+            order,
+            locations,
+            written,
+            ..
         } = self;
         order.edit(
             label,
             |entries| Self::cut_entry(entries, at, offset, visible_inserts, retracted),
-            &mut |chunk| Self::index(locations, chunk),
+            &mut |chunk| Self::index(locations, written, chunk),
         );
     }
 
@@ -391,10 +408,32 @@ impl TextOrder {
         }
     }
 
+    /// The chunks written since the last recorded projection, by label.
+    pub(super) fn written(&self) -> &imbl::OrdSet<u128> {
+        &self.written
+    }
+
+    /// Record that a projection of this order as it stands has been written.
+    pub(super) fn projected(&mut self) {
+        self.written = imbl::OrdSet::new();
+    }
+
+    /// Every chunk holding a visible scalar, in order: its label and its visible count.
+    pub(super) fn chunks(&self) -> Vec<(u128, usize)> {
+        self.order
+            .chunks()
+            .into_iter()
+            .filter(|chunk| chunk.total > 0)
+            .map(|chunk| (chunk.label, chunk.total))
+            .collect()
+    }
+
     fn index(
         locations: &mut PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
+        written: &mut imbl::OrdSet<u128>,
         chunk: &Chunk<OrderEntry>,
     ) {
+        written.insert(chunk.label);
         for entry in &chunk.entries {
             if locations
                 .get(&entry.segment.insert)

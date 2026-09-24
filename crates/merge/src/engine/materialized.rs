@@ -373,11 +373,21 @@ impl<'a> Materialized<'a> {
         Some(self.text_state(container_id)?.plain_scalars())
     }
 
-    /// The lowest visible rank any change touched since [`Engine::text_projected`] last recorded a
-    /// projection of the text: a projection's pages wholly before it are still exact.
+    /// The text's order chunks holding visible scalars, label and visible count, in order.
     #[must_use]
-    pub fn text_unprojected(self, container_id: &str) -> Option<usize> {
-        Some(self.text_state(container_id)?.unprojected())
+    pub fn text_chunks(self, container_id: &str) -> Option<Vec<(u128, usize)>> {
+        Some(self.text_state(container_id)?.all_chunks())
+    }
+
+    /// The chunks as [`text_chunks`](Self::text_chunks) with whether each was written since
+    /// [`Engine::text_projected`] last recorded a projection, or `Some(None)` when every chunk must
+    /// be taken as written.
+    #[must_use]
+    pub fn text_written_chunks(
+        self,
+        container_id: &str,
+    ) -> Option<Option<Vec<(u128, usize, bool)>>> {
+        Some(self.text_state(container_id)?.projection_chunks())
     }
 
     #[must_use]

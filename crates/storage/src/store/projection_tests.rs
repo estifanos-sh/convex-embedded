@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use serde_json::{json, Value as Json};
 
-use super::{HYDRATIONS, PAGED_OFF, PAGE_READS};
+use super::{HYDRATIONS, PAGED_OFF, PAGE_READS, PAGE_WRITES};
 use crate::{
     CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
     MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, RowKey, StoreSchema,
@@ -184,7 +184,7 @@ fn a_fresh_open_pages_a_long_text_without_hydrating_it() {
         );
         assert_eq!(hydrations, 0, "N={size}: the open hydrated the field");
         assert!(
-            reads <= listed.div_ceil(128) + listed.div_ceil(128 * 64) + 1,
+            reads * 64 <= listed + 1_024,
             "N={size}: {reads} pages read for {listed} scalars listed"
         );
         rows.push(reads);
@@ -267,4 +267,62 @@ fn tmp_path(name: &str) -> std::path::PathBuf {
         std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
     }
     path
+}
+
+/// An edit rewrites the pages under the order chunks it wrote, plus an interior page and the
+/// root: a front insert costs the same pages at 100k scalars as at 4k.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release cost gate")]
+fn a_front_insert_rewrites_the_pages_it_touched() {
+    let mut rows = Vec::new();
+    for size in [4_096_usize, 102_400] {
+        let path = tmp_path(&format!("projection_front_{size}.db"));
+        let store = open(&path);
+        for at in (0..size).step_by(256) {
+            let chunk: String = (0..256)
+                .map(|offset| char::from(b'a' + u8::try_from((at + offset) % 26).expect("letter")))
+                .collect();
+            splice(
+                &store,
+                i64::try_from(at).expect("index"),
+                0,
+                &chunk,
+                at == 0,
+            );
+        }
+        let mut written = Vec::new();
+        for (index, insert) in [
+            (0, "front"),
+            (i64::try_from(size / 2).expect("index"), "middle"),
+        ] {
+            PAGE_WRITES.with(|count| count.set(0));
+            splice(&store, index, 0, insert, false);
+            written.push(PAGE_WRITES.with(Cell::get));
+        }
+        let stored = store
+            .read(|txn| {
+                txn.driver.run_row(
+                    "SELECT COUNT(*) FROM \"__embedded_merge_projection_pages\"",
+                    Vec::new(),
+                    |row| row.int(0),
+                )
+            })
+            .expect("count")
+            .unwrap_or_default();
+        // The rank rebuild this replaces rewrote every page from the edit's rank onward: for a
+        // front insert, all `stored` of them.
+        eprintln!(
+            "PROJECTION_EDIT N={size} front_pages={} middle_pages={} all_pages={stored}",
+            written[0], written[1]
+        );
+        rows.push(written);
+        assert_eq!(pages(&store), hydrated(&store));
+    }
+    for (small, large) in rows[0].iter().zip(&rows[1]) {
+        assert!(*large <= 8, "an edit at 100k wrote {large} pages");
+        assert!(
+            *large <= small + 2,
+            "an edit wrote {large} pages at 100k vs {small} at 4k"
+        );
+    }
 }

@@ -546,18 +546,9 @@ impl MergeField {
 
     /// Install the engine for `kind` on this field so every fork taken from it carries the
     /// engine along instead of replaying the groups; the cache calls this once per hydration.
-    /// The manifest version of the text projection this engine last recorded, and the lowest
-    /// visible rank of the root text changed since; `None` when it never recorded one.
-    pub(crate) fn text_unprojected(&self) -> Result<Option<(i64, usize)>, StorageError> {
-        let Some(version) = self.projected.get() else {
-            return Ok(None);
-        };
-        self.with_materialized_engine(MergeFieldKind::Text, |engine| {
-            Ok(engine
-                .materialized()
-                .text_unprojected(ROOT)
-                .map(|rank| (version, rank)))
-        })
+    /// The manifest version of the text projection this field's engine last recorded.
+    pub(crate) fn projected_at(&self) -> Option<i64> {
+        self.projected.get()
     }
 
     /// Record that the root text's projection at manifest `version` is written.

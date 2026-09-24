@@ -73,6 +73,8 @@ impl PageStore for StoredPages<'_, '_> {
 thread_local! {
     /// Projection pages read from the table, so cost gates count pages rather than time.
     pub(crate) static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Projection pages built by writes.
+    pub(crate) static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Fields hydrated from their history.
     pub(crate) static HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Reads served only by hydration, so a test can compare both paths.
@@ -132,9 +134,9 @@ impl Txn<'_> {
         ))
     }
 
-    /// Write the projection of `doc` at `manifest`'s version. The leaves wholly before the lowest
-    /// rank the engine changed since it last recorded a projection are kept from that projection
-    /// when the stored root is the one it recorded; otherwise every page is rebuilt.
+    /// Write the projection of `doc` at `manifest`'s version. When the stored root is the one this
+    /// engine last recorded, only the chunks written since then are rebuilt — their leaves, the
+    /// interiors grouping them and the root; otherwise every page is.
     pub(super) fn merge_projection_write(
         &self,
         manifest: &MergeFieldManifest,
@@ -147,28 +149,41 @@ impl Txn<'_> {
         let superseded = stored
             .as_ref()
             .and_then(|(_, _, _, root)| serde_json::from_str::<TextRoot>(root).ok());
-        let reused = match (&stored, doc.text_unprojected()?) {
-            (Some((epoch, version, stored_layout, _)), Some((projected, rank)))
-                if *epoch == manifest.epoch
-                    && *version == projected
-                    && stored_layout == layout() =>
-            {
-                superseded.as_ref().map(|root| (root, rank))
-            }
-            _ => None,
-        };
+        let current = stored
+            .as_ref()
+            .is_some_and(|(epoch, version, stored_layout, _)| {
+                *epoch == manifest.epoch
+                    && stored_layout == layout()
+                    && doc.projected_at() == Some(*version)
+            });
         let store = StoredPages::new(self, manifest);
         let mut pages = HashMap::new();
         let root = doc.with_materialized_engine(MergeFieldKind::Text, |engine| {
             let materialized = engine.materialized();
-            let scalars = |start| materialized.text_scalars(ROOT, start).into_iter().flatten();
-            match reused {
-                Some((previous, rank)) => {
-                    TextRoot::update(Some(previous), &store, rank, scalars, &mut pages)
+            let scalars = |start: usize, count: usize| {
+                materialized
+                    .text_scalars(ROOT, start)
+                    .into_iter()
+                    .flatten()
+                    .take(count)
+                    .collect::<Vec<_>>()
+            };
+            match (
+                superseded.as_ref().filter(|_| current),
+                materialized.text_written_chunks(ROOT).flatten(),
+            ) {
+                (Some(previous), Some(chunks)) => {
+                    TextRoot::update(previous, &store, &chunks, scalars, &mut pages)
                 }
-                None => TextRoot::build(scalars(0), &mut pages),
+                _ => TextRoot::build(
+                    &materialized.text_chunks(ROOT).unwrap_or_default(),
+                    scalars,
+                    &mut pages,
+                ),
             }
         })?;
+        #[cfg(test)]
+        PAGE_WRITES.with(|count| count.set(count.get() + pages.len()));
         let named = StoredPages {
             fresh: Some(&pages),
             ..StoredPages::new(self, manifest)

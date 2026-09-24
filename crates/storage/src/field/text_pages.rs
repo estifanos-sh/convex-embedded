@@ -3,9 +3,13 @@
 //!
 //! The projection is derived. It is built from the engine that canonical history hydrates and is
 //! verified page by page against the digests its root names; a page that does not hash to the
-//! digest its parent names is refused, never served. A read from rank `start` walks root →
-//! interior → leaf and then the leaves after it, so opening a field and reading its first page
-//! costs a constant number of pages whatever the text's length.
+//! digest its parent names is refused, never served.
+//!
+//! Leaves follow the text order's chunks: each chunk's visible scalars are one or more leaves,
+//! and interior pages hold chunk entries grouped by a boundary drawn from each chunk's label, so
+//! an edit that writes one chunk rewrites that chunk's leaves, its interior page and the root —
+//! the grouping of every other chunk stays where it was. A read from rank `start` walks root →
+//! interior → leaf, skipping whole interiors, chunks and leaves by their counts.
 
 use std::collections::HashMap;
 
@@ -17,9 +21,12 @@ use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
 
-/// Scalars per leaf page and leaves per interior page.
-const LEAF: usize = 128;
-const FANOUT: usize = 64;
+/// The mean and the most scalars per leaf page, the mean chunks per interior page, and the most
+/// one holds.
+const LEAF: u64 = 128;
+const LEAF_MOST: usize = 512;
+const FANOUT: u128 = 32;
+const MOST: usize = 128;
 
 pub(crate) type PageDigest = [u8; 32];
 
@@ -50,9 +57,18 @@ struct Scalar {
     marks: Vec<Mark>,
 }
 
-/// One child of an interior page or of the root: the scalars under it and its digest.
+/// One child of the root or of a chunk entry: the scalars under it and its digest.
 #[derive(Clone, Serialize, Deserialize)]
 struct Child {
+    count: usize,
+    digest: String,
+}
+
+/// One order chunk's scalars: its label, its visible count, and the chunk page listing the
+/// leaves that hold them.
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    label: String,
     count: usize,
     digest: String,
 }
@@ -85,108 +101,182 @@ fn corrupt(reason: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("text projection refused: {reason}"))
 }
 
+/// Whether an interior page ends after the chunk `label`: drawn from the label alone, so where
+/// one chunk is inserted or rewritten no other group moves.
+fn boundary(label: u128) -> bool {
+    let mixed = label ^ (label >> 64) ^ (label >> 32);
+    mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 120 < 256 / FANOUT
+}
+
+/// Whether a leaf ends after the scalar `id`: drawn from the identity alone, so an insertion
+/// inside a chunk rewrites the leaf it lands in and the leaves after it keep their digests.
+fn leaf_boundary(id: &str) -> bool {
+    let hash = Sha256::digest(id.as_bytes());
+    u64::from_be_bytes(hash[..8].try_into().unwrap_or_default()) % LEAF == 0
+}
+
+/// Pages written while building, and the digests a build must not count as new.
+pub(crate) struct Pages<'a> {
+    pub(crate) written: &'a mut HashMap<PageDigest, Vec<u8>>,
+}
+
+impl Pages<'_> {
+    fn put(&mut self, bytes: Vec<u8>) -> String {
+        let key = digest(&bytes);
+        self.written.insert(key, bytes);
+        merge::bytes::hex(&key)
+    }
+}
+
 impl TextRoot {
-    /// Pages for `scalars` in rank order, written to `pages`, and the root that names them.
+    /// Pages for a text of `chunks` (label, visible count) in order, whose scalars from a rank
+    /// `scalars` answers, written to `pages`.
     pub(crate) fn build(
-        scalars: impl Iterator<Item = MaterializedTextScalar>,
+        chunks: &[(u128, usize)],
+        scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut HashMap<PageDigest, Vec<u8>>,
     ) -> Result<Self, StorageError> {
-        let leaves = Self::leaves(scalars, pages)?;
-        Self::from_leaves(&leaves, pages)
+        let chunks = chunks
+            .iter()
+            .map(|(label, count)| (*label, *count, true))
+            .collect::<Vec<_>>();
+        Self::assemble(
+            &chunks,
+            &HashMap::new(),
+            &HashMap::<PageDigest, Vec<u8>>::new(),
+            scalars,
+            &mut Pages { written: pages },
+        )
     }
 
-    /// The projection after changes at visible ranks `unprojected` and beyond: `previous`'s leaves
-    /// wholly before that rank are kept by digest, and the rest are rebuilt from `scalars`, which
-    /// answers the text from a rank. Without a previous root every page is rebuilt.
-    pub(crate) fn update<I: Iterator<Item = MaterializedTextScalar>>(
-        previous: Option<&Self>,
+    /// The projection after an edit: a chunk not `written` since `previous` keeps its entry and
+    /// leaves by digest, and only the written chunks' leaves, the interiors grouping them and the
+    /// root are written anew.
+    pub(crate) fn update(
+        previous: &Self,
         store: &dyn PageStore,
-        unprojected: usize,
-        scalars: impl FnOnce(usize) -> I,
+        chunks: &[(u128, usize, bool)],
+        scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut HashMap<PageDigest, Vec<u8>>,
     ) -> Result<Self, StorageError> {
-        let mut kept: Vec<Child> = Vec::new();
-        let mut start = 0;
-        if let Some(previous) = previous.filter(|_| unprojected > 0) {
-            'interiors: for interior in &previous.interiors {
-                if start + interior.count <= unprojected {
-                    let children: Vec<Child> = fetch(store, &interior.digest)?;
-                    start += interior.count;
-                    kept.extend(children);
-                    continue;
-                }
-                for child in fetch::<Vec<Child>>(store, &interior.digest)? {
-                    if start + child.count > unprojected {
-                        break 'interiors;
-                    }
-                    start += child.count;
-                    kept.push(child);
-                }
-                break;
+        let mut held = HashMap::new();
+        for interior in &previous.interiors {
+            for entry in fetch::<Vec<Entry>>(store, &interior.digest)? {
+                held.insert(entry.label.clone(), entry);
             }
         }
-        kept.extend(Self::leaves(scalars(start), pages)?);
-        Self::from_leaves(&kept, pages)
+        let root = Self::assemble(chunks, &held, store, scalars, &mut Pages { written: pages })?;
+        // An interior page grouping only unchanged chunks is the one already stored.
+        for interior in &previous.interiors {
+            pages.remove(&named(&interior.digest)?);
+        }
+        Ok(root)
     }
 
-    fn leaves(
-        scalars: impl Iterator<Item = MaterializedTextScalar>,
-        pages: &mut HashMap<PageDigest, Vec<u8>>,
-    ) -> Result<Vec<Child>, StorageError> {
-        let mut leaves = Vec::new();
-        let mut leaf: Vec<Scalar> = Vec::with_capacity(LEAF);
-        let mut flush = |leaf: &mut Vec<Scalar>, leaves: &mut Vec<Child>| {
-            if leaf.is_empty() {
+    fn assemble(
+        chunks: &[(u128, usize, bool)],
+        held: &HashMap<String, Entry>,
+        store: &dyn PageStore,
+        scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
+        pages: &mut Pages<'_>,
+    ) -> Result<Self, StorageError> {
+        let mut entries = Vec::with_capacity(chunks.len());
+        let mut start = 0;
+        for (label, count, written) in chunks {
+            let name = format!("{label:032x}");
+            let entry = match held.get(&name) {
+                Some(entry) if !written && entry.count == *count => entry.clone(),
+                previous => {
+                    let mut leaves = Vec::new();
+                    let mut leaf: Vec<Scalar> = Vec::new();
+                    let mut flush = |leaf: &mut Vec<Scalar>| -> Result<(), StorageError> {
+                        if !leaf.is_empty() {
+                            let count = leaf.len();
+                            leaves.push(Child {
+                                count,
+                                digest: pages.put(encode(&std::mem::take(leaf))?),
+                            });
+                        }
+                        Ok(())
+                    };
+                    for scalar in scalars(start, *count) {
+                        let ends = leaf_boundary(&scalar.scalar_id);
+                        leaf.push(Scalar::from(scalar));
+                        if ends || leaf.len() == LEAF_MOST {
+                            flush(&mut leaf)?;
+                        }
+                    }
+                    flush(&mut leaf)?;
+                    let digest = pages.put(encode(&leaves)?);
+                    // A leaf, or a chunk page, this chunk already held is stored; only the pages
+                    // it did not are new.
+                    if let Some(previous) = previous {
+                        let held: Vec<Child> = fetch(store, &previous.digest).unwrap_or_default();
+                        for page in held
+                            .iter()
+                            .map(|leaf| &leaf.digest)
+                            .chain([&previous.digest])
+                            .filter(|held| {
+                                **held == digest || leaves.iter().any(|leaf| leaf.digest == **held)
+                            })
+                        {
+                            if let Ok(page) = named(page) {
+                                pages.written.remove(&page);
+                            }
+                        }
+                    }
+                    Entry {
+                        digest,
+                        label: name,
+                        count: *count,
+                    }
+                }
+            };
+            start += count;
+            entries.push((*label, entry));
+        }
+        let mut interiors = Vec::new();
+        let mut group: Vec<Entry> = Vec::new();
+        let flush = |group: &mut Vec<Entry>, interiors: &mut Vec<Child>, pages: &mut Pages<'_>| {
+            if group.is_empty() {
                 return Ok::<_, StorageError>(());
             }
-            let count = leaf.len();
-            leaves.push(Child {
-                count,
-                digest: put(pages, encode(&std::mem::take(leaf))?),
+            interiors.push(Child {
+                count: group.iter().map(|entry| entry.count).sum(),
+                digest: pages.put(encode(&std::mem::take(group))?),
             });
             Ok(())
         };
-        for scalar in scalars {
-            leaf.push(Scalar::from(scalar));
-            if leaf.len() == LEAF {
-                flush(&mut leaf, &mut leaves)?;
+        for (label, entry) in entries {
+            group.push(entry);
+            if boundary(label) || group.len() == MOST {
+                flush(&mut group, &mut interiors, pages)?;
             }
         }
-        flush(&mut leaf, &mut leaves)?;
-        Ok(leaves)
-    }
-
-    fn from_leaves(
-        leaves: &[Child],
-        pages: &mut HashMap<PageDigest, Vec<u8>>,
-    ) -> Result<Self, StorageError> {
-        let length = leaves.iter().map(|leaf| leaf.count).sum();
-        let interiors = leaves
-            .chunks(FANOUT)
-            .map(|children| {
-                Ok(Child {
-                    count: children.iter().map(|child| child.count).sum(),
-                    digest: put(pages, encode(&children)?),
-                })
-            })
-            .collect::<Result<Vec<_>, StorageError>>()?;
-        Ok(Self { length, interiors })
-    }
-
-    /// Every page this root names, as digests, so a sweep can keep them.
-    pub(crate) fn digests(&self, store: &dyn PageStore) -> Result<Vec<PageDigest>, StorageError> {
-        let mut out = Vec::new();
-        for interior in &self.interiors {
-            out.push(named(&interior.digest)?);
-            for child in fetch::<Vec<Child>>(store, &interior.digest)? {
-                out.push(named(&child.digest)?);
-            }
-        }
-        Ok(out)
+        flush(&mut group, &mut interiors, pages)?;
+        Ok(Self {
+            length: start,
+            interiors,
+        })
     }
 
     pub(crate) fn length(&self) -> usize {
         self.length
+    }
+
+    /// Every page this root names, as digests.
+    pub(crate) fn digests(&self, store: &dyn PageStore) -> Result<Vec<PageDigest>, StorageError> {
+        let mut out = Vec::new();
+        for interior in &self.interiors {
+            out.push(named(&interior.digest)?);
+            for entry in fetch::<Vec<Entry>>(store, &interior.digest)? {
+                out.push(named(&entry.digest)?);
+                for leaf in fetch::<Vec<Child>>(store, &entry.digest)? {
+                    out.push(named(&leaf.digest)?);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The scalars from rank `start` onward, read from `store` a page at a time. Each page is
@@ -199,20 +289,14 @@ impl TextRoot {
         TextPageReader {
             root: self,
             store,
-            interior: None,
+            leaves: Vec::new().into_iter(),
+            entries: Vec::new().into_iter(),
             leaf: Vec::new().into_iter(),
             next_interior: 0,
-            next_leaf: 0,
             skip: start,
             failed: false,
         }
     }
-}
-
-fn put(pages: &mut HashMap<PageDigest, Vec<u8>>, bytes: Vec<u8>) -> String {
-    let key = digest(&bytes);
-    pages.insert(key, bytes);
-    merge::bytes::hex(&key)
 }
 
 fn named(text: &str) -> Result<PageDigest, StorageError> {
@@ -238,15 +322,15 @@ fn fetch<T: for<'de> Deserialize<'de>>(
     serde_json::from_slice(&bytes).map_err(|_| corrupt("a page does not decode"))
 }
 
-/// A walk over a projection's scalars from one rank: whole pages before the start are skipped by
-/// their counts, never read.
+/// A walk over a projection's scalars from one rank: whole interiors, chunks and leaves before
+/// the start are skipped by their counts, never read.
 pub(crate) struct TextPageReader<'a> {
     root: &'a TextRoot,
     store: &'a dyn PageStore,
-    interior: Option<Vec<Child>>,
+    entries: std::vec::IntoIter<Entry>,
+    leaves: std::vec::IntoIter<Child>,
     leaf: std::vec::IntoIter<Scalar>,
     next_interior: usize,
-    next_leaf: usize,
     skip: usize,
     failed: bool,
 }
@@ -254,19 +338,24 @@ pub(crate) struct TextPageReader<'a> {
 impl TextPageReader<'_> {
     fn advance(&mut self) -> Result<bool, StorageError> {
         loop {
-            if let Some(children) = &self.interior {
-                while let Some(child) = children.get(self.next_leaf) {
-                    self.next_leaf += 1;
-                    if self.skip >= child.count {
-                        self.skip -= child.count;
-                        continue;
-                    }
-                    let mut scalars: Vec<Scalar> = fetch(self.store, &child.digest)?;
-                    scalars.drain(..self.skip);
-                    self.skip = 0;
-                    self.leaf = scalars.into_iter();
-                    return Ok(true);
+            if let Some(child) = self.leaves.next() {
+                if self.skip >= child.count {
+                    self.skip -= child.count;
+                    continue;
                 }
+                let mut scalars: Vec<Scalar> = fetch(self.store, &child.digest)?;
+                scalars.drain(..self.skip);
+                self.skip = 0;
+                self.leaf = scalars.into_iter();
+                return Ok(true);
+            }
+            if let Some(entry) = self.entries.next() {
+                if self.skip >= entry.count {
+                    self.skip -= entry.count;
+                    continue;
+                }
+                self.leaves = fetch::<Vec<Child>>(self.store, &entry.digest)?.into_iter();
+                continue;
             }
             let Some(child) = self.root.interiors.get(self.next_interior) else {
                 return Ok(false);
@@ -276,8 +365,7 @@ impl TextPageReader<'_> {
                 self.skip -= child.count;
                 continue;
             }
-            self.interior = Some(fetch(self.store, &child.digest)?);
-            self.next_leaf = 0;
+            self.entries = fetch::<Vec<Entry>>(self.store, &child.digest)?.into_iter();
         }
     }
 }

@@ -27,6 +27,23 @@ impl PageStore for Counted<'_> {
     }
 }
 
+/// The projection of `container` as the engine renders it.
+fn project(engine: &Engine, container: &str, pages: &mut HashMap<PageDigest, Vec<u8>>) -> TextRoot {
+    let materialized = engine.materialized();
+    TextRoot::build(
+        &materialized.text_chunks(container).expect("text is active"),
+        |start, count| {
+            materialized
+                .text_scalars(container, start)
+                .expect("text is active")
+                .take(count)
+                .collect()
+        },
+        pages,
+    )
+    .expect("projection builds")
+}
+
 /// The projection read from `start` must be the materialized read from `start`, scalar for scalar
 /// and byte for byte in the page encoding.
 fn agree(engine: &Engine, container: &str) {
@@ -36,7 +53,7 @@ fn agree(engine: &Engine, container: &str) {
         .expect("text is active")
         .collect::<Vec<_>>();
     let mut pages = HashMap::new();
-    let root = TextRoot::build(whole.clone().into_iter(), &mut pages).expect("projection builds");
+    let root = project(engine, container, &mut pages);
     assert_eq!(root.length(), whole.len());
     for start in 0..=whole.len() {
         let projected = root
@@ -149,14 +166,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
     for size in [4_096, 102_400] {
         let engine = long_text(size);
         let mut pages = HashMap::new();
-        let root = TextRoot::build(
-            engine
-                .materialized()
-                .text_scalars("text", 0)
-                .expect("text is active"),
-            &mut pages,
-        )
-        .expect("projection builds");
+        let root = project(&engine, "text", &mut pages);
         for start in [0, size / 2] {
             let store = Counted {
                 pages: &pages,
@@ -186,7 +196,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
         }
     }
     for (size, start, reads, bytes) in &rows {
-        assert!(*reads <= 3, "N={size} start={start}: {reads} pages");
+        assert!(*reads <= 4, "N={size} start={start}: {reads} pages");
         let (_, _, _, small) = rows[usize::from(*start != 0)];
         assert!(
             *bytes <= 2 * small,
@@ -201,14 +211,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
 fn a_corrupt_page_is_refused_not_served() {
     let engine = long_text(1_024);
     let mut pages = HashMap::new();
-    let root = TextRoot::build(
-        engine
-            .materialized()
-            .text_scalars("text", 0)
-            .expect("text is active"),
-        &mut pages,
-    )
-    .expect("projection builds");
+    let root = project(&engine, "text", &mut pages);
     let leaf = pages
         .iter()
         .find(|(_, bytes)| {
