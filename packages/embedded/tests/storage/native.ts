@@ -53,6 +53,7 @@ const rootSchema: StoreSchema = {
         { field: "text", kind: "text" },
         { field: "count", kind: "count" },
         { field: "set", kind: "set", member: { type: "string" } },
+        { field: "bag", kind: "set", member: { type: "any" } },
       ],
     },
   ],
@@ -154,7 +155,7 @@ async function commitRoot(
       {
         table: "roots",
         id: rowId,
-        data: { count: 0, doc: {}, set: [], text: "" },
+        data: { bag: [], count: 0, doc: {}, set: [], text: "" },
         cols: {},
         creationTime: 1,
       },
@@ -485,12 +486,27 @@ describe("native storage details", () => {
     component.replay(staleBytes);
     expect(holds(component, "set", unrelated)).toBe(true);
 
-    const spelled = await other.author((group) =>
+    await expect(
+      other.author((group) => group.set.add({ target: group.root, value: { b: 1, a: 2 } })),
+    ).rejects.toThrow(/memberSchemaMismatch/);
+    expect(await other.root.has({ value: { a: 2, b: 1 } })).toBe(false);
+    const bag = await Field.open<unknown, "set", Value>(
+      native(store),
+      { table: "roots", rowId: rows[1] ?? "", field: "bag", kind: "set" },
+      async (update) => {
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rows[1] ?? ""), "bag", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const spelled = await bag.author((group) =>
       group.set.add({ target: group.root, value: { b: 1, a: 2 } }),
     );
-    const respelled = await other.observation.get({ set: null, member: { a: 2, b: 1 } });
+    const respelled = await bag.observation.get({ set: null, member: { a: 2, b: 1 } });
     expect(respelled.operationId?.key).toBe(spelled.result.key);
-    expect(await other.root.has({ value: { a: 2, b: 1 } })).toBe(true);
+    expect(await bag.root.has({ value: { a: 2, b: 1 } })).toBe(true);
+    await bag.close();
 
     await other.author((group) => {
       group.set.add({ target: group.root, value: "a" });
@@ -1257,7 +1273,7 @@ describe("native storage details", () => {
           {
             table: "roots",
             id: rowId,
-            data: { count: 0, doc: {}, set: [], text: "" },
+            data: { bag: [], count: 0, doc: {}, set: [], text: "" },
             cols: {},
             creationTime: 1,
           },
@@ -1280,6 +1296,104 @@ describe("native storage details", () => {
     await expect(doc.root.get({ key: "missing" })).resolves.toBeNull();
     await doc.close();
     await store.close();
+  });
+
+  test("an empty field on a fresh local row reads as its kind's empty value before any group", async () => {
+    const store = await open(tmp("native_fresh_local_empty.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000013";
+    const mutationId = crypto.randomUUID();
+    await store.commit(
+      {
+        deletes: [],
+        docWrites: [
+          {
+            table: "roots",
+            id: rowId,
+            data: { bag: [], count: 0, doc: {}, set: [], text: "" },
+            cols: {},
+            creationTime: 1,
+          },
+        ],
+        freshIds: [{ table: "roots", id: rowId }],
+      },
+      {
+        changes: "omit",
+        source: "local",
+        mutation: "push",
+        mutationId,
+        push: { json: JSON.stringify({ mutationId, merge: [] }), nowMs: 1 },
+      },
+    );
+    const mapped = "roots|00000000000040008000000000000015";
+    await commitRoot(store, mapped, "roots:fresh-mapped");
+    const empty = [
+      ["doc", {}],
+      ["text", ""],
+      ["count", 0],
+      ["set", []],
+    ] as const;
+    for (const row of [rowId, mapped]) {
+      for (const [field, value] of empty) {
+        const opened = await Field.open(
+          native(store),
+          { table: "roots", rowId: row, field, kind: field },
+          async () => undefined,
+        );
+        expect(await store.merge.value.read({ table: "roots", rowId: row, field })).toEqual(value);
+        await opened.close();
+      }
+      const doc = await Field.open<unknown, "map">(
+        native(store),
+        { table: "roots", rowId: row, field: "doc", kind: "doc" },
+        async () => undefined,
+      );
+      await expect(doc.root.get({ key: "title" })).resolves.toBeNull();
+      await doc.close();
+    }
+    await store.close();
+  });
+
+  test("a field whose history arrives only by a local foreign merge reads the merged value", async () => {
+    const author = await open(tmp("native_foreign_merge_author.db"));
+    const reader = await open(tmp("native_foreign_merge_reader.db"));
+    const rowId = "roots|00000000000040008000000000000014";
+    for (const store of [author, reader]) {
+      await store.setup(rootSchema);
+      await commitRoot(store, rowId, "roots:foreign-merge");
+    }
+    const updates: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(author),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        updates.push(update.slice(0));
+      },
+    );
+    await doc.author((group) => {
+      group.map.assign({ target: group.root, key: "title", value: "shipped" });
+      return null;
+    });
+    const [update] = updates;
+    if (update === undefined) throw new Error("the group was published");
+    const staged = new Staged();
+    const writer = new Writer(reader, tables(rootSchema), new Ids(), staged);
+    await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+    await reader.commit(staged.batch());
+
+    const merged = await Field.open<unknown, "map">(
+      native(reader),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async () => undefined,
+    );
+    expect((await merged.root.get({ key: "title" }))?.value).toBe("shipped");
+    expect(await reader.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual({
+      title: "shipped",
+    });
+    await merged.close();
+    await doc.close();
+    await author.close();
+    await reader.close();
   });
 
   test("the component re-derives a device's text seed longer than one insertion", async () => {

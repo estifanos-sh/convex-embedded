@@ -154,7 +154,9 @@ error; it is separate from connection status. A rejected group is a `settled` ev
 `outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
 decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
-and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. Semantic
+and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A set
+member outside the field's declared member validator is refused as `memberSchemaMismatch`, by the
+device store and by the hosted mutation before its update reaches the component. Semantic
 applicability is not a settlement: an admitted operation that cannot render is inert with a
 typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.

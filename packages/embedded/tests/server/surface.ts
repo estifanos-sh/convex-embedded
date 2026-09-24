@@ -13,6 +13,7 @@ import { queryCtx } from "../testkit/context";
 import { defineEmbedded } from "../../src/server/define";
 import { Summary } from "../../src/merge/summary";
 import { ACTOR, frame, operationId } from "../testkit/merge/requirement";
+import type { MergeValue } from "../../src/merge/value";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { errorMessage } from "../../src/lib/error";
@@ -1497,6 +1498,39 @@ describe("server surface", () => {
         new Uint8Array(effect.payload),
       );
     }
+  });
+
+  test("refuses a set member outside the declared member schema before it reaches the component", async () => {
+    const rowId = "roots:1";
+    const seed = [
+      { _id: rowId, _creationTime: 1, owner: "owner", doc: {}, text: "", count: 0, set: [] },
+    ];
+    const member = async (value: MergeValue) => {
+      const update = frame(ACTOR, 0n, [], [{ type: "setAdd", address: null, value }]).bytes;
+      const effect = await opaqueApplyEffect("roots", rowId, "set", "set", update);
+      return await replayHarness(
+        [effect],
+        async (ctx) => {
+          await ctx.db.field.merge("roots", rowId, "set", { update: effect.payload.slice(0) });
+          return null;
+        },
+        null,
+        seed,
+        [],
+        [],
+        opaqueRootSchema,
+      );
+    };
+    await expect(
+      member({ kind: "object", entries: [{ key: "a", value: { kind: "string", value: "x" } }] }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ConvexError &&
+        error.data.code === "EMBEDDED_INADMISSIBLE" &&
+        error.data.refusal === "memberSchemaMismatch",
+    );
+    const { commits } = await member({ kind: "string", value: "ok" });
+    expect(commits).toHaveLength(1);
   });
 
   describe("a doc field's apply authorizes by the summary of the bytes it forwards", () => {

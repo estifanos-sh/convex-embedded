@@ -54,6 +54,7 @@ export const ADMISSION_CODES = [
   "invalidTextMarkRange",
   "invalidUtf8",
   "limitExceeded",
+  "memberSchemaMismatch",
   "mixedVisibilityGroup",
   "nonCanonical",
   "noncausalReference",

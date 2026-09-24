@@ -915,3 +915,302 @@ fn a_seventeen_digit_float_survives_the_storage_crate_alone() {
     assert_eq!(value.as_f64(), Some(1_758_400_000_000.515_9_f64));
     assert_eq!(serde_json::to_string(&value).unwrap(), "1758400000000.5159");
 }
+
+fn body_title(store: &EmbeddedStore) -> Result<Option<serde_json::Value>, StorageError> {
+    let request = MergeMaterializedReadRequest::from_json(
+        r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
+    )?;
+    store
+        .merge()
+        .materialized()
+        .read(&FieldAt::new("notes", "n1", "body"), request)
+        .map(|read| read.map(|result| serde_json::from_str(&result.into_json()).unwrap()))
+}
+
+fn note_insert(store: &EmbeddedStore, mutation_id: &str) {
+    let row = RowKey {
+        table: "notes".into(),
+        document_id: "n1".into(),
+    };
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                fresh_ids: vec![row],
+                ..note_write(store, r#"{"body":{},"title":"draft"}"#)
+            },
+            &terminal_options(
+                MutationCall {
+                    args: "{}".into(),
+                    mutation_id: mutation_id.into(),
+                    name: "notes:create".into(),
+                },
+                "null",
+                true,
+                None,
+            ),
+        )
+        .unwrap();
+}
+
+fn hosted_note(store: &EmbeddedStore) {
+    store
+        .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
+        .unwrap();
+    commit(store, note_write(store, r#"{"body":{},"title":"draft"}"#));
+    store
+        .id()
+        .write(&IdMapping {
+            table: "notes".into(),
+            local_id: "n1".into(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-n1".into(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .unwrap();
+}
+
+fn body_title_plan(title: &str) -> MergeAuthorPlan {
+    MergeAuthorPlan::from_json(
+        &serde_json::json!({"commands": [
+            {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
+             "value": {"type": "string", "value": title}},
+        ], "result": {"type": "null"}})
+        .to_string(),
+    )
+    .unwrap()
+}
+
+fn body_request() -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
+        table: "notes".into(),
+        row_id: "n1".into(),
+        field: "body".into(),
+        kind: MergeFieldKind::Doc,
+    }
+}
+
+fn body_merge(store: &EmbeddedStore, update: Vec<u8>) {
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "notes".into(),
+                        document_id: "n1".into(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge { update },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_fresh_local_row_reads_its_empty_field_before_any_group() {
+    let store = EmbeddedStore::open(
+        tmp_path("rs_merge_fresh_local.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store
+        .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
+        .unwrap();
+    note_insert(&store, "create-n1");
+
+    assert_eq!(body_title(&store).unwrap(), Some(serde_json::Value::Null));
+    assert!(store
+        .merge()
+        .change()
+        .list_tokenized(&FieldAt::new("notes", "n1", "body"), 8, None)
+        .is_ok());
+}
+
+#[test]
+fn a_field_whose_history_arrives_only_by_a_foreign_merge_reads_the_merged_value() {
+    let author = EmbeddedStore::open(
+        tmp_path("rs_merge_foreign_author.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    hosted_note(&author);
+    let update = author
+        .merge()
+        .author()
+        .execute(body_request(), body_title_plan("shipped"))
+        .unwrap()
+        .update;
+
+    let reader = EmbeddedStore::open(
+        tmp_path("rs_merge_foreign_reader.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    hosted_note(&reader);
+    body_merge(&reader, update);
+
+    assert_eq!(
+        body_title(&reader).unwrap().expect("held")["value"]["value"],
+        "shipped"
+    );
+}
+
+#[test]
+fn a_fresh_mapped_row_reads_its_empty_field_before_any_group() {
+    let store = EmbeddedStore::open(
+        tmp_path("rs_merge_fresh_mapped.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store
+        .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
+        .unwrap();
+    commit(
+        &store,
+        WriteBatch {
+            fresh_ids: vec![RowKey {
+                table: "notes".into(),
+                document_id: "n1".into(),
+            }],
+            ..note_write(&store, r#"{"body":{},"title":"draft"}"#)
+        },
+    );
+    store
+        .id()
+        .write(&IdMapping {
+            table: "notes".into(),
+            local_id: "n1".into(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-n1".into(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .unwrap();
+
+    assert_eq!(body_title(&store).unwrap(), Some(serde_json::Value::Null));
+    assert!(store
+        .merge()
+        .change()
+        .list_tokenized(&FieldAt::new("notes", "n1", "body"), 8, None)
+        .is_ok());
+}
+
+fn tag_store(name: &str, member: Option<serde_json::Value>) -> EmbeddedStore {
+    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap(), "", "").unwrap();
+    let mut schema = merge_note_schema('1', false, MergeFieldKind::Set);
+    schema.tables[0].merge_fields[0].member = member;
+    store.setup(&schema).unwrap();
+    commit(&store, note_write(&store, r#"{"title":"draft"}"#));
+    store
+        .id()
+        .write(&IdMapping {
+            table: "notes".into(),
+            local_id: "n1".into(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-n1".into(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .unwrap();
+    store
+}
+
+fn tag_add(store: &EmbeddedStore, value: &serde_json::Value) -> Result<Vec<u8>, StorageError> {
+    store
+        .merge()
+        .author()
+        .execute(
+            MergeFieldAuthorRequest {
+                kind: MergeFieldKind::Set,
+                ..body_request()
+            },
+            MergeAuthorPlan::from_json(
+                &serde_json::json!({"commands": [
+                    {"type": "setAdd", "slot": 0, "target": {"type": "root"}, "value": value},
+                ], "result": {"type": "null"}})
+                .to_string(),
+            )?,
+        )
+        .map(|execution| execution.update)
+}
+
+fn tag_merge(store: &EmbeddedStore, update: Vec<u8>) -> Result<(), StorageError> {
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "notes".into(),
+                        document_id: "n1".into(),
+                    },
+                    field: "body".into(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge { update },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .map(|_| ())
+}
+
+fn tags(store: &EmbeddedStore) -> serde_json::Value {
+    read_doc(store, "notes", "n1").expect("row")["body"].clone()
+}
+
+fn refused<T: std::fmt::Debug>(result: &Result<T, StorageError>) {
+    assert!(
+        matches!(
+            result,
+            Err(StorageError::Inadmissible(Refusal::MemberSchemaMismatch))
+        ),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_set_member_outside_the_declared_member_schema_is_refused_on_every_device_path() {
+    let object = serde_json::json!({"type": "object", "entries": [
+        {"key": "a", "value": {"type": "string", "value": "x"}},
+    ]});
+    let string = serde_json::json!({"type": "string", "value": "ok"});
+
+    let typed = tag_store(
+        "rs_member_typed.db",
+        Some(serde_json::json!({"type": "string"})),
+    );
+    refused(&tag_add(&typed, &object));
+    assert_eq!(tags(&typed), serde_json::json!([]));
+    let accepted = tag_add(&typed, &string).unwrap();
+    tag_merge(&typed, accepted).unwrap();
+    assert_eq!(tags(&typed), serde_json::json!(["ok"]));
+
+    let untyped = tag_store("rs_member_untyped.db", None);
+    let foreign = tag_add(&untyped, &object).unwrap();
+    let reader = tag_store(
+        "rs_member_reader.db",
+        Some(serde_json::json!({"type": "string"})),
+    );
+    refused(&tag_merge(&reader, foreign));
+    assert_eq!(tags(&reader), serde_json::json!([]));
+    assert!(reader
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("notes", "n1", "body"))
+        .unwrap()
+        .is_none_or(|manifest| manifest.frontier.is_empty()));
+}

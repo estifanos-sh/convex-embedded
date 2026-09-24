@@ -143,8 +143,11 @@ impl Author<'_> {
                 let result = draft.execute_plan(plan)?;
                 let (scope, inner) = draft.into_parts();
                 let MergeGroupDraft { authority, author } = inner;
-                txn.merge_draft_authority(authority, "encoding")?;
                 let authored = author.finish().map_err(StorageError::from)?;
+                if let Some(authority) = &authority {
+                    txn.merge_member_check(&authority.field.at(), authored.frame())?;
+                }
+                txn.merge_draft_authority(authority, "encoding")?;
                 Ok((
                     result,
                     crate::field::group_token(scope, &authored.group_id)?,
@@ -385,7 +388,6 @@ impl Materialized<'_> {
                     if read_json_path(&row, at.field).is_some() {
                         return Ok(absent());
                     }
-                    txn.merge_lineage_ensure(at)?;
                     txn.ensure_merge_manifest_for(at, definition.kind)?
                 };
                 if manifest.kind != definition.kind {
@@ -393,11 +395,7 @@ impl Materialized<'_> {
                         "merge field kind does not match its manifest".to_owned(),
                     ));
                 }
-                let scope = txn.merge_lineage_scope(at)?.ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge materialized read has no durable lineage".to_owned(),
-                    )
-                })?;
+                let scope = txn.merge_lineage_ensure(at)?;
                 if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
                     return Err(StorageError::Unsatisfiable(
                         "merge lineage epoch does not match its manifest".to_owned(),

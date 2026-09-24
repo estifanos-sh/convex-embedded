@@ -237,9 +237,17 @@ impl Txn<'_> {
                 )));
             };
             let key = (table.clone(), id.clone(), op.field.clone());
-            let seed = (kind != crate::types::MergeFieldKind::Doc && consumed_seeds.insert(key))
-                .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
-                .flatten();
+            // An authored update already carries its field's history; seeding would stand a second
+            // origin beside it.
+            let authored = matches!(
+                op.operation,
+                crate::types::MergeOperation::FieldMerge { .. }
+            );
+            let seed = (kind != crate::types::MergeFieldKind::Doc
+                && !authored
+                && consumed_seeds.insert(key))
+            .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
+            .flatten();
             let intent = seed.map_or_else(
                 || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
                 |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
@@ -360,6 +368,24 @@ impl Txn<'_> {
         })
     }
 
+    /// A set field's members are held to the member validator its schema declares, on every
+    /// path an update reaches the field by.
+    pub(super) fn merge_member_check(
+        &self,
+        at: &FieldAt<'_>,
+        update: &[u8],
+    ) -> Result<(), StorageError> {
+        let definition = self.store().def(at.table)?;
+        let member = definition
+            .merge_fields
+            .iter()
+            .find(|candidate| candidate.field == at.field)
+            .and_then(|field| field.member.as_ref());
+        member.map_or(Ok(()), |member| {
+            crate::field::MemberSchema::new(member).check(update)
+        })
+    }
+
     pub(super) fn merge_repository_intent_apply(
         &self,
         request: &crate::types::MergeRepositoryIntent,
@@ -374,6 +400,12 @@ impl Txn<'_> {
         StorageError,
     > {
         crate::types::MergeRepositoryIntent::decode(request)?;
+        if let crate::types::MergeRepositoryIntentKind::Operation(
+            crate::types::MergeOperation::FieldMerge { update },
+        ) = &request.intent
+        {
+            self.merge_member_check(&request.at(), update)?;
+        }
         let manifest = self.ensure_merge_manifest(request)?;
         require_held(&manifest)?;
         if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {

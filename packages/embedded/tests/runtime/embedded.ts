@@ -1295,6 +1295,67 @@ describe("runtime", () => {
     }
   });
 
+  test.each(["row", "nested", "list", "hidden"] as const)(
+    "a watched query's $mode rows survive structured clone and postMessage",
+    async (mode) => {
+      const mergeSchema = defineSchema({
+        docs: defineTable({ body: e.text(), title: e.text(), label: v.string() }),
+      });
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
+      const docs = {
+        seed: mergeMutation({
+          args: {},
+          handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title", label: "plain" }),
+        }),
+        read: mergeQuery({
+          args: {},
+          ...(mode === "hidden" ? { merge: { docs: ["title"] } } : {}),
+          handler: async (ctx) => {
+            const rows = await ctx.db.query("docs").collect();
+            switch (mode) {
+              case "row":
+              case "hidden":
+                return rows[0] ?? null;
+              case "nested":
+                return Object.freeze({ rows: Object.freeze(rows) });
+              case "list":
+                return rows;
+            }
+          },
+        }),
+      };
+      const store = new FakeStorage();
+      const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+      const id = text(await runner.mutation("docs:seed", {}));
+      Value.freeze(await store.doc.read("docs", id));
+      const delivered = new Promise<unknown>((resolve, reject) => {
+        const off = runner.watch(
+          "docs:read",
+          {},
+          (value) => {
+            off();
+            resolve(value);
+          },
+          reject,
+        );
+      });
+      const result = await delivered;
+      expect(result).not.toBeNull();
+      if (mode === "hidden") expect(Object.keys(result ?? {})).not.toContain("body");
+      expect(structuredClone(result)).toEqual(result);
+      const channel = new MessageChannel();
+      const received = new Promise((resolve) => {
+        channel.port2.onmessage = (event) => resolve(event.data);
+      });
+      channel.port1.postMessage(result);
+      expect(await received).toEqual(result);
+      channel.port1.close();
+      channel.port2.close();
+    },
+  );
+
   test("seeds every entropy source from one stream on the local push path", async () => {
     const entropySchema = defineSchema({ notes: defineTable({ body: v.string() }) });
     type EntropyModel = DataModelFromSchemaDefinition<typeof entropySchema>;

@@ -37,6 +37,7 @@ pub enum Refusal {
     InvalidTextMarkRange,
     InvalidUtf8,
     LimitExceeded,
+    MemberSchemaMismatch,
     MixedVisibilityGroup,
     NonCanonical,
     NoncausalReference,
@@ -59,7 +60,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    const ALL: [Self; 35] = [
+    const ALL: [Self; 36] = [
         Self::ActorChain,
         Self::ActorMismatch,
         Self::AuthorTreeCycle,
@@ -76,6 +77,7 @@ impl Refusal {
         Self::InvalidTextMarkRange,
         Self::InvalidUtf8,
         Self::LimitExceeded,
+        Self::MemberSchemaMismatch,
         Self::MixedVisibilityGroup,
         Self::NonCanonical,
         Self::NoncausalReference,
@@ -123,6 +125,7 @@ impl Refusal {
             Self::InvalidTextMarkRange => "invalidTextMarkRange",
             Self::InvalidUtf8 => "invalidUtf8",
             Self::LimitExceeded => "limitExceeded",
+            Self::MemberSchemaMismatch => "memberSchemaMismatch",
             Self::MixedVisibilityGroup => "mixedVisibilityGroup",
             Self::NonCanonical => "nonCanonical",
             Self::NoncausalReference => "noncausalReference",
@@ -763,4 +766,3 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
     }
     Ok(())
 }
-
