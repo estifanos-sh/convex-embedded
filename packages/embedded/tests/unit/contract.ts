@@ -1,366 +1,190 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
 
-const cwd = resolve(import.meta.dirname, "../../../..");
+import { CURRENT_BROWSER_COORDINATION_CONTRACT_ID } from "../../src/browser/coordinator/contract";
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  WIRE_BLOB_CHUNK_BYTES,
+  WIRE_CHECKPOINT_MAX_BYTES,
+  WIRE_REPLAY_WINDOW_MS,
+  WIRE_SURFACE,
+} from "../../src/contract/generated";
+import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
+import { defineEmbeddedSchema } from "../../src/schema";
+import { defineEmbedded } from "../../src/server";
+import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
+import { component } from "../testkit/component";
+import { Scratch } from "../testkit/scratch";
 
-interface Mutation {
-  readonly file: string;
-  readonly before: string;
-  readonly after: string;
+const root = resolve(import.meta.dirname, "../../../..");
+const declared = readFileSync(join(root, "protocol/embedded.json"), "utf8");
+
+type Contract = "wire" | "storage" | "mobile" | "browser";
+type Ids = Record<Contract, string>;
+
+interface Schema {
+  surface: { validators: Record<string, string> } & Record<string, unknown>;
+  checkpoint: { chunkBytes: number; maxBytes: number };
+  replay: { windowMs: number };
+  mobile: { operations: string[] };
 }
 
-interface Ids {
-  readonly wire: string;
-  readonly browser: string;
-  readonly mobile: string;
-  readonly storage: string;
-}
+const contracts: Contract[] = ["wire", "storage", "mobile", "browser"];
+const schema = (): Schema => JSON.parse(declared) as Schema;
 
 /**
- * Every case's contract IDs, answered by one run of the contract script. Each case used to spawn
- * the script on its own and raced the default test timeout under load; one batch pays the startup
- * once, and its hook carries a timeout sized for a loaded machine rather than a measured one.
+ * Every variant's identities from one run of `tool contract --ids`: the compiler surfaces are read
+ * once and each schema file is derived against them. A cold run documents three crates, so the
+ * hook's timeout is sized for that on a loaded machine.
  */
-class Contracts {
-  readonly #mutations: Mutation[] = [];
-  #answered: { baseline: Ids; mutations: Ids[] } | undefined;
+class Variants {
+  readonly #schemas: string[] = [];
+  #answered: Ids[] | undefined;
 
-  /** The IDs `mutation` yields, once the batch has run. */
-  of(mutation: Mutation): () => Ids {
-    const at = this.#mutations.push(mutation) - 1;
+  of(text: string): () => Ids {
+    const at = this.#schemas.push(text) - 1;
     return () => {
-      const ids = this.#answered?.mutations[at];
-      if (ids === undefined) throw new Error("the contract batch has not run");
+      const ids = this.#answered?.[at];
+      if (ids === undefined) throw new Error("the contract variants have not run");
       return ids;
     };
   }
 
-  get baseline(): Ids {
-    if (this.#answered === undefined) throw new Error("the contract batch has not run");
-    return this.#answered.baseline;
-  }
-
   run(): void {
-    const result = spawnSync(
-      process.execPath,
-      [
-        "packages/embedded/scripts/contract.ts",
-        "--test-source-mutations",
-        JSON.stringify(this.#mutations),
-      ],
-      { cwd, encoding: "utf8" },
-    );
+    const directory = Scratch.directory("contract");
+    const paths = this.#schemas.map((text, index) => {
+      const path = join(directory, `${index}.json`);
+      writeFileSync(path, text);
+      return path;
+    });
+    const result = spawnSync("uv", ["run", "--quiet", "tool", "contract", "--ids", ...paths], {
+      cwd: root,
+      encoding: "utf8",
+    });
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
-    this.#answered = JSON.parse(result.stdout) as { baseline: Ids; mutations: Ids[] };
+    this.#answered = JSON.parse(result.stdout) as Ids[];
   }
 }
 
-const contracts = new Contracts();
-const BATCH_TIMEOUT = 600_000;
+const variants = new Variants();
+const baseline = variants.of(declared);
 
-const literal = (value: string, text: string) =>
-  contracts.of({
-    file: "crates/merge/src/engine/tree_read.rs",
-    before: "use std::collections::HashMap;",
-    after: `use std::collections::HashMap;\nconst VALUE: &str = ${text.replace("VALUE", value)};`,
-  });
-
-const literals = [
-  { name: "escaped", literal: String.raw`"quoted\"//VALUE"` },
-  { name: "raw", literal: String.raw`r##"quoted"//VALUE"##` },
-].map(({ name, literal: text }) => ({
-  name,
-  one: literal("one", text),
-  two: literal("two", text),
-}));
-
-const covered = [
-  {
-    name: "an implementation after a test-only field",
-    file: "crates/merge/src/engine/tree_read.rs",
-    before: "self.nodes.get(node).map(|index| &self.entries[*index])",
-    after: "self.nodes.get(node).filter(|_| false).map(|index| &self.entries[*index])",
-  },
-  {
-    name: "production fields after an out-of-line test module",
-    file: "crates/merge/src/engine/tree.rs",
-    before: "operations: BTreeMap<Priority, OpRef>",
-    after: "operations: HashMap<Priority, OpRef>",
-  },
-].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
-
-const inert = [
-  {
-    name: "a tree read comment",
-    file: "crates/merge/src/engine/tree_read.rs",
-    before: "pub struct TreeRead {",
-    after: "// Contract comment-only control.\npub struct TreeRead {",
-  },
-  {
-    name: "a comment containing a test module declaration",
-    file: "crates/merge/src/engine/tree_read.rs",
-    before: "pub struct TreeRead {",
-    after: "// #[cfg(test)] mod phantom {\npub struct TreeRead {",
-  },
-  {
-    name: "an inline test module with quoted and commented braces",
-    file: "crates/merge/src/engine/tree_read.rs",
-    before: "impl TreeRead {",
-    after: `#[cfg(test)]
-mod contract_scanner {
-    const RAW: &str = r#"} #[cfg(test)] mod phantom {"#;
-    const CHARACTER: char = '}';
-    // }
-    /* { /* } */ } */
-}
-impl TreeRead {`,
-  },
-  {
-    name: "a device member schema comment",
-    file: "crates/storage/src/field/member.rs",
-    before: '(Some("bigint"), CanonicalValue::Integer { .. })',
-    after: '(Some("bigint"), /* control */ CanonicalValue::Integer   { .. })',
-  },
-  {
-    name: "a testkit function",
-    file: "crates/storage/src/store/testkit.rs",
-    before: 'contract.bootstrap_layout_hash = "0".repeat(64);',
-    after: 'contract.bootstrap_layout_hash = "1".repeat(64);',
-  },
-  {
-    name: "a testkit re-export",
-    file: "crates/storage/src/lib.rs",
-    before: "pub use store::testkit;",
-    after: "pub use store::testkit as kit;",
-  },
-  {
-    name: "a test-only work counter in a production function",
-    file: "crates/merge/src/engine/tree_read.rs",
-    before: ".fetch_add(1, std::sync::atomic::Ordering::Relaxed);",
-    after: ".fetch_add(2, std::sync::atomic::Ordering::Relaxed);",
-  },
-  {
-    name: "a test-only thread_local! block",
-    file: "crates/merge/src/engine/contributions.rs",
-    before: "static SAW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };",
-    after: "static SAW: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };",
-  },
-  {
-    name: "a test-only macro_rules! definition",
-    file: "crates/merge/src/engine/contributions.rs",
-    before: "#[cfg(test)]\nthread_local! {",
-    after:
-      "#[cfg(test)]\nmacro_rules! probe {\n    () => { 1; };\n}\n#[cfg(test)]\nthread_local! {",
-  },
-  {
-    name: "a file only a test module declares",
-    file: "crates/merge/src/engine/text_work.rs",
-    before: "pub(super) struct TextWork {",
-    after: "pub(crate) struct TextWork {",
-  },
-].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
-
-const NATIVE_CLOCK = "export interface NativeClock {\n  read(): number;";
-const storage = {
-  rotated: contracts.of({
-    file: "packages/embedded/src/storage/native.ts",
-    before: NATIVE_CLOCK,
-    after: "export interface NativeClock {\n  read(): bigint;",
-  }),
-  spaced: contracts.of({
-    file: "packages/embedded/src/storage/native.ts",
-    before: NATIVE_CLOCK,
-    after: "export interface NativeClock {\n  // control\n  read():   number;",
-  }),
+const edited = (edit: (value: Schema) => void): string => {
+  const value = schema();
+  edit(value);
+  return JSON.stringify(value, null, 2);
 };
 
-const hostedRotations = [
-  {
-    name: "the admission chain law",
-    file: "packages/embedded/src/component/merge/admission.ts",
-    before: 'own?.counter === counter - 1n ? undefined : "actorChain"',
-    after: 'own?.counter === counter ? undefined : "actorChain"',
-  },
-  {
-    name: "the effect log",
-    file: "packages/embedded/src/component/merge/effect.ts",
-    before: "return this.#log(field, after).take(limit);",
-    after: "return this.#log(field, after).take(limit + 1);",
-  },
-  {
-    name: "the commit's rebase verdict",
-    file: "packages/embedded/src/component/commit.ts",
-    before: 'code: "EMBEDDED_REBASE",',
-    after: 'code: "EMBEDDED_REJECTED",',
-  },
-  {
-    name: "the restore epoch",
-    file: "packages/embedded/src/component/revision.ts",
-    before: "field ? field.epoch + 1 :",
-    after: "field ? field.epoch + 2 :",
-  },
-  {
-    name: "the push settlement",
-    file: "packages/embedded/src/server/push.ts",
-    before: 'if (code === "EMBEDDED_INADMISSIBLE") {',
-    after: 'if (code === "EMBEDDED_REJECTED") {',
-  },
-  {
-    name: "the causal height",
-    file: "packages/embedded/src/merge/clock.ts",
-    before: "return { height: maximum + 1n, dependencies };",
-    after: "return { height: maximum + 2n, dependencies };",
-  },
-  {
-    name: "the context leaf bound",
-    file: "packages/embedded/src/merge/clock.ts",
-    before: 'if (count > MAX_CONTEXT_LEAVES) refuse("nonCanonical");',
-    after: 'if (count > MAX_CONTEXT_LEAVES) refuse("limitExceeded");',
-  },
-  {
-    name: "the clock trie's empty-subtree hash",
-    file: "packages/embedded/src/merge/clock.ts",
-    before: "hash = sha256Sync(Uint8Array.of(2, depth));",
-    after: "hash = sha256Sync(Uint8Array.of(4, depth));",
-  },
-  {
-    name: "the hosted member schema",
-    file: "packages/embedded/src/merge/member.ts",
-    before: 'return value.kind === "number" || value.kind === "bigint";',
-    after: 'return value.kind === "number";',
-  },
-  {
-    name: "a semantic law fixture verdict",
-    file: "protocol/merge/invalid/semantic/cross-reference-and-authoring.json",
-    before: '"code": "unknownDependency",',
-    after: '"code": "unknownReference",',
-  },
-].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
+const reversed = (value: unknown): unknown => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .reverse()
+      .map(([key, child]) => [key, reversed(child)]),
+  );
+};
 
-const hostedInert = [
-  {
-    name: "an admission comment",
-    file: "packages/embedded/src/component/merge/admission.ts",
-    before: 'own?.counter === counter - 1n ? undefined : "actorChain"',
-    after: '/* control */ own?.counter === counter - 1n ? undefined : "actorChain"',
-  },
-  {
-    name: "law fixture whitespace",
-    file: "protocol/merge/invalid/semantic/cross-reference-and-authoring.json",
-    before: '"code": "unknownDependency",',
-    after: '"code":    "unknownDependency",',
-  },
-  {
-    name: "a context comment",
-    file: "packages/embedded/src/merge/clock.ts",
-    before: 'if (count > MAX_CONTEXT_LEAVES) refuse("nonCanonical");',
-    after: '/* control */ if (count > MAX_CONTEXT_LEAVES)   refuse("nonCanonical");',
-  },
-  {
-    name: "a clock trie comment",
-    file: "packages/embedded/src/merge/clock.ts",
-    before: "hash = sha256Sync(Uint8Array.of(2, depth));",
-    after: "// control\n      hash = sha256Sync(Uint8Array.of(2,   depth));",
-  },
-  {
-    name: "a hosted member schema comment",
-    file: "packages/embedded/src/merge/member.ts",
-    before: 'return value.kind === "number" || value.kind === "bigint";',
-    after: '/* control */ return value.kind === "number"   || value.kind === "bigint";',
-  },
-].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
+const inert = [
+  { name: "compact formatting", text: JSON.stringify(schema()) },
+  { name: "wide indentation", text: JSON.stringify(schema(), null, 8) },
+  { name: "reordered keys", text: JSON.stringify(reversed(schema()), null, 2) },
+].map(({ name, text }) => ({ name, ids: variants.of(text) }));
 
-const storageRotations = [
+const rotations = [
   {
-    name: "a production function after a test-only thread_local! block",
-    file: "crates/merge/src/engine/contributions.rs",
-    before: "    later.saw(earlier)\n",
-    after: "    earlier.saw(later)\n",
+    name: "the replay window",
+    contract: "wire" as const,
+    text: edited((value) => {
+      value.replay.windowMs += 1;
+    }),
   },
   {
-    name: "a production thread_local! block",
-    file: "crates/merge/src/checkpoint.rs",
-    before: "std::cell::RefCell::new(std::collections::HashMap::new());",
-    after: "std::cell::RefCell::new(std::collections::HashMap::with_capacity(1));",
+    name: "a pinned transport validator",
+    contract: "wire" as const,
+    text: edited((value) => {
+      value.surface.validators.pushReturns = `sha256:${"0".repeat(64)}`;
+    }),
   },
   {
-    name: "the production caller of a testkit function",
-    file: "crates/storage/src/store/core.rs",
-    before:
-      '"the active contract does not match the current exact physical layout; the store was preserved"',
-    after: '"the active contract does not match the current layout; the store was preserved"',
+    name: "a mobile operation",
+    contract: "mobile" as const,
+    text: edited((value) => {
+      value.mobile.operations = value.mobile.operations.slice(1);
+    }),
   },
-  {
-    name: "the device member schema",
-    file: "crates/storage/src/field/member.rs",
-    before: '(Some("bigint"), CanonicalValue::Integer { .. })',
-    after: '(Some("bigint"), CanonicalValue::Float { .. })',
-  },
-].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
+].map(({ name, contract, text }) => ({ name, contract, ids: variants.of(text) }));
 
-describe("contract IDs", () => {
-  beforeAll(() => contracts.run(), BATCH_TIMEOUT);
+describe("contract identities", () => {
+  beforeAll(() => variants.run(), 900_000);
 
-  test.each(literals)("$name production literal contents rotate the contract", ({ one, two }) => {
-    expect(one().storage).not.toBe(two().storage);
-    expect(one().mobile).not.toBe(two().mobile);
+  test("the generated modules carry the identities the schema declares", () => {
+    expect(baseline()).toEqual({
+      wire: CURRENT_WIRE_CONTRACT_ID,
+      storage: CURRENT_STORAGE_BINDING_CONTRACT_ID,
+      mobile: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
+      browser: CURRENT_BROWSER_COORDINATION_CONTRACT_ID,
+    });
+    expect(new Set(Object.values(baseline())).size).toBe(contracts.length);
   });
 
-  test.each(covered)("the contract covers $name", ({ ids }) => {
-    expect(ids()).not.toEqual(contracts.baseline);
+  test.each(inert)("$name does not rotate any contract", ({ ids }) => {
+    expect(ids()).toEqual(baseline());
   });
 
-  test.each(inert)("$name does not rotate the contract", ({ ids }) => {
-    expect(ids()).toEqual(contracts.baseline);
-  });
-
-  test("a binding declaration edit rotates the storage contract", () => {
-    expect(storage.rotated().storage).not.toBe(contracts.baseline.storage);
-  });
-
-  test("a binding declaration comment and whitespace do not rotate the storage contract", () => {
-    expect(storage.spaced().storage).toBe(contracts.baseline.storage);
-  });
-
-  test.each(hostedRotations)("$name rotates the hosted contract", ({ ids }) => {
-    expect(ids().wire).not.toBe(contracts.baseline.wire);
-  });
-
-  test.each(hostedInert)("$name does not rotate the hosted contract", ({ ids }) => {
-    expect(ids().wire).toBe(contracts.baseline.wire);
-  });
-
-  test.each(storageRotations)("$name rotates the storage contract", ({ ids }) => {
-    expect(ids().storage).not.toBe(contracts.baseline.storage);
+  test.each(rotations)("$name rotates only the $contract contract", ({ contract, ids }) => {
+    for (const other of contracts) {
+      if (other === contract) expect(ids()[other]).not.toBe(baseline()[other]);
+      else expect(ids()[other]).toBe(baseline()[other]);
+    }
   });
 });
 
-test(
-  "a hand-edited transport validator pin is drift",
-  () => {
-    const pinned = /"pushReturns": "(sha256:[0-9a-f]{64})"/.exec(
-      readFileSync(resolve(cwd, "protocol/embedded.json"), "utf8"),
-    )?.[1];
-    expect(pinned).toBeDefined();
-    const result = spawnSync(
-      process.execPath,
-      [
-        "packages/embedded/scripts/contract.ts",
-        "--check",
-        "--test-source-mutation",
-        "protocol/embedded.json",
-        `"pushReturns": "${pinned}"`,
-        `"pushReturns": "sha256:${"0".repeat(64)}"`,
-      ],
-      { cwd, encoding: "utf8" },
-    );
-    expect(result.stderr).toBe(
-      `Generated contract drift: ${resolve(cwd, "protocol/embedded.json")}\n`,
-    );
-    expect(result.status).toBe(1);
-  },
-  BATCH_TIMEOUT,
-);
+describe("the declared wire surface", () => {
+  test("is what the generated module exports", () => {
+    const { surface, checkpoint, replay } = schema();
+    expect(WIRE_SURFACE).toEqual(surface);
+    expect(WIRE_BLOB_CHUNK_BYTES).toBe(checkpoint.chunkBytes);
+    expect(WIRE_CHECKPOINT_MAX_BYTES).toBe(checkpoint.maxBytes);
+    expect(WIRE_REPLAY_WINDOW_MS).toBe(replay.windowMs);
+  });
+
+  /**
+   * The pins declare the transport shape: a validator change fails here until the schema's pin is
+   * edited, and that edit rotates the wire contract. The identity is a literal inside the
+   * validators and derives from these pins, so it hashes as a placeholder.
+   */
+  test("pins the hosted endpoints' exported validators", () => {
+    const embedded = defineEmbedded({ component: component({}), schema: defineEmbeddedSchema({}) });
+    const canonical = (value: unknown): string => {
+      if (value === CURRENT_WIRE_CONTRACT_ID) return JSON.stringify("$CURRENT_WIRE_CONTRACT_ID");
+      if (value === null || typeof value !== "object") return JSON.stringify(value);
+      if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+      return `{${Object.keys(value)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonical(Reflect.get(value, key))}`)
+        .join(",")}}`;
+    };
+    const digest = (text: string): string =>
+      `sha256:${createHash("sha256")
+        .update(canonical(JSON.parse(text)))
+        .digest("hex")}`;
+    // Convex attaches `exportArgs` and `exportReturns` to a registered function at runtime only.
+    const exported = (endpoint: object, part: "exportArgs" | "exportReturns"): string => {
+      const text: unknown = Reflect.apply(Reflect.get(endpoint, part), endpoint, []);
+      if (typeof text !== "string") throw new Error(`the endpoint does not export its ${part}`);
+      return digest(text);
+    };
+    expect({
+      pullArgs: exported(embedded.pull, "exportArgs"),
+      pushArgs: exported(embedded.push, "exportArgs"),
+      uploadArgs: exported(embedded.upload, "exportArgs"),
+      pullReturns: exported(embedded.pull, "exportReturns"),
+      pushReturns: exported(embedded.push, "exportReturns"),
+      uploadReturns: exported(embedded.upload, "exportReturns"),
+    }).toEqual(schema().surface.validators);
+  });
+});

@@ -4,10 +4,10 @@ import { performance } from "node:perf_hooks";
 
 import { ConvexHttpClient } from "convex/browser";
 
-import * as documents from "../../../../../convex/documents";
+import * as documents from "../../../../../demos/app/convex/documents";
 import { api } from "../../fixture/convex/_generated/api";
-import type { Id } from "../../../../../convex/_generated/dataModel";
-import schema from "../../../../../convex/schema";
+import type { Id } from "../../../../../demos/app/convex/_generated/dataModel";
+import schema from "../../../../../demos/app/convex/schema";
 import { getTimerTime } from "../../../src/lib/time";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
 import type { EmbeddedSpanEvent } from "../../../src/runtime/client";

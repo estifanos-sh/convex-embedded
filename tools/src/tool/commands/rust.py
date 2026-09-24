@@ -17,8 +17,10 @@ def affected(workspace: Workspace, shell: Shell) -> str | None:
     """A nextest filter over the crates the working-copy change touches and their dependents."""
     crates: set[str] = set()
     patch = mutants.change(workspace, shell).read_text()
+    # cargo-fuzz keeps `crates/fuzz` out of the workspace, so nextest cannot name it.
+    members = set(re.findall(r'"crates/([^"]+)"', (workspace.root / "Cargo.toml").read_text()))
     for path in re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, re.M):
-        if match := re.match(r"^crates/([^/]+)/", path):
+        if (match := re.match(r"^crates/([^/]+)/", path)) and match.group(1) in members:
             manifest = (workspace.root / "crates" / match.group(1) / "Cargo.toml").read_text()
             if name := re.search(r'^name\s*=\s*"([^"]+)"', manifest, re.M):
                 crates.add(name.group(1))

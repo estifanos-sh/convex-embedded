@@ -1,1 +1,1 @@
-export { default } from "../../../../../convex/schema";
+export { default } from "../../../../../demos/app/convex/schema";

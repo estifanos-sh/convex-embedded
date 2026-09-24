@@ -7,7 +7,7 @@ import type { FunctionReturnType } from "convex/server";
 
 import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../fixture/convex/documents";
-import schema from "../../../../convex/schema";
+import schema from "../../../../demos/app/convex/schema";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { fixtureRemoteUrl } from "./remote";
 import { waitUntil } from "./runtime";

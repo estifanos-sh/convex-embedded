@@ -1,5 +1,6 @@
 import argparse
 
+from tool.commands.contract import Contract
 from tool.core.command import Commands, command
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
@@ -7,7 +8,8 @@ from tool.core.workspace import Workspace
 
 def bindings(workspace: Workspace, shell: Shell) -> None:
     """Regenerates the contracts and the component API, then rebuilds `dist`."""
-    shell.run("node", "packages/embedded/scripts/contract.ts")
+    [generated] = Contract.open(workspace, shell)
+    generated.write(workspace, shell)
     shell.run(
         workspace.bin("convex"),
         "codegen",
@@ -20,7 +22,7 @@ def bindings(workspace: Workspace, shell: Shell) -> None:
     shell.run(workspace.vp, "run", "build:ts", cwd=workspace.package)
     # `convex dev` resolves the component through `dist/` and rebundles only when its config
     # changes, so a running one picks the rebuild up from this touch.
-    (workspace.root / "convex/convex.config.ts").touch()
+    (workspace.root / "demos/app/convex/convex.config.ts").touch()
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:

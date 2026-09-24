@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 
 import { api } from "../fixture/convex/_generated/api";
 import * as documents from "../fixture/convex/documents";
-import schema from "../../../../convex/schema";
+import schema from "../../../../demos/app/convex/schema";
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
 import { fixtureRemoteUrl } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";

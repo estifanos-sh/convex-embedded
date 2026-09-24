@@ -1,10 +1,13 @@
-import { environmentValue } from "../../../../config/workspace.ts";
-import { deploymentUrl } from "../../../../config/deployment.ts";
-
-const fixtureEnvFile = new URL("../fixture/.env.local", import.meta.url);
+/**
+ * What the tests read from their environment. `tool test` fills it from the workspace's
+ * `.env.local` and the fixture deployment's, and a variable already set wins.
+ */
+function environmentValue(name: string): string | undefined {
+  return process.env[name]?.trim() || undefined;
+}
 
 export function fixtureAdminKey(): string {
-  const key = environmentValue("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY", fixtureEnvFile);
+  const key = environmentValue("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY");
   if (!key) {
     throw new Error(
       "Run Convex from packages/embedded/tests/fixture so its local admin key is available to the authorization test.",
@@ -20,7 +23,7 @@ export function fixtureAdminKey(): string {
  */
 export function hostedRemoteUrl(): string | undefined {
   if (environmentValue("CONVEX_EMBEDDED_HOSTED") === "off") return undefined;
-  const explicit = deploymentUrl() || undefined;
+  const explicit = environmentValue("VITE_CONVEX_URL") ?? environmentValue("CONVEX_URL");
   if (!explicit) return undefined;
   try {
     const url = new URL(explicit);
@@ -34,12 +37,10 @@ export function hostedRemoteUrl(): string | undefined {
 }
 
 export function fixtureRemoteUrl(): string {
-  const url =
-    environmentValue("VITE_CONVEX_URL", fixtureEnvFile) ??
-    environmentValue("CONVEX_URL", fixtureEnvFile);
+  const url = environmentValue("CONVEX_EMBEDDED_FIXTURE_URL");
   if (!url) {
     throw new Error(
-      "The remote lane needs its own fixture deployment. Run `uv run tool bindings`, deploy packages/embedded/tests/fixture, then re-run; or pass VITE_CONVEX_URL for a fixture hosted elsewhere.",
+      "The remote lane needs its own fixture deployment. Run `uv run tool bindings`, deploy packages/embedded/tests/fixture, then re-run; or set CONVEX_EMBEDDED_FIXTURE_URL for a fixture hosted elsewhere.",
     );
   }
   return url;

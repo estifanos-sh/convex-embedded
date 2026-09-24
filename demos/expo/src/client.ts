@@ -6,7 +6,7 @@ const scope = globalThis as typeof globalThis & {
 const deploymentUrl = process.env.EXPO_PUBLIC_CONVEX_URL?.trim();
 if (!deploymentUrl) {
   throw new Error(
-    "Missing Convex deployment URL. Set VITE_CONVEX_URL in the repository root .env.local and reload Metro.",
+    "Missing Convex deployment URL. Set EXPO_PUBLIC_CONVEX_URL in demos/expo/.env.local, or start the demo with `uv run tool demo`, and reload Metro.",
   );
 }
 

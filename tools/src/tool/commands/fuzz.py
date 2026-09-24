@@ -79,7 +79,7 @@ def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
 def _fuzz(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
     targets = TARGETS if args.target == "all" else (args.target,)
     seeds = corpora(workspace)
-    fuzz = workspace.root / "fuzz"
+    fuzz = workspace.root / "crates/fuzz"
     for target in targets:
         corpus = fuzz / "corpus" / target
         corpus.mkdir(parents=True, exist_ok=True)
@@ -89,11 +89,12 @@ def _fuzz(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
             "cargo",
             "fuzz",
             "run",
+            "--fuzz-dir",
+            fuzz,
             target,
             "--",
             f"-max_total_time={args.seconds}",
             "-rss_limit_mb=4096",
-            cwd=fuzz,
         )
 
 

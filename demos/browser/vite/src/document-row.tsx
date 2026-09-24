@@ -1,7 +1,7 @@
 import { memo, type ReactElement } from "react";
 import { FileText, Pin } from "lucide-react";
 
-import type { Id } from "../../../../convex/_generated/dataModel";
+import type { Id } from "../../../app/convex/_generated/dataModel";
 
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
   day: "numeric",

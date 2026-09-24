@@ -1,1 +1,1 @@
-export * from "../../../../../convex/remote";
+export * from "../../../../../demos/app/convex/remote";

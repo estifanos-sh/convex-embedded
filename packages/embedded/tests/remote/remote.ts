@@ -10,7 +10,7 @@ import * as documents from "../fixture/convex/documents";
 import * as rev from "../fixture/convex/rev";
 import * as schedule from "../fixture/convex/schedule";
 import * as files from "../fixture/convex/files";
-import schema from "../../../../convex/schema";
+import schema from "../../../../demos/app/convex/schema";
 import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";

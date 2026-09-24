@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { Scratch } from "../testkit/scratch";
 
-import { api } from "../../../../convex/_generated/api";
-import schema from "../../../../convex/schema";
+import { api } from "../../../../demos/app/convex/_generated/api";
+import schema from "../../../../demos/app/convex/schema";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";

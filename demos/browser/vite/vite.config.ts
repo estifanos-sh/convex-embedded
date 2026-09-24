@@ -2,16 +2,15 @@ import { brotliCompressSync, gzipSync, constants as zlibConstants } from "node:z
 import { readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import schema from "../../../convex/schema";
-import { requireDeploymentUrl } from "../../../config/deployment";
+import schema from "../../app/convex/schema";
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
-const convexDir = fileURLToPath(new URL("../../../convex", import.meta.url));
+const convexDir = fileURLToPath(new URL("../../app/convex", import.meta.url));
 const generatedPath = "embedded.generated.ts";
-const localDir = join(repoRoot, "local");
+const localDir = join(repoRoot, "demos/app/local");
 const embeddedViteEntry = fileURLToPath(
   new URL("../../../packages/embedded/dist/vite.mjs", import.meta.url),
 );
@@ -121,8 +120,13 @@ function walk(dir: string): string[] {
   return found;
 }
 
-export default defineConfig(async () => {
-  const convexUrl = requireDeploymentUrl(repoRoot);
+export default defineConfig(async ({ mode }) => {
+  // The demo shares the repository root's `.env.local` with the Convex CLI, which writes it.
+  if (!loadEnv(mode, repoRoot, "VITE_").VITE_CONVEX_URL) {
+    throw new Error(
+      `Missing Convex deployment URL. Set VITE_CONVEX_URL in ${join(repoRoot, ".env.local")} or the environment.`,
+    );
+  }
   // Vite externalizes workspace packages while loading config. A plain package
   // import therefore remains in Node's ESM cache across an in-process server
   // restart, even after the package watcher replaces its hashed chunks. The
@@ -134,9 +138,7 @@ export default defineConfig(async () => {
   )) as typeof import("@estifanos-sh/convex-embedded/vite");
 
   return {
-    define: {
-      "import.meta.env.VITE_CONVEX_URL": JSON.stringify(convexUrl),
-    },
+    envDir: repoRoot,
     optimizeDeps: {
       exclude: [
         "@estifanos-sh/convex-embedded/browser",

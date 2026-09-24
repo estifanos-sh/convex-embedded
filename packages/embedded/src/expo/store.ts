@@ -1,4 +1,3 @@
-import type { StorePath } from "../storage/binding";
 import type {
   BindingRemoteStartOptions,
   NativeBinding,
@@ -22,12 +21,14 @@ import type {
 } from "../storage/native";
 import type { RemoteTick } from "../storage/types";
 import { decodeResponse, encodeRequest } from "./codec";
+import type { MobileOperation } from "./contract";
 import type { NativeStoreObject } from "./runtime";
 
 /**
  * The artifact table over the mobile bridge: every operation crosses as `invoke(path, args)`
  * where `path` is its receiver path in the table, and the native side dispatches on that same
- * path. The bridge contract pins the Rust that answers each path to these declarations.
+ * path. `protocol/embedded.json` declares the paths; the generated Rust dispatch and
+ * {@link MobileOperation} hold both sides to that one list.
  */
 export class ExpoBinding implements NativeBinding {
   private closed = false;
@@ -208,7 +209,7 @@ export class ExpoBinding implements NativeBinding {
   }
 
   /** One crossing of the bridge: the table path and its arguments, answered as the path's type. */
-  async invoke<T>(path: StorePath | RemotePollPath, args: unknown[]): Promise<T> {
+  async invoke<T>(path: MobileOperation, args: unknown[]): Promise<T> {
     this.open();
     return decodeResponse(await this.native.call(encodeRequest(path, args)));
   }
@@ -217,9 +218,6 @@ export class ExpoBinding implements NativeBinding {
     if (this.closed) throw new Error("Convex Embedded Expo store is closed.");
   }
 }
-
-/** The bridge's own polling operations: the remote actor's events and the auth answers to them. */
-type RemotePollPath = "remote.next" | "remote.authWrite";
 
 type RemoteBridgeEvent =
   | { kind: "auth"; id: number; forceRefreshToken: boolean }
@@ -277,7 +275,7 @@ class ExpoRemote implements NativeRemote {
     return this.invoke("remote.scopeWrite", [scopeJson]);
   }
 
-  private invoke<T>(path: StorePath, args: unknown[]): Promise<T> {
+  private invoke<T>(path: MobileOperation, args: unknown[]): Promise<T> {
     if (this.pollError) throw this.pollError;
     return this.binding.invoke(path, args);
   }

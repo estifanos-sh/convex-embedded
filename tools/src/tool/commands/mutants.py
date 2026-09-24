@@ -42,7 +42,9 @@ def _score(workspace: Workspace, shell: Shell, scope: list[str], extra: list[str
             "CARGO_BUILD_INCREMENTAL": "true",
         }
     )
-    count = len(json.loads(mutants.read("cargo", "mutants", "--list", "--json", *scope)))
+    # With nothing to mutate in a diff, cargo-mutants prints no JSON at all rather than `[]`.
+    listed = mutants.read("cargo", "mutants", "--list", "--json", *scope).strip()
+    count = len(json.loads(listed)) if listed else 0
     if count == 0:
         shell.say("No mutants in scope.")
         return

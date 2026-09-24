@@ -9,8 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-merge = { path = "../crates/merge" }
-storage = { path = "../crates/storage", features = ["testkit"] }
+merge = { path = "../merge" }
+storage = { path = "../storage", features = ["testkit"] }
 
 [workspace]
 
@@ -57,4 +57,4 @@ doc = false
 bench = false
 
 [patch.crates-io]
-turso_core = { path = "../vendor/turso-core" }
+turso_core = { path = "../../vendor/turso-core" }

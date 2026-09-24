@@ -6,11 +6,13 @@ from tool.commands import (
     bindings,
     build,
     check,
+    contract,
     demo,
     fuzz,
     integrate,
     lane,
     mutants,
+    release,
     rust,
     setup,
     test,
@@ -24,6 +26,7 @@ from tool.core.workspace import Workspace
 COMMANDS = (
     setup,
     Status,
+    contract.Command,
     bindings,
     build,
     check,
@@ -36,6 +39,7 @@ COMMANDS = (
     validate,
     integrate,
     lane,
+    release.Command,
 )
 
 

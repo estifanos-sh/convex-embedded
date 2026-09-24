@@ -1,8 +1,8 @@
 import type { Block } from "@blocknote/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { api } from "../../../../../convex/_generated/api";
-import type { Id } from "../../../../../convex/_generated/dataModel";
+import { api } from "../../../../app/convex/_generated/api";
+import type { Id } from "../../../../app/convex/_generated/dataModel";
 
 import { client } from "./client";
 import { bodyOpenPhase, openBodyController, type BodyController } from "./body-controller";

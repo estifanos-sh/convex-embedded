@@ -1,6 +1,7 @@
 import argparse
 
 from tool.core.budget import Budget
+from tool.commands.contract import Contract
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
@@ -14,13 +15,14 @@ DEAD_CODE = (
         "--production",
         "--type-aware",
         "--file",
-        "convex/embedded.generated.ts",
+        "demos/app/convex/embedded.generated.ts",
     ),
 )
 
 
 def contract(workspace: Workspace, shell: Shell) -> None:
-    shell.run("node", "packages/embedded/scripts/contract.ts", "--check")
+    [generated] = Contract.open(workspace, shell)
+    generated.check(workspace)
 
 
 def dead(workspace: Workspace, shell: Shell) -> None:

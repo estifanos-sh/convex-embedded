@@ -10,6 +10,7 @@ from pathlib import Path
 
 from tool import mobile, prepare
 from tool.core.budget import Budget
+from tool.commands.contract import Contract
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
@@ -211,7 +212,8 @@ def memory_minimum(data: bytes) -> int:
 
 def package(workspace: Workspace, shell: Shell) -> None:
     """Everything `npm pack` ships: the checked contracts, the TS build, and every artifact."""
-    shell.run("node", "scripts/contract.ts", "--check", cwd=workspace.package)
+    [contract] = Contract.open(workspace, shell)
+    contract.check(workspace)
     shell.run(workspace.vp, "pack", cwd=workspace.package)
     wasm(workspace, shell)
     native(workspace, shell)

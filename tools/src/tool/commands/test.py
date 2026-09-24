@@ -61,7 +61,7 @@ def vitest(
             *([] if sized or lease is None else [f"--maxWorkers={lease.cores}"]),
             *extra,
             cwd=workspace.package,
-            env=env,
+            env={**workspace.environment(), **(env or {})},
             check=False,
         )
         return Tally.vitest(report)

@@ -34,6 +34,7 @@
     "packages/embedded/tests/fixture/**/*.ts",
     "packages/embedded/tests/testkit/remote.ts",
     "demos/browser/vite/tests/**/*.ts",
+    "demos/app/convex/*.ts",
     "packages/embedded/src/expo.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/tests/browser/demo.setup.ts",

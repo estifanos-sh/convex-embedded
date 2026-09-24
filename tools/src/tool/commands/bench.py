@@ -68,7 +68,10 @@ def _flags(args: list[str], names: dict[str, str]) -> dict[str, str | None]:
 def runtime(workspace: Workspace, shell: Shell, args: list[str]) -> None:
     """The node runtime benchmarks, then the cold-start pass; native layers build the addon."""
     smoke = "--smoke" in args
-    env = _flags([arg for arg in args if arg != "--smoke"], RUNTIME_FLAGS)
+    env = {
+        **workspace.environment(),
+        **_flags([arg for arg in args if arg != "--smoke"], RUNTIME_FLAGS),
+    }
     if smoke:
         env["EMBEDDED_BENCH_SMOKE"] = "1"
     layers = (env.get("EMBEDDED_BENCH_LAYER") or "all").split(",")
@@ -98,7 +101,7 @@ def runtime(workspace: Workspace, shell: Shell, args: list[str]) -> None:
 
 
 def causal(workspace: Workspace, shell: Shell, args: list[str]) -> None:
-    env = {"EMBEDDED_BENCH_CAUSAL": "1", **_flags(args, CAUSAL_FLAGS)}
+    env = {**workspace.environment(), "EMBEDDED_BENCH_CAUSAL": "1", **_flags(args, CAUSAL_FLAGS)}
     shell.run(
         workspace.vp,
         "test",

@@ -5,8 +5,8 @@
     "allowImportingTsExtensions": true,
     "paths": {
       "@/*": ["./*"],
-      "$convex/*": ["../../convex/*"],
-      "$local/*": ["../../local/*"]
+      "$convex/*": ["../app/convex/*"],
+      "$local/*": ["../app/local/*"]
     }
   },
   "include": [
@@ -14,8 +14,8 @@
     "**/*.tsx",
     ".expo/types/**/*.ts",
     "expo-env.d.ts",
-    "../../convex/**/*.ts",
-    "../../convex/**/*.d.ts",
-    "../../local/**/*.ts"
+    "../app/convex/**/*.ts",
+    "../app/convex/**/*.d.ts",
+    "../app/local/**/*.ts"
   ]
 }

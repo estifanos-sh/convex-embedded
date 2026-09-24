@@ -3,7 +3,7 @@ import { v } from "convex/values";
 
 import { replicated } from "./embedded";
 
-export * from "../../../../../convex/documents";
+export * from "../../../../../demos/app/convex/documents";
 
 export const page = replicated.query({
   args: {

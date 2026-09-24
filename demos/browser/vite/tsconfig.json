@@ -21,8 +21,8 @@
 
     /* Path aliases — point at the workspace-root folders shared by all demos. */
     "paths": {
-      "~convex/*": ["../../../convex/*"],
-      "~local/*": ["../../../local/*"]
+      "~convex/*": ["../../app/convex/*"],
+      "~local/*": ["../../app/local/*"]
     }
   },
   "include": ["src", "tests", "vite.config.ts"]

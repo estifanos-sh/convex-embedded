@@ -59,6 +59,19 @@ class Workspace:
         file = env_file(self.env_path)
         return next((file[name].strip() for name in names if file.get(name, "").strip()), "")
 
+    def environment(self) -> dict[str, str]:
+        """What the TypeScript tests read from their environment: the workspace `.env.local`,
+        and the fixture deployment's URL and admin key. A variable already set wins."""
+        values = env_file(self.env_path)
+        fixture = env_file(self.package / "tests/fixture/.env.local")
+        if url := fixture.get("VITE_CONVEX_URL") or fixture.get("CONVEX_URL"):
+            values["CONVEX_EMBEDDED_FIXTURE_URL"] = url
+        if key := fixture.get("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY"):
+            values["CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY"] = key
+        return {
+            name: value for name, value in values.items() if not os.environ.get(name, "").strip()
+        }
+
     @property
     def vp(self) -> str:
         return self.value("CONVEX_EMBEDDED_VP") or str(self.root / "node_modules/.bin/vp")

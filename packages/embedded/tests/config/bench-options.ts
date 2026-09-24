@@ -1,4 +1,7 @@
-import { environmentValue } from "../../../../config/workspace.js";
+/** A knob `tool bench` passes through the environment, or `undefined` when unset or blank. */
+function environmentValue(name: string): string | undefined {
+  return process.env[name]?.trim() || undefined;
+}
 
 export const benchDefaults = {
   causal: {

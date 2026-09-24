@@ -7,7 +7,7 @@ import {
   del as documentsDel,
   read as documentsRead,
   write as documentsWrite,
-} from "../../../../../convex/documents";
+} from "../../../../../demos/app/convex/documents";
 
 /** Mirrors the demo's own (unexported) summary shape: metadata without the document `body`. */
 const documentSummaryValidator = v.object({

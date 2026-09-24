@@ -180,14 +180,12 @@ jobs:
 
       - name: Check source contracts and reachability
         run: |
-          node packages/embedded/scripts/contract.ts --check
+          uv run tool check contract
           vp check
           uv run tool check dead
           uv run tool check clippy
 
       - name: Verify storage migrations and release stress
-        env:
-          CONVEX_EMBEDDED_PUBLISH_VERSION: ${{ needs.gate.outputs.version }}
         run: |
           cargo test -p storage --features testkit --test migration
           cargo test -p storage --features testkit --test merge_repository
@@ -247,10 +245,8 @@ jobs:
             args: ['--frozen-lockfile']
 
       - name: Build and verify JavaScript
-        env:
-          CONVEX_EMBEDDED_PUBLISH_VERSION: ${{ needs.gate.outputs.version }}
         run: |
-          node packages/embedded/scripts/publish.ts prepare-build
+          uv run tool release build-version --version "${{ needs.gate.outputs.version }}"
           vp run '@estifanos-sh/convex-embedded#build:ts'
 
       - name: Build WASM
@@ -571,20 +567,18 @@ jobs:
       # The root package carries no Node addon. Each target ships as its own optional dependency,
       # so the platform packages are assembled from the downloaded addons and packed first.
       - name: Prepare and pack the verified Embedded package
-        env:
-          CONVEX_EMBEDDED_PUBLISH_VERSION: ${{ needs.gate.outputs.version }}
         run: |
-          node packages/embedded/scripts/publish.ts prepare
-          node packages/embedded/scripts/publish.ts build-platform-packages
-          node packages/embedded/scripts/publish.ts verify-platform-packages "${{ needs.gate.outputs.mode }}"
-          node packages/embedded/scripts/publish.ts pack-platform-packages artifacts "${{ needs.gate.outputs.mode }}"
-          node packages/embedded/scripts/publish.ts pack artifacts "${{ needs.gate.outputs.mode }}"
+          uv run tool release prepare --version "${{ needs.gate.outputs.version }}"
+          uv run tool release platforms
+          uv run tool release verify-platforms "${{ needs.gate.outputs.mode }}"
+          uv run tool release pack-platforms artifacts "${{ needs.gate.outputs.mode }}"
+          uv run tool release pack artifacts "${{ needs.gate.outputs.mode }}"
 
       - name: Qualify exact packed artifact
         # The qualifier installs this archive in a clean temporary consumer. It needs ordinary
         # npm-registry reads to resolve runtime dependencies, but never receives publish credentials.
         run: |
-          node packages/embedded/scripts/publish.ts qualify-tarball artifacts/convex-embedded.tgz "${{ needs.gate.outputs.mode }}"
+          uv run tool release qualify artifacts/convex-embedded.tgz "${{ needs.gate.outputs.mode }}"
 
       - name: Bind packed artifact digest
         id: tarball
@@ -857,7 +851,7 @@ jobs:
             echo "::error::Release tag $RELEASE_TAG is not bound to the downloaded package digest."
             exit 1
           fi
-          node packages/embedded/scripts/publish.ts verify-tarball artifacts/convex-embedded.tgz "$PUBLISH_MODE"
+          uv run tool release verify-tarball artifacts/convex-embedded.tgz "$PUBLISH_MODE"
 
           if npm view "$PACKAGE_NAME@$VERSION" version --json >/dev/null 2>&1; then
             PUBLISHED=true
@@ -941,7 +935,7 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           for attempt in {1..10}; do
-            if node packages/embedded/scripts/publish.ts verify-published-readme "$PACKAGE_NAME@$VERSION"; then
+            if uv run tool release published-readme "$PACKAGE_NAME@$VERSION"; then
               exit 0
             fi
             if [[ "$attempt" -lt 10 ]]; then
