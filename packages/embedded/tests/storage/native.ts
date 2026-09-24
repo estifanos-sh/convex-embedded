@@ -3403,6 +3403,200 @@ describe("operation provenance", () => {
     await store.close();
   });
 
+  test("an element's and a node's placements list with their dispositions and one basis", async () => {
+    const { store, handle } = await field("placements", "roots|000000000000400080000000000000c6");
+    const { result: seeded } = await handle.author((group) => {
+      const list = group.sequence();
+      group.map.assign({ target: group.root, key: "list", value: list });
+      const a = group.sequence.insert({ target: list, at: { type: "start" }, value: "a" });
+      const b = group.sequence.insert({
+        target: list,
+        at: { type: "after", anchor: a.positionId },
+        value: "b",
+      });
+      const tree = group.tree();
+      group.map.assign({ target: group.root, key: "tree", value: tree });
+      const p = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "start" },
+        value: "p",
+      });
+      const q = group.tree.insert({ target: tree, parent: null, at: { type: "end" }, value: "q" });
+      return { a: a.id, b: b.id, p: p.id, q: q.id };
+    });
+    const list = ref((await handle.root.get({ key: "list" }))?.value, "sequence");
+    const tree = ref((await handle.root.get({ key: "tree" }))?.value, "tree");
+    const moved = await handle.author((group) => {
+      group.sequence.move({ target: list.id, element: seeded.a, at: { type: "end" } });
+      group.tree.move({ target: tree.id, node: seeded.q, parent: seeded.p, at: { type: "start" } });
+      return null;
+    });
+    const sequence = await handle.container.get({ ref: list });
+    const nodes = await handle.container.get({ ref: tree });
+    if (sequence?.state !== "active" || nodes?.state !== "active")
+      throw new Error("containers are not active");
+    const paginationOpts = { numItems: 64, cursor: null };
+    for (const listing of [
+      await sequence.handle.operation.list({ id: seeded.a, paginationOpts }),
+      await nodes.handle.operation.list({ id: seeded.q, paginationOpts }),
+    ]) {
+      expect(listing).toMatchObject({ isDone: true, total: 2n });
+      expect(listing.page.map((entry) => entry.disposition)).toEqual(["current", "replaced"]);
+      expect(first(listing.page)).toMatchObject({ key: null, value: null });
+      expect(first(listing.page).groupId.key).toBe(moved.id.key);
+      expect(last(listing.page).value).not.toBeNull();
+      await expect(
+        handle.operation.get({ id: first(listing.page).operationId }),
+      ).resolves.toMatchObject({ disposition: "current" });
+      const links = await handle.operation.replacement.list({
+        id: last(listing.page).operationId,
+        paginationOpts,
+      });
+      expect(links.page.map((entry) => entry.groupId.key)).toEqual([moved.id.key]);
+    }
+    const conflict = await sequence.handle.operation.list({
+      id: seeded.a,
+      maximal: true,
+      paginationOpts,
+    });
+    expect(conflict.total).toBe(1n);
+    expect(conflict.basis).toBe(
+      (await sequence.handle.operation.list({ id: seeded.a, paginationOpts })).basis,
+    );
+    await expect(
+      sequence.handle.operation.list({ id: seeded.b, paginationOpts }),
+    ).resolves.toMatchObject({ total: 1n, page: [{ disposition: "current" }] });
+    await handle.author((group) => {
+      group.sequence.retract({ target: list.id, element: seeded.a });
+      return null;
+    });
+    const retracted = await sequence.handle.operation.list({ id: seeded.a, paginationOpts });
+    expect(retracted.page.map((entry) => entry.disposition)).toEqual(["retracted", "retracted"]);
+    await handle.close();
+    await store.close();
+  });
+
+  test("a scalar's marks list per scalar, and a mark resolution holds only against its basis", async () => {
+    const store = await open(tmp("native_operation_marks.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|000000000000400080000000000000c7";
+    await commitRoot(store, rowId, "roots:marks");
+    const handle = await Field.open<unknown, "text">(
+      native(store),
+      { table: "roots", rowId, field: "text", kind: "text" },
+      async (update) => {
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "text", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const affinity = { start: "fixed", end: "fixed" } as const;
+    const { result: write } = await handle.author(
+      (group) => group.text.insert({ target: group.root, at: { type: "start" }, text: "abcd" }).id,
+    );
+    const page = await handle.root.list({ paginationOpts: { numItems: 64, cursor: null } });
+    const operationId = first(first(page.page).scalars).operationId;
+    const scalar = (scalarOffset: number) => ({ operationId, scalarOffset });
+    const wide = await handle.author((group) =>
+      group.text.mark.assign({
+        target: group.root,
+        scalars: [{ operationId: write, scalarOffset: 0, count: 4 }],
+        key: "bold",
+        value: true,
+        affinity,
+      }),
+    );
+    const narrow = await handle.author((group) =>
+      group.text.mark.assign({
+        target: group.root,
+        scalars: [{ ...scalar(1), count: 2 }],
+        key: "bold",
+        value: false,
+        affinity,
+      }),
+    );
+    const paginationOpts = { numItems: 64, cursor: null };
+    const marks = (scalarOffset: number, maximal = false) =>
+      handle.root.operation.list({
+        scalarId: scalar(scalarOffset),
+        key: "bold",
+        maximal,
+        paginationOpts,
+      });
+    const middle = await marks(1);
+    expect(middle).toMatchObject({ isDone: true, total: 2n });
+    expect(middle.page).toMatchObject([
+      { key: "bold", value: false, disposition: "current" },
+      { key: "bold", value: true, disposition: "replaced" },
+    ]);
+    expect(middle.page.map((entry) => entry.operationId.key)).toEqual([
+      narrow.result.key,
+      wide.result.key,
+    ]);
+    await expect(marks(0)).resolves.toMatchObject({
+      total: 1n,
+      page: [{ disposition: "current" }],
+    });
+    await expect(
+      handle.operation.get({ id: wide.result, scalarId: scalar(0) }),
+    ).resolves.toMatchObject({ disposition: "current" });
+    await expect(
+      handle.operation.get({ id: wide.result, scalarId: scalar(1) }),
+    ).resolves.toMatchObject({ disposition: "replaced" });
+    await expect(handle.operation.get({ id: wide.result })).rejects.toThrow(/per scalar/);
+    const links = await handle.operation.replacement.list({
+      id: wide.result,
+      scalarId: scalar(2),
+      paginationOpts,
+    });
+    expect(links.page.map((entry) => entry.groupId.key)).toEqual([narrow.id.key]);
+    await expect(
+      handle.root.operation.list({ scalarId: scalar(1), key: "italic", paginationOpts }),
+    ).resolves.toMatchObject({ total: 0n, page: [] });
+
+    const read = (await marks(1, true)).basis;
+    expect((await marks(2, true)).basis).toBe(read);
+    await expect(
+      handle.author((group) =>
+        group.text.mark.assign({
+          target: group.root,
+          scalars: [{ ...scalar(0), count: 2 }],
+          key: "bold",
+          value: true,
+          affinity,
+          basis: read,
+        }),
+      ),
+    ).rejects.toThrow(/basis/);
+    const resolved = await handle.author((group) =>
+      group.text.mark.assign({
+        target: group.root,
+        scalars: [{ ...scalar(1), count: 2 }],
+        key: "bold",
+        value: true,
+        affinity,
+        basis: read,
+      }),
+    );
+    expect(first((await marks(2, true)).page).operationId.key).toBe(resolved.result.key);
+    await expect(
+      handle.author((group) =>
+        group.text.mark.assign({
+          target: group.root,
+          scalars: [{ ...scalar(1), count: 1 }],
+          key: "bold",
+          value: false,
+          affinity,
+          basis: read,
+        }),
+      ),
+    ).rejects.toThrow(/basis/);
+    await handle.close();
+    await store.close();
+  });
+
   test("an operation token of another field rejects", async () => {
     const one = await field("provenance_one", "roots|000000000000400080000000000000c2");
     const two = await field("provenance_two", "roots|000000000000400080000000000000c3");

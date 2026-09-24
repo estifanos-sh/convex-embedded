@@ -138,14 +138,15 @@ pub struct MergeAuthorPlan {
 pub(crate) struct MergeAuthorBasis {
     pub(crate) address: super::read::MergeReadContainer,
     pub(crate) kind: ContainerKind,
-    pub(crate) key: Option<String>,
+    pub(crate) slot: super::read::BasisSlot,
     pub(crate) basis: String,
 }
 
 impl MergeAuthorPlan {
     /// Every basis the plan's assignments name. A basis observes an existing slot, so one naming
-    /// a container this plan creates is refused.
+    /// a container this plan creates, or a scalar it inserts, is refused.
     pub(crate) fn bases(&self, root: ContainerKind) -> Result<Vec<MergeAuthorBasis>, StorageError> {
+        use super::read::BasisSlot;
         self.commands
             .iter()
             .filter_map(|command| match command {
@@ -153,16 +154,39 @@ impl MergeAuthorPlan {
                     target,
                     basis: Some(basis),
                     ..
-                } => Some((target, ContainerKind::Cell, None, basis)),
+                } => Some(Ok((target, ContainerKind::Cell, BasisSlot::Cell, basis))),
                 MergeAuthorCommand::MapAssign {
                     target,
                     key,
                     basis: Some(basis),
                     ..
-                } => Some((target, ContainerKind::Map, Some(key), basis)),
+                } => Some(Ok((
+                    target,
+                    ContainerKind::Map,
+                    BasisSlot::Key(key.clone()),
+                    basis,
+                ))),
+                MergeAuthorCommand::TextMarkAssign {
+                    target,
+                    scalars,
+                    key,
+                    basis: Some(basis),
+                    ..
+                } => Some(Self::observed(scalars).map(|scalars| {
+                    (
+                        target,
+                        ContainerKind::Text,
+                        BasisSlot::Marks {
+                            key: key.clone(),
+                            scalars,
+                        },
+                        basis,
+                    )
+                })),
                 _ => None,
             })
-            .map(|(target, kind, key, basis)| {
+            .map(|observed| {
+                let (target, kind, slot, basis) = observed?;
                 let address = match target {
                     MergeAuthorTarget::Root if kind == root => {
                         super::read::MergeReadContainer::Root { kind }
@@ -174,17 +198,46 @@ impl MergeAuthorPlan {
                         }
                     }
                     MergeAuthorTarget::Root | MergeAuthorTarget::Slot { .. } => {
-                        return Err(author_error("a basis observes an existing cell or map key"))
+                        return Err(author_error(
+                            "a basis observes an existing cell, map key, or mark",
+                        ))
                     }
                 };
                 Ok(MergeAuthorBasis {
                     address,
                     kind,
-                    key: key.cloned(),
+                    slot,
                     basis: basis.clone(),
                 })
             })
             .collect()
+    }
+
+    /// Every scalar a mark's runs name, each an existing one: a basis read no scalar this plan
+    /// inserts.
+    fn observed(runs: &[MergeAuthorScalarRun]) -> Result<Vec<MergeScalarSelector>, StorageError> {
+        let leaves = || author_error("scalar run leaves its insert");
+        let mut scalars = Vec::new();
+        for run in runs {
+            let MergeAuthorReference::ExternalScalar { selector } = &run.reference else {
+                return Err(author_error(
+                    "a basis observes existing scalars, never ones this plan inserts",
+                ));
+            };
+            let end = usize::from(selector.scalar_offset)
+                .checked_add(usize::try_from(run.count).map_err(|_| leaves())?)
+                .filter(|end| run.count > 0 && *end <= MAX_RUN_SCALARS)
+                .ok_or_else(leaves)?;
+            scalars.extend(
+                (selector.scalar_offset..)
+                    .take(end - usize::from(selector.scalar_offset))
+                    .map(|offset| MergeScalarSelector {
+                        operation_id: selector.operation_id.clone(),
+                        scalar_offset: offset,
+                    }),
+            );
+        }
+        Ok(scalars)
     }
 
     pub fn from_json(json: &str) -> Result<Self, StorageError> {
@@ -341,6 +394,8 @@ enum MergeAuthorCommand {
         key: String,
         value: MergeAuthorPlanValue,
         affinity: TextMarkAffinity,
+        #[serde(default)]
+        basis: Option<String>,
     },
     TextRetract {
         slot: u32,
@@ -1386,6 +1441,7 @@ impl MergeFieldDraft {
                 key,
                 value,
                 affinity,
+                basis: _,
             } => {
                 let target = Self::target(slots, &target)?;
                 let scalars = self.scalar_runs(slots, &scalars)?;

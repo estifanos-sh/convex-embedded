@@ -22,7 +22,7 @@ thread_local! {
     pub(super) static SAW: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn saw(later: &OpRef, earlier: &OpRef) -> bool {
+pub(super) fn saw(later: &OpRef, earlier: &OpRef) -> bool {
     #[cfg(test)]
     SAW.with(|count| count.set(count.get() + 1));
     later.saw(earlier)
@@ -168,10 +168,10 @@ impl Contributions {
     /// displaces every maximal one it saw. Costs the conflict's width, not the slot's history.
     pub(super) fn live(&mut self, op: &OpRef) {
         let maximal = entries(&self.maximal);
-        if maximal.iter().any(|entry| entry.op.saw(op)) {
+        if maximal.iter().any(|entry| saw(&entry.op, op)) {
             return;
         }
-        for entry in maximal.iter().filter(|entry| op.saw(&entry.op)) {
+        for entry in maximal.iter().filter(|entry| saw(op, &entry.op)) {
             remove(&mut self.maximal, &entry.priority);
         }
         insert(&mut self.maximal, op);
@@ -189,7 +189,7 @@ impl Contributions {
             if candidate.key() == op.key() {
                 continue;
             }
-            if !rebuilt.iter().any(|entry| entry.op.saw(candidate)) {
+            if !rebuilt.iter().any(|entry| saw(&entry.op, candidate)) {
                 rebuilt.push(Contribution {
                     priority: candidate.priority(),
                     op: candidate.clone(),
@@ -658,6 +658,38 @@ mod tests {
         assert!(replacers(&cell, &ops[99_999]).is_empty());
     }
 
+    /// Counted causal comparisons, not wall time: undoing a maximal contribution derives the
+    /// maximal set again from the live ones, at most the live history times the conflict's width,
+    /// and undoing one that is not maximal never rebuilds.
+    #[test]
+    fn an_undo_of_a_maximal_contribution_rebuilds_in_the_live_history_times_the_width() {
+        for history in [4_096, 100_000] {
+            let (mut cell, ops) = chain(history);
+            let late = assign(history, 0, 2, &[]);
+            cell.add(&late);
+            assert_eq!(cell.contributions().page(true, 0, 64).0, 2);
+            super::SAW.with(|count| count.set(0));
+            cell.remove(&ops[history - 1]);
+            let rebuilt = super::SAW.with(std::cell::Cell::get);
+            assert_eq!(
+                ids(&cell.contributions().page(true, 0, 64).1),
+                ids(&[ops[history - 2].clone(), late.clone()])
+            );
+            super::SAW.with(|count| count.set(0));
+            cell.remove(&ops[history / 2]);
+            let unmaximal = super::SAW.with(std::cell::Cell::get);
+            println!("undo at {history}: maximal {rebuilt}, not maximal {unmaximal}");
+            assert!(
+                rebuilt <= 2 * history,
+                "a maximal undo compared {rebuilt} at {history}"
+            );
+            assert!(
+                unmaximal <= 64,
+                "an undo of a replaced contribution compared {unmaximal} at {history}"
+            );
+        }
+    }
+
     #[test]
     fn a_redo_relinks_in_the_log_of_each_actors_history() {
         let (mut cell, ops) = chain(100_000);
@@ -806,6 +838,71 @@ mod tests {
         state.remove(&right);
         assert_eq!(state.disposition(&left), Some(Disposition::Current));
         assert_eq!(state.disposition(&right), None);
+    }
+
+    fn sequence_move_after(element: &str, anchor: &OpRef) -> Operation {
+        Operation::SequenceMove {
+            id: String::new(),
+            container_id: String::new(),
+            element_id: element.to_owned(),
+            after_position_id: Some(anchor.id().to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_placement_whose_anchor_left_the_field_is_discarded_until_it_returns() {
+        let anchor = placement(sequence_insert("a"), 0, 0, 1, &[]);
+        let insert = placement(sequence_insert("e"), 0, 0, 2, &[]);
+        let element = "e".to_owned();
+        let stranded = placement(
+            sequence_move_after(&element, &anchor),
+            1,
+            1,
+            3,
+            &[&anchor, &insert],
+        );
+        let mut state = super::super::sequence::SequenceState::default();
+        for op in [&anchor, &insert, &stranded] {
+            state.add(op);
+        }
+        assert_eq!(state.disposition(&stranded), Some(Disposition::Current));
+        state.remove(&anchor);
+        assert_eq!(state.disposition(&stranded), Some(Disposition::Discarded));
+        assert_eq!(
+            state.disposition(&insert),
+            Some(Disposition::Replaced),
+            "what the stranded move saw stays replaced"
+        );
+        let held = state
+            .contributions(&element)
+            .expect("the element's placements");
+        assert_eq!(
+            ids(&held.page(true, 0, 64).1),
+            ids(std::slice::from_ref(&stranded)),
+            "a stranded placement no live placement saw stays maximal"
+        );
+        assert!(
+            state
+                .entries()
+                .iter()
+                .all(|entry| entry.element_id != element),
+            "the element renders at no stranded placement"
+        );
+        state.add(&anchor);
+        assert_eq!(state.disposition(&stranded), Some(Disposition::Current));
+    }
+
+    #[test]
+    fn a_move_of_an_element_no_insert_introduces_is_discarded() {
+        let insert = placement(sequence_insert("e"), 0, 0, 1, &[]);
+        let element = "e".to_owned();
+        let moved = placement(sequence_move(&element), 1, 1, 2, &[&insert]);
+        let mut state = super::super::sequence::SequenceState::default();
+        for op in [&insert, &moved] {
+            state.add(op);
+        }
+        state.remove(&insert);
+        assert_eq!(state.disposition(&moved), Some(Disposition::Discarded));
     }
 
     #[test]

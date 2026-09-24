@@ -89,6 +89,26 @@ impl MarkIndex {
         winners
     }
 
+    /// The marks on `key` the rendering of one scalar weighs, by descending priority: those of
+    /// `covering` whose author had not seen `source`, the insertion that wrote the scalar, and
+    /// those naming the scalar. Each candidate is tested once, so the work is the marks, never the
+    /// text.
+    pub(super) fn slot<'a, 's>(
+        &'a self,
+        (source, scalar): (&OpRef, &ScalarKey),
+        key: &str,
+        covering: impl Iterator<Item = &'s Priority>,
+    ) -> Vec<&'a MarkEntry> {
+        let mut held: Vec<&MarkEntry> = covering
+            .filter_map(|priority| self.marks.get(priority))
+            .filter(|mark| mark.key == key && !mark.op.saw(source))
+            .chain(self.named(scalar).filter(|mark| mark.key == key))
+            .collect();
+        held.sort_by_key(|mark| std::cmp::Reverse(mark.op.priority()));
+        held.dedup_by(|later, earlier| later.op.priority() == earlier.op.priority());
+        held
+    }
+
     /// The marks naming `key` itself, which win their key over any lower mark.
     pub(super) fn named(&self, key: &ScalarKey) -> impl Iterator<Item = &MarkEntry> {
         self.named

@@ -134,7 +134,8 @@ impl SequenceState {
     }
 
     /// How the placement `op` stands among its element's placements, or `None` when the
-    /// sequence holds no such one.
+    /// sequence holds no such one. A placement stranded outside the walk, or a move of an element
+    /// no insert introduces, holds no place, so it is `discarded`.
     pub(super) fn disposition(&self, op: &OpRef) -> Option<super::Disposition> {
         let (Operation::SequenceInsert { element_id, .. }
         | Operation::SequenceMove { element_id, .. }) = op.operation()
@@ -147,6 +148,8 @@ impl SequenceState {
         }
         Some(if held.retractions > 0 {
             super::Disposition::Retracted
+        } else if held.insert().is_none() || !self.locations.contains_key(op.id()) {
+            super::Disposition::Discarded
         } else if held.shown.as_deref() == Some(op.id()) {
             super::Disposition::Current
         } else if held.contributions.maximal(op) {

@@ -139,14 +139,16 @@ export interface InertEntry<S> {
   readonly reason: InertReason;
 }
 /**
- * How one contribution to a cell or map key stands, decided by that contribution alone: `current`
- * renders, `concurrent` is maximal but not preferred by the default projection, `replaced` was seen
- * by a live contribution's author, `retracted` is covered by a retraction, and `discarded` is a
- * tree placement the cycle law refused (or a move of a node no insert introduces).
+ * How one contribution to a slot stands, decided by that contribution alone: `current` renders,
+ * `concurrent` is maximal but not preferred by the default projection, `replaced` was seen by a live
+ * contribution's author, `retracted` is covered by a retraction, and `discarded` is a placement that
+ * holds no place: a tree placement the cycle law refused, a sequence placement stranded because its
+ * anchor left the field, or a move of an element or node no insert introduces. A mark's
+ * disposition is decided per scalar.
  */
 export type Disposition = "current" | "concurrent" | "replaced" | "retracted" | "discarded";
 /**
- * One retained assignment to a cell or map key, with the group that authored it.
+ * One retained contribution to a slot, with the group that authored it.
  *
  * @typeParam S The field scope.
  * @typeParam V The materialized value type.
@@ -155,7 +157,10 @@ export interface Contribution<S, V> {
   readonly operationId: OperationId<S>;
   readonly groupId: GroupId<S>;
   readonly key: string | null;
-  /** `null` for a move, which places an existing element or node and carries no value. */
+  /**
+   * `null` for a move, which places an existing element or node, and for a mark retraction, which
+   * contributes its key's absence.
+   */
   readonly value: V | null;
   readonly disposition: Disposition;
 }
@@ -464,6 +469,17 @@ export interface TextRun<S> {
 }
 interface TextHandle<S> {
   get(args: { id: ScalarId<S> }): Promise<{ id: ScalarId<S>; value: string } | null>;
+  /**
+   * One scalar's marks on one key: every mark naming the scalar, and every mark whose window covers
+   * it and whose author had not seen its insertion, each with its disposition on this scalar. A
+   * mark basis seals the key and the conflict, not the scalar, so it resolves every scalar of a run
+   * with the same conflict.
+   */
+  readonly operation: {
+    list(
+      args: ContributionListArgs & { scalarId: ScalarSelector<S>; key: string },
+    ): Promise<ContributionPage<S, FieldValue<S>>>;
+  };
   list(args: {
     position?: Position<S, "text">;
     paginationOpts: PaginationOpts;

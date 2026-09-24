@@ -187,8 +187,14 @@ when it holds `total` entries. A resolution is an `assign` naming the `basis` it
 refuses it unless the slot's maximal set is still that basis, and a contribution arriving later
 stays maximal beside it. A contribution's provenance is its `groupId`, never an actor or replica,
 and a rejected group's contributions leave every listing. A placement slot is one element or node,
-listed by `operation.list({ id })`; a tree placement the cycle law refused, or a move of a node no
-insert introduces, is `discarded`. Conflict facts never change the projection's priority.
+listed by `operation.list({ id })`; a tree placement the cycle law refused, a move of an element or
+node no insert introduces, and a sequence placement whose anchor left the field are `discarded`
+(a discarded placement no live placement saw stays maximal). A text-mark slot is one scalar and one
+key, listed by `operation.list({ scalarId, key })`: every mark naming the scalar or covering it
+unseen, derived per scalar from the mark index and never stored; its dispositions are decided per
+scalar and never `retracted`. A mark basis seals the key and its maximal marks, so one basis holds
+across a run with the same conflict, and `assign({ basis })` on marks is refused unless every scalar
+it names still has that maximal set. Conflict facts never change the projection's priority.
 
 `field.inert.list` pages the operations a field holds but cannot render, each with its
 `InertReason`. Inertness is not a settlement and never blocks fold, read, or recovery.

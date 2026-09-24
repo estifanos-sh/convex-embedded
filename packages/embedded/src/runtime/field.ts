@@ -26,6 +26,7 @@ import type {
   OperationId,
   Page,
   PaginationOpts,
+  ScalarSelector,
   SetHandle as SetRootHandle,
 } from "../merge/binding";
 import * as wire from "../merge/wire";
@@ -437,11 +438,16 @@ export class Field<
   });
 
   /**
-   * One operation of this field with its provenance, when it is a contribution a cell or map key
-   * holds now; a handle's `operation.list` pages a slot's contributions and its conflict.
+   * One operation of this field with its provenance, when it is a contribution a slot holds now; a
+   * handle's `operation.list` pages a slot's contributions and its conflict. A mark is read on the
+   * one scalar `scalarId` names, since its disposition is decided per scalar; a mark read without
+   * one is refused.
    */
   readonly operation = Object.freeze({
-    get: (args: { id: OperationId<S> }): Promise<Contribution<S, FieldValue<S>> | null> =>
+    get: (args: {
+      id: OperationId<S>;
+      scalarId?: ScalarSelector<S>;
+    }): Promise<Contribution<S, FieldValue<S>> | null> =>
       this.read({
         address: { kind: ROOT_KINDS[this.address.kind], ref: null },
         method: "operation.get",
@@ -451,6 +457,7 @@ export class Field<
     replacement: Object.freeze({
       list: (args: {
         id: OperationId<S>;
+        scalarId?: ScalarSelector<S>;
         paginationOpts: PaginationOpts;
       }): Promise<Page<Contribution<S, FieldValue<S>>>> =>
         this.read({
@@ -719,6 +726,7 @@ export class Field<
         list: (args) => read("list", args),
         position: { capture: (args) => read("position.capture", args) },
         mark: { list: (args) => read("mark.list", args) },
+        operation: { list: (args) => read("operation.list", args) },
       }),
     };
     return handles[kind](read);

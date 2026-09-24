@@ -39,7 +39,7 @@ pub use materialized::{
     Discard, Disposition, Materialized, MaterializedCellEntry, MaterializedContribution,
     MaterializedDiscard, MaterializedMapEntry, MaterializedPositionAnchor,
     MaterializedSequenceEntry, MaterializedSetEntry, MaterializedTextMark, MaterializedTextScalar,
-    MaterializedTextSpan, MaterializedTreeEntry,
+    MaterializedTextSpan, MaterializedTreeEntry, SlotKind, SlotName,
 };
 pub use text_scalars::MarkedScalars;
 mod names;
@@ -50,6 +50,7 @@ mod text;
 mod text_cursor;
 mod text_keys;
 mod text_mark_index;
+mod text_mark_slot;
 mod text_marks;
 mod text_order;
 mod text_scalars;

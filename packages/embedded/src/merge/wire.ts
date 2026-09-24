@@ -31,6 +31,8 @@ type TextMark<S> = {
 };
 type TextRun<S> = binding.TextRun<S>;
 type Value<S> = binding.FieldValue<S>;
+/** One operation of the field; a mark names the scalar its disposition is decided on. */
+type Operation<S> = { id: binding.OperationId<S>; scalarId?: binding.ScalarSelector<S> };
 
 interface Kinds<S> {
   cell: {
@@ -81,15 +83,19 @@ interface Kinds<S> {
     list: Read<Paged & Placed<S, "text">, binding.Page<TextRun<S>>>;
     "position.capture": Read<Capture, binding.Position<S, "text">>;
     "mark.list": Read<{ scalarId: binding.ScalarSelector<S> } & Paged, binding.Page<TextMark<S>>>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { scalarId: binding.ScalarSelector<S>; key: string },
+      binding.ContributionPage<S, Value<S>>
+    >;
     range: Read<Range<S, "text">, readonly binding.ScalarId<S>[]>;
   };
 }
 interface Common<S> {
   activity: Read<Empty, Activity>;
   "inert.list": Read<Paged, binding.Page<binding.InertEntry<S>>>;
-  "operation.get": Read<{ id: binding.OperationId<S> }, binding.Contribution<S, Value<S>> | null>;
+  "operation.get": Read<Operation<S>, binding.Contribution<S, Value<S>> | null>;
   "operation.replacement.list": Read<
-    { id: binding.OperationId<S> } & Paged,
+    Operation<S> & Paged,
     binding.Page<binding.Contribution<S, Value<S>>>
   >;
 }
@@ -615,6 +621,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       list: page(textRun<S>),
       ...position,
       "mark.list": page(textMark<S>),
+      "operation.list": contributions<S>,
       range: list((input) => scalarId<S>(input), "range members"),
       ...shared,
     },

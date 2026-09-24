@@ -243,12 +243,17 @@ export interface PlanGroup<
      * `fixed` keeps an endpoint outside concurrent adjacent insertion; `expand` includes it.
      */
     readonly mark: {
+      /**
+       * With `basis`, the assignment resolves the mark conflict that basis was read from, and the
+       * group is refused unless every scalar it names still has exactly that maximal set.
+       */
       assign(args: {
         target: PlanTarget<"text">;
         scalars: readonly PlanScalarRun[];
         key: string;
         value: PlanValue;
         affinity: Affinity;
+        basis?: string;
       }): PlanSymbol<"operation">;
       retract(args: {
         target: PlanTarget<"text">;
@@ -518,6 +523,7 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
               key: this.#key(args.key),
               value: this.#value(args.value),
               affinity: this.#affinity(args.affinity),
+              ...basis(args.basis),
             }),
           retract: (args: Args<PlanGroup["text"]["mark"]["retract"]>) =>
             this.#operation({

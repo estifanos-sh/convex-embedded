@@ -164,7 +164,7 @@ impl Author<'_> {
                             reader.basis_holds(
                                 &basis.address,
                                 basis.kind,
-                                basis.key.as_deref(),
+                                &basis.slot,
                                 &basis.basis,
                             )
                         })
