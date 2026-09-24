@@ -268,6 +268,7 @@ pub struct EmbeddedStore {
     change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
+    closed: AtomicBool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

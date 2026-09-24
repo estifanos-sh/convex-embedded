@@ -285,11 +285,29 @@ impl Store {
                 thread,
                 remote: _,
             } = inner;
+            let (closed, close_result) = std::sync::mpsc::channel();
+            let sent = jobs
+                .send(Box::new(move |store: &EmbeddedStore| {
+                    closed.send(store.close()).ok();
+                }))
+                .is_ok();
             drop(jobs);
-            drop(store);
             if let Some(thread) = thread {
-                thread.join().ok();
+                thread
+                    .join()
+                    .map_err(|_| napi::Error::from_reason("storage thread panicked"))?;
             }
+            if !sent {
+                return Err(napi::Error::from_reason(
+                    "storage thread stopped before close",
+                ));
+            }
+            if let Ok(result) = close_result.try_recv() {
+                result.map_err(crate::lane::storage_error)?;
+            } else {
+                store.close().map_err(crate::lane::storage_error)?;
+            }
+            drop(store);
             remote_result?;
         }
         Ok(())
@@ -319,9 +337,6 @@ impl Store {
 
     #[napi]
     pub fn close(&self, env: Env) -> napi::Result<JsObject> {
-        if self.lane.lock().is_some() {
-            let _ = self.lane.run(env, |store| store.wal().write());
-        }
         let inner = self.lane.lock().take();
         crate::remote::execute_boxed_future(
             env,
@@ -333,6 +348,7 @@ impl Store {
                         Ok(())
                     };
                     close_result.map_err(crate::remote::remote_error)?;
+                    inner.store.close().map_err(crate::lane::storage_error)?;
                 }
                 Ok(())
             }),

@@ -181,3 +181,11 @@ pub fn intent_write(
     })?;
     Ok(effect.payload)
 }
+
+/// Opens a store over `io`, so a test can fail the store's own file operations.
+pub fn open_on(
+    io: std::sync::Arc<dyn turso_core::IO>,
+    path: &str,
+) -> Result<EmbeddedStore, StorageError> {
+    EmbeddedStore::open_on(path, "", "", Some(io))
+}

@@ -41,7 +41,11 @@ impl Driver {
     /// read forces turso to parse the database header inside this boundary, so unreadable bytes
     /// fail here rather than during schema setup.
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
-        let io: Arc<dyn IO> = if path.starts_with(":memory:") {
+        Self::open_on(path, Self::io(path)?)
+    }
+
+    fn io(path: &str) -> Result<Arc<dyn IO>, StorageError> {
+        Ok(if path.starts_with(":memory:") {
             Arc::new(MemoryIO::new())
         } else {
             #[cfg(target_arch = "wasm32")]
@@ -52,7 +56,10 @@ impl Driver {
             {
                 Arc::new(PlatformIO::new()?)
             }
-        };
+        })
+    }
+
+    pub(crate) fn open_on(path: &str, io: Arc<dyn IO>) -> Result<Self, StorageError> {
         let driver = Self::new(path, io)?;
         driver.conn.wal_auto_actions_disable();
         for pragma in sql::bootstrap::PRAGMAS {
@@ -120,6 +127,18 @@ impl Driver {
             ));
         }
         self.conn.wal_sync()?;
+        Ok(())
+    }
+
+    /// Fence every deferred commit and checkpoint it into the database, then close the connection.
+    /// Either failure is returned rather than left to a destructor that cannot report it.
+    pub(crate) fn close(&self, durable: bool) -> Result<(), StorageError> {
+        if durable {
+            self.wal_fence_write()?;
+            self.wal_write()?;
+        }
+        self.clear_statements();
+        self.conn.close()?;
         Ok(())
     }
 

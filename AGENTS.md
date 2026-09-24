@@ -149,8 +149,10 @@ bounded offsets and page sizes are safe integers. A dynamic container is created
 exactly once in its creating group, and only within its owning field.
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
-terminal for the handle. Field status describes local lifecycle, draft work, and the current
-error; it is separate from connection status. A rejected group is a `settled` event with
+terminal for the handle; a store's close fences every deferred commit and runs its shutdown
+checkpoint before it resolves, and rejects with either failure instead of dropping it. Field
+status describes local lifecycle, draft work, and the current error; it is separate from
+connection status. A rejected group is a `settled` event with
 `outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
 decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
@@ -176,7 +178,9 @@ Applications do not create, persist, or authorize with any of these identities.
 Hosted mutation reclamation is scoped by the server identity and `replicaId`. The replica reports
 monotonic `seenSeq` and `consumedSeq`; a mutation's `consumedSeq` is strictly below its own
 `commitSeq`. Accepted progress prunes only that replica's eligible retained mutations. Replay
-deduplication is keyed by its token hash and validates its fingerprint before reuse.
+deduplication is keyed by its token hash and validates its fingerprint before reuse; past the
+token's TTL a replay is recognized by its `replayId` and logical fingerprint, and a push at or
+below the replica's `consumedSeq` is refused as `EMBEDDED_REPLAY_RECLAIMED`, never run again.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
 translation paths for retired layouts. The current contract digest and physical layout identity

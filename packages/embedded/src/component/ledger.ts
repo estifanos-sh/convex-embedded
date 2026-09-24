@@ -1,4 +1,4 @@
-import type { Infer } from "convex/values";
+import { ConvexError, type Infer } from "convex/values";
 
 import type { settlementValidator } from "./model";
 import type { Doc, MutationCtx, QueryCtx } from "./server";
@@ -123,6 +123,15 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     }
     const replica = await this.replica(identity, replicaId);
     if (replica === null && seenSeq === undefined) return;
+    // The replica reported everything through `consumedSeq` settled, and its settlements are
+    // reclaimed: a push at or below it is a replay whose identity is gone, and running it again
+    // would apply it twice.
+    if (seenSeq !== undefined && replica !== null && seenSeq <= replica.consumedSeq) {
+      throw new ConvexError({
+        code: "EMBEDDED_REPLAY_RECLAIMED",
+        message: "Mutation was already settled and reclaimed; its replay cannot run again.",
+      });
+    }
     const nextSeen = max(replica?.seenSeq, seenSeq ?? 0n);
     const nextConsumed = max(replica?.consumedSeq, consumedSeq < nextSeen ? consumedSeq : nextSeen);
     // Every local commit takes a sequence, replicated or not, so the window is counted in the
