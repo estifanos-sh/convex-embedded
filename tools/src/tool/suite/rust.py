@@ -19,7 +19,7 @@ class Rust:
     """
 
     SELECTION = ("--workspace", "--all-features", "--locked")
-    COST = ("engine_bench", "merge_author_bench", "remote_page_bench")
+    COST = ("bench",)
     WHOLE = frozenset({"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"})
     LISTED = 20
 

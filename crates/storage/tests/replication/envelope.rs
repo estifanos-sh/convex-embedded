@@ -1,0 +1,242 @@
+//! envelope + pull primitives — the mutation-replay durable push queue (§11 D2), the per-row
+//! adoption-version sidecar (§11 D1), and `logical_clock = seq` on a `PullPage` apply. Run with
+//! `--features testkit`.
+
+use crate::support;
+use storage::*;
+use support::*;
+
+const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
+
+fn pull_projection(server_id: &str, status: &str, seq: f64) -> AuthoritativeRow {
+    AuthoritativeRow {
+        current_node_id: None,
+        current_root_id: None,
+        local_document_id: None,
+        plain_hash: format!("plain:{server_id}:{seq}"),
+        projection_hash: format!("sha256:{server_id}:{seq}"),
+        logical_clock: Some(seq),
+        received_time: 5,
+        row: Some(format!(
+            r#"{{"_id":"{server_id}","_creationTime":1,"status":"{status}"}}"#
+        )),
+        server_document_id: server_id.into(),
+        table: "issues".into(),
+    }
+}
+
+fn pull(
+    projections: Vec<AuthoritativeRow>,
+    cursor: Option<&str>,
+    received_time: i64,
+) -> RemotePageWrite {
+    let members = projections
+        .iter()
+        .filter(|projection| projection.row.is_some())
+        .map(|projection| RemoteMember {
+            table: projection.table.clone(),
+            server_document_id: projection.server_document_id.clone(),
+        })
+        .collect();
+    RemotePageWrite {
+        subscription: "issues:list:{}".into(),
+        members,
+        projections,
+        merge: Vec::new(),
+        blobs: Vec::new(),
+        cursor: cursor.map(str::to_owned),
+        received_time,
+        result: None,
+    }
+}
+
+#[test]
+fn local_commit_writes_its_push_envelope_atomically() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_commit.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&schema()).unwrap();
+    let options = terminal_options(
+        MutationCall {
+            args: "{}".into(),
+            mutation_id: "mutation-1".into(),
+            name: "issues:write".into(),
+        },
+        "null",
+        false,
+        Some((
+            r#"{"mutationId":"mutation-1","commitSeq":0,"merge":[]}"#.into(),
+            5,
+        )),
+    );
+
+    let committed = store
+        .doc()
+        .commit(
+            doc_writes(vec![issue(&store, "first", "first", "open")]),
+            &options,
+        )
+        .unwrap();
+    let envelope: serde_json::Value =
+        serde_json::from_str(&store.remote().envelope().list(1).unwrap().remove(0)).unwrap();
+    assert_eq!(envelope["commitSeq"], committed.commit_seq);
+    assert!(store.doc().read("issues", "first").unwrap().is_some());
+
+    let rejected = store.doc().commit(
+        doc_writes(vec![issue(&store, "second", "second", "open")]),
+        &terminal_options(
+            MutationCall {
+                args: "{}".into(),
+                mutation_id: "mutation-2".into(),
+                name: "issues:write".into(),
+            },
+            "null",
+            false,
+            Some((r#"{"mutationId":"mutation-2"}"#.into(), 6)),
+        ),
+    );
+    assert!(rejected.is_err());
+    assert!(store.doc().read("issues", "second").unwrap().is_none());
+}
+
+#[test]
+fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_sidecar.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&schema()).unwrap();
+
+    store
+        .remote()
+        .page()
+        .write(&pull(
+            vec![pull_projection(SERVER_ID, "open", 41.0)],
+            Some("c:1:41"),
+            5,
+        ))
+        .unwrap();
+
+    let page = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: "issues".into(),
+            ..ReadSpec::default()
+        })
+        .unwrap();
+    let docs = parse_docs(&page);
+    assert_eq!(docs.len(), 1);
+    let local_id = docs[0]["_id"].as_str().unwrap();
+    assert_ne!(
+        local_id, SERVER_ID,
+        "a pulled server id is mapped to a device-local document id",
+    );
+    assert_eq!(
+        store
+            .id()
+            .read("issues", local_id)
+            .unwrap()
+            .and_then(|mapping| mapping.convex_id().map(str::to_owned)),
+        Some(SERVER_ID.to_owned()),
+        "the server id remains in the durable id mapping, not the materialized document",
+    );
+    assert_eq!(
+        page.versions.get(local_id),
+        Some(&41),
+        "the sidecar carries the pull seq the row was adopted at"
+    );
+}
+
+#[test]
+fn a_higher_seq_pull_change_wins_over_a_lower_one() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_lww.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&schema()).unwrap();
+
+    store
+        .remote()
+        .page()
+        .write(&pull(
+            vec![pull_projection(SERVER_ID, "old", 10.0)],
+            Some("c:1:10"),
+            5,
+        ))
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .write(&pull(
+            vec![pull_projection(SERVER_ID, "new", 20.0)],
+            Some("c:1:20"),
+            6,
+        ))
+        .unwrap();
+
+    let page = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: "issues".into(),
+            ..ReadSpec::default()
+        })
+        .unwrap();
+    let docs = parse_docs(&page);
+    assert_eq!(docs[0]["status"], "new");
+    let local_id = docs[0]["_id"].as_str().unwrap();
+    assert_eq!(page.versions.get(local_id), Some(&20));
+}
+
+#[test]
+fn a_complete_membership_exit_removes_the_row() {
+    let store = EmbeddedStore::open(
+        storage::testkit::Scratch::path("envelope_del.db")
+            .to_str()
+            .unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
+    store.setup(&schema()).unwrap();
+
+    store
+        .remote()
+        .page()
+        .write(&pull(
+            vec![pull_projection(SERVER_ID, "open", 10.0)],
+            Some("c:1:10"),
+            5,
+        ))
+        .unwrap();
+
+    store
+        .remote()
+        .page()
+        .write(&pull(Vec::new(), Some("c:1:20"), 6))
+        .unwrap();
+
+    let page = store
+        .doc()
+        .page()
+        .read(&ReadSpec {
+            table: "issues".into(),
+            ..ReadSpec::default()
+        })
+        .unwrap();
+    assert_eq!(parse_docs(&page).len(), 0);
+}

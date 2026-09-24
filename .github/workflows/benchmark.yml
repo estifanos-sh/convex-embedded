@@ -60,7 +60,7 @@ jobs:
           uv run tool build wasm
           uv run tool test smoke
           uv run tool test stress
-          cargo test -p storage --features testkit --test migration
+          cargo test -p storage --features testkit --test store migration::
 
   android:
     name: Android

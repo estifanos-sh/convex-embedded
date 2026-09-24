@@ -32,7 +32,7 @@ class Laws(Command):
         "--features",
         "testkit",
         "-E",
-        "binary(hegel_convergence) | test(/drawn/)",
+        "(binary(convergence) & test(/^drawn::/)) | test(/drawn/)",
     )
     # One worker per six cores, each pair of processes a Rust and a TypeScript property.
     CORES_PER_WORKER: ClassVar[int] = 6

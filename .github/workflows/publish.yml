@@ -186,12 +186,12 @@ jobs:
 
       - name: Verify storage migrations and release stress
         run: |
-          cargo test -p storage --features testkit --test migration
-          cargo test -p storage --features testkit --test merge_repository
+          cargo test -p storage --features testkit --test store migration::
+          cargo test -p storage --features testkit --test field repository::
           cargo test -p remote
           cargo test -p mobile
-          cargo test -p storage --release --features testkit --test stress candidate_cold_and_warm_stress_preserves_every_row -- --ignored --exact --nocapture
-          cargo test -p storage --release --features testkit --test stress result_only_cursor_updates_batch_projection_dependencies -- --ignored --exact --nocapture
+          cargo test -p storage --release --features testkit --test cost stress::candidate_cold_and_warm_stress_preserves_every_row -- --ignored --exact --nocapture
+          cargo test -p storage --release --features testkit --test cost stress::result_only_cursor_updates_batch_projection_dependencies -- --ignored --exact --nocapture
           vp test run packages/embedded/tests/unit/expo.ts
 
       - name: Install Chromium for production OPFS gates

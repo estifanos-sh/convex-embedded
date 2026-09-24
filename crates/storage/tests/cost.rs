@@ -1,0 +1,19 @@
+#[global_allocator]
+static HEAP: testkit::Heap = testkit::Heap::new();
+
+mod support;
+
+#[path = "cost/bounds.rs"]
+mod bounds;
+#[path = "cost/checkpoint.rs"]
+mod checkpoint;
+#[path = "cost/memory.rs"]
+mod memory;
+#[path = "cost/paged.rs"]
+mod paged;
+#[path = "cost/pull.rs"]
+mod pull;
+#[path = "cost/sequence.rs"]
+mod sequence;
+#[path = "cost/stress.rs"]
+mod stress;

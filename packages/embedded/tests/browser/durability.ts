@@ -90,7 +90,7 @@ async function certify(
   return verdict;
 }
 
-/** The crash workloads, by the names the native sweep (`crates/storage/tests/native_crash.rs`) runs. */
+/** The crash workloads, by the names the native sweep (`crates/storage/tests/durability/crash.rs`) runs. */
 const workloads = {
   fence: { durability: "fence", commits: 16, every: 3, shape: "plain" },
   full: { durability: "full", commits: 16, every: 3, shape: "plain" },

@@ -1,0 +1,5 @@
+---
+source: crates/storage/tests/bench/page.rs
+expression: digest
+---
+77730d04c0eae815845004f332bd9b3cf3a38d2fdda5eaeaac1e73c10f211913

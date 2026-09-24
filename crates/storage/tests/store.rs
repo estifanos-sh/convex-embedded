@@ -1,0 +1,31 @@
+#[global_allocator]
+static HEAP: testkit::Heap = testkit::Heap::new();
+
+mod support;
+
+#[path = "store/batch.rs"]
+mod batch;
+#[path = "store/blob.rs"]
+mod blob;
+#[path = "store/clock.rs"]
+mod clock;
+#[path = "store/doc.rs"]
+mod doc;
+#[path = "store/identity.rs"]
+mod identity;
+#[path = "store/key.rs"]
+mod key;
+#[path = "store/migration.rs"]
+mod migration;
+#[path = "store/read.rs"]
+mod read;
+#[path = "store/reset.rs"]
+mod reset;
+#[path = "store/result.rs"]
+mod result;
+#[path = "store/schedule.rs"]
+mod schedule;
+#[path = "store/scratch.rs"]
+mod scratch;
+#[path = "store/upload.rs"]
+mod upload;

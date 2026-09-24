@@ -4,6 +4,8 @@ from typing import TYPE_CHECKING, override
 from tool.contract.contract import Contract
 from tool.core.budget import Budget
 from tool.core.command import Command
+from tool.core.error import ToolError
+from tool.core.layout import Layout
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
@@ -21,7 +23,8 @@ class Gate(StrEnum):
 class Check(Command):
     name = "check"
     summary = (
-        "Static gates: generated contracts (contract), shape rules (shape: ast-grep), TypeScript "
+        "Static gates: generated contracts (contract), shape rules (shape: ast-grep, test layout), "
+        "TypeScript "
         "(ts: vp check), Python (py: ruff, ty, pytest), dead code (dead: fallow), Rust (rust: "
         "rustfmt, clippy)."
     )
@@ -74,6 +77,8 @@ class Check(Command):
 
     def shape(self) -> None:
         self.shell.run(self.workspace.vp, "run", "shape")
+        if found := Layout.open(self.shell).check():
+            raise ToolError("test layout (AGENTS.md, Shape):\n" + "\n".join(found))
 
     def ts(self) -> None:
         self.vp()

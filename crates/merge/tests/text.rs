@@ -1,0 +1,17 @@
+#[global_allocator]
+static HEAP: testkit::Heap = testkit::Heap::new();
+
+#[path = "text/bounds.rs"]
+mod bounds;
+#[path = "text/edits.rs"]
+mod edits;
+#[path = "text/fork.rs"]
+mod fork;
+#[path = "text/late.rs"]
+mod late;
+#[path = "text/marks.rs"]
+mod marks;
+#[path = "text/pages.rs"]
+mod pages;
+#[path = "text/slots.rs"]
+mod slots;

@@ -1,0 +1,25 @@
+id: no-test-module-file
+language: rust
+severity: error
+message: A test module in src points at a file; tests live in the crate's tests/ directory.
+note: |
+  Tests live in `tests/<domain>.rs` with one-word modules in `tests/<domain>/<name>.rs`, and reach
+  internals only through the crate's `testkit` feature (AGENTS.md, Shape). A small inline
+  `#[cfg(test)] mod … { … }` is kept only for a pure private helper with no other seam.
+files:
+  - crates/*/src/**/*.rs
+rule:
+  kind: mod_item
+  not:
+    has:
+      field: body
+      kind: declaration_list
+  any:
+    - has:
+        field: name
+        regex: "^tests$"
+    - follows:
+        kind: attribute_item
+        regex: "^#\\[cfg\\(test\\)\\]$"
+        stopBy:
+          regex: "^[^#]"
