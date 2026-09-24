@@ -3,10 +3,6 @@ import { deploymentUrl } from "../../../../config/deployment.ts";
 
 const fixtureEnvFile = new URL("../fixture/.env.local", import.meta.url);
 
-export function convexDeployment(): string | undefined {
-  return environmentValue("CONVEX_DEPLOYMENT");
-}
-
 export function fixtureAdminKey(): string {
   const key = environmentValue("CONVEX_EMBEDDED_FIXTURE_ADMIN_KEY", fixtureEnvFile);
   if (!key) {
@@ -43,7 +39,7 @@ export function fixtureRemoteUrl(): string {
     environmentValue("CONVEX_URL", fixtureEnvFile);
   if (!url) {
     throw new Error(
-      "The remote lane needs its own fixture deployment. Run `vp run @estifanos-sh/convex-embedded#build:ts`, deploy packages/embedded/tests/fixture, then re-run; or pass VITE_CONVEX_URL for a fixture hosted elsewhere.",
+      "The remote lane needs its own fixture deployment. Run `uv run tool bindings`, deploy packages/embedded/tests/fixture, then re-run; or pass VITE_CONVEX_URL for a fixture hosted elsewhere.",
     );
   }
   return url;

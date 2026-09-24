@@ -20,7 +20,6 @@ import { makeFunctionReference } from "convex/server";
 
 import { hostedRemoteUrl } from "../config/environment.js";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/generated.js";
-import { laneTestCounts } from "../testkit/lanes.js";
 
 const pull = makeFunctionReference<
   "query",
@@ -36,7 +35,6 @@ const witnessDir = fileURLToPath(new URL("packages/embedded/tests/browser/.out/"
 export interface DemoLaneContext {
   deploymentUrl: string;
   distDir: string;
-  expectedTests: number;
   witnessFile: string;
 }
 
@@ -82,7 +80,7 @@ export default async function setup(project: ProvidingProject): Promise<void> {
     await stat(join(demoDistDir, "index.html"));
   } catch {
     throw new Error(
-      `The browser demo is not built at ${demoDistDir}. Run \`vp run build:browser:vite\` before the demo lane.`,
+      `The browser demo is not built at ${demoDistDir}. Run \`uv run tool demo build\` before the demo lane.`,
     );
   }
 
@@ -94,7 +92,6 @@ export default async function setup(project: ProvidingProject): Promise<void> {
   project.provide("demoLane", {
     deploymentUrl,
     distDir: demoDistDir,
-    expectedTests: laneTestCounts.demo,
     witnessFile,
   } satisfies DemoLaneContext);
 }

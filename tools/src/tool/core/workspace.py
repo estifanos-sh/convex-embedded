@@ -1,0 +1,90 @@
+import hashlib
+import os
+import re
+import shlex
+import tempfile
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+
+
+def env_file(path: Path) -> dict[str, str]:
+    """The assignments of a dotenv file, or none when it is absent."""
+    if not path.exists():
+        return {}
+    values: dict[str, str] = {}
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        name, _, value = line.removeprefix("export ").partition("=")
+        value = value.strip()
+        if value[:1] in {'"', "'"}:
+            value = shlex.split(value)[0] if value else ""
+        else:
+            value = value.split(" #", 1)[0].strip()
+        values[name.strip()] = value
+    return values
+
+
+@dataclass(frozen=True)
+class Workspace:
+    root: Path
+
+    @staticmethod
+    def open() -> Workspace:
+        # tools/src/tool/core/workspace.py: uv installs the project editable, so this is the checkout.
+        return Workspace(Path(__file__).resolve().parents[4])
+
+    @property
+    def package(self) -> Path:
+        return self.root / "packages/embedded"
+
+    @property
+    def env_path(self) -> Path:
+        return self.root / ".env.local"
+
+    def value(self, name: str, file: Path | None = None) -> str | None:
+        """An environment variable, else its assignment in `file` (the workspace `.env.local`)."""
+        override = os.environ.get(name, "").strip()
+        if override:
+            return override
+        return env_file(file or self.env_path).get(name, "").strip() or None
+
+    def deployment_url(self) -> str:
+        names = ("VITE_CONVEX_URL", "CONVEX_URL")
+        for name in names:
+            if value := os.environ.get(name, "").strip():
+                return value
+        file = env_file(self.env_path)
+        return next((file[name].strip() for name in names if file.get(name, "").strip()), "")
+
+    @property
+    def vp(self) -> str:
+        return self.value("CONVEX_EMBEDDED_VP") or str(self.root / "node_modules/.bin/vp")
+
+    def bin(self, name: str) -> str:
+        """A package binary from `node_modules/.bin`, the package's before the workspace's."""
+        for base in (self.package, self.root):
+            candidate = base / "node_modules/.bin" / name
+            if candidate.exists():
+                return str(candidate)
+        return name
+
+    @cached_property
+    def target_dir(self) -> Path:
+        configured = self.value("CARGO_TARGET_DIR")
+        if configured:
+            return self.root / configured
+        # The key hashes the root with its trailing separator, as the TypeScript scripts did, so
+        # artifact builds keep landing in the target directory they already warmed.
+        key = hashlib.sha256(f"{self.root}{os.sep}".encode()).hexdigest()[:16]
+        return Path(tempfile.gettempdir()) / "embedded-target" / key
+
+    def contract(self, source: str, name: str) -> str:
+        """A generated contract id, read from the TypeScript module the generator wrote."""
+        text = (self.package / source).read_text()
+        match = re.search(rf'{name}\s*=\s*"([^"]+)"', text)
+        if match is None:
+            raise LookupError(f"{name} is not declared in {source}")
+        return match.group(1)

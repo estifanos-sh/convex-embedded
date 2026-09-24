@@ -107,7 +107,7 @@ export class Artifact {
     throw new Error(
       [
         "ConvexEmbeddedClient could not load the native storage artifact.",
-        `Reinstall so the optional dependency ${PACKAGE}${targets[0]} is present, set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`vp run @estifanos-sh/convex-embedded#native\` to build one.`,
+        `Reinstall so the optional dependency ${PACKAGE}${targets[0]} is present, set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`uv run tool build native\` in a checkout to build one.`,
         "Checked:",
         ...failures,
       ].join("\n"),

@@ -184,7 +184,7 @@ export async function startDemoHost(): Promise<DemoHost> {
     await stat(join(demoDistDir, "index.html"));
   } catch {
     throw new Error(
-      `The browser demo is not built at ${demoDistDir}. Run \`vp run build:browser:vite\` first.`,
+      `The browser demo is not built at ${demoDistDir}. Run \`uv run tool demo build\` first.`,
     );
   }
   const server = createServer((request, response) => {

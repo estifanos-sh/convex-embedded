@@ -38,7 +38,7 @@ feature used to swap only method bodies and six ciphers still compiled.
   `translate/optimizer/{access_method,multi_index}.rs`, `vdbe/{execute,explain,insn,mod}.rs`.
 - Tests: `cargo check --manifest-path vendor/turso-core/Cargo.toml` (every feature on is upstream
   parity), the same check with `--no-default-features --features fs,json,uuid`, and the artifact
-  size gate `vp run size` in `packages/embedded`. A gated statement fails at prepare with a
+  size gate `uv run tool bench size`. A gated statement fails at prepare with a
   `ParseError`, loudly, rather than silently. Most of the cuts have no functional test because
   nothing we emit reaches them.
 
@@ -178,8 +178,8 @@ cargo check --manifest-path vendor/turso-core/Cargo.toml \
 cargo check -p storage --all-targets --all-features --locked
 cargo nextest run --manifest-path vendor/turso-core/Cargo.toml --lib
 cargo nextest run -p storage --features testkit
-vp run @estifanos-sh/convex-embedded#wasm
-vp run @estifanos-sh/convex-embedded#test:browser
+uv run tool build wasm
+uv run tool test browser
 wc -c packages/embedded/dist/wasm/index.wasm
 git diff --check
 git status --short

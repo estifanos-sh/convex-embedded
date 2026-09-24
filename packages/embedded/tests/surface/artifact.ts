@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
 
-import { nativeTarget } from "../../../../config/native.ts";
+import { nativeTarget } from "../config/native.ts";
 import { Artifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { host } from "../testkit/native";

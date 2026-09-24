@@ -80,7 +80,7 @@ test.skipIf(!options.layers.includes("runtime-cold"))(
       semanticNotes: [
         "the runtime read cache is dropped before every timed call, so each sample is a cache miss",
         "the cache miss count is the proof the cold path ran; a zero miss count invalidates the run",
-        "throughput gates live in tests/bench/runtime.bench.ts and tests/bench/commands/run.ts, not here",
+        "throughput gates live in tests/bench/runtime.bench.ts and `uv run tool bench run`, not here",
       ],
       smoke: options.smoke,
       timestamp: new Date().toISOString(),

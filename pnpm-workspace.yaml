@@ -1,7 +1,6 @@
 packages:
   - apps/*
   - packages/*
-  - tools/*
   - demos/expo
   - demos/browser/*
 
@@ -54,7 +53,7 @@ catalog:
   prosemirror-state: ^1.4.4
   oxc-parser: 0.146.0
   "@ast-grep/cli": ^0.45.3
-  '@hegeldev/hegel': 0.4.7
+  "@hegeldev/hegel": 0.4.7
 overrides:
   prosemirror-model: 1.25.9
   vite: "catalog:"
@@ -81,4 +80,4 @@ allowBuilds:
   koffi: false
 minimumReleaseAgeExclude:
   - convex@1.45.0
-  - '@hegeldev/hegel@0.4.7'
+  - "@hegeldev/hegel@0.4.7"

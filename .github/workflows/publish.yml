@@ -152,6 +152,11 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: ./.github/actions/rust
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -177,8 +182,8 @@ jobs:
         run: |
           node packages/embedded/scripts/contract.ts --check
           vp check
-          vp run style
-          vp run clippy
+          uv run tool check dead
+          uv run tool check clippy
 
       - name: Verify storage migrations and release stress
         env:
@@ -228,6 +233,11 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -244,10 +254,10 @@ jobs:
           vp run '@estifanos-sh/convex-embedded#build:ts'
 
       - name: Build WASM
-        run: vp run '@estifanos-sh/convex-embedded#wasm'
+        run: uv run tool build wasm
 
       - name: Verify the packaged surface
-        run: vp run '@estifanos-sh/convex-embedded#test:surface'
+        run: uv run tool test surface
 
       - name: Upload JavaScript and WASM
         uses: actions/upload-artifact@v7
@@ -294,6 +304,11 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -311,8 +326,8 @@ jobs:
       - name: Build and load Node addon
         if: matrix.target != 'win32-x64'
         run: |
-          vp run '@estifanos-sh/convex-embedded#native'
-          vp run '@estifanos-sh/convex-embedded#test:node'
+          uv run tool build native
+          uv run tool test smoke
 
       # Blacksmith's Windows image exposes Visual Studio but sets CC to clang-cl,
       # which is not installed on that image. Keep this setup adjacent to the
@@ -330,8 +345,8 @@ jobs:
           set CXX=cl.exe
           where cl.exe
           where link.exe
-          vp run "@estifanos-sh/convex-embedded#native"
-          vp run "@estifanos-sh/convex-embedded#test:node"
+          uv run tool build native
+          uv run tool test smoke
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -339,12 +354,12 @@ jobs:
           bun-version: 1.4.2
 
       - name: Verify Bun addon and compiled binary
-        run: vp run '@estifanos-sh/convex-embedded#test:bun'
+        run: uv run tool test bun
 
       - name: Verify packaged Linux Node durability
         if: matrix.target == 'linux-x64-gnu'
         run: |
-          vp run '@estifanos-sh/convex-embedded#test:stress:node'
+          uv run tool test stress
 
       - name: Upload Node addon
         uses: actions/upload-artifact@v7
@@ -378,6 +393,11 @@ jobs:
           key: ${{ hashFiles('rust-toolchain.toml') }}
           cache-on-failure: true
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -394,10 +414,10 @@ jobs:
       - name: Build every Apple slice through the Expo hook
         env:
           EAS_BUILD_PLATFORM: ios
-        run: node demos/expo/scripts/native.ts eas
+        run: uv run tool build mobile eas
 
       - name: Compile Expo Apple autolinking smoke app
-        run: node packages/embedded/tests/commands/mobile.ts ios
+        run: uv run tool test mobile ios
 
       - name: Upload Apple XCFramework
         uses: actions/upload-artifact@v7
@@ -441,6 +461,11 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -457,10 +482,10 @@ jobs:
       - name: Build every Android ABI through the Expo hook
         env:
           EAS_BUILD_PLATFORM: android
-        run: node demos/expo/scripts/native.ts eas
+        run: uv run tool build mobile eas
 
       - name: Compile Expo Android autolinking smoke app
-        run: node packages/embedded/tests/commands/mobile.ts android
+        run: uv run tool test mobile android
 
       - name: Upload Android libraries
         uses: actions/upload-artifact@v7
@@ -487,6 +512,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -535,8 +565,8 @@ jobs:
 
       - name: Verify native artifacts
         run: |
-          node packages/embedded/scripts/mobile.ts verify
-          vp run '@estifanos-sh/convex-embedded#test:node'
+          uv run tool build mobile verify
+          uv run tool test smoke
 
       # The root package carries no Node addon. Each target ships as its own optional dependency,
       # so the platform packages are assembled from the downloaded addons and packed first.
@@ -769,6 +799,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ needs.release-tag.outputs.sha }}
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
 
       - name: Setup Node trusted publishing
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

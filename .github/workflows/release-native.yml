@@ -54,6 +54,11 @@ jobs:
           corepack enable
           corepack prepare pnpm@11.5.2 --activate
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Node setup
         uses: actions/setup-node@v6
         with:
@@ -70,10 +75,10 @@ jobs:
       - name: Prepare Rust and build the XCFramework through the Expo hook
         env:
           EAS_BUILD_PLATFORM: ios
-        run: node demos/expo/scripts/native.ts eas
+        run: uv run tool build mobile eas
 
       - name: Compile Expo iOS consumer
-        run: node packages/embedded/tests/commands/mobile.ts ios
+        run: uv run tool test mobile ios
 
       - name: Upload XCFramework
         uses: actions/upload-artifact@v7
@@ -117,6 +122,11 @@ jobs:
           corepack enable
           corepack prepare pnpm@11.5.2 --activate
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Node setup
         uses: actions/setup-node@v6
         with:
@@ -133,10 +143,10 @@ jobs:
       - name: Prepare Rust and build Android libraries through the Expo hook
         env:
           EAS_BUILD_PLATFORM: android
-        run: node demos/expo/scripts/native.ts eas
+        run: uv run tool build mobile eas
 
       - name: Compile Expo Android consumer
-        run: node packages/embedded/tests/commands/mobile.ts android
+        run: uv run tool test mobile android
 
       - name: Upload Android libraries
         uses: actions/upload-artifact@v7

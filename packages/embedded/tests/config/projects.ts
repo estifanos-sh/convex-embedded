@@ -153,15 +153,6 @@ export const walFenceProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
-export const defaultProjectNames = [
-  "unit",
-  "demo-unit",
-  "storage",
-  "runtime",
-  "server",
-  "surface",
-] as const;
-
 export const defaultProjects = [
   unitProject,
   demoUnitProject,

@@ -18,3 +18,7 @@ failure-output = "immediate-final"
 default-filter = "not (test(/scale_tests::|read_tests::warm_tree_reads|read_tests::cold_disjoint|a_late_concurrent_insert_does_not_walk|two_visible_scalars_skip_a_growing|stable_position_select_and_identity_reads|replaying_a_history_costs|allocations|_bench/) | binary(/bench|cost_gate/))"
 fail-fast = true
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# `uv run tool validate` reads the JUnit report of its Rust step.
+[profile.ci.junit]
+path = "junit.xml"

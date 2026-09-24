@@ -1,0 +1,27 @@
+[project]
+name = "tool"
+version = "0.0.0"
+description = "Orchestration for convex-embedded: builds, test lanes, validation and integration."
+requires-python = ">=3.14,<3.15"
+dependencies = ["brotli>=1.2.0"]
+
+[project.scripts]
+tool = "tool.cli:main"
+
+[dependency-groups]
+dev = ["ruff", "ty"]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "PTH", "C4", "RET", "ANN"]
+ignore = ["E501", "PLR0913", "PLR2004", "PLR0911", "PLR0912", "PLR0915"]
+
+[tool.ty.environment]
+python-version = "3.14"

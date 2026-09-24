@@ -58,16 +58,15 @@ jobs:
               - 'crates/**'
               - 'demos/expo/app.json'
               - 'demos/expo/eas.json'
-              - 'demos/expo/scripts/native.ts'
               - 'packages/embedded/ConvexEmbeddedNative.podspec'
               - 'packages/embedded/android/**'
               - 'packages/embedded/expo-module.config.json'
               - 'packages/embedded/ios/**'
               - 'packages/embedded/native/**'
               - 'packages/embedded/package.json'
-              - 'packages/embedded/scripts/mobile.ts'
-              - 'packages/embedded/tests/commands/mobile.ts'
-              - 'packages/embedded/scripts/native.ts'
+              - 'pyproject.toml'
+              - 'tools/**'
+              - 'uv.lock'
               - 'rust-toolchain.toml'
               - 'vendor/**'
 
@@ -93,6 +92,11 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -108,7 +112,7 @@ jobs:
         run: vp run @estifanos-sh/convex-embedded#build:ts
 
       - name: Build the WASM runtime
-        run: vp run @estifanos-sh/convex-embedded#wasm
+        run: uv run tool build wasm
 
       # The preview job packs this exact tree instead of rebuilding it, so upload before the
       # native addon step writes the host-only dist/native artifact into the same directory.
@@ -136,18 +140,23 @@ jobs:
           vp run @estifanos-sh/convex-embedded-demo-expo#export:ios
           vp run @estifanos-sh/convex-embedded-demo-expo#export:android
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
       - name: Check
         run: |
           vp check
-          vp run style
-          vp run clippy
-          vp run rust
+          uv run tool check dead
+          uv run tool check clippy
+          uv run tool rust
 
       - name: Build the node native addon
         # The storage lane's protocol equivalence harness drives the testkit ingest hooks.
         env:
           CONVEX_EMBEDDED_NATIVE_FEATURES: testkit
-        run: vp run @estifanos-sh/convex-embedded#native
+        run: uv run tool build native
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -156,13 +165,13 @@ jobs:
 
       - name: Test embedded
         run: |
-          vp run @estifanos-sh/convex-embedded#test:node
-          vp run @estifanos-sh/convex-embedded#test:bun
-          vp run @estifanos-sh/convex-embedded#test:unit
-          vp run @estifanos-sh/convex-embedded#test:storage
-          vp run @estifanos-sh/convex-embedded#test:server
-          vp run @estifanos-sh/convex-embedded#test:surface
-          vp run @estifanos-sh/convex-embedded#test:runtime
+          uv run tool test smoke
+          uv run tool test bun
+          uv run tool test unit
+          uv run tool test storage
+          uv run tool test server
+          uv run tool test surface
+          uv run tool test runtime
 
   # The durability lane drives the built demo in a real browser against a real deployment. It is
   # deliberately not gated on the secret being present: a lane that skips itself when its
@@ -190,6 +199,11 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -207,13 +221,12 @@ jobs:
             exit 1
           fi
 
-      - name: Build the runtime and the demo
+      - name: Build the runtime
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: |
           vp run '@estifanos-sh/convex-embedded#build:ts'
-          vp run '@estifanos-sh/convex-embedded#wasm'
-          vp run build:browser:vite
+          uv run tool build wasm
 
       - name: Install Chromium
         run: vp exec playwright install --with-deps chromium
@@ -221,16 +234,16 @@ jobs:
       - name: Run the demo durability lane
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
-        run: vp run '@estifanos-sh/convex-embedded#test:demo'
+        run: uv run tool test demo
 
       # One round at the smallest shape: the instrument that bounds end-to-end settlement runs on
       # every change, against the same deployment, inside a few minutes. The full sweep stays a
-      # manual `vp run bench:causal`.
+      # manual `uv run tool bench causal`.
       - name: Bound end-to-end settlement latency
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: >-
-          vp run '@estifanos-sh/convex-embedded#bench:causal' --
+          uv run tool bench causal
           --rounds 1 --depths 0 --writers 2 --operations 10 --budget-ms 300000
 
       - name: Upload the durability witness
@@ -264,6 +277,11 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -286,7 +304,7 @@ jobs:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
         run: |
           vp run '@estifanos-sh/convex-embedded#build:ts'
-          vp run '@estifanos-sh/convex-embedded#wasm'
+          uv run tool build wasm
 
       - name: Install Chromium and WebKit
         run: vp exec playwright install --with-deps chromium webkit
@@ -294,7 +312,7 @@ jobs:
       - name: Run the browser and WebKit lanes
         env:
           VITE_CONVEX_URL: ${{ secrets.CONVEX_DEMO_URL }}
-        run: vp run '@estifanos-sh/convex-embedded#test:browser'
+        run: uv run tool test browser
 
   wasm:
     name: WASM
@@ -318,6 +336,11 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -327,7 +350,7 @@ jobs:
             args: ['--frozen-lockfile']
 
       - name: Build the WASM runtime
-        run: vp run @estifanos-sh/convex-embedded#wasm
+        run: uv run tool build wasm
 
       - name: Upload the WASM runtime
         uses: actions/upload-artifact@v7
@@ -372,6 +395,11 @@ jobs:
           corepack enable
           corepack prepare pnpm@11.5.2 --activate
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Node setup
         uses: actions/setup-node@v6
         with:
@@ -383,10 +411,10 @@ jobs:
         env:
           CONVEX_EMBEDDED_MOBILE_SLICES: aarch64-apple-ios
           EAS_BUILD_PLATFORM: ios
-        run: node demos/expo/scripts/native.ts eas
+        run: uv run tool build mobile eas
 
       - name: Compile Expo Apple autolinking smoke app
-        run: node packages/embedded/tests/commands/mobile.ts ios
+        run: uv run tool test mobile ios
 
       - name: Upload the device XCFramework slice
         uses: actions/upload-artifact@v7
@@ -455,6 +483,11 @@ jobs:
           corepack enable
           corepack prepare pnpm@11.5.2 --activate
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: 0.12.18
+
       - name: Node setup
         uses: actions/setup-node@v6
         with:
@@ -463,10 +496,10 @@ jobs:
       - name: Prepare Rust and build the arm64-v8a library through the Expo hook
         env:
           EAS_BUILD_PLATFORM: android
-        run: node demos/expo/scripts/native.ts eas
+        run: uv run tool build mobile eas
 
       - name: Compile Expo Android autolinking smoke app
-        run: node packages/embedded/tests/commands/mobile.ts android
+        run: uv run tool test mobile android
 
       - name: Upload the arm64-v8a library
         uses: actions/upload-artifact@v7
