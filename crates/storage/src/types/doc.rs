@@ -1323,3 +1323,21 @@ const SQL_KEYWORDS: [&str; 30] = [
     "index", "insert", "into", "is", "key", "limit", "not", "null", "on", "or", "order", "primary",
     "select", "table", "unique", "update", "values", "where",
 ];
+
+/// Where a manifest sweep resumes: the last field it examined, in `(table, row, field)` order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeManifestCursor {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+}
+
+/// One bounded slice of reclaiming deleted rows' fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeManifestClear {
+    /// Fields whose epoch this slice ended and whose manifest it dropped.
+    pub cleared: usize,
+    /// The cursor the next slice resumes from; `None` when the sweep is done.
+    pub next: Option<MergeManifestCursor>,
+    pub is_done: bool,
+}

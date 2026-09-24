@@ -43,6 +43,16 @@ impl<'a> Merge<'a> {
 }
 
 impl Manifest<'_> {
+    /// Reclaim deleted rows' fields, one bounded slice per call; see `merge_manifests_clear`.
+    pub fn clear(
+        &self,
+        after: Option<&crate::types::MergeManifestCursor>,
+        limit: usize,
+    ) -> Result<crate::types::MergeManifestClear, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.merge_manifests_clear(after, limit)))
+    }
+
     pub fn read(
         &self,
         at: &FieldAt<'_>,
@@ -128,6 +138,11 @@ impl Author<'_> {
         self.store.read(|txn| {
             let field = txn.store().merge_author_field(request)?;
             let (result, group_id, update) = txn.atomic(|| {
+                // Nothing is authored into a row this store deleted, and no writer counter is
+                // reserved for the attempt.
+                if txn.merge_row_deleted(&field.at())? {
+                    return Err(StorageError::Inadmissible(merge::Refusal::TargetNotLive));
+                }
                 let scope = txn.merge_lineage_ensure(&field.at())?;
                 let bases = plan.bases(field.kind.root())?;
                 if !bases.is_empty() {

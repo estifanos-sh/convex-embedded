@@ -434,9 +434,7 @@ impl Txn<'_> {
                 // An actor writes exactly one field at one epoch, and a group's bytes name its
                 // actor but not its field: a group whose actor this store minted for another
                 // field was authored there.
-                if self.merge_actor_bound_elsewhere(&request.at(), manifest.epoch, &actor_id)? {
-                    return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
-                }
+                self.merge_actor_bind(&request.at(), manifest.epoch, &actor_id)?;
                 actor_id
             }
             _ => request.actor_id.clone(),

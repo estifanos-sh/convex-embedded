@@ -260,6 +260,18 @@ impl Txn<'_> {
         )
     }
 
+    /// Record that this store deleted the field's row. Row ids are never reused, so the mark
+    /// holds for the life of the store and outlives the field's reclamation.
+    pub(super) fn merge_row_deleted_write(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
+        self.write_bootstrap(&self.store().lineage_key("merge_deleted:", at), &[1])
+    }
+
+    pub(super) fn merge_row_deleted(&self, at: &FieldAt<'_>) -> Result<bool, StorageError> {
+        Ok(self
+            .bootstrap_read(&self.store().lineage_key("merge_deleted:", at))?
+            .is_some())
+    }
+
     pub(super) fn merge_lineage_scope(
         &self,
         at: &FieldAt<'_>,

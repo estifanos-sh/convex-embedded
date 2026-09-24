@@ -768,6 +768,75 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// Reclaim the fields of rows this store deleted, examining at most `limit` manifests after
+    /// `after`. A field whose row is gone and which holds no unsettled local group ends its epoch
+    /// through the restore-clear path; revisions keep their own snapshots, so nothing a restore
+    /// needs goes with it.
+    pub(super) fn merge_manifests_clear(
+        &self,
+        after: Option<&crate::types::MergeManifestCursor>,
+        limit: usize,
+    ) -> Result<crate::types::MergeManifestClear, StorageError> {
+        let limit = limit.clamp(1, 256);
+        let start = after.cloned().unwrap_or(crate::types::MergeManifestCursor {
+            table: String::new(),
+            row_id: String::new(),
+            field: String::new(),
+        });
+        let mut keys = Vec::with_capacity(limit);
+        self.driver.run_rows(
+            sql::merge_state::READ_MANIFESTS_AFTER,
+            vec![
+                text_value(self.identity_key),
+                text_value(&start.table),
+                text_value(&start.table),
+                text_value(&start.row_id),
+                text_value(&start.row_id),
+                text_value(&start.field),
+                Value::from_i64(i64::try_from(limit).unwrap_or(256)),
+            ],
+            |row| {
+                keys.push(crate::types::MergeManifestCursor {
+                    table: row.text(0)?,
+                    row_id: row.text(1)?,
+                    field: row.text(2)?,
+                });
+                Ok(())
+            },
+        )?;
+        let mut cleared = 0;
+        for key in &keys {
+            let at = FieldAt::new(&key.table, &key.row_id, &key.field);
+            if !self.merge_row_deleted(&at)? || self.doc_has(&key.table, &key.row_id)? {
+                continue;
+            }
+            let Some(manifest) = self.merge_manifest_read(&at)? else {
+                continue;
+            };
+            if self.merge_repository_has_pending(&manifest)? {
+                continue;
+            }
+            self.merge_restore_clear(&crate::types::MergeRestore {
+                row: crate::types::RowKey {
+                    table: key.table.clone(),
+                    document_id: key.row_id.clone(),
+                },
+                field: key.field.clone(),
+                kind: manifest.kind,
+                clear: true,
+                bytes: None,
+                hash: None,
+            })?;
+            cleared += 1;
+        }
+        let is_done = keys.len() < limit;
+        Ok(crate::types::MergeManifestClear {
+            cleared,
+            next: if is_done { None } else { keys.last().cloned() },
+            is_done,
+        })
+    }
+
     // Clearing a field ends its epoch: the tombstone journals what readers held, the lineage
     // advances, and the manifest goes with the field.
     fn merge_restore_clear(
@@ -1014,6 +1083,9 @@ impl Txn<'_> {
         table: &TableRuntime,
     ) -> Result<(), StorageError> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
+        for field in &table.def.merge_fields {
+            self.merge_row_deleted_write(&FieldAt::new(&delete.table, &delete.id, &field.field))?;
+        }
         self.driver.execute(
             &table.delete_sql,
             [text_value(self.identity_key), text_value(&delete.id)],

@@ -426,6 +426,20 @@ pub(crate) fn apply_repository_intent(
 /// durable state is missing — and two groups cannot be merged into one without changing their
 /// identities. Every frame in a container must name the same author, since the effect is attributed
 /// to one and a container spanning two would attribute half of itself to the wrong peer.
+/// Every non-seed actor an update's groups name, each once.
+pub(crate) fn update_actors(update: &[u8]) -> Result<Vec<String>, StorageError> {
+    let mut actors = Vec::new();
+    for frame in update_frames(update)? {
+        let group = merge::decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
+        })?;
+        if group.actor_id != hex(&SEED_ACTOR) && !actors.contains(&group.actor_id) {
+            actors.push(group.actor_id);
+        }
+    }
+    Ok(actors)
+}
+
 pub(crate) fn update_actor(update: &[u8]) -> Result<String, StorageError> {
     let mut actor: Option<String> = None;
     for frame in update_frames(update)? {

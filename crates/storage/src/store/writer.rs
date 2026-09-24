@@ -131,6 +131,29 @@ impl Txn<'_> {
             .is_some_and(|bound| bound != key.as_bytes()))
     }
 
+    /// Bind a received group's actor to the field it lands in, or refuse it as `foreignField` when
+    /// this store already bound the actor to another field. An actor writes one field, so the
+    /// first field a store sees it in is its field for every later ingest.
+    pub(super) fn merge_actor_bind(
+        &self,
+        at: &FieldAt<'_>,
+        epoch: i64,
+        actor_id: &str,
+    ) -> Result<(), StorageError> {
+        if self.merge_actor_bound_elsewhere(at, epoch, actor_id)? {
+            return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
+        }
+        let Some(actor) = crate::field::actor_id_bytes(actor_id) else {
+            return Ok(());
+        };
+        let binding = MergeWriterState::binding(&actor);
+        if self.bootstrap_read(&binding)?.is_none() {
+            let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
+            self.write_bootstrap(&binding, key.as_bytes())?;
+        }
+        Ok(())
+    }
+
     pub(super) fn merge_writer_reserve_field(
         &self,
         at: &FieldAt<'_>,

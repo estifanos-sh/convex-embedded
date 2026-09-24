@@ -37,8 +37,8 @@ pub(crate) use change::{
 pub(crate) use cursor::ScopedCursor;
 
 pub(crate) use hydrate::{
-    apply_repository_intent, hydrate_field, merge_doc_value, update_actor, update_change_origin,
-    update_frames,
+    apply_repository_intent, hydrate_field, merge_doc_value, update_actor, update_actors,
+    update_change_origin, update_frames,
 };
 
 pub(crate) use member::MemberSchema;

@@ -242,15 +242,28 @@ these:
   or pulls it, a fold of it writes nothing, and no later pull or fold resurrects it. A group that
   reaches a deleted row's field is refused as `targetNotLive`, whether its author authored it
   before or after the delete, and lands nowhere. Values in other rows that name the deleted row
-  are application data: they are kept as written and never cascade.
+  are application data: they are kept as written and never cascade. A device refuses to author
+  into a row it deleted (`targetNotLive`) before it reserves a writer counter. It reclaims a
+  deleted row's fields with `store.merge().manifest().clear(after, limit)`, which examines at most
+  `limit` manifests a call and answers the cursor the next call resumes from. Each field whose row
+  is gone and which holds no unsettled local group ends its epoch through the one restore-clear
+  path: the tombstone journals what readers held, the lineage advances, and the manifest goes. A
+  field still holding an unsettled group waits, since that draft's fate is its settlement.
+  Revisions keep their own snapshots, so reclamation never removes what a restore of the row
+  needs; the ended epoch's groups stay as stranded history under the recovery law.
 - Field scope: a group belongs to exactly one field and epoch. An actor writes one field at one
   epoch, and a group names its actor. A token from another field rejects at authoring
   (`scopeMismatch`), and a forged token names nothing (`unknownIdentity`, `unknownGroup`). Every
   ingest path refuses a group authored for another field as `foreignField`:
-  - A device store binds each writer it mints to its field, durably once a group commits. A
-    local commit or forward refuses a group whose actor it bound to another field.
+  - A device store binds each writer it mints to its field, durably once a group commits, and
+    binds every received actor to the first field its groups land in, whether forwarded through
+    a local commit or imported by a pull. A local commit, a forward, and a pull import each refuse
+    a group whose actor the store bound to another field.
   - The hosted component binds an actor to the first field its effects land in.
-  - A pull carries only what the component admitted.
+  - A pull carries only what the component admitted, and the device checks it again on import.
+  - A group's bytes do not name its field, so the first field any ingest path sees an actor in
+    decides its binding there. A group delivered to the wrong field before its own is bound to
+    the wrong field on that path; closing that needs the field's lineage in the frame.
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
 terminal for the handle; a store's close fences every deferred commit and runs its shutdown

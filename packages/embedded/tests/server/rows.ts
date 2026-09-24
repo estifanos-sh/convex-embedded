@@ -8,7 +8,7 @@ import { bytesHash } from "../../src/lib/hash";
 import type { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
-import { ACTOR, OTHER, frame } from "../testkit/merge/requirement";
+import { ACTOR, frame } from "../testkit/merge/requirement";
 
 /**
  * The multi-row graph as the deployment holds it: every node is a row with its own `links` map,
@@ -40,22 +40,37 @@ async function effect(at: Address, authored: Frame, id: string): Promise<MergeEf
   };
 }
 
-/** Node `id` created by the seeding actor with one link. */
+/**
+ * The writer that created node `id`: an actor writes one field, so every row's seed has its own.
+ * Its 16 bytes spell the node's index so they are distinct and nonzero.
+ */
+const seeder = (id: string) => {
+  const actor = new Uint8Array(16).fill(0x5e);
+  new DataView(actor.buffer).setUint32(12, Number(id.slice(1)) + 1);
+  return actor;
+};
+
+/** Node `id` created by its own seeding actor with one link. */
 async function seed(host: Host, ids: readonly string[], target = "n0") {
   for (let start = 0; start < ids.length; start += 100) {
     const batch = ids.slice(start, start + 100);
     await host.push(
       await Promise.all(
-        batch.map((id) => effect(links(id), frame(OTHER, 0n, [], [assign(target)]), `seed:${id}`)),
+        batch.map((id) =>
+          effect(links(id), frame(seeder(id), 0n, [], [assign(target)]), `seed:${id}`),
+        ),
       ),
     );
   }
 }
 
-const seen = [{ actor: OTHER, counter: 0n, height: 1n }];
-/** The device's link from `id` to `to`, standing on the seed. */
-const link = (id: string, to: string, counter = 0n) =>
-  effect(links(id), frame(ACTOR, counter, seen, [assign(to)]), `link:${id}:${to}`);
+/** A device's link from `id` to `to` under `actor`, standing on the row's seed. */
+const link = (id: string, to: string, actor = ACTOR, counter = 0n) =>
+  effect(
+    links(id),
+    frame(actor, counter, [{ actor: seeder(id), counter: 0n, height: 1n }], [assign(to)]),
+    `link:${id}:${to}`,
+  );
 
 async function remove(host: Host, id: string) {
   const request = await host.request([]);
@@ -111,7 +126,15 @@ describe("row deletion against live references", () => {
         moduleGraphHash: "modules",
         contractId: CURRENT_WIRE_CONTRACT_ID,
       },
-      rows: [{ table: "nodes", rowId: "nodes:n1", fields: {}, mergeFields: ["links"] }],
+      rows: [
+        {
+          table: "nodes",
+          rowId: "nodes:n1",
+          fields: {},
+          mergeFields: ["links"],
+          mergeKinds: ["doc"],
+        },
+      ],
     });
     expect(pulled.merge).toEqual([]);
     await host.folds();
