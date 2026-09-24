@@ -7,7 +7,7 @@ import type {
   TableNamesInDataModel,
   WithoutSystemFields,
 } from "convex/server";
-import type { GenericId as Id } from "convex/values";
+import type { GenericId as Id, ValidatorJSON } from "convex/values";
 import type {
   ColEntries,
   MergeOp,
@@ -218,13 +218,8 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     return undefined;
   }
 
-  /** Whether reads materialize every merge field; a query reads only the disclosed ones. */
-  protected get whole(): boolean {
-    return false;
-  }
-
   // `disclosed` is the handler's view: the writer's own patch, replace, and merge paths read the
-  // whole document, only `db.get` hides what the function did not disclose.
+  // row with every staged value, only `db.get` hides what the function did not disclose.
   protected async read(
     table: string,
     id: string,
@@ -262,7 +257,11 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       throw new Error(`get: id does not belong to table ${table}`);
     }
     tracker?.doc?.(def.name, localId);
-    const base = await this.base(def, localId);
+    const base = await this.base(
+      def,
+      localId,
+      typeof witness === "object" ? witness.field : undefined,
+    );
     tracker?.authority?.readPoint(base.stored !== undefined, localId);
     const available =
       witness === "none"
@@ -294,20 +293,23 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       : observeMergeReads(document, available, observed);
   }
 
-  private base(def: TableDef, id: string) {
-    const key = `${def.name}${SEP}${id}`;
+  /**
+   * The stored row with the merge fields the function disclosed, plus `field` when a merge intent
+   * reads it. An undisclosed merge field is never materialized: its value can be the size of the
+   * field's whole history, and nothing the function can observe depends on it.
+   */
+  private base(def: TableDef, id: string, field?: string) {
+    const key = `${def.name}${SEP}${id}${field === undefined ? "" : `${SEP}${field}`}`;
     let pending = this.bases.get(key);
     if (pending) return pending;
     const { store } = this;
     const all = mergeFields(def);
+    const selected =
+      this.disclosure === undefined ? undefined : disclosedFields(this.disclosure, def.name, all);
+    if (field !== undefined && selected !== undefined && !selected.includes(field))
+      selected.push(field);
     pending = (async () => {
-      const stored = await store.doc.read(
-        def.name,
-        id,
-        this.whole || this.disclosure === undefined
-          ? undefined
-          : disclosedFields(this.disclosure, def.name, all),
-      );
+      const stored = await store.doc.read(def.name, id, selected);
       return {
         stored,
         version: stored ? ((await store.doc.version.read(def.name, id)) ?? 0) : 0,
@@ -400,10 +402,6 @@ export class Writer<DM extends GenericDataModel>
     disclosure?: DisclosureMap,
   ) {
     super(store, schema, tracker, view, disclosure);
-  }
-
-  protected override get whole(): boolean {
-    return true;
   }
 
   protected override staged(table: string, id: string): StoredDoc | null | undefined {
@@ -576,7 +574,8 @@ export class Writer<DM extends GenericDataModel>
         );
       }
     }
-    if (def.document) validateJson(data, def.document, def.name);
+    if (def.document)
+      validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
     const { writes } = this;
     writes.deletes.get(def.name)?.delete(id);
     let docWrites = writes.docWrites.get(def.name);
@@ -652,19 +651,40 @@ export class Writer<DM extends GenericDataModel>
     if (!current) throw new Error(`field.merge: document not found: ${id}`);
     const bytes = new Uint8Array(change.update);
     if (bytes.byteLength === 0) throw new Error(`field.merge: update must not be empty`);
+    const update = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    // An undisclosed field with a manifest never renders here: its seed is ignored once the field
+    // holds history, and nothing this function can read shows its value, so staging the whole
+    // projection would cost the size of the field on every group.
+    if (
+      !disclosedFields(this.disclosure, def.name, mergeFields(def)).includes(field) &&
+      (await this.store.merge.manifest.read({ table: def.name, rowId: id, field })) !== undefined
+    ) {
+      this.stage(def, current._id, data(current), current._creationTime, { mergeOnly: true });
+      this.writes.mergeOps.push({
+        table: def.name,
+        id,
+        field,
+        seed: emptyMergeValue(kind),
+        kind: "field.merge",
+        update,
+      });
+      return;
+    }
+    const seeded = await this.read(table, id, { field }, false);
+    if (!seeded) throw new Error(`field.merge: document not found: ${id}`);
     const op: MergeOp = {
       table: def.name,
       id,
       field,
-      seed: mergeSeed(current, field, kind),
+      seed: mergeSeed(seeded, field, kind),
       kind: "field.merge",
-      update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      update,
     };
     const projection = await this.store.merge.value.read({ table: def.name, rowId: id, field }, [
       ...this.writes.mergeOps,
       op,
     ]);
-    this.contribute(def, current, field, projection, op, op.seed);
+    this.contribute(def, seeded, field, projection, op, op.seed);
   }
 
   private async countAdd(table: string, id: string, field: string, delta: number): Promise<void> {
@@ -816,6 +836,32 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
       );
     }
   }
+}
+
+/**
+ * The row validator a staged write answers to: a merge field's value lives in its own causal log
+ * and a writer stages it only when the function disclosed it, so its absence is not a violation.
+ */
+function ordinaryDocument(document: ValidatorJSON, fields: readonly string[]): ValidatorJSON {
+  let out = document;
+  for (const field of fields) out = optionalAtPath(out, field.split("."));
+  return out;
+}
+
+function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): ValidatorJSON {
+  if (validator.type !== "object" || head === undefined) return validator;
+  const entry = validator.value[head];
+  if (entry === undefined) return validator;
+  return {
+    ...validator,
+    value: {
+      ...validator.value,
+      [head]:
+        tail.length === 0
+          ? { ...entry, optional: true }
+          : { ...entry, fieldType: optionalAtPath(entry.fieldType, tail) },
+    },
+  };
 }
 
 function withValueAtPath(

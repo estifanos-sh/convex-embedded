@@ -1,0 +1,218 @@
+//! A paged text field grown to 1 MiB in 16 KiB groups, authored and committed the way the browser
+//! worker does it. Each group's transient peak and retained growth are allocation-counted on this
+//! thread, so the gate fails when a group's cost scales with the history before it.
+
+mod support;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use serde_json::{json, Value};
+use storage::{
+    EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
+    MergeFieldDef, MergeFieldKind, MergeOp, MergeOperation, MutationCall, RowKey, StoreSchema,
+    TableDef, TablePlacement, WriteBatch,
+};
+use support::{terminal_options, tmp_path};
+
+thread_local! {
+    static LIVE: Cell<usize> = const { Cell::new(0) };
+    static PEAK: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Tracking;
+
+unsafe impl GlobalAlloc for Tracking {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LIVE.with(|live| {
+            let now = live.get().wrapping_add(layout.size());
+            live.set(now);
+            PEAK.with(|peak| peak.set(peak.get().max(now)));
+        });
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.with(|live| live.set(live.get().wrapping_sub(layout.size())));
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Tracking = Tracking;
+
+const CHUNK: usize = 16 * 1024;
+const GROUPS: usize = 64;
+
+/// Bytes live after `f`, and its peak, both above the live bytes before it.
+fn measure<R>(f: impl FnOnce() -> R) -> (isize, usize, R) {
+    let start = LIVE.with(Cell::get);
+    PEAK.with(|peak| peak.set(start));
+    let result = f();
+    let end = LIVE.with(Cell::get);
+    let peak = PEAK.with(Cell::get);
+    (
+        end.cast_signed() - start.cast_signed(),
+        peak - start,
+        result,
+    )
+}
+
+fn store() -> EmbeddedStore {
+    let path = tmp_path("paged-field-cost");
+    let store =
+        EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "").expect("open");
+    store
+        .setup(&StoreSchema {
+            hash: "7".repeat(64),
+            setup_hash: String::new(),
+            tables: vec![TableDef {
+                name: "notes".to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: vec![MergeFieldDef {
+                    field: "body".to_owned(),
+                    kind: MergeFieldKind::Doc,
+                    optional: false,
+                    projection: None,
+                    member: None,
+                }],
+                local_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+            }],
+        })
+        .expect("setup");
+    store
+        .id()
+        .write(&IdMapping {
+            table: "notes".to_owned(),
+            local_id: "note-1".to_owned(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-note-1".to_owned(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .expect("row mapping");
+    store
+}
+
+fn request() -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
+        table: "notes".to_owned(),
+        row_id: "note-1".to_owned(),
+        field: "body".to_owned(),
+        kind: MergeFieldKind::Doc,
+    }
+}
+
+fn plan(mut value: Value) -> MergeAuthorPlan {
+    if value.get("result").is_none() {
+        value["result"] = json!({"type": "null"});
+    }
+    MergeAuthorPlan::from_json(&value.to_string()).expect("plan")
+}
+
+fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "notes".to_owned(),
+                        document_id: "note-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge { update },
+                }],
+                ..WriteBatch::default()
+            },
+            &terminal_options(
+                MutationCall {
+                    args: "{}".to_owned(),
+                    mutation_id: mutation_id.to_owned(),
+                    name: "notes:bodyApply".to_owned(),
+                },
+                "null",
+                true,
+                None,
+            ),
+        )
+        .expect("commit");
+}
+
+#[test]
+fn a_paged_group_costs_its_own_size_not_the_history_before_it() {
+    let store = store();
+    let created = store
+        .merge()
+        .author()
+        .execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create text");
+    let text = created.result.clone();
+    commit(&store, created.update, "create");
+    let chunk = "x".repeat(CHUNK);
+    let mut samples = Vec::with_capacity(GROUPS);
+    for group in 0..GROUPS {
+        let (author_net, author_peak, executed) = measure(|| {
+            store
+                .merge()
+                .author()
+                .execute(
+                    request(),
+                    plan(json!({"commands": [{
+                        "type": "textInsert",
+                        "slot": 0,
+                        "target": {"type": "external", "token": text},
+                        "anchor": {"type": "end"},
+                        "text": chunk,
+                    }]})),
+                )
+                .expect("insert")
+        });
+        let update = executed.update;
+        let (commit_net, commit_peak, ()) =
+            measure(|| commit(&store, update, &format!("group-{group}")));
+        eprintln!(
+            "PAGED group={} authorNetKiB={} authorPeakKiB={} commitNetKiB={} commitPeakKiB={}",
+            group + 1,
+            author_net / 1024,
+            author_peak / 1024,
+            commit_net / 1024,
+            commit_peak / 1024
+        );
+        samples.push((author_net, author_peak, commit_net, commit_peak));
+    }
+    let early = &samples[4..12];
+    let late = &samples[GROUPS - 8..];
+    let worst = |rows: &[(isize, usize, isize, usize)],
+                 pick: fn(&(isize, usize, isize, usize)) -> usize| {
+        rows.iter().map(pick).max().unwrap_or(0)
+    };
+    for (name, pick) in [
+        (
+            "author peak",
+            (|row: &(isize, usize, isize, usize)| row.1) as fn(&_) -> usize,
+        ),
+        ("commit peak", |row| row.3),
+        ("author retained", |row| row.0.max(0).cast_unsigned()),
+        ("commit retained", |row| row.2.max(0).cast_unsigned()),
+    ] {
+        let (before, after) = (worst(early, pick), worst(late, pick));
+        assert!(
+            after <= before * 2 + 64 * 1024,
+            "{name} grew with history: {} KiB early, {} KiB at 1 MiB",
+            before / 1024,
+            after / 1024
+        );
+    }
+}

@@ -13,6 +13,7 @@ interface Request {
 
 interface Result {
   authorMs: number;
+  groupMs: { first: number; last: number; max: number };
   bytes: number;
   groups: number;
   initialKiB: number;
@@ -138,6 +139,7 @@ async function measure(request: Request): Promise<Result> {
     const ref = { id: created.result, kind: "text" as const };
     const groups = Math.ceil(request.bytes / CHUNK_BYTES);
     let lastGroupMs = 0;
+    const groupSamples: number[] = [];
     let beforeAuthorKiB = 0;
     const authorStarted = performance.now();
     const progress = (group: number) => {
@@ -164,6 +166,7 @@ async function measure(request: Request): Promise<Result> {
         return null;
       });
       lastGroupMs = performance.now() - started;
+      groupSamples.push(lastGroupMs);
       sample();
       progress(index + 1);
       if (peakKiB > MAX_PEAK_KIB) {
@@ -216,8 +219,15 @@ async function measure(request: Request): Promise<Result> {
     if ((await readBytes(field, ref)) !== request.bytes)
       throw new Error("reopened field length changed");
     const reopenedKiB = reopened.buffer.byteLength / 1024;
+    const mean = (values: number[]) =>
+      values.reduce((sum, value) => sum + value, 0) / values.length;
     return {
       authorMs,
+      groupMs: {
+        first: mean(groupSamples.slice(0, 8)),
+        last: mean(groupSamples.slice(-8)),
+        max: Math.max(...groupSamples),
+      },
       bytes: request.bytes,
       groups,
       initialKiB,
@@ -272,7 +282,10 @@ async function readBytes(
   let bytes = 0;
   do {
     const page = await opened.handle.list({ paginationOpts: { cursor, numItems: 64 } });
-    for (const run of page.page) bytes += run.text.length;
+    for (const run of page.page) {
+      if (/[^x]/.test(run.text)) throw new Error("field text changed");
+      bytes += run.text.length;
+    }
     cursor = page.isDone ? null : page.continueCursor;
   } while (cursor !== null);
   return bytes;

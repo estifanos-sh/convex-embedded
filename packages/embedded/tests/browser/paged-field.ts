@@ -4,6 +4,7 @@ import { runWorker } from "../testkit/browser/worker";
 
 interface Result {
   authorMs: number;
+  groupMs: { first: number; last: number; max: number };
   bytes: number;
   groups: number;
   initialKiB: number;
@@ -25,6 +26,13 @@ interface Progress {
   afterApplyKiB: number;
 }
 
+/**
+ * WASM high-water above the opened store, per byte of field text. A group used to render the whole
+ * field into its row, which grew the high-water by about 5 MiB per 16 KiB group and failed 1 MiB at
+ * group 33; the retained cost is now the engine's state for the text, linear in its length.
+ */
+const GROWTH_PER_BYTE = 56;
+
 test("1 MiB and bounded-group 4 MiB text survive a fresh OPFS reopen", async () => {
   const samples: Result[] = [];
   for (const bytes of [1024 * 1024, 4 * 1024 * 1024]) {
@@ -44,16 +52,26 @@ test("1 MiB and bounded-group 4 MiB text survive a fresh OPFS reopen", async () 
         },
       );
       samples.push(sample);
+      await fetch(
+        `/__convex_embedded_browser_log?entry=${encodeURIComponent(
+          JSON.stringify({ phase: "paged-field:sample", sample, userAgent: navigator.userAgent }),
+        )}`,
+      );
       expect(sample.bytes).toBe(bytes);
       expect(sample.groups).toBe(bytes / (16 * 1024));
       expect(sample.reopenMs).toBeGreaterThan(0);
       expect(sample.reopenedKiB).toBeLessThanOrEqual(256 * 1024);
+      expect(sample.peakKiB - sample.initialKiB).toBeLessThanOrEqual(
+        (GROWTH_PER_BYTE * bytes) / 1024,
+      );
     } finally {
       worker.terminate();
     }
   }
   console.info("paged field browser samples", JSON.stringify(samples));
-  expect(samples[1]!.peakKiB - samples[1]!.initialKiB).toBeLessThanOrEqual(
-    6 * (samples[0]!.peakKiB - samples[0]!.initialKiB) + 16 * 1024,
+  const [small, large] = samples;
+  if (small === undefined || large === undefined) throw new Error("a paged field size did not run");
+  expect(large.peakKiB - large.initialKiB).toBeLessThanOrEqual(
+    4 * (small.peakKiB - small.initialKiB) + 16 * 1024,
   );
 }, 900_000);
