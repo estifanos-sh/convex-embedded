@@ -208,15 +208,22 @@ export class Context {
     return ClockTrie.of(this.leaves).root(LINEAGE, epoch).slice(3);
   }
 
+  /** Whether this context is downward closed over `cutOf`: see {@link Closure}. */
+  closed(cutOf: (groupId: string) => Context | undefined): boolean {
+    return new Closure(this).advance(cutOf) === true;
+  }
+
   /**
    * Resolve against the heights `heightOf` knows: every leaf names a distinct actor's group at the
-   * height it was placed, and the leaves digest to `rootHex`. `undefined` when the claim does not
-   * hold; the caller decides whether a leaf it cannot find is early or wrong.
+   * height it was placed, the context is closed over `cutOf` when the caller can read cuts, and the
+   * leaves digest to `rootHex`. `undefined` when the claim does not hold; the caller decides
+   * whether a leaf it cannot find is early or wrong.
    */
   resolve(
     epoch: bigint,
     rootHex: string,
     heightOf: (groupId: string) => bigint | undefined,
+    cutOf?: (groupId: string) => Context | undefined,
   ): ResolvedContext | undefined {
     let maximum = 0n;
     const dependencies: string[] = [];
@@ -229,8 +236,74 @@ export class Context {
       dependencies.push(id);
       if (leaf.height > maximum) maximum = leaf.height;
     }
+    if (cutOf !== undefined && !this.closed(cutOf)) return undefined;
     if (this.root(epoch) !== rootHex) return undefined;
     return { height: maximum + 1n, dependencies };
+  }
+}
+
+/** What one closure check spent: distinct head cuts joined and the cut leaves visited. */
+export interface ClosureWork {
+  readonly heads: number;
+  readonly leaves: number;
+}
+
+/**
+ * The downward-closure law for one context: every leaf's own context is below it, so the cut it
+ * names holds everything each group in it stood on. With the actor-chain law this is transitive,
+ * which is what lets one counter per actor stand for the author's whole causal past.
+ *
+ * Leaves are joined heaviest first, and a leaf a joined cut already covers is skipped: that cut is
+ * closed and below this one. A cut is one object per root wherever cuts are interned, so heads
+ * authored on one clock are joined once, and the work is the sum of the distinct head cuts.
+ *
+ * A check is resumable: `advance` stops at the first head whose cut `cutOf` cannot give and names
+ * it, so a history that reads cuts asynchronously fetches exactly the heads and resumes.
+ * `crates/merge/src/engine/context.rs` is the same law.
+ */
+export class Closure {
+  readonly #bound: ReadonlyMap<string, bigint>;
+  readonly #heads: readonly ContextLeaf[];
+  readonly #covered = new Map<string, bigint>();
+  readonly #joined = new Set<Context>();
+  #at = 0;
+  #joins = 0;
+  #leaves = 0;
+
+  constructor(context: Context) {
+    this.#bound = new Map(context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
+    this.#heads = [...context.leaves].sort((left, right) =>
+      left.height === right.height ? 0 : left.height > right.height ? -1 : 1,
+    );
+  }
+
+  get work(): ClosureWork {
+    return { heads: this.#joins, leaves: this.#leaves };
+  }
+
+  /** Whether the context is closed, or the group whose cut the check needs next. */
+  advance(cutOf: (groupId: string) => Context | undefined): boolean | { readonly needs: string } {
+    for (; this.#at < this.#heads.length; this.#at += 1) {
+      const head = this.#heads[this.#at];
+      if (head === undefined) break;
+      const actor = hex(head.actor);
+      if ((this.#covered.get(actor) ?? -1n) >= head.counter) continue;
+      const id = `${actor}:${head.counter}`;
+      const cut = cutOf(id);
+      if (cut === undefined) return { needs: id };
+      this.#covered.set(actor, head.counter);
+      if (this.#joined.has(cut)) continue;
+      this.#joined.add(cut);
+      this.#joins += 1;
+      for (const leaf of cut.leaves) {
+        this.#leaves += 1;
+        const below = hex(leaf.actor);
+        if ((this.#bound.get(below) ?? -1n) < leaf.counter) return false;
+        if ((this.#covered.get(below) ?? -1n) < leaf.counter)
+          this.#covered.set(below, leaf.counter);
+      }
+    }
+    return true;
   }
 }
 
@@ -257,6 +330,10 @@ export class Clock {
   readonly #epoch: bigint;
   #leaves = new Map<string, ContextLeaf>();
   #heights = new Map<string, bigint>();
+  /** The context each placed group was authored against: what closure joins. */
+  #cuts = new Map<string, Context>();
+  /** One context per root, so groups authored on one clock share the cut closure joins once. */
+  #interned = new Map<string, Context>();
   #trie = ClockTrie.EMPTY;
   #resolved = new Map<string, ResolvedContext>();
   #root: string;
@@ -278,8 +355,53 @@ export class Clock {
    */
   static decode(
     bytes: ArrayBuffer,
-    frames: readonly { readonly id: string; readonly context: Context }[],
+    frames: readonly { readonly id: string; readonly root: string; readonly context: Context }[],
   ): Clock {
+    const { clock, withheld } = Clock.#stored(bytes);
+    const unresolved = new Set(withheld);
+    const ids = new Set(frames.map(({ id }) => id));
+    if (withheld.some((id) => !ids.has(id))) {
+      throw new Error("clock snapshot withholds a group its checkpoint does not hold");
+    }
+    for (const { id, root: authored, context } of frames) {
+      if (unresolved.has(id)) continue;
+      clock.#cut(id, authored, context);
+      clock.#heights.set(id, Clock.#height(context));
+    }
+    return clock;
+  }
+
+  /**
+   * A stored clock carried over the groups appended after its checkpoint, without the
+   * checkpoint's frames. Each appended group was placed when it was appended, so it is applied at
+   * one past the greatest height its context claims rather than resolved again against heights
+   * the checkpoint alone knows. `undefined` when the stored clock withholds a group: releasing it
+   * needs the frame it withholds.
+   */
+  static extend(
+    stored: ArrayBuffer | undefined,
+    groups: readonly {
+      readonly group: ClockGroup;
+      readonly epoch: bigint;
+      readonly root: string;
+      readonly context: Context;
+    }[],
+  ): ArrayBuffer | undefined {
+    const restored = stored === undefined ? undefined : Clock.#stored(stored);
+    if (restored !== undefined && restored.withheld.length > 0) return undefined;
+    const clock = restored?.clock ?? new Clock(groups[0]?.epoch ?? 0n);
+    for (const { group, root, context } of groups) {
+      if (clock.#usable)
+        clock.apply(group, { height: Clock.#height(context), dependencies: [] }, root, context);
+    }
+    return clock.encode(groups.map(({ group }) => group.id));
+  }
+
+  static #height(context: Context): bigint {
+    return context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n;
+  }
+
+  static #stored(bytes: ArrayBuffer): { clock: Clock; withheld: string[] } {
     const { epoch, usable, root, leaves, withheld } =
       record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
     if (
@@ -302,21 +424,12 @@ export class Clock {
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf);
     }
-    const unresolved = new Set(withheld);
-    const ids = new Set(frames.map(({ id }) => id));
-    if (withheld.some((id) => !ids.has(id))) {
-      throw new Error("clock snapshot withholds a group its checkpoint does not hold");
-    }
-    for (const { id, context } of frames) {
-      if (unresolved.has(id)) continue;
-      clock.#heights.set(
-        id,
-        context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n,
-      );
-    }
+    // The root is derived from the leaves, so a stored clock whose leaves or epoch were altered
+    // no longer digests to the root it names.
+    if (usable && clock.#trie.root(LINEAGE, clock.#epoch).slice(3) !== root) return malformed();
     clock.#root = root;
     clock.#usable = usable;
-    return clock;
+    return { clock, withheld };
   }
 
   get epoch(): bigint {
@@ -345,12 +458,31 @@ export class Clock {
     return this.#heights.get(groupId);
   }
 
+  /** The context a placed group was authored against, one object per root. */
+  cut(groupId: string): Context | undefined {
+    return this.#cuts.get(groupId);
+  }
+
+  #cut(groupId: string, rootHex: string, claimed: Context): void {
+    let cut = this.#interned.get(rootHex);
+    if (cut === undefined) {
+      cut = claimed;
+      this.#interned.set(rootHex, cut);
+    }
+    this.#cuts.set(groupId, cut);
+  }
+
   /** Resolve the context a group claims: its leaves, all applied at the heights they name. */
   resolve(rootHex: string, claimed: Context): ResolvedContext | undefined {
     if (!this.#usable) return undefined;
     const cached = this.#resolved.get(rootHex);
     if (cached !== undefined) return cached;
-    const context = claimed.resolve(this.#epoch, rootHex, (id) => this.#heights.get(id));
+    const context = claimed.resolve(
+      this.#epoch,
+      rootHex,
+      (id) => this.#heights.get(id),
+      (id) => this.#cuts.get(id),
+    );
     if (context !== undefined) this.#resolved.set(rootHex, context);
     return context;
   }
@@ -363,8 +495,11 @@ export class Clock {
     return claimed.groupIds.some((id) => !this.#heights.has(id));
   }
 
-  /** Place one group that resolved to `context`; the clock then stands on it too. */
-  apply(group: ClockGroup, context: ResolvedContext): void {
+  /**
+   * Place one group that resolved to `context` from `claimed`, digesting to `rootHex`; the clock
+   * then stands on it too.
+   */
+  apply(group: ClockGroup, context: ResolvedContext, rootHex: string, claimed: Context): void {
     if (!this.#usable) return;
     const actor = actorBytes(group.actorId);
     if (actor === null || !/^[0-9]+$/.test(group.counter)) {
@@ -373,6 +508,7 @@ export class Clock {
     }
     const counter = BigInt(group.counter);
     this.#heights.set(group.id, context.height);
+    this.#cut(group.id, rootHex, claimed);
     const held = this.#leaves.get(group.actorId);
     if (held === undefined || counter >= held.counter) {
       const leaf = { actor, counter, height: context.height };
@@ -393,7 +529,7 @@ export class Clock {
   /** Resolve and, when it resolves, apply in one step. */
   advance(group: ClockGroup, rootHex: string, claimed: Context): ResolvedContext | undefined {
     const context = this.resolve(rootHex, claimed);
-    if (context !== undefined) this.apply(group, context);
+    if (context !== undefined) this.apply(group, context, rootHex, claimed);
     return context;
   }
 
@@ -401,6 +537,8 @@ export class Clock {
     const copy = new Clock(this.#epoch);
     copy.#leaves = new Map(this.#leaves);
     copy.#heights = new Map(this.#heights);
+    copy.#cuts = new Map(this.#cuts);
+    copy.#interned = new Map(this.#interned);
     copy.#trie = this.#trie;
     copy.#resolved = new Map(this.#resolved);
     copy.#root = this.#root;

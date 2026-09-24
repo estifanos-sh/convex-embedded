@@ -1,6 +1,6 @@
 import { Value } from "./value";
 import { Failure } from "./failure";
-import { storageError } from "../lib/error";
+import { MutationRejectedError, storageError } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -218,6 +218,9 @@ export class Mutations {
       }
       if (existing.status === "failed") {
         throw Failure.decode(existing.error ?? `mutation failed: ${options.mutationId}`);
+      }
+      if (existing.status === "rejected") {
+        throw new MutationRejectedError(recorded.mutationId, existing.error);
       }
     } else if (!tx && options.mutationId !== undefined) {
       options.onAccepted?.(options.mutationId);

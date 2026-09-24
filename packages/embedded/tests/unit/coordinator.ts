@@ -279,6 +279,34 @@ describe("browser deployment coordination", () => {
     expect(workerClosed).toBe(true);
   });
 
+  test("a store close that fails its shutdown sync answers the close request with the error", async () => {
+    const responses: WorkerResponse[] = [];
+    let workerClosed = false;
+    const runtime = ownerCoordinatorRuntime(
+      responses,
+      async () =>
+        testRuntime(
+          "owner",
+          [],
+          async () => undefined,
+          undefined,
+          Promise.reject(new Error("[convex-embedded:EMBEDDED_STORAGE] deferred sync failed")),
+        ),
+      () => {
+        workerClosed = true;
+      },
+    );
+
+    await runtime.start();
+    runtime.handle({ runnerId: "owner", id: 2, op: "close" });
+    await waitUntil(() => result(responses, 2) !== undefined);
+
+    expect(result(responses, 2)).toMatchObject({
+      error: { message: expect.stringContaining("deferred sync failed") },
+    });
+    expect(workerClosed).toBe(true);
+  });
+
   test("failed identity negotiation resets replication before another remote turn", async () => {
     const responses: WorkerResponse[] = [];
     let resets = 0;

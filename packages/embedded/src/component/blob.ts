@@ -1,5 +1,6 @@
 import { WIRE_BLOB_CHUNK_BYTES } from "../contract/generated";
 import { bytesHash } from "../lib/hash";
+import { Sha256 } from "../lib/sha";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { read as readTime } from "./time";
 
@@ -74,11 +75,14 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     if (existing) {
       return existing.bytes === bytes && existing.chunks === chunks.length ? existing._id : null;
     }
+    const state = new Sha256();
+    for (const chunk of chunks.slice(0, -1)) state.absorb(new Uint8Array(chunk.bytes));
     const now = readTime();
     const blobId = await this.ctx.db.insert("blobs", {
       hash,
       bytes,
       chunks: chunks.length,
+      state: state.state.slice().buffer,
       createdAt: now,
       updatedAt: now,
     });
@@ -86,6 +90,116 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
       await this.ctx.db.insert("chunks", { blobId, ordinal, ...chunk });
     }
     return blobId;
+  }
+
+  /**
+   * The chunks and digest of a blob's first `from` chunks followed by `rest`, resumed from
+   * `state`, the SHA-256 state over those chunks; every chunk before the last is whole, so the
+   * resumed digest never rereads them.
+   */
+  static async append(
+    this: void,
+    from: number,
+    state: ArrayBuffer | undefined,
+    rest: ArrayBuffer,
+  ): Promise<{
+    chunks: Array<{ bytes: ArrayBuffer; hash: string }>;
+    hash: string;
+    state: ArrayBuffer;
+  }> {
+    const chunks = await Blobs.split(rest);
+    const digest = new Sha256(
+      state === undefined ? undefined : new Uint8Array(state),
+      from * WIRE_BLOB_CHUNK_BYTES,
+    );
+    for (const chunk of chunks.slice(0, -1)) digest.absorb(new Uint8Array(chunk.bytes));
+    const resumed = digest.state.slice().buffer;
+    const hash = Array.from(
+      digest.finish(new Uint8Array(chunks.at(-1)?.bytes ?? new ArrayBuffer(0))),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    return { chunks, hash, state: resumed };
+  }
+
+  /**
+   * The blob holding `base`'s first `from` chunks followed by `chunks`. `base` itself is rewritten
+   * from `from` on when `holder` alone holds it, so a checkpoint growing by a fold rewrites its last
+   * chunk rather than every chunk; a blob another holder shares is copied. `null` when the digest
+   * names a blob holding other bytes.
+   */
+  async extend(
+    this: Blobs<MutationCtx>,
+    base: { blobId: Id<"blobs">; holder: Id<"checkpoints"> } | null,
+    next: {
+      from: number;
+      chunks: readonly { bytes: ArrayBuffer; hash: string }[];
+      hash: string;
+      state: ArrayBuffer;
+    },
+  ): Promise<Id<"blobs"> | null> {
+    const { from, chunks, hash, state } = next;
+    const bytes =
+      from * WIRE_BLOB_CHUNK_BYTES +
+      chunks.reduce((total, chunk) => total + chunk.bytes.byteLength, 0);
+    const count = from + chunks.length;
+    const existing = await this.ctx.db
+      .query("blobs")
+      .withIndex("by_hash", (q) => q.eq("hash", hash))
+      .unique();
+    if (existing) {
+      return existing.bytes === bytes && existing.chunks === count ? existing._id : null;
+    }
+    if (base !== null && (await this.#holders(base.blobId)).every((id) => id === base.holder)) {
+      const stale = await this.ctx.db
+        .query("chunks")
+        .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", base.blobId).gte("ordinal", from))
+        .collect();
+      for (const chunk of stale) await this.ctx.db.delete("chunks", chunk._id);
+      for (const [index, chunk] of chunks.entries()) {
+        await this.ctx.db.insert("chunks", {
+          blobId: base.blobId,
+          ordinal: from + index,
+          ...chunk,
+        });
+      }
+      await this.ctx.db.patch("blobs", base.blobId, {
+        hash,
+        bytes,
+        chunks: count,
+        state,
+        updatedAt: readTime(),
+      });
+      return base.blobId;
+    }
+    const kept = base === null ? [] : ((await this.chunks(base.blobId, from)) ?? []).slice(0, from);
+    if (kept.length !== from) throw new Error("merge checkpoint blob is incomplete.");
+    const now = readTime();
+    const blobId = await this.ctx.db.insert("blobs", {
+      hash,
+      bytes,
+      chunks: count,
+      state,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (const [ordinal, chunk] of [...kept, ...chunks].entries()) {
+      await this.ctx.db.insert("chunks", { blobId, ordinal, bytes: chunk.bytes, hash: chunk.hash });
+    }
+    return blobId;
+  }
+
+  async #holders(blobId: Id<"blobs">): Promise<Array<Id<"checkpoints"> | Id<"snapshots">>> {
+    const [checkpoints, snapshots] = await Promise.all([
+      this.ctx.db
+        .query("checkpoints")
+        .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
+        .take(2),
+      this.ctx.db
+        .query("snapshots")
+        .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
+        .take(2),
+    ]);
+    return [...checkpoints, ...snapshots].map((row) => row._id);
   }
 
   /**
@@ -98,17 +212,7 @@ export class Blobs<Ctx extends QueryCtx = QueryCtx> {
     holder: Id<"checkpoints"> | Id<"snapshots">,
     limit: number,
   ): Promise<{ deleted: number; isDone: boolean }> {
-    const [checkpoints, snapshots] = await Promise.all([
-      this.ctx.db
-        .query("checkpoints")
-        .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-        .take(2),
-      this.ctx.db
-        .query("snapshots")
-        .withIndex("by_blobid", (q) => q.eq("blobId", blobId))
-        .take(2),
-    ]);
-    if ([...checkpoints, ...snapshots].some((row) => row._id !== holder)) {
+    if ((await this.#holders(blobId)).some((id) => id !== holder)) {
       return { deleted: 0, isDone: true };
     }
     let deleted = 0;

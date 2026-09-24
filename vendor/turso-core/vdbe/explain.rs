@@ -134,7 +134,7 @@ pub fn insn_to_row(
             ),
             Insn::Checkpoint {
                 database,
-                checkpoint_mode: _,
+                operation: _,
                 dest,
             } => (
                 "Checkpoint",

@@ -35,7 +35,7 @@ pub(super) struct MarkSweep {
     active: Vec<usize>,
     pub(super) generation: usize,
     /// Plan entries opened, closed or searched since the last read of this counter.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) examined: usize,
 }
 
@@ -54,7 +54,7 @@ impl MarkSweep {
             closed,
             active,
             generation: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             examined: opened,
         }
     }
@@ -70,7 +70,7 @@ impl MarkSweep {
                 self.generation += 1;
             }
             self.opened += 1;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 self.examined += 1;
             }
@@ -84,7 +84,7 @@ impl MarkSweep {
                 self.generation += 1;
             }
             self.closed += 1;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 self.examined += 1;
             }

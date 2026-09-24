@@ -1,3 +1,4 @@
+import type { Context } from "../../merge/clock.js";
 import { ROOT, type Frame } from "../../merge/frame.js";
 import { hex } from "../../merge/identity.js";
 import type {
@@ -12,8 +13,17 @@ import { Depth } from "./depth.js";
 import { Fact, Known, Unanswerable, groupOf, ordinalOf, type History } from "./history.js";
 import { Pending } from "./pending.js";
 
-/** A group's placement on the field's clock, with what admission later reads of it. */
-export type Placed = { readonly groupId: string; readonly height: bigint; readonly known: Known };
+/**
+ * A group's placement on the field's clock, with what admission later reads of it: its facts, and
+ * the context it was authored against with the root that context digests to.
+ */
+export type Placed = {
+  readonly groupId: string;
+  readonly height: bigint;
+  readonly known: Known;
+  readonly root: string;
+  readonly context: Context;
+};
 
 /**
  * What admission concludes about one update: the groups it newly places — an identical group the
@@ -216,14 +226,27 @@ export class Admission {
     if (frame.context.groupIds.some((id) => history.height(id) === undefined)) {
       return { deferred: true };
     }
-    const context = frame.context.resolve(frame.epoch, frame.root, (id) => history.height(id));
+    const context = frame.context.resolve(
+      frame.epoch,
+      frame.root,
+      (id) => history.height(id),
+      history.cut?.bind(history),
+    );
     if (context === undefined) return { refused: "contextMismatch" };
     const candidate = { ...group, dependencyGroupIds: context.dependencies };
     const clock = new Map(frame.context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
     const law = this.#laws({ group: candidate, clock }, later);
     if (law !== undefined) return { refused: law };
     const known = pending.place(frame, context.height, Depth.of(candidate, pending).creates);
-    return { placed: { groupId: group.id, height: context.height, known } };
+    return {
+      placed: {
+        groupId: group.id,
+        height: context.height,
+        known,
+        root: frame.root,
+        context: frame.context,
+      },
+    };
   }
 
   /**

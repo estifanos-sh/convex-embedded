@@ -68,6 +68,9 @@ REPLACE INTO \"__embedded_remote\" (\"identity_key\", \"watermark\", \"commit_se
 \"cursor\", \"updated_time_ms\") VALUES (?, ?, ?, ?, ?)";
 pub(crate) const DELETE_REMOTE_CURSOR: &str =
     "DELETE FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"watermark\" = ?";
+pub(crate) const READ_REMOTE_PUSH_ENVELOPE: &str = "\
+SELECT \"commit_seq\", \"cursor\" FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \
+\"watermark\" = ?";
 pub(crate) const READ_REMOTE_PUSH_ENVELOPES: &str = "\
 SELECT \"watermark\", \"cursor\", \"commit_seq\" FROM \"__embedded_remote\" WHERE \
 \"identity_key\" = ? AND \"watermark\" >= ? AND \"watermark\" < ? AND \"cursor\" IS NOT NULL \

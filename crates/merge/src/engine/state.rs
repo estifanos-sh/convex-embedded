@@ -13,7 +13,8 @@ use num_bigint::BigInt;
 use serde_json::{json, Value};
 
 use super::{
-    canonical_key, MaterializedCellEntry, MaterializedMapEntry, OpRef, Operation, Priority,
+    canonical_key, contributions::Contributions, Disposition, MaterializedCellEntry,
+    MaterializedMapEntry, OpRef, Operation, Priority,
 };
 
 /// Last writer wins by the canonical priority order, with every candidate retained so that hiding
@@ -21,6 +22,7 @@ use super::{
 #[derive(Default, Clone)]
 pub(super) struct CellState {
     candidates: BTreeMap<Priority, OpRef>,
+    contributions: Contributions,
     /// Assignments whose winning flipped since activation last asked.
     moved: HashSet<Arc<str>>,
 }
@@ -29,13 +31,38 @@ impl CellState {
     pub(super) fn add(&mut self, op: &OpRef) {
         let before = self.winner_id();
         self.candidates.insert(op.priority(), op.clone());
+        self.contributions.retain(op);
+        self.contributions.live(op);
         self.note_winner(before);
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
         let before = self.winner_id();
-        self.candidates.remove(&op.priority());
+        if self.candidates.remove(&op.priority()).is_some() {
+            self.contributions.release(op);
+            self.contributions.dead(op, self.candidates.values().rev());
+        }
         self.note_winner(before);
+    }
+
+    /// How `op` stands among this cell's contributions, or `None` when the cell holds no such one.
+    pub(super) fn disposition(&self, op: &OpRef) -> Option<Disposition> {
+        if !self.contributions.holds(op) {
+            return None;
+        }
+        Some(
+            if self.winner().is_some_and(|winner| winner.key() == op.key()) {
+                Disposition::Current
+            } else if self.contributions.maximal(op) {
+                Disposition::Concurrent
+            } else {
+                Disposition::Replaced
+            },
+        )
+    }
+
+    pub(super) fn contributions(&self) -> &Contributions {
+        &self.contributions
     }
 
     fn note_winner(&mut self, before: Option<Arc<str>>) {
@@ -322,6 +349,7 @@ fn drop_member(live: &mut BTreeMap<String, BTreeSet<String>>, key: &str, id: &st
 struct KeyEntry {
     live: BTreeMap<Priority, OpRef>,
     covered: BTreeMap<Priority, OpRef>,
+    contributions: Contributions,
 }
 
 impl KeyEntry {
@@ -367,8 +395,10 @@ impl MapState {
                 let live = self.covered.get(id).copied().unwrap_or(0) == 0;
                 let entry = self.keys.entry(key.clone()).or_default();
                 edit(entry, &mut self.moved, |entry| {
+                    entry.contributions.retain(op);
                     if live {
                         entry.live.insert(priority, op.clone());
+                        entry.contributions.live(op);
                     } else {
                         entry.covered.insert(priority, op.clone());
                     }
@@ -400,7 +430,10 @@ impl MapState {
                 };
                 if let Some(entry) = self.keys.get_mut(&key) {
                     edit(entry, &mut self.moved, |entry| {
-                        entry.live.remove(&priority);
+                        entry.contributions.release(op);
+                        if entry.live.remove(&priority).is_some() {
+                            entry.contributions.dead(op, entry.live.values().rev());
+                        }
                         entry.covered.remove(&priority);
                     });
                     if entry.live.is_empty() && entry.covered.is_empty() {
@@ -445,8 +478,10 @@ impl MapState {
             };
             let Some(op) = moved else { return };
             if into_live {
+                entry.contributions.live(&op);
                 entry.live.insert(priority, op);
             } else {
+                entry.contributions.dead(&op, entry.live.values().rev());
                 entry.covered.insert(priority, op);
             }
         });
@@ -530,6 +565,33 @@ impl MapState {
         self.keys
             .get_key_value(key)
             .and_then(|(key, entry)| map_entry(key, entry))
+    }
+
+    pub(super) fn contributions(&self, key: &str) -> Option<&Contributions> {
+        self.keys.get(key).map(|entry| &entry.contributions)
+    }
+
+    /// How the assignment `op` stands among its key's contributions, or `None` when the map holds
+    /// no such one.
+    pub(super) fn disposition(&self, op: &OpRef) -> Option<Disposition> {
+        let (key, priority) = self.assigns.get(op.id())?;
+        let entry = self.keys.get(key)?;
+        if !entry.contributions.holds(op) {
+            return None;
+        }
+        Some(if entry.covered.contains_key(priority) {
+            Disposition::Retracted
+        } else if entry
+            .live
+            .last_key_value()
+            .is_some_and(|(winner, _)| winner == priority)
+        {
+            Disposition::Current
+        } else if entry.contributions.maximal(op) {
+            Disposition::Concurrent
+        } else {
+            Disposition::Replaced
+        })
     }
 }
 

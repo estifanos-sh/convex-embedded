@@ -90,6 +90,7 @@ impl JsMutationRecord {
                 MutationStatus::Accepted => "accepted",
                 MutationStatus::Committed => "committed",
                 MutationStatus::Failed => "failed",
+                MutationStatus::Rejected => "rejected",
             }
             .to_owned(),
         }

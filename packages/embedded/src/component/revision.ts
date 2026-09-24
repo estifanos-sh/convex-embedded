@@ -329,8 +329,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       rows
         .filter((field) => !field.detached)
         .map(async (field) => {
-          const { engine } = await fields.fold(field);
-          const bytes = engine.snapshot()?.buffer ?? new ArrayBuffer(0);
+          const bytes = (await fields.snapshot(field)) ?? new ArrayBuffer(0);
           return { field: field.field, kind: field.kind, bytes, hash: await bytesHash(bytes) };
         }),
     );

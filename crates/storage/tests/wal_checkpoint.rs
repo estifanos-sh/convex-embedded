@@ -657,8 +657,12 @@ fn full_commit_waits_for_wal_sync_before_acknowledging() {
     assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [3, 1]);
 }
 
+/// The store's configuration keeps `data_sync_retry` off: a failed FULL commit sync is never
+/// acknowledged and ends the connection, since the pages it covered may already be gone from the
+/// OS cache. Every later statement on it fails rather than hanging or trapping, and a reopen of
+/// either crash image holds the acknowledged state with the failed commit whole or absent.
 #[test]
-fn full_commit_sync_failures_never_acknowledge_and_allow_a_later_commit() {
+fn full_commit_sync_failures_end_the_connection_and_reopen_to_the_acknowledged_state() {
     for deferred in [false, true] {
         let fixture = Fixture::new("NORMAL");
         fixture.connection.checkpoint(TRUNCATE).unwrap();
@@ -666,7 +670,6 @@ fn full_commit_sync_failures_never_acknowledge_and_allow_a_later_commit() {
         let writer = fixture.db.connect().unwrap();
         writer.wal_auto_actions_disable();
         writer.execute("PRAGMA synchronous=FULL").unwrap();
-        writer.execute("PRAGMA data_sync_retry=ON").unwrap();
         writer.execute("BEGIN").unwrap();
         writer.execute("UPDATE a SET value=3").unwrap();
         {
@@ -679,14 +682,18 @@ fn full_commit_sync_failures_never_acknowledge_and_allow_a_later_commit() {
             };
             record.wal_syncs = 0;
         }
-        assert!(writer.execute("COMMIT").is_err());
-        {
-            let record = fixture.io.record.lock().unwrap();
-            assert_eq!(record.wal_syncs, 1);
-            assert_eq!(record.durable().values(), [1, 1]);
-        }
-        writer.execute("UPDATE a SET value=4").unwrap();
-        assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [4, 1]);
+        let failed = writer.execute("COMMIT").unwrap_err();
+        assert!(
+            matches!(failed, turso_core::LimboError::SyncFailed),
+            "{failed:?}"
+        );
+        assert!(writer.is_closed());
+        assert!(writer.execute("UPDATE a SET value=4").is_err());
+        assert!(writer.query("SELECT value FROM a").is_err());
+        let record = fixture.io.record.lock().unwrap();
+        assert_eq!(record.wal_syncs, 1);
+        assert_eq!(record.durable().values(), [1, 1]);
+        assert!(matches!(record.image().values(), [1 | 3, 1]));
     }
 }
 

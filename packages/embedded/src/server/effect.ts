@@ -1,9 +1,11 @@
-import { ConvexError, type Infer } from "convex/values";
+import { ConvexError, type Infer, type ValidatorJSON } from "convex/values";
 import type { GenericDataModel, GenericDatabaseWriter } from "convex/server";
 
 import type { mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
 import { SEED_ACTOR } from "../merge/identity";
+import { MemberSchema } from "../merge/member";
+import { Refusal } from "../merge/refusal";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -15,6 +17,7 @@ import {
   validateTextSplice,
 } from "../schema/field";
 import type { Capture } from "./capture";
+import { replayFailure } from "./replay";
 import type { MergeFields } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import type { MergeIntentWriter } from "../schema/field";
@@ -186,9 +189,11 @@ export class EffectCursor {
           field: string,
           change: { update: ArrayBuffer },
         ) => {
-          const kind = this.mergeFields.get(table)?.get(field)?.kind;
-          if (kind === undefined)
+          const declared = this.mergeFields.get(table)?.get(field);
+          if (declared === undefined)
             throw new Error(`${table}.${field} is not an embedded merge field`);
+          const kind = declared.kind;
+          if (declared.kind === "set") memberCheck(declared.member, change.update, table, id);
           if (!(await this.current(table, id))) {
             throw new Error(`field.merge: document not found: ${id}`);
           }
@@ -252,6 +257,23 @@ export class EffectCursor {
         },
       },
     });
+  }
+}
+
+// Bytes that do not decode are left for the component to refuse by its own law; only the member
+// schema, which the component does not hold, is judged here.
+function memberCheck(
+  member: ValidatorJSON,
+  update: ArrayBuffer,
+  table: string,
+  rowId: string,
+): void {
+  try {
+    new MemberSchema(member).check(new Uint8Array(update));
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    if (error.code !== "memberSchemaMismatch") return;
+    throw replayFailure("EMBEDDED_INADMISSIBLE", [{ table, rowId }], undefined, error.code);
   }
 }
 

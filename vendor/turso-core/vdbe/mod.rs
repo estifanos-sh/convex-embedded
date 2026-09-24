@@ -1018,7 +1018,7 @@ impl ProgramState {
             if let Err(error) = io.drain_completions(std::slice::from_ref(completion)) {
                 if let Some(owner) = &self.checkpoint {
                     let (barrier, error) = owner.pager.retain_failed_checkpoint_io(
-                        completion.clone(), result.err().unwrap_or(error), owner.database.clone(), false,
+                        completion.clone(), result.err().unwrap_or(error), owner.database.clone(),
                     );
                     self.io_completions = Some(IOCompletions::Single(barrier));
                     return Err(error);
@@ -1774,7 +1774,7 @@ impl Program {
                     if let Some(owner) = state.checkpoint.as_ref().filter(|owner| owner.automatic) {
                         let IOCompletions::Single(completion) = io;
                         let _retained = owner.pager.retain_failed_checkpoint_io(
-                            completion.clone(), err.into(), owner.database.clone(), false,
+                            completion.clone(), err.into(), owner.database.clone(),
                         );
                     } else {
                     if state.checkpoint.is_some() {
@@ -1792,7 +1792,14 @@ impl Program {
                         }
                         return Err(checkpoint_err);
                     }
-                    let err = err.into();
+                    let err = if !self.connection.get_data_sync_retry() && pager.commit_sync_failed()
+                    {
+                        tracing::error!("fsync error: {err:?}");
+                        self.connection.end_after_failed_sync();
+                        LimboError::SyncFailed
+                    } else {
+                        err.into()
+                    };
                     if let Err(abort_err) = self.abort(pager, Some(&err), state) {
                         tracing::error!("Abort failed during error handling: {abort_err}");
                     }

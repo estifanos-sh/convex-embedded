@@ -1,3 +1,4 @@
+import type { Context } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import { Known, type Held, type History } from "./history.js";
 
@@ -9,6 +10,7 @@ export class Pending implements History {
   readonly #base: History;
   readonly #held = new Map<string, Held>();
   readonly #heights = new Map<string, bigint>();
+  readonly #cuts = new Map<string, Context>();
   #epoch: string | undefined;
 
   constructor(base: History) {
@@ -28,7 +30,10 @@ export class Pending implements History {
     this.#epoch ??= frame.group.epoch;
     const known = Known.of(frame, depths);
     this.#held.set(frame.group.id, { known, withheld: height === undefined });
-    if (height !== undefined) this.#heights.set(frame.group.id, height);
+    if (height !== undefined) {
+      this.#heights.set(frame.group.id, height);
+      this.#cuts.set(frame.group.id, frame.context);
+    }
     return known;
   }
 
@@ -38,5 +43,11 @@ export class Pending implements History {
 
   height(groupId: string): bigint | undefined {
     return this.#heights.get(groupId) ?? this.#base.height(groupId);
+  }
+
+  get cut(): ((groupId: string) => Context | undefined) | undefined {
+    const base = this.#base.cut?.bind(this.#base);
+    if (base === undefined) return undefined;
+    return (groupId) => this.#cuts.get(groupId) ?? base(groupId);
   }
 }

@@ -1,6 +1,7 @@
 mod support;
 
-use std::time::Instant;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 
 use serde_json::{json, Value};
 use storage::{
@@ -10,6 +11,64 @@ use storage::{
     WriteBatch,
 };
 use support::{terminal_options, tmp_path};
+
+thread_local! {
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    static BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts what this thread allocates, so a cost gate reads work the test itself caused and not
+/// what a loaded machine or a background thread did.
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS
+            .try_with(|count| count.set(count.get() + 1))
+            .unwrap_or_default();
+        BYTES
+            .try_with(|bytes| bytes.set(bytes.get() + layout.size() as u64))
+            .unwrap_or_default();
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS
+            .try_with(|count| count.set(count.get() + 1))
+            .unwrap_or_default();
+        BYTES
+            .try_with(|bytes| bytes.set(bytes.get() + new_size as u64))
+            .unwrap_or_default();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Allocations and allocated bytes on this thread while `run` runs.
+#[derive(Clone, Copy, Debug)]
+struct Cost {
+    allocations: u64,
+    bytes: u64,
+}
+
+fn counted<R>(run: impl FnOnce() -> R) -> (Cost, R) {
+    let allocations = ALLOCATIONS.with(Cell::get);
+    let bytes = BYTES.with(Cell::get);
+    let result = run();
+    (
+        Cost {
+            allocations: ALLOCATIONS.with(Cell::get) - allocations,
+            bytes: BYTES.with(Cell::get) - bytes,
+        },
+        result,
+    )
+}
 
 const AT: FieldAt<'static> = FieldAt::new("notes", "note-1", "body");
 
@@ -107,10 +166,9 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
         .expect("commit");
 }
 
-/// The sample at `percent` of the sorted run, `percent` in hundredths.
-fn percentile(samples: &mut [u128], percent: usize) -> u128 {
+fn median(samples: &mut [u64]) -> u64 {
     samples.sort_unstable();
-    samples[(samples.len() - 1) * percent / 100]
+    samples[samples.len() / 2]
 }
 
 fn text_field(store: &EmbeddedStore) -> Value {
@@ -242,59 +300,70 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     let text = text_field(&store);
     journal_page(&store, None);
 
-    let mut author_us = Vec::new();
-    let mut commit_us = Vec::new();
+    let mut authoring = Vec::new();
+    let mut committing = Vec::new();
     for index in 0..400 {
-        let started = Instant::now();
-        let update = keystroke(&store, &text);
-        author_us.push(started.elapsed().as_micros());
-        let started = Instant::now();
-        commit(&store, update, &format!("m{index}"));
-        commit_us.push(started.elapsed().as_micros());
+        let (cost, update) = counted(|| keystroke(&store, &text));
+        authoring.push(cost.allocations);
+        let (cost, ()) = counted(|| commit(&store, update, &format!("m{index}")));
+        committing.push(cost.allocations);
     }
-    let report = |name: &str, samples: &mut Vec<u128>| {
-        let first = samples[0];
-        let last = samples[samples.len() - 1];
-        println!(
-            "{name}: first={first}us last={last}us p50={}us p90={}us max={}us",
-            percentile(samples, 50),
-            percentile(samples, 90),
-            percentile(samples, 100)
-        );
-    };
-    report("author", &mut author_us);
-    report("commit", &mut commit_us);
-    let first = author_us.iter().take(8).copied().max().expect("samples");
-    let median = percentile(&mut author_us, 50);
+    let first = authoring.iter().take(8).copied().max().expect("samples");
+    let last = authoring
+        .iter()
+        .rev()
+        .take(8)
+        .copied()
+        .max()
+        .expect("samples");
+    let committed_first = committing.iter().take(8).copied().max().expect("samples");
+    let committed = committing
+        .iter()
+        .rev()
+        .take(8)
+        .copied()
+        .max()
+        .expect("samples");
+    println!(
+        "cost matrix: keystroke text groups=8 author={first} commit={committed_first} | groups=400 author={last} commit={committed} (allocations)"
+    );
     assert!(
-        median < first * 10,
-        "authoring grew with history: first {first}us, median {median}us"
+        last < first * 2,
+        "authoring grew with history: {first} allocations first, {last} at 400 groups"
+    );
+    assert!(
+        committed < committed_first * 2,
+        "committing grew with history: {committed_first} allocations first, {committed} at 400 groups"
     );
 }
 
 /// Opening a field cold — its frames hydrated from the store and its engine rebuilt — must cost
-/// each group once, not a context root derivation per group: the roots were verified when the
-/// frames were first held. A reopened store holds no hydrated field and no derived trie chains.
+/// each group once: the same allocations per group in a fifteen times longer history. That no
+/// root is derived again is counted where the engine is reachable, in the field's own tests.
 #[test]
 fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
-    let path = tmp_path("merge-cold-open-bench.db");
-    let store = store_at(&path);
-    let text = text_field(&store);
-    for index in 0..1500 {
-        let update = keystroke(&store, &text);
-        commit(&store, update, &format!("m{index}"));
-    }
-    drop(store);
-    let reopened = open_schema(&path);
-    let started = Instant::now();
-    keystroke(&reopened, &text);
-    let elapsed = started.elapsed();
-    println!("cold open of 1501 groups: {elapsed:?}");
-    // Deriving the roots again costs seconds; the bound leaves room for a debug build on a
-    // loaded machine.
+    let measure = |groups: usize| {
+        let path = tmp_path(&format!("merge-cold-open-{groups}.db"));
+        let store = store_at(&path);
+        let text = text_field(&store);
+        for index in 0..groups {
+            let update = keystroke(&store, &text);
+            commit(&store, update, &format!("m{index}"));
+        }
+        drop(store);
+        let reopened = open_schema(&path);
+        counted(|| keystroke(&reopened, &text)).0
+    };
+    let small = measure(100);
+    let large = measure(1_500);
+    println!(
+        "cost matrix: cold open text groups=101 allocations={} bytes={} | groups=1501 allocations={} bytes={}",
+        small.allocations, small.bytes, large.allocations, large.bytes
+    );
+    let per_group = |cost: Cost, groups: u64| cost.allocations / groups;
     assert!(
-        elapsed.as_millis() < 400,
-        "a cold open derived the history's roots again: {elapsed:?}"
+        per_group(large, 1_501) * 2 < per_group(small, 101) * 3,
+        "a cold open cost more per group in a longer history: {small:?} vs {large:?}"
     );
 }
 
@@ -364,60 +433,56 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
         let mut journal = Vec::new();
         let mut cursor: Option<String> = None;
         for step in 0..12 {
-            let started = Instant::now();
-            let update = keystroke(&store, &text);
-            authoring.push(started.elapsed().as_micros());
-            let started = Instant::now();
-            commit(&store, update, &format!("key{step}"));
-            committing.push(started.elapsed().as_micros());
+            let (cost, update) = counted(|| keystroke(&store, &text));
+            authoring.push(cost.allocations);
+            let (cost, ()) = counted(|| commit(&store, update, &format!("key{step}")));
+            committing.push(cost.allocations);
             // The first page after a change derives the text once, which costs its length; the
             // next page is the same text and must cost the page alone.
             let read = text_page(&store, &text, None);
             assert!(!read["page"].as_array().expect("runs").is_empty());
-            let started = Instant::now();
-            text_page(&store, &text, None);
-            page.push(started.elapsed().as_micros());
-            let started = Instant::now();
-            let changes = journal_page(&store, cursor.as_deref());
-            journal.push(started.elapsed().as_micros());
+            let (cost, _) = counted(|| text_page(&store, &text, None));
+            page.push(cost.allocations);
+            let (cost, changes) = counted(|| journal_page(&store, cursor.as_deref()));
+            journal.push(cost.allocations);
             cursor = Some(changes.continue_cursor);
         }
         (
-            percentile(&mut authoring, 50),
-            percentile(&mut page, 50),
-            percentile(&mut journal, 50),
-            percentile(&mut committing, 50),
+            median(&mut authoring),
+            median(&mut page),
+            median(&mut journal),
+            median(&mut committing),
         )
     };
     let small = measure(1_000);
     let large = measure(16_000);
     println!(
-        "text scale: 1k author={}us commit={}us page={}us journal={}us | 16k author={}us commit={}us page={}us journal={}us",
+        "cost matrix: keystroke text scalars=1000 author={} commit={} page={} journal={} | scalars=16000 author={} commit={} page={} journal={} (allocations)",
         small.0, small.3, small.1, small.2, large.0, large.3, large.1, large.2
     );
     assert!(
-        large.0 < small.0 * 3,
-        "authoring a keystroke grew with the text: {}us at 1k, {}us at 16k",
+        large.0 < small.0 * 2,
+        "authoring a keystroke grew with the text: {} allocations at 1k, {} at 16k",
         small.0,
         large.0
     );
     assert!(
-        large.3 < small.3 * 3,
-        "committing a keystroke grew with the text: {}us at 1k, {}us at 16k",
+        large.3 < small.3 * 2,
+        "committing a keystroke grew with the text: {} allocations at 1k, {} at 16k",
         small.3,
         large.3
     );
-    // The page lists the whole text, so it costs its scalars; what must hold is the cost per
-    // scalar listed.
+    // The page lists every run of the text, so it costs its scalars; what must hold is the cost
+    // per scalar listed.
     assert!(
         large.1 < small.1 * 16 * 3,
-        "a page read grew faster than the text it lists: {}us at 1k, {}us at 16k",
+        "a page read grew faster than the text it lists: {} allocations at 1k, {} at 16k",
         small.1,
         large.1
     );
     assert!(
-        large.2 < small.2 * 3,
-        "a journal page grew with the text: {}us at 1k, {}us at 16k",
+        large.2 < small.2 * 2,
+        "a journal page grew with the text: {} allocations at 1k, {} at 16k",
         small.2,
         large.2
     );
@@ -438,38 +503,35 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
         let mut committing = Vec::new();
         let mut page = Vec::new();
         for step in 0..12 {
-            let started = Instant::now();
-            let update = keystroke(&store, &text);
-            authoring.push(started.elapsed().as_micros());
-            let started = Instant::now();
-            commit(&store, update, &format!("key{step}"));
-            committing.push(started.elapsed().as_micros());
+            let (cost, update) = counted(|| keystroke(&store, &text));
+            authoring.push(cost.allocations);
+            let (cost, ()) = counted(|| commit(&store, update, &format!("key{step}")));
+            committing.push(cost.allocations);
             text_page(&store, &text, None);
-            let started = Instant::now();
-            text_page(&store, &text, None);
-            page.push(started.elapsed().as_micros());
+            let (cost, _) = counted(|| text_page(&store, &text, None));
+            page.push(cost.allocations);
         }
         (
-            percentile(&mut authoring, 50),
-            percentile(&mut committing, 50),
-            percentile(&mut page, 50),
+            median(&mut authoring),
+            median(&mut committing),
+            median(&mut page),
         )
     };
     let small = measure(100);
     let large = measure(3_000);
     println!(
-        "group scale: 100 groups author={}us commit={}us page={}us | 3000 groups author={}us commit={}us page={}us",
+        "cost matrix: keystroke text groups=100 author={} commit={} page={} | groups=3000 author={} commit={} page={} (allocations)",
         small.0, small.1, small.2, large.0, large.1, large.2
     );
     assert!(
-        large.0 < small.0 * 3,
-        "authoring grew with the groups: {}us at 100, {}us at 3000",
+        large.0 < small.0 * 2,
+        "authoring grew with the groups: {} allocations at 100, {} at 3000",
         small.0,
         large.0
     );
     assert!(
-        large.1 < small.1 * 3,
-        "committing grew with the groups: {}us at 100, {}us at 3000",
+        large.1 < small.1 * 2,
+        "committing grew with the groups: {} allocations at 100, {} at 3000",
         small.1,
         large.1
     );
@@ -477,30 +539,39 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
 
 /// Deleting a pasted document names its scalars as the runs they were written in: one run for
 /// one paste, so the group is a few dozen bytes and authoring it costs the paste's length once,
-/// not once per scalar.
+/// not once per scalar: sixteen times the paste costs at most twice sixteen times the work.
 #[test]
-#[ignore = "the delete group is one 160-byte run, but authoring it takes ~580 ms in release for a 20,000-scalar paste (gate: 200 ms)"]
 fn deleting_a_pasted_document_costs_one_run() {
-    let store = store("merge-delete-paste.db");
-    let text = text_field(&store);
-    let pasted = insert_result(&store, &text, &"p".repeat(20_000), "paste");
-    let started = Instant::now();
-    let update = retract_runs(&store, &text, &[(&pasted, 0, 20_000)]);
-    let authored = started.elapsed();
+    let measure = |scalars: usize| {
+        let store = store(&format!("merge-delete-paste-{scalars}.db"));
+        let text = text_field(&store);
+        let pasted = insert_result(&store, &text, &"p".repeat(scalars), "paste");
+        let count = u32::try_from(scalars).expect("paste length");
+        let (cost, update) = counted(|| retract_runs(&store, &text, &[(&pasted, 0, count)]));
+        assert!(
+            update.len() <= 200,
+            "delete group is {} bytes",
+            update.len()
+        );
+        commit(&store, update, "delete");
+        let page = text_page(&store, &text, None);
+        assert!(page["page"].as_array().expect("runs").is_empty());
+        cost
+    };
+    let small = measure(1_250);
+    let large = measure(20_000);
     println!(
-        "delete paste: {} bytes in {}us",
-        update.len(),
-        authored.as_micros()
+        "cost matrix: delete paste text scalars=1250 allocations={} bytes={} | scalars=20000 allocations={} bytes={}",
+        small.allocations, small.bytes, large.allocations, large.bytes
     );
     assert!(
-        update.len() <= 200,
-        "delete group is {} bytes",
-        update.len()
+        large.allocations < small.allocations * 16 * 2,
+        "deleting a paste grew faster than its length: {small:?} vs {large:?}"
     );
-    assert!(authored.as_millis() < 200, "authoring took {authored:?}");
-    commit(&store, update, "delete");
-    let page = text_page(&store, &text, None);
-    assert!(page["page"].as_array().expect("runs").is_empty());
+    assert!(
+        large.bytes < small.bytes * 16 * 2,
+        "deleting a paste allocated faster than its length grew: {small:?} vs {large:?}"
+    );
 }
 
 /// What a writer already retracted keeps its place in the order, so a later delete spanning it

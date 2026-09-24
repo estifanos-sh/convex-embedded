@@ -135,7 +135,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:0e06b76cd29f6472843a68b8f0a631d27cfeadcf092a1aaafdbcb75f9f042eef";
+                  contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -210,7 +210,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:0e06b76cd29f6472843a68b8f0a631d27cfeadcf092a1aaafdbcb75f9f042eef";
+                  contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -257,6 +257,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                               | "invalidTextMarkRange"
                               | "invalidUtf8"
                               | "limitExceeded"
+                              | "memberSchemaMismatch"
                               | "mixedVisibilityGroup"
                               | "nonCanonical"
                               | "noncausalReference"
@@ -401,6 +402,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     | "invalidTextMarkRange"
                     | "invalidUtf8"
                     | "limitExceeded"
+                    | "memberSchemaMismatch"
                     | "mixedVisibilityGroup"
                     | "nonCanonical"
                     | "noncausalReference"
@@ -501,7 +503,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:0e06b76cd29f6472843a68b8f0a631d27cfeadcf092a1aaafdbcb75f9f042eef";
+            contractId: "sha256:0cee3a41c261cdba198c4f2ab655ab68d325e3732bc5e00eb48bdc360c7b1a3b";
             moduleGraphHash: string;
             schemaHash: string;
           };

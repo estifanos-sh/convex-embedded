@@ -33,3 +33,17 @@ path = "fuzz_targets/admission.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "checkpoint_page"
+path = "fuzz_targets/checkpoint_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cross_index"
+path = "fuzz_targets/cross_index.rs"
+test = false
+doc = false
+bench = false

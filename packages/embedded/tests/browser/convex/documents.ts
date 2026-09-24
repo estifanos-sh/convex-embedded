@@ -82,6 +82,7 @@ export const del = replicated.mutation({
 });
 
 export const body = replicated.query({
+  merge: { documents: [] },
   args: { id: v.id("documents") },
   returns: documentFieldCapabilityValidator,
   handler: (ctx, args): Promise<Infer<typeof documentFieldCapabilityValidator>> =>
@@ -89,7 +90,34 @@ export const body = replicated.query({
 });
 
 export const bodyApply = replicated.mutation({
+  // Mirrors `replicated.doc`: the apply discloses no merge field, so the body is never rendered.
+  merge: { documents: [] },
   args: { id: v.id("documents"), update: v.bytes() },
   returns: v.null(),
   handler: (ctx, args): Promise<null> => delegate(documentsBodyApply, ctx, args),
+});
+
+/**
+ * The title's own apply, and one mutation forwarding a body and a title update together: the
+ * atomic boundary a multi-field `Transaction` commits through. Neither discloses a merge field.
+ */
+export const titleApply = replicated.mutation({
+  merge: { documents: [] },
+  args: { id: v.id("documents"), update: v.bytes() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.db.field.merge("documents", args.id, "title", { update: args.update });
+    return null;
+  },
+});
+
+export const transactionApply = replicated.mutation({
+  merge: { documents: [] },
+  args: { id: v.id("documents"), body: v.bytes(), title: v.bytes() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await ctx.db.field.merge("documents", args.id, "body", { update: args.body });
+    await ctx.db.field.merge("documents", args.id, "title", { update: args.title });
+    return null;
+  },
 });

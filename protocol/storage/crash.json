@@ -1,0 +1,50 @@
+{
+  "fence": {
+    "durability": "fence",
+    "commits": 16,
+    "every": 3,
+    "vacuum": false,
+    "cancel": false,
+    "rearrange": false
+  },
+  "full": {
+    "durability": "full",
+    "commits": 16,
+    "every": 3,
+    "vacuum": false,
+    "cancel": false,
+    "rearrange": false
+  },
+  "vacuum": {
+    "durability": "fence",
+    "commits": 18,
+    "every": 2,
+    "vacuum": true,
+    "cancel": false,
+    "rearrange": false
+  },
+  "cancel": {
+    "durability": "fence",
+    "commits": 12,
+    "every": 2,
+    "vacuum": false,
+    "cancel": true,
+    "rearrange": false
+  },
+  "rearrange": {
+    "durability": "fence",
+    "commits": 12,
+    "every": 2,
+    "vacuum": true,
+    "cancel": false,
+    "rearrange": true
+  },
+  "async": {
+    "durability": "fence",
+    "commits": 400,
+    "every": 7,
+    "vacuum": false,
+    "cancel": false,
+    "rearrange": false
+  }
+}

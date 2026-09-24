@@ -33,7 +33,10 @@ type TextRun<S> = binding.TextRun<S>;
 type Value<S> = binding.FieldValue<S>;
 
 interface Kinds<S> {
-  cell: { get: Read<Empty, binding.CellEntry<S, Value<S>> | null> };
+  cell: {
+    get: Read<Empty, binding.CellEntry<S, Value<S>> | null>;
+    "operation.list": Read<binding.ContributionListArgs, binding.ContributionPage<S, Value<S>>>;
+  };
   count: { get: Read<Empty, bigint> };
   set: {
     get: Read<{ value: Value<S> }, binding.SetEntry<S, Value<S>> | null>;
@@ -43,15 +46,27 @@ interface Kinds<S> {
   map: {
     get: Read<{ key: string }, binding.MapEntry<S, Value<S>> | null>;
     list: Read<Paged, binding.Page<binding.MapEntry<S, Value<S>>>>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { key: string },
+      binding.ContributionPage<S, Value<S>>
+    >;
   };
   sequence: {
     get: Read<{ id: binding.ElementId<S> }, binding.SequenceEntry<S, Value<S>> | null>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { id: binding.ElementId<S> },
+      binding.ContributionPage<S, Value<S>>
+    >;
     list: Read<Paged & Placed<S, "sequence">, binding.Page<binding.SequenceEntry<S, Value<S>>>>;
     "position.capture": Read<Capture, binding.Position<S, "sequence">>;
     range: Read<Range<S, "sequence">, readonly binding.Identity<S, "position:sequence">[]>;
   };
   tree: {
     get: Read<{ id: binding.NodeId<S> }, binding.TreeEntry<S, Value<S>> | null>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { id: binding.NodeId<S> },
+      binding.ContributionPage<S, Value<S>>
+    >;
     list: Read<
       { parentNodeId: binding.NodeId<S> | null } & Paged & Placed<S, "tree">,
       binding.Page<binding.TreeEntry<S, Value<S>>>
@@ -72,6 +87,11 @@ interface Kinds<S> {
 interface Common<S> {
   activity: Read<Empty, Activity>;
   "inert.list": Read<Paged, binding.Page<binding.InertEntry<S>>>;
+  "operation.get": Read<{ id: binding.OperationId<S> }, binding.Contribution<S, Value<S>> | null>;
+  "operation.replacement.list": Read<
+    { id: binding.OperationId<S> } & Paged,
+    binding.Page<binding.Contribution<S, Value<S>>>
+  >;
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
@@ -269,7 +289,7 @@ export const FieldValue = {
       case "container":
         return Object.freeze({ id: Identity.decode<S, never>(object.id), kind: kind(object.kind) });
       case "array":
-        return list(FieldValue.decode<S>, "array value")(object.items);
+        return list((item) => FieldValue.decode<S>(item), "array value")(object.items);
       case "object":
         return Object.freeze(
           Object.fromEntries(
@@ -302,7 +322,8 @@ export const FieldValue = {
     if (input instanceof ArrayBuffer) {
       return { type: "bytes", base64: base64(new Uint8Array(input)) };
     }
-    if (Array.isArray(input)) return { type: "array", items: input.map(FieldValue.encode) };
+    if (Array.isArray(input))
+      return { type: "array", items: input.map((item) => FieldValue.encode(item)) };
     const object = fields(input, "field value");
     const ref = containerRef(object);
     if (ref !== undefined)
@@ -343,7 +364,7 @@ const treeEntry = <S>(input: unknown): binding.TreeEntry<S, Value<S>> => {
   const object = fields(input, "tree entry");
   return Object.freeze({
     id: Identity.decode<S, "node">(object.id),
-    parentNodeId: nullable(Identity.decode<S, "node">)(object.parentNodeId),
+    parentNodeId: nullable((id) => Identity.decode<S, "node">(id))(object.parentNodeId),
     positionId: Identity.decode<S, "position:tree">(object.positionId),
     value: FieldValue.decode<S>(object.value),
   });
@@ -426,7 +447,7 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
     container: changedContainer<S>(object.container),
     owners: list(changedContainer<S>, "change owners")(object.owners),
   };
-  const element = Identity.decode<S, "element">;
+  const element = (id: unknown) => Identity.decode<S, "element">(id);
   switch (object.type) {
     case "reset":
       return Object.freeze({ ...base, type: "reset" });
@@ -465,8 +486,8 @@ function change<S>(input: unknown): binding.MaterializedChange<S> {
       return Object.freeze({
         ...base,
         type: "text",
-        left: nullable(ScalarId.decode<S>)(object.left),
-        right: nullable(ScalarId.decode<S>)(object.right),
+        left: nullable((id) => ScalarId.decode<S>(id))(object.left),
+        right: nullable((id) => ScalarId.decode<S>(id))(object.right),
         removed: list(scalarRun<S>, "removed scalars")(object.removed),
         values: list(changedText<S>, "text values")(object.values),
       });
@@ -530,21 +551,63 @@ const inertEntry = <S>(input: unknown): binding.InertEntry<S> => {
   });
 };
 
+const DISPOSITION_LIST: readonly binding.Disposition[] = [
+  "current",
+  "concurrent",
+  "replaced",
+  "retracted",
+  "discarded",
+];
+const DISPOSITIONS: ReadonlyMap<string, binding.Disposition> = new Map(
+  DISPOSITION_LIST.map((disposition) => [disposition, disposition]),
+);
+const contribution = <S>(input: unknown): binding.Contribution<S, Value<S>> => {
+  const object = fields(input, "contribution");
+  return Object.freeze({
+    operationId: Identity.decode<S, "operation">(object.operationId),
+    groupId: Identity.decode<S, "group">(object.groupId),
+    key: nullable((key) => string(key, "contribution key"))(object.key),
+    value: nullable((value) => FieldValue.decode<S>(value))(object.value),
+    disposition:
+      DISPOSITIONS.get(string(object.disposition, "disposition")) ?? invalid("disposition"),
+  });
+};
+const contributions = <S>(input: unknown): binding.ContributionPage<S, Value<S>> => {
+  const object = fields(input, "contribution page");
+  const total = integer(object.total, "contribution total");
+  return Object.freeze({
+    ...page(contribution<S>)(input),
+    basis: string(object.basis, "contribution basis"),
+    total: total >= 0n ? total : invalid("contribution total"),
+  });
+};
+
 const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
-  const shared = { activity, "inert.list": page(inertEntry<S>) };
-  const position = { "position.capture": Identity.decode<S, never> };
+  const shared = {
+    activity,
+    "inert.list": page(inertEntry<S>),
+    "operation.get": nullable(contribution<S>),
+    "operation.replacement.list": page(contribution<S>),
+  };
+  const position = { "position.capture": (id: unknown) => Identity.decode<S, never>(id) };
   return {
-    cell: { get: nullable(cellEntry<S>), ...shared },
+    cell: { get: nullable(cellEntry<S>), "operation.list": contributions<S>, ...shared },
     count: { get: (input) => integer(input, "count"), ...shared },
     set: {
       get: nullable(cellEntry<S>),
       has: (input) => boolean(input, "membership"),
-      list: page(FieldValue.decode<S>),
+      list: page((value) => FieldValue.decode<S>(value)),
       ...shared,
     },
-    map: { get: nullable(mapEntry<S>), list: page(mapEntry<S>), ...shared },
+    map: {
+      get: nullable(mapEntry<S>),
+      list: page(mapEntry<S>),
+      "operation.list": contributions<S>,
+      ...shared,
+    },
     sequence: {
       get: nullable(sequenceEntry<S>),
+      "operation.list": contributions<S>,
       list: page(sequenceEntry<S>),
       range: list((input) => Identity.decode<S, "position:sequence">(input), "range members"),
       ...position,
@@ -552,6 +615,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
     },
     tree: {
       get: nullable(treeEntry<S>),
+      "operation.list": contributions<S>,
       list: page(treeEntry<S>),
       ...position,
       ...shared,
@@ -579,6 +643,8 @@ const argument = (name: string, value: unknown): Json => {
       return FieldValue.encode(value);
     case "key":
       return string(value, "key");
+    case "maximal":
+      return boolean(value, "maximal");
     case "index":
       if (typeof value !== "bigint" || value < 0n || value > 0xffff_ffff_ffff_ffffn)
         throw new Error("Position requires a bigint gap and explicit affinity");

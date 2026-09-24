@@ -129,26 +129,22 @@ class TokenSource {
 }
 
 const root = resolve(import.meta.dirname, "../../..");
-const sourceMutation = readSourceMutation();
+let sourceMutation: SourceMutation | undefined;
 let sourceMutationApplied = false;
-const descriptor = JSON.parse(sourceText("protocol/embedded.json"));
-const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor);
-wireSurface.validators = await transportValidators();
-const semanticSurfaces = new Map<string, unknown>([
-  ["hosted", hostedSurface()],
-  ["browser", browserSurface()],
-  ["mobile", mobileSurface()],
-  ["storage", storageSurface()],
-]);
-const id = contractId({ descriptor, hosted: semanticSurfaces.get("hosted") });
-if (sourceMutation && !sourceMutationApplied) {
-  // A mutation that reached no input makes "this edit did not rotate the ID" vacuously true.
-  throw new Error(`test source mutation was never applied to ${sourceMutation.file}`);
+const validators = await transportValidators();
+const batch = readSourceMutationBatch();
+if (batch !== undefined) {
+  // One process answers every case, so a test of many rotations pays the startup once and is not
+  // at the mercy of per-spawn scheduling under load.
+  const ids = [undefined, ...batch].map((mutation) => computeContract(mutation).ids);
+  writeFileSync(1, `${JSON.stringify({ baseline: ids[0], mutations: ids.slice(1) })}\n`);
+  process.exit(0);
 }
-printSemanticSurface();
-const browserId = semanticContractId("browser-coordination", semanticSurfaces.get("browser"));
-const mobileId = semanticContractId("mobile-bridge", semanticSurfaces.get("mobile"));
-const storageId = semanticContractId("storage-binding", semanticSurfaces.get("storage"));
+const {
+  checkpoint,
+  wireSurface,
+  ids: { wire: id, browser: browserId, mobile: mobileId, storage: storageId },
+} = computeContract(readSourceMutation());
 if (process.argv.includes("--print-contract-ids")) {
   writeFileSync(
     1,
@@ -248,7 +244,7 @@ if (check && changed) {
  * the only observable is the digest, which cannot distinguish "no path participates" from "the path
  * happens to be unchanged".
  */
-function printSemanticSurface(): void {
+function printSemanticSurface(semanticSurfaces: ReadonlyMap<string, unknown>): void {
   const at = process.argv.indexOf("--print-surface");
   if (at < 0) return;
   const name = process.argv[at + 1] ?? "";
@@ -564,7 +560,15 @@ function rustImplementations(directories: string[]): Array<{ file: string; sourc
         !file.includes("/contract/"),
     )
     .sort(compareStrings)
-    .map((file) => ({ file, source: normalizeRust(sourceText(file)) }));
+    .flatMap((file) => {
+      const source = sourceText(file);
+      // A testkit module compiles only under the `testkit` feature, which no release enables. It
+      // is still read, so a test mutation aimed at it is seen reaching the digest and changing
+      // nothing rather than vacuously never applied.
+      return /(?:^|\/)testkit(?:\.rs|\/)/.test(file)
+        ? []
+        : [{ file, source: normalizeRust(source) }];
+    });
 }
 
 function normalizeRust(source: string): string {
@@ -620,7 +624,15 @@ function normalizeRust(source: string): string {
   return output.trim();
 }
 
+/**
+ * What ships: every item, field, and statement gated on `cfg(test)` or on the `testkit` feature is
+ * dropped, since a release build compiles neither. An attribute's item runs to its terminator at
+ * its own depth — `;` or `,`, the close of the block an item such as `fn` or `mod` opens, or the
+ * close of the enclosing block for a trailing field — so a gated line cannot reach past itself.
+ */
 function stripRustTestItems(source: string): string {
+  const testGate =
+    /#\[\s*cfg\s*\(\s*(?:test|feature\s*=\s*"testkit"|any\s*\(\s*(?:test\s*,\s*feature\s*=\s*"testkit"|feature\s*=\s*"testkit"\s*,\s*test)\s*\))\s*\)\s*\]/y;
   let output = "";
   let index = 0;
   while (index < source.length) {
@@ -630,15 +642,11 @@ function stripRustTestItems(source: string): string {
       index = literalEnd;
       continue;
     }
-    if (source.startsWith("#[cfg(test)]", index)) {
-      const after = index + "#[cfg(test)]".length;
-      const module = /^\s*mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/.exec(source.slice(after));
-      // Unknown cfg-gated syntax stays hashed; guessing its extent can erase production code.
-      if (module) {
-        const open = after + module[0].length - 1;
-        const close = rustBlockEnd(source, open);
-        if (close < 0) throw new Error("unterminated Rust test module");
-        index = close + 1;
+    if (source[index] === "#") {
+      testGate.lastIndex = index;
+      const gate = testGate.exec(source);
+      if (gate) {
+        index = rustItemEnd(source, index + gate[0].length);
         continue;
       }
     }
@@ -648,7 +656,47 @@ function stripRustTestItems(source: string): string {
   return output;
 }
 
-function rustBlockEnd(source: string, open: number): number {
+/** The index just past the item an attribute at `start` gates. */
+function rustItemEnd(source: string, start: number): number {
+  let index = start;
+  for (;;) {
+    while (index < source.length && /\s/.test(source[index] ?? "")) index += 1;
+    const literalEnd =
+      source.startsWith("//", index) || source.startsWith("/*", index)
+        ? rustLiteralEnd(source, index)
+        : undefined;
+    if (literalEnd !== undefined) {
+      index = literalEnd;
+      continue;
+    }
+    if (!source.startsWith("#[", index)) break;
+    index = rustBracketEnd(source, index + 1) + 1;
+  }
+  const block =
+    /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(?:(?:fn|mod|impl|struct|enum|trait|union|macro_rules!)\b|[A-Za-z_]\w*!\s*\{)|^\{/.test(
+      source.slice(index),
+    );
+  let depth = 0;
+  while (index < source.length) {
+    const literalEnd = rustLiteralEnd(source, index);
+    if (literalEnd !== undefined) {
+      index = literalEnd;
+      continue;
+    }
+    const current = source[index];
+    if (current === "(" || current === "[" || current === "{") depth += 1;
+    if (current === ")" || current === "]" || current === "}") {
+      depth -= 1;
+      if (depth < 0) return index;
+      if (depth === 0 && current === "}" && block) return index + 1;
+    }
+    if (depth === 0 && (current === ";" || current === ",")) return index + 1;
+    index += 1;
+  }
+  throw new Error("unterminated Rust test item");
+}
+
+function rustBracketEnd(source: string, open: number): number {
   let depth = 0;
   let index = open;
   while (index < source.length) {
@@ -657,11 +705,11 @@ function rustBlockEnd(source: string, open: number): number {
       index = literalEnd;
       continue;
     }
-    if (source[index] === "{") depth += 1;
-    if (source[index] === "}" && --depth === 0) return index;
+    if (source[index] === "[") depth += 1;
+    if (source[index] === "]" && --depth === 0) return index;
     index += 1;
   }
-  return -1;
+  throw new Error("unterminated Rust attribute");
 }
 
 function rustLiteralEnd(source: string, start: number): number | undefined {
@@ -875,6 +923,56 @@ function markersIn(file: string): string[] {
     values.push(match[1]!);
   }
   return values;
+}
+
+/** Every input the contract IDs are derived from, read through `mutation` when one is given. */
+function computeContract(mutation: SourceMutation | undefined) {
+  sourceMutation = mutation;
+  sourceMutationApplied = false;
+  const descriptor = JSON.parse(sourceText("protocol/embedded.json"));
+  const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor);
+  wireSurface.validators = validators;
+  const semanticSurfaces = new Map<string, unknown>([
+    ["hosted", hostedSurface()],
+    ["browser", browserSurface()],
+    ["mobile", mobileSurface()],
+    ["storage", storageSurface()],
+  ]);
+  const wire = contractId({ descriptor, hosted: semanticSurfaces.get("hosted") });
+  if (mutation && !sourceMutationApplied) {
+    // A mutation that reached no input makes "this edit did not rotate the ID" vacuously true.
+    throw new Error(`test source mutation was never applied to ${mutation.file}`);
+  }
+  printSemanticSurface(semanticSurfaces);
+  return {
+    checkpoint,
+    wireSurface,
+    ids: {
+      wire,
+      browser: semanticContractId("browser-coordination", semanticSurfaces.get("browser")),
+      mobile: semanticContractId("mobile-bridge", semanticSurfaces.get("mobile")),
+      storage: semanticContractId("storage-binding", semanticSurfaces.get("storage")),
+    },
+  };
+}
+
+/** `--test-source-mutations <json>`: a list of `{ file, before, after }` answered in one run. */
+function readSourceMutationBatch(): SourceMutation[] | undefined {
+  const index = process.argv.indexOf("--test-source-mutations");
+  if (index < 0) return undefined;
+  const parsed: unknown = JSON.parse(process.argv[index + 1] ?? "");
+  if (
+    !Array.isArray(parsed) ||
+    !parsed.every(
+      (entry: unknown) =>
+        typeof entry === "object" &&
+        entry !== null &&
+        ["file", "before", "after"].every((key) => typeof Reflect.get(entry, key) === "string"),
+    )
+  ) {
+    throw new Error("--test-source-mutations needs a JSON array of { file, before, after }");
+  }
+  return parsed as SourceMutation[];
 }
 
 function readSourceMutation(): SourceMutation | undefined {

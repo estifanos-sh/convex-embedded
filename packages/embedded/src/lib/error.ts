@@ -166,6 +166,32 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
   }
 }
 
+/** The closed code a deployment settled a local write with instead of applying it. */
+export type MutationRejection =
+  | "EMBEDDED_CONFLICT"
+  | "EMBEDDED_DIVERGENCE"
+  | "EMBEDDED_REPLAY_RECLAIMED"
+  | "EMBEDDED_INADMISSIBLE"
+  | "EMBEDDED_REJECTED";
+
+/** @internal */
+export class MutationRejectedError extends Error {
+  readonly code: MutationRejection;
+
+  constructor(mutationId: string, code: string | undefined) {
+    const rejection: MutationRejection =
+      code === "EMBEDDED_CONFLICT" ||
+      code === "EMBEDDED_DIVERGENCE" ||
+      code === "EMBEDDED_REPLAY_RECLAIMED" ||
+      code === "EMBEDDED_INADMISSIBLE"
+        ? code
+        : "EMBEDDED_REJECTED";
+    super(`mutation ${mutationId} was settled without being applied: ${rejection}`);
+    this.name = "ConvexEmbeddedMutationRejectedError";
+    this.code = rejection;
+  }
+}
+
 /** @internal */
 export class EmbeddedHostedWriteIndeterminateError extends Error {
   constructor(message: string, options?: ErrorOptions) {

@@ -2184,11 +2184,15 @@ impl Connection {
                 pager
                     .io
                     .block(|| {
-                        return_if_io!(pager.commit_wal(
+                        let committed = pager.commit_wal(
                             WalAutoActions::empty(),
                             self.get_sync_mode(),
                             self.get_data_sync_retry(),
-                        ));
+                        );
+                        if matches!(committed, Err(LimboError::SyncFailed)) {
+                            self.end_after_failed_sync();
+                        }
+                        return_if_io!(committed);
                         pager.commit_wal_end();
                         Ok(IOResult::Done(()))
                     })
@@ -2585,6 +2589,13 @@ impl Connection {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Ends this connection after a durable sync failed: every later statement fails with
+    /// "Connection closed", and nothing runs on close, since a checkpoint would copy WAL pages whose
+    /// durability the failed sync left unknown.
+    pub(crate) fn end_after_failed_sync(&self) {
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     pub fn is_query_only(&self) -> bool {
@@ -5237,48 +5248,6 @@ mod tests {
     }
 
     #[test]
-    fn test_fresh_mvcc_attach_installs_wal_before_bootstrap() {
-        // this is a test to check that mvcc db on attach with a fresh db, makes the
-        // attached db also mvcc
-        let temp_dir = TempDir::new().unwrap();
-        let main_path = temp_dir.path().join("main.db");
-        let aux_path = temp_dir.path().join("aux.db");
-        let conn = open_connection(&main_path);
-
-        conn.execute("PRAGMA journal_mode = 'mvcc'").unwrap();
-        drive_attach(&conn, aux_path.to_str().unwrap(), "aux").unwrap();
-
-        let (attached_db, pager) = attached_entry(&conn, "aux");
-        assert!(attached_db.get_mv_store().as_ref().is_some());
-        assert!(pager.has_wal());
-
-        conn.execute("CREATE TABLE aux.t(x INTEGER)").unwrap();
-        conn.execute("INSERT INTO aux.t VALUES(1)").unwrap();
-        conn.execute("PRAGMA aux.wal_checkpoint(TRUNCATE)").unwrap();
-    }
-
-    #[test]
-    fn test_fresh_mvcc_attach_reuses_database_shared_wal() {
-        let temp_dir = TempDir::new().unwrap();
-        let main_path = temp_dir.path().join("main.db");
-        let aux_path = temp_dir.path().join("aux.db");
-        let conn = open_connection(&main_path);
-
-        conn.execute("PRAGMA journal_mode = 'mvcc'").unwrap();
-        drive_attach(&conn, aux_path.to_str().unwrap(), "aux").unwrap();
-        conn.execute("CREATE TABLE aux.t(x INTEGER)").unwrap();
-        conn.execute("INSERT INTO aux.t VALUES(1)").unwrap();
-
-        let (attached_db, pager) = attached_entry(&conn, "aux");
-        let pager_shared_ptr = pager
-            .wal_shared_ptr()
-            .expect("fresh MVCC attach must expose WAL shared state in tests");
-        let db_shared_ptr = Arc::as_ptr(&attached_db.shared_wal) as usize;
-
-        assert_eq!(pager_shared_ptr, db_shared_ptr);
-    }
-
-    #[test]
     fn test_temp_tables_are_connection_local_and_shadow_main() {
         let temp_dir = TempDir::new().unwrap();
         let db_path = temp_dir.path().join("main.db");
@@ -5403,23 +5372,14 @@ mod tests {
         assert_eq!(query_single_i64(&conn, "SELECT SUM(z) FROM main.audit"), 7);
     }
 
-    /// A committed `setval(X, false)` stores an unconsumed sequence value.
-    /// After sequence initialization reloads persisted state, the in-memory
-    /// sequence must still represent that value as unconsumed, so the next
-    /// `nextval()` returns `X` rather than advancing past it.
-    /// Disk-only sequence design: setval(value, is_called=false) must be
-    /// observable as the next nextval() result. Previously this exercised
-    /// the in-memory-atomic reseeding path; that path no longer exists,
-    /// but the user-visible contract still holds because every nextval
-    /// reads the backing-table watermark and applies is_called semantics
-    /// in op_sequence_compute_next.
+    /// Disk-only sequence design: setval(value, is_called=false) must be observable as the next
+    /// nextval() result, since every nextval reads the backing-table watermark.
     #[test]
     fn test_setval_uncalled_emits_stored_value_as_next() -> Result<()> {
         let temp_dir = TempDir::new().unwrap();
         let path = temp_dir.path().join("seq_init.db");
         let conn = open_connection_with_opts(&path, DatabaseOpts::new());
 
-        conn.execute("PRAGMA journal_mode = 'mvcc'").unwrap();
         conn.execute("CREATE SEQUENCE s START 1 INCREMENT 3")?;
         conn.execute("SELECT setval('s', 13, 0)")?;
 

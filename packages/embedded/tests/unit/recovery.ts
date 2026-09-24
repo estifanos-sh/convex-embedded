@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   WAL_WRITE_IDLE_MS,
+  WAL_WRITE_STEP_FRAMES,
   Recovery,
   RECOVERY_IDLE_MS,
   type RecoveryOptions,
@@ -179,11 +180,12 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
     },
     store: {
       wal: {
-        write:
-          options.checkpoint ??
-          (async () => {
-            calls.push("wal-write");
-          }),
+        bounded: {
+          write: async () => {
+            await (options.checkpoint ?? (async () => void calls.push("wal-write")))();
+            return { frames: 0, remaining: 0 };
+          },
+        },
       },
     },
   });
@@ -231,6 +233,46 @@ describe("Recovery", () => {
       "wal-write",
       "wal-write",
     ]);
+    recovery.close();
+  });
+
+  test("a checkpoint drains the log in bounded steps, one store job and one span each", async () => {
+    const remaining = [700, 450, 200, 0];
+    const bounds: number[] = [];
+    const spans: unknown[] = [];
+    const worker = withRemote({
+      page: {
+        frame: () => undefined,
+        observed: () => true,
+        settled: () => undefined,
+        span: (span) => {
+          if (span.name === "store.checkpoint" && span.end !== undefined)
+            spans.push(span.attributes);
+        },
+      },
+      store: {
+        wal: {
+          bounded: {
+            write: async (frames: number) => {
+              bounds.push(frames);
+              return { frames: 250, remaining: remaining.shift() ?? 0 };
+            },
+          },
+        },
+      },
+    });
+    const recovery = new Recovery(worker, () => undefined);
+
+    recovery.changed(true);
+    await vi.waitFor(() => expect(spans).toHaveLength(4));
+
+    expect(bounds).toEqual([
+      WAL_WRITE_STEP_FRAMES,
+      WAL_WRITE_STEP_FRAMES,
+      WAL_WRITE_STEP_FRAMES,
+      WAL_WRITE_STEP_FRAMES,
+    ]);
+    expect(spans.at(-1)).toEqual({ frames: 250, remaining: 0 });
     recovery.close();
   });
 

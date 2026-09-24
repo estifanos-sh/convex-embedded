@@ -498,6 +498,15 @@ fn wal_write(host: &host::StoreHost, _request: &Request) -> BridgeResult<Respons
     unit()
 }
 
+fn wal_write_bounded(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
+    let (frames,): (u64,) = wire::payload(request)?;
+    let written = host.run(move |store| store.wal().write_bounded(frames))?;
+    Response::value(&serde_json::json!({
+        "frames": written.frames,
+        "remaining": written.remaining,
+    }))
+}
+
 fn wal_fence_write(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
     host.run(|store| store.wal().fence_write())?;
     unit()
@@ -693,6 +702,7 @@ fn mutation_record(value: &storage::MutationRecord) -> serde_json::Value {
             storage::MutationStatus::Accepted => "accepted",
             storage::MutationStatus::Committed => "committed",
             storage::MutationStatus::Failed => "failed",
+            storage::MutationStatus::Rejected => "rejected",
         },
     }))
 }

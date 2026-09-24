@@ -315,6 +315,7 @@ fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
             expected_commit_seq: local_commit.commit_seq,
             now_ms: 10,
             outcome: storage::RemoteSettlementOutcome::Rejected {
+                rejection: storage::Rejection::Rejected,
                 schedules: Vec::new(),
                 targets: vec![storage::RemoteRowTarget {
                     table: "issues".to_owned(),

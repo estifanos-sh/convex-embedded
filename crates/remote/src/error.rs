@@ -10,6 +10,9 @@ pub enum RemoteError {
     Command(String),
     #[error("remote deployment mismatch: {0}")]
     DeploymentMismatch(String),
+    /// The resident actor ended with this error or panic while the caller's command was queued.
+    #[error("remote actor exited: {}", .0.message)]
+    Exited(crate::RemoteExit),
     #[error("invalid remote config: {0}")]
     InvalidConfig(String),
     #[error("remote task failed: {0}")]
@@ -53,6 +56,7 @@ impl RemoteError {
         match self {
             Self::Storage(error) => error.code(),
             Self::DeploymentMismatch(_) => "EMBEDDED_PROTOCOL_MISMATCH",
+            Self::Exited(exit) => exit.code,
             _ => "EMBEDDED_REPLICATION",
         }
     }

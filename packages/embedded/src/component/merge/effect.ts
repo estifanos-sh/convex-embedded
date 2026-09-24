@@ -235,7 +235,8 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     groups: readonly Placed[],
     appendCursor?: MutationCtx["db"]["vars"]["commitTs"],
   ): Promise<void> {
-    for (const { groupId, height, known } of groups) {
+    const written = new Set<string>();
+    for (const { groupId, height, known, root, context } of groups) {
       await this.ctx.db.insert("groups", {
         fieldId: field._id,
         epoch: field.epoch,
@@ -244,8 +245,25 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         height,
         operations: [...known.operations],
         digest: known.digest,
+        root,
         ...(appendCursor === undefined ? {} : { appendCursor }),
       });
+      if (written.has(root)) continue;
+      written.add(root);
+      const held = await this.ctx.db
+        .query("contexts")
+        .withIndex("by_fieldid_and_epoch_and_root", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("root", root),
+        )
+        .first();
+      if (held === null) {
+        await this.ctx.db.insert("contexts", {
+          fieldId: field._id,
+          epoch: field.epoch,
+          root,
+          leaves: context.encode().slice().buffer,
+        });
+      }
     }
   }
 

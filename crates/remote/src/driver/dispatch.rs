@@ -194,6 +194,12 @@ impl PushLane {
             if self.replay_write(session, &inflight.envelope, &result)? {
                 continue;
             }
+            if let Some(consumed_seq) = replay_reclaimed(&result) {
+                tick.merge(Self::reclaim(session, consumed_seq, hosted_ms)?);
+                self.last_reported_consumed_seq = None;
+                self.replay = self.replay.discard_window();
+                continue;
+            }
             let (settlement, outcome) = self.complete(
                 session,
                 *inflight.envelope,
@@ -665,6 +671,23 @@ fn is_unresolved_local_id(text: &str) -> bool {
     match text.split_once('|') {
         Some((table, suffix)) => !suffix.is_empty() && is_local_id_table(table),
         None => false,
+    }
+}
+
+/// The consumed sequence a deployment named when it refused a replay it had already reclaimed.
+fn replay_reclaimed(result: &FunctionResult) -> Option<i64> {
+    let FunctionResult::ConvexError(error) = result else {
+        return None;
+    };
+    let Value::Object(fields) = &error.data else {
+        return None;
+    };
+    if fields.get("code") != Some(&Value::String("EMBEDDED_REPLAY_RECLAIMED".to_owned())) {
+        return None;
+    }
+    match fields.get("consumedSeq")? {
+        Value::Int64(consumed_seq) if *consumed_seq >= 0 => Some(*consumed_seq),
+        _ => None,
     }
 }
 

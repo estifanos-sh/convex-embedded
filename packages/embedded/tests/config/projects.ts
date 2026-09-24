@@ -105,6 +105,21 @@ export const gauntletProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+/**
+ * The hosted cost table at the retained-history heights a profiling run sizes. The default server
+ * lane runs the same file at its built-in height, so every counted gate in it holds there too.
+ */
+export const costProject = {
+  test: {
+    env: { EMBEDDED_HOSTED_COST_HEIGHTS: "256,1024" },
+    environment: "node",
+    fileParallelism: false,
+    include: ["tests/server/hosted-cost.ts"],
+    name: "cost",
+    setupFiles: ["tests/testkit/matchers.ts"],
+  },
+} satisfies TestProjectInlineConfiguration;
+
 export const soakProject = {
   test: {
     environment: "node",

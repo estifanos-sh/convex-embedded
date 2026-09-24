@@ -533,12 +533,23 @@ export class Coordinator {
     await this.promotion?.catch(() => undefined);
     const leader = this.state.kind === "leader" ? this.state.leader : undefined;
     this.state = { kind: "closed" };
-    await leader?.close().catch(() => undefined);
+    // The leader's close fences the store's deferred sync and runs its shutdown checkpoint; its
+    // failure is what the close request answers, after the rest of the worker is torn down.
+    const closed = await leader?.close().then(
+      () => undefined,
+      (error: unknown) => ({ error }),
+    );
     this.rejectAll(new Error("ConvexEmbeddedClient has been closed."));
     this.control?.close();
     this.inbox?.close();
     this.lease.resolve();
-    if (this.closeRequestId !== undefined) this.post({ id: this.closeRequestId, op: "result" });
+    if (this.closeRequestId !== undefined) {
+      this.post(
+        closed === undefined
+          ? { id: this.closeRequestId, op: "result" }
+          : { error: serializeError(closed.error), id: this.closeRequestId, op: "result" },
+      );
+    }
     this.global.close?.();
   }
 

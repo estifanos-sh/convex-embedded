@@ -34,14 +34,16 @@ mod change;
 pub use change::{touched_containers, ChangeBaseline, Changes};
 mod container;
 mod context;
+mod contributions;
 pub use context::empty_context_root;
 mod fold;
 mod group;
 mod materialized;
 pub use materialized::{
-    Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
-    MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
-    MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan, MaterializedTreeEntry,
+    Discard, Disposition, Materialized, MaterializedCellEntry, MaterializedContribution,
+    MaterializedDiscard, MaterializedMapEntry, MaterializedPositionAnchor,
+    MaterializedSequenceEntry, MaterializedSetEntry, MaterializedTextMark, MaterializedTextScalar,
+    MaterializedTextSpan, MaterializedTreeEntry,
 };
 pub use text_scalars::MarkedScalars;
 mod names;
@@ -55,9 +57,11 @@ mod text_mark_index;
 mod text_marks;
 mod text_order;
 mod text_scalars;
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 mod text_work;
 pub use text_cursor::TextCursor;
+#[cfg(any(test, feature = "testkit"))]
+pub use text_work::Spent as Work;
 mod transaction;
 pub use transaction::EngineTxn;
 mod tree;
@@ -71,6 +75,7 @@ use sequence::SequenceState;
 use state::{CellState, CountState, MapState, SetState};
 use text::{MarkWindow, TextSegment, TextState};
 use tree::TreeState;
+use view::{Author, Controls};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainerActivity {
@@ -405,6 +410,9 @@ pub struct Engine {
     symbolic_names: bool,
     /// The winning `GroupVisibilityAssign` per target group.
     controls: PersistentMap<String, (Priority, bool)>,
+    /// Every visibility assignment per target group, so an author's view of a group is decided by
+    /// the assignments that author had merged.
+    assignments: Controls,
     /// Groups whose operations are currently counted.
     registered: PersistentSet<String>,
     coverage: PersistentMap<String, Vec<String>>,
@@ -452,6 +460,7 @@ impl Engine {
             order: PersistentVector::new(),
             symbolic_names: false,
             controls: PersistentMap::new(),
+            assignments: Controls::new(),
             registered: PersistentSet::new(),
             coverage: PersistentMap::new(),
             windows: PersistentMap::new(),
@@ -489,6 +498,28 @@ impl Engine {
     #[must_use]
     pub fn context_root(&self) -> Option<[u8; 32]> {
         self.context.root()
+    }
+
+    /// How many context roots this engine has digested, verifying groups or answering
+    /// [`Self::context_root`]: a replay of groups already verified digests none.
+    #[must_use]
+    pub fn roots_derived(&self) -> usize {
+        self.context.digests()
+    }
+
+    /// The read work a text or tree container has spent since last asked, clearing it: what a
+    /// cost gate counts in place of time.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn work(&self, container_id: &str) -> Option<Work> {
+        match &self.slots.get(container_id)?.out {
+            KindState::Text(state) => Some(state.work().take()),
+            KindState::Tree(state) => Some(Work {
+                visits: state.take_work(),
+                ..Work::default()
+            }),
+            _ => None,
+        }
     }
 
     /// The leaves [`Self::context_root`] digests, for the frame that commits to it.

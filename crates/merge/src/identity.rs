@@ -244,7 +244,8 @@ impl OperationId {
         Self(bytes)
     }
 
-    pub(crate) fn group(&self) -> GroupId {
+    #[must_use]
+    pub fn group(&self) -> GroupId {
         let mut group = [0; GROUP_BYTES];
         group.copy_from_slice(&self.0[..GROUP_BYTES]);
         GroupId(group)

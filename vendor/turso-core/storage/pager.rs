@@ -5,7 +5,7 @@ use crate::io::FileSyncType;
 use crate::io::WriteBatch;
 use crate::storage::btree::PinGuard;
 use crate::storage::subjournal::Subjournal;
-use crate::storage::wal::{CheckpointLockSource, PreparedFrames};
+use crate::storage::wal::{CheckpointOperation, PreparedFrames};
 use crate::storage::{
     buffer_pool::BufferPool,
     database::DatabaseStorage,
@@ -1026,10 +1026,15 @@ struct CheckpointState {
     failed_io: Option<(Completion, LimboError)>,
     /// The checkpoint result, set after WAL checkpoint completes
     result: Option<CheckpointResult>,
-    /// The checkpoint mode, used to determine if WAL truncation is needed
-    mode: Option<CheckpointMode>,
-    /// The checkpoint state machine should acquire the lock or use the one by caller
-    lock_source: CheckpointLockSource,
+    /// The operation in flight: its mode decides WAL truncation, and it owns the locks the
+    /// retained IO of a failed drain must keep.
+    operation: Option<CheckpointOperation>,
+}
+
+impl CheckpointState {
+    fn mode(&self) -> Option<CheckpointMode> {
+        self.operation.map(CheckpointOperation::mode)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1045,7 +1050,7 @@ enum CheckpointPhase {
     #[default]
     NotCheckpointing,
     Checkpoint {
-        mode: CheckpointMode,
+        operation: CheckpointOperation,
         sync_mode: crate::SyncMode,
         clear_page_cache: bool,
     },
@@ -3102,18 +3107,22 @@ impl Pager {
                         Err(err) => {
                             tracing::debug!("auto-checkpoint failed: {err}");
                             complete_commit();
-                            self.cleanup_after_auto_checkpoint_failure();
+                            self.cleanup_after_checkpoint_failure();
                         }
                     }
                     self.clear_savepoints()?;
                     return Ok(IOResult::Done(()));
                 }
                 _ => {
-                    return_if_io!(self.commit_wal(
+                    let committed = self.commit_wal(
                         connection.wal_auto_actions(),
                         connection.get_sync_mode(),
                         connection.get_data_sync_retry(),
-                    ));
+                    );
+                    if matches!(committed, Err(LimboError::SyncFailed)) {
+                        connection.end_after_failed_sync();
+                    }
+                    return_if_io!(committed);
 
                     let schema_did_change = match connection.get_tx_state() {
                         TransactionState::Write { schema_did_change } => schema_did_change,
@@ -4095,6 +4104,16 @@ impl Pager {
         result
     }
 
+    /// Whether this pager's commit is waiting on a durable WAL sync that has failed.
+    pub(crate) fn commit_sync_failed(&self) -> bool {
+        let info = self.commit_info.read();
+        info.state == CommitState::WaitSync
+            && info
+                .completions
+                .iter()
+                .any(|completion| completion.finished() && !completion.succeeded())
+    }
+
     pub fn commit_wal_end(&self) {
         self.commit_info.write().reset();
     }
@@ -4367,7 +4386,13 @@ impl Pager {
                             && (wal.is_dirty()
                                 || !self.commit_info.read().prepared_frames.is_empty()) =>
                         {
-                            let sync_c = wal.sync(self.get_sync_type())?;
+                            let sync_c = wal.sync(self.get_sync_type()).map_err(|error| {
+                                if data_sync_retry {
+                                    return error;
+                                }
+                                tracing::error!("fsync submission error: {error:?}");
+                                LimboError::SyncFailed
+                            })?;
                             self.commit_info.write().completions.push(sync_c.clone());
                             Some(sync_c)
                         }
@@ -4385,10 +4410,8 @@ impl Pager {
                             commit_info.prepared_frames.clear();
 
                             if !data_sync_retry {
-                                panic!(
-                                    "fsync error (data_sync_retry=off): {:?}",
-                                    sync_c.get_error()
-                                );
+                                tracing::error!("fsync error: {:?}", sync_c.get_error());
+                                return Err(LimboError::SyncFailed);
                             }
                             return Err(LimboError::CompletionError(CompletionError::IOError(
                                 std::io::ErrorKind::Other,
@@ -4548,31 +4571,18 @@ impl Pager {
         )
     }
 
-    fn reset_checkpoint_state(&self) {
-        self.clear_checkpoint_state();
-        self.commit_info.write().state = CommitState::PrepareWal;
-    }
-
-    /// Reset checkpoint state machine to initial state.
-    /// Use this to clean up after a failed explicit checkpoint (PRAGMA wal_checkpoint).
-    pub fn clear_checkpoint_state(&self) {
-        let mut state = self.checkpoint_state.write();
-        state.phase = CheckpointPhase::NotCheckpointing;
-        state.result = None;
-        state.mode = None;
-        state.lock_source = CheckpointLockSource::Acquire;
-        state.failed_io = None;
-        state.leased_io = None;
-    }
-
-    /// Clean up after a auto-checkpoint failure.
-    /// Auto-checkpoint executed outside of the main transaction - so WAL transaction was already finalized
-    pub fn cleanup_after_auto_checkpoint_failure(&self) {
-        self.cleanup_after_checkpoint_failure();
-    }
-
+    /// Returns the checkpoint state machine to idle after a failed checkpoint, explicit or
+    /// automatic, and releases the WAL's checkpoint guard.
     pub fn cleanup_after_checkpoint_failure(&self) {
-        self.reset_checkpoint_state();
+        {
+            let mut state = self.checkpoint_state.write();
+            state.phase = CheckpointPhase::NotCheckpointing;
+            state.result = None;
+            state.operation = None;
+            state.failed_io = None;
+            state.leased_io = None;
+        }
+        self.commit_info.write().state = CommitState::PrepareWal;
         if let Some(wal) = self.wal.as_ref() {
             wal.abort_checkpoint();
         }
@@ -4581,7 +4591,7 @@ impl Pager {
     fn next_post_sync_checkpoint_phase(&self, clear_page_cache: bool) -> CheckpointPhase {
         let state = self.checkpoint_state.read();
         let result = state.result.as_ref().expect("result should be set");
-        let mode = state.mode.expect("mode should be set");
+        let mode = state.mode().expect("mode should be set");
         if result.wal_checkpoint_backfilled > 0
             && !matches!(
                 mode,
@@ -4606,14 +4616,14 @@ impl Pager {
     }
 
     #[instrument(skip_all, level = Level::DEBUG, name = "pager_checkpoint",)]
-    /// Checkpoint the WAL to the database file (if needed).
-    /// Args:
-    /// - mode: The checkpoint mode to use (PASSIVE, FULL, RESTART, TRUNCATE)
+    /// The one checkpoint entry. `operation` is a mode (PASSIVE, FULL, RESTART, TRUNCATE) that
+    /// takes its own locks, or VACUUM's TRUNCATE under the locks VACUUM holds. IO it yields is
+    /// leased to the checkpoint owner so the database outlives it.
     /// - sync_mode: The fsync mode to use (OFF, NORMAL, FULL)
     /// - clear_page_cache: Whether to clear the page cache after checkpointing
     pub fn checkpoint(
         &self,
-        mode: CheckpointMode,
+        operation: impl Into<CheckpointOperation>,
         sync_mode: crate::SyncMode,
         clear_page_cache: bool,
     ) -> Result<IOResult<CheckpointResult>> {
@@ -4625,7 +4635,7 @@ impl Pager {
         }
         let owner = self.acquire_checkpoint_owner()?;
         self.retain_checkpoint_io(
-            self.checkpoint_inner(mode, sync_mode, clear_page_cache, CheckpointLockSource::Acquire),
+            self.checkpoint_inner(operation.into(), sync_mode, clear_page_cache),
             owner,
         )
     }
@@ -4694,38 +4704,12 @@ impl Pager {
         }
     }
 
-    pub fn vacuum_checkpoint_with_held_lock(
-        &self,
-        sync_mode: crate::SyncMode,
-        clear_page_cache: bool,
-    ) -> Result<IOResult<CheckpointResult>> {
-        #[cfg(feature = "test_helper")]
-        self.checkpoint_hook(CheckpointHookPhase::Entry);
-        let _handoff = self.checkpoint_handoff.lock();
-        if let Some(completion) = self.pending_checkpoint_io() {
-            return Ok(IOResult::IO(IOCompletions::Single(completion)));
-        }
-        let owner = self.acquire_checkpoint_owner()?;
-        self.retain_checkpoint_io(
-            self.checkpoint_inner(
-                CheckpointMode::Truncate {
-                    upper_bound_inclusive: None,
-                },
-                sync_mode,
-                clear_page_cache,
-                CheckpointLockSource::HeldByCaller,
-            ),
-            owner,
-        )
-    }
-
     #[aristo::intent("The nbackfills counter advances after frames are durable, so recovery never replays already-checkpointed frames\n", id = "aristos:wal_nbackfills_orders_with_recovery", verify = "full", parent = "wal_protocol_correctness")]
     fn checkpoint_inner(
         &self,
-        mode: CheckpointMode,
+        operation: CheckpointOperation,
         sync_mode: crate::SyncMode,
         clear_page_cache: bool,
-        lock_source: CheckpointLockSource,
     ) -> Result<IOResult<CheckpointResult>> {
         if let Some((completion, error)) = &self.checkpoint_state.read().failed_io {
             if !completion.finished() {
@@ -4748,25 +4732,19 @@ impl Pager {
                 CheckpointPhase::NotCheckpointing => {
                     let mut state = self.checkpoint_state.write();
                     state.phase = CheckpointPhase::Checkpoint {
-                        mode,
+                        operation,
                         sync_mode,
                         clear_page_cache,
                     };
-                    state.mode = Some(mode);
-                    state.lock_source = lock_source;
+                    state.operation = Some(operation);
                 }
                 CheckpointPhase::Checkpoint {
-                    mode,
+                    operation,
                     sync_mode,
                     clear_page_cache,
                 } => {
-                    let checkpoint_lock_source = self.checkpoint_state.read().lock_source;
-                    let res = return_if_io!(match checkpoint_lock_source {
-                        CheckpointLockSource::Acquire => wal.checkpoint(self, mode, sync_mode),
-                        CheckpointLockSource::HeldByCaller => {
-                            wal.vacuum_checkpoint_with_held_lock(self, sync_mode)
-                        }
-                    });
+                    let mode = operation.mode();
+                    let res = return_if_io!(wal.checkpoint(self, operation, sync_mode));
                     let mut state = self.checkpoint_state.write();
                     if matches!(mode, CheckpointMode::Truncate { .. })
                         // `should_truncate` will be true for successful truncate checkpoint
@@ -4798,7 +4776,7 @@ impl Pager {
                     let should_skip_truncate_db_file = {
                         let state = self.checkpoint_state.read();
                         turso_assert!(
-                            matches!(state.mode, Some(CheckpointMode::Truncate { .. })),
+                            matches!(state.mode(), Some(CheckpointMode::Truncate { .. })),
                             "mode should be truncate in CheckpointPhase::TruncateDbFile"
                         );
                         let result = state.result.as_ref().expect("result should be set");
@@ -4910,7 +4888,7 @@ impl Pager {
                     wal.restart_after_checkpoint(
                         state.result.as_ref().expect("result should be set"),
                     )?;
-                    state.phase = if matches!(state.mode, Some(CheckpointMode::Truncate { .. })) {
+                    state.phase = if matches!(state.mode(), Some(CheckpointMode::Truncate { .. })) {
                         CheckpointPhase::TruncateWalFile { clear_page_cache }
                     } else {
                         CheckpointPhase::Finalize { clear_page_cache }
@@ -5014,7 +4992,7 @@ impl Pager {
                     wal.publish_backfill(max_frame);
                     let next_phase = {
                         let state = self.checkpoint_state.read();
-                        if matches!(state.mode, Some(CheckpointMode::Truncate { .. })) {
+                        if matches!(state.mode(), Some(CheckpointMode::Truncate { .. })) {
                             CheckpointPhase::TruncateWalFile { clear_page_cache }
                         } else {
                             CheckpointPhase::Finalize { clear_page_cache }
@@ -5029,7 +5007,7 @@ impl Pager {
                     let need_wal_truncate = {
                         let state = self.checkpoint_state.read();
                         turso_assert!(
-                            matches!(state.mode, Some(CheckpointMode::Truncate { .. })),
+                            matches!(state.mode(), Some(CheckpointMode::Truncate { .. })),
                             "mode should be truncate in CheckpointPhase::TruncateWalFile"
                         );
                         let result = state.result.as_ref().expect("result should be set");
@@ -5056,8 +5034,7 @@ impl Pager {
                     let mut state = self.checkpoint_state.write();
                     let mut res = state.result.take().expect("result should be set");
                     state.phase = CheckpointPhase::NotCheckpointing;
-                    state.mode = None;
-                    state.lock_source = CheckpointLockSource::Acquire;
+                    state.operation = None;
                     state.leased_io = None;
 
                     // Clear page cache only if requested (explicit checkpoints do this, auto-checkpoint does not)
@@ -5156,7 +5133,8 @@ impl Pager {
             // fsync the wal syncronously before beginning checkpoint
             let c = wal.sync(self.get_sync_type())?;
             if let Err(error) = self.io.wait_for_completion(c.clone()) {
-                let completion = wal.checkpoint_barrier(c, None, database.clone(), false);
+                let completion =
+                    wal.checkpoint_barrier(c, None, database.clone(), CheckpointOperation::TRUNCATE);
                 if let Err(drain_error) = self.io.drain_completions(std::slice::from_ref(&completion)) {
                     tracing::error!("Shutdown WAL sync drain failed: {drain_error}");
                 }
@@ -5206,9 +5184,8 @@ impl Pager {
                 Ok(IOResult::Done(result)) => return Ok(result),
                 Ok(IOResult::IO(IOCompletions::Single(completion))) => {
                     if let Err(error) = self.io.wait_for_completion(completion.clone()) {
-                        let (completion, error) = self.retain_failed_checkpoint_io(
-                            completion, error, database.clone(), false,
-                        );
+                        let (completion, error) =
+                            self.retain_failed_checkpoint_io(completion, error, database.clone());
                         if !completion.finished() {
                             if let Err(drain_error) =
                                 self.io.drain_completions(std::slice::from_ref(&completion))
@@ -5229,17 +5206,19 @@ impl Pager {
         }
     }
 
+    /// Keeps a failed checkpoint's outstanding IO, and every guard its operation owns, until the
+    /// IO settles; later checkpoint calls yield that IO and then report `error`.
     pub(crate) fn retain_failed_checkpoint_io(
         &self,
         completion: Completion,
         error: LimboError,
         database: Arc<crate::Database>,
-        vacuum: bool,
     ) -> (Completion, LimboError) {
         let mut state = self.checkpoint_state.write();
         if state.failed_io.is_none() {
+            let operation = state.operation.expect("a failed checkpoint names its operation");
             let barrier = self.wal.as_ref().expect("checkpoint requires WAL")
-                .checkpoint_barrier(completion, state.result.take(), database, vacuum);
+                .checkpoint_barrier(completion, state.result.take(), database, operation);
             state.failed_io = Some((barrier, error));
         }
         state.failed_io.as_ref().expect("failed checkpoint retains IO").clone()

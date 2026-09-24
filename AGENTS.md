@@ -129,6 +129,37 @@ authorization view of one update, decoded from the same bytes that are forwarded
 pages the operations the field holds but cannot render, each with its typed `InertReason`,
 including tree placements the cycle law discarded (`treeCycle`), whose node renders at its next
 candidate.
+A `contribution` is one retained assignment to a slot: a cell, or one map key. A slot keeps every
+contribution, and `operation.list` pages them in the default projection's priority order, each with
+its own `disposition`, decided per contribution and never by the page it lands on: `current` (the
+projection renders it), `concurrent` (maximal: no live contribution's author saw it, and the
+projection prefers another), `replaced` (a live contribution's author saw it), or `retracted` (a
+retraction covers it). `operation.list({ maximal: true })` pages only the `current` and
+`concurrent` ones: the slot's conflict. `field.operation.get` answers one operation token of the
+field, and `field.operation.replacement.list` pages the contributions that directly replaced it:
+each saw it, and saw no other contribution that saw it. Every page carries a sealed `basis` naming
+the slot's maximal contributions, the same on every page of every listing of the slot, and `total`
+counts the listing, so a page is complete only when it holds `total` entries. A basis survives
+writes to other slots and goes stale when the slot's maximal set changes. A resolution is an
+ordinary `assign` in a later group that names the `basis` it read; authoring refuses it unless the
+slot's maximal set is still exactly that basis, and a contribution that arrives after the
+resolution was authored stays maximal beside it. The basis check is authoring-local and never a
+hosted requirement: the group's causal context already names what its author saw, and a
+contribution it did not see stays maximal by the merge law, so a host enforcing the basis would add
+nothing. A resolution never republishes an existing dynamic container: a nested value is created
+again in the resolving group. A contribution's provenance is its group: listings carry `groupId`,
+never an actor or replica identity, and whether the application authorized a group is its
+settlement, not a disposition; a rejected group's contributions leave every listing with it. The
+author of a replaced contribution reads it as every reader does: `replaced`, with its replacement
+links and unchanged payload, and `current` or `concurrent` again if its replacers are undone. A
+placement slot is one element or node: its insert and every move of it, listed by the handle's
+`operation.list({ id })`; the placement it renders at is `current`, and a tree placement the cycle
+law refused, or a move of a node no insert introduces, is `discarded`. A text-mark slot is one
+scalar and key, and is not listed yet: its conflict is the covering marks the scalar's key has,
+derived per scalar from the mark index and bounded by those marks, never kept per slot, and a
+mark's disposition is decided per scalar, so one mark can be `current` on one scalar and `replaced`
+on the next. The default projection's total priority is a separate decision, and conflict facts
+never change it.
 A `Transaction` is the atomic boundary across several fields and rows:
 `transaction.stage(field, plan)` authors one group per field without applying it, and
 `transaction.commit(mutation, args)` runs one application mutation that forwards every staged
@@ -146,15 +177,42 @@ Public causal identities and container references are opaque, copy-owned, field-
 values. They are checked at runtime as well as by their TypeScript brands. A value from another
 field, epoch, container, or kind rejects. `bigint` carries exact counts and ordered indexes;
 bounded offsets and page sizes are safe integers. A dynamic container is created and published
-exactly once in its creating group, and only within its owning field.
+exactly once in its creating group, and only within its owning field. Its lifecycle laws are
+these:
+
+- Ownership: a container created but not published, published twice, or published under
+  another kind is refused at authoring, and on ingest as `ownerNotUnique` or
+  `referenceKindMismatch`.
+- Retirement: when a container's publishing slot is replaced or retracted, the container goes
+  dormant. An edit its author saw replaced is refused. A concurrent one is held inert as
+  `targetNotLive`, and it renders again if its owner is republished.
+- Dangling: an operation whose target was retracted is inert (`structuralIdentityNotLive`,
+  `unknownReference`). A retracted element still anchors its neighbours.
+- Identity: `move` keeps an element's or node's identity. Concurrent moves converge on one
+  winner, and a cycle is broken by `treeCycle`.
+- Epoch: a restore re-keys content into a new epoch. A token or group from another epoch rejects.
+- Field scope: a token from another field rejects at authoring. A group's bytes carry its epoch
+  but not its field, so nothing yet refuses a foreign group in a local commit (an open
+  violation).
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
-terminal for the handle. Field status describes local lifecycle, draft work, and the current
-error; it is separate from connection status. A rejected group is a `settled` event with
+terminal for the handle; a store's close fences every deferred commit and runs its shutdown
+checkpoint before it resolves, and rejects with either failure instead of dropping it. Field
+status describes local lifecycle, draft work, and the current error; it is separate from
+connection status. A rejected group is a `settled` event with
 `outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
 decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
-and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. Semantic
+and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A set
+member outside the field's declared member validator is refused as `memberSchemaMismatch`, by the
+device store and by the hosted mutation before its update reaches the component. The hosted
+mutation is the enforcement point: it alone holds the application schema, and it is the component's
+only caller, so the component judges causal and structural law and never application schema. A
+write's `Disposition` is its durable lifecycle after any restart: `absent`, `failed`, `queued`
+(committed, its envelope replayed under its `replayId`), `committed` (applied or never
+replicated), or `rejected` with its closed `Rejection` code, which a same-id retry answers instead
+of the local result. A rejected field group moves its field's writer to a fresh actor.
+`docs/content/features/guarantees/+page.md` is the normative matrix for the lifecycle. Semantic
 applicability is not a settlement: an admitted operation that cannot render is inert with a
 typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.
@@ -171,7 +229,14 @@ Applications do not create, persist, or authorize with any of these identities.
 Hosted mutation reclamation is scoped by the server identity and `replicaId`. The replica reports
 monotonic `seenSeq` and `consumedSeq`; a mutation's `consumedSeq` is strictly below its own
 `commitSeq`. Accepted progress prunes only that replica's eligible retained mutations. Replay
-deduplication is keyed by its token hash and validates its fingerprint before reuse.
+deduplication is keyed by its token hash and validates its fingerprint before reuse; past the
+token's TTL a replay is recognized by its `replayId` and logical fingerprint, and a push at or
+below the replica's `consumedSeq` is refused as `EMBEDDED_REPLAY_RECLAIMED`, never run again.
+The refusal names that `consumedSeq`. Only a replica restored from an older copy of its store
+receives it. That replica settles every queued envelope at or below it as rejected
+`EMBEDDED_REPLAY_RECLAIMED`, keeping its local after-images as revisions for the next pull to
+re-root. It then takes a fresh `replicaId` and pushes the rest of its queue under that id. It
+never retries into the refusal.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
 translation paths for retired layouts. The current contract digest and physical layout identity

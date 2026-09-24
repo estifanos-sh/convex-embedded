@@ -11,8 +11,16 @@
 //! The scope binds the epoch and not the field lineage. Lineage binding is the host's admission
 //! guard over published contexts, which is component-side; here both the author and the resolver
 //! are the same local engine, so what the root has to identify is which applied set the author saw.
+//!
+//! A context is also downward closed: every leaf's own context is below it, so one counter per
+//! actor names the author's whole causal past, never a cut that skips an ancestor of a group it
+//! holds. With the actor-chain law this is transitive. The check joins only the cut's heads —
+//! leaves in descending height, skipping one a heavier head's cut already covers — so its work is
+//! the sum of the heads' cut sizes. A cut is interned by the root it digests to, so heads authored
+//! on one clock share one cut, which is joined once. `packages/embedded/src/merge/clock.ts` is the
+//! same law.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use imbl::{HashMap, OrdMap};
 
@@ -36,12 +44,21 @@ pub(super) struct ContextClock {
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
+    /// The root of the context every applied group was authored against; `None` for a group
+    /// that committed to none, whose cut is empty.
+    cuts: HashMap<([u8; 16], u64), Option<[u8; 32]>>,
+    /// Each distinct authored context by its root. A group authored on this whole clock shares
+    /// its map, so a single-writer history stores no cut of its own.
+    contexts: HashMap<[u8; 32], OrdMap<[u8; 16], ActorClockLeaf>>,
+    work: Cell<Work>,
     /// Derived from `leaves` when first asked for: a root is 129 hashes, and a clock that only
     /// ever applies never needs one.
     root: OnceCell<[u8; 32]>,
     /// Cleared by a group whose actor is not a wire identity, because the clock cannot hold it and
     /// a root derived without it would name a set this engine does not actually have.
     usable: bool,
+    /// How many roots this clock has digested: the work a cost gate counts.
+    digests: std::cell::Cell<usize>,
 }
 
 impl ContextClock {
@@ -54,13 +71,26 @@ impl ContextClock {
             scope,
             leaves: OrdMap::new(),
             heights: HashMap::new(),
+            cuts: HashMap::new(),
+            contexts: HashMap::new(),
+            work: Cell::new(Work::default()),
             root: OnceCell::new(),
             usable: true,
+            digests: std::cell::Cell::new(0),
         }
     }
 
     fn current_root(&self) -> [u8; 32] {
-        *self.root.get_or_init(|| digest(&self.scope, &self.leaves))
+        *self.root.get_or_init(|| self.digest(&self.leaves))
+    }
+
+    fn digest(&self, leaves: &OrdMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {
+        self.digests.set(self.digests.get() + 1);
+        digest(&self.scope, leaves)
+    }
+
+    pub(super) fn digests(&self) -> usize {
+        self.digests.get()
     }
 
     /// Resolve the context a group claims: its leaves must all be applied at the heights they
@@ -84,11 +114,14 @@ impl ContextClock {
             }
         }
         let prefix_closed = leaves == self.leaves;
+        if !prefix_closed && !self.closed(&leaves) {
+            return None;
+        }
         if verify {
             let derived = if prefix_closed {
                 self.current_root()
             } else {
-                digest(&self.scope, &leaves)
+                self.digest(&leaves)
             };
             if derived != *root {
                 return None;
@@ -115,8 +148,71 @@ impl ContextClock {
         self.usable.then(|| self.leaves.values().copied().collect())
     }
 
-    /// Fold one applied group into the clock.
-    pub(super) fn apply(&mut self, actor: &str, counter: &str, height: u64) {
+    /// Whether `claimed` is downward closed over the cuts of the groups it names.
+    fn closed(&self, claimed: &OrdMap<[u8; 16], ActorClockLeaf>) -> bool {
+        let mut heads: Vec<&ActorClockLeaf> = claimed.values().collect();
+        heads.sort_by_key(|leaf| std::cmp::Reverse(leaf.terminal_height));
+        let mut covered: std::collections::HashMap<[u8; 16], u64> =
+            std::collections::HashMap::with_capacity(claimed.len());
+        let mut joined = std::collections::HashSet::new();
+        let mut work = self.work.get();
+        work.checks += 1;
+        let closed = heads.into_iter().all(|head| {
+            if covered
+                .get(&head.actor)
+                .is_some_and(|through| *through >= head.through_counter)
+            {
+                return true;
+            }
+            covered.insert(head.actor, head.through_counter);
+            let Some(root) = self.cuts.get(&(head.actor, head.through_counter)) else {
+                return false;
+            };
+            let Some(root) = root else {
+                return true;
+            };
+            if !joined.insert(*root) {
+                return true;
+            }
+            let Some(cut) = self.contexts.get(root) else {
+                return false;
+            };
+            work.heads += 1;
+            work.leaves += cut.len();
+            cut.values().all(|leaf| {
+                if claimed
+                    .get(&leaf.actor)
+                    .is_none_or(|bound| bound.through_counter < leaf.through_counter)
+                {
+                    return false;
+                }
+                let through = covered.entry(leaf.actor).or_insert(leaf.through_counter);
+                *through = (*through).max(leaf.through_counter);
+                true
+            })
+        });
+        self.work.set(work);
+        closed
+    }
+
+    /// The closure work spent so far, and the cut leaves stored.
+    #[cfg(test)]
+    pub(super) fn work(&self) -> Work {
+        Work {
+            stored: self.contexts.values().map(OrdMap::len).sum(),
+            ..self.work.get()
+        }
+    }
+
+    /// Fold one applied group, authored against `claimed` digesting to `root`, into the clock.
+    pub(super) fn apply(
+        &mut self,
+        actor: &str,
+        counter: &str,
+        height: u64,
+        root: Option<[u8; 32]>,
+        claimed: &[ActorClockLeaf],
+    ) {
         if !self.usable {
             return;
         }
@@ -124,6 +220,17 @@ impl ContextClock {
             self.usable = false;
             return;
         };
+        if let Some(root) = root {
+            if !self.contexts.contains_key(&root) {
+                let cut = if self.leaves.values().eq(claimed.iter()) {
+                    self.leaves.clone()
+                } else {
+                    claimed.iter().map(|leaf| (leaf.actor, *leaf)).collect()
+                };
+                self.contexts.insert(root, cut);
+            }
+        }
+        self.cuts.insert((actor, counter), root);
         self.heights.insert((actor, counter), height);
         let leaf = self.leaves.entry(actor).or_insert(ActorClockLeaf {
             actor,
@@ -136,6 +243,16 @@ impl ContextClock {
         }
         self.root = OnceCell::new();
     }
+}
+
+/// Closure work: contexts checked, distinct head cuts joined, and cut leaves visited; `stored` is
+/// the cut leaves the clock holds.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Work {
+    pub(super) checks: usize,
+    pub(super) heads: usize,
+    pub(super) leaves: usize,
+    pub(super) stored: usize,
 }
 
 /// The root a group authored against an empty clock commits to: what a field's first group, and
@@ -162,3 +279,7 @@ fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "closure_scale_tests.rs"]
+mod scale_tests;

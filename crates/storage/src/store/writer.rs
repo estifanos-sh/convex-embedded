@@ -181,6 +181,13 @@ impl Txn<'_> {
         Ok(replica_id)
     }
 
+    pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
+        let replica_id = replica_id_create()?;
+        self.write_replica_for_identity(&self.identity_key.read(), replica_id)?;
+        *self.store().replica_id.lock() = Some(replica_id);
+        Ok(replica_id)
+    }
+
     pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {
         if let Some(replica_id) = *self.store().replica_id.lock() {
             return Ok(replica_id);

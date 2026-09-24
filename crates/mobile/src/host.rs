@@ -177,16 +177,20 @@ impl StoreHost {
 
     fn close(&self) -> BridgeResult<()> {
         let remote_result = self.remote_close();
+        let (closed, close_result) = std::sync::mpsc::channel();
         if let Some(jobs) = lock(&self.jobs).take() {
-            jobs.send(Box::new(|store| {
-                store.wal().write().ok();
+            jobs.send(Box::new(move |store| {
+                closed.send(store.close()).ok();
             }))
-            .ok();
+            .map_err(|_| BridgeError::Host("storage thread stopped before close".to_owned()))?;
         }
         if let Some(thread) = lock(&self.thread).take() {
             thread
                 .join()
                 .map_err(|_| BridgeError::Host("storage thread panicked".to_owned()))?;
+        }
+        if let Ok(result) = close_result.try_recv() {
+            result?;
         }
         remote_result
     }

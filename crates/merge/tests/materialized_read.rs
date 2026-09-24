@@ -231,16 +231,13 @@ fn engine(source: &Source) -> Engine {
     let scenario =
         Scenario::decode_json(&read(&source.scenario)).expect("source scenario is valid");
     assert_eq!(scenario.epoch, source.epoch);
-    let mut engine = Engine::new(&scenario.epoch, &scenario.containers).expect("engine opens");
-    for group_id in &source.delivery {
-        let group = scenario
-            .groups
-            .iter()
-            .find(|group| &group.id == group_id)
-            .expect("delivery group exists");
-        engine.deliver(group).expect("delivery merges");
-    }
-    engine
+    protocol::engine(
+        &scenario.epoch,
+        &scenario.containers,
+        &scenario.groups,
+        &source.delivery,
+    )
+    .expect("delivery merges")
 }
 
 fn canonical(value: &Value) -> CanonicalValue {

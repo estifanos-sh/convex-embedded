@@ -49,13 +49,25 @@ impl EmbeddedStore {
     /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
     /// `selector_key` when the store holds one.
     pub fn open(path: &str, selector_key: &str, identity_key: &str) -> Result<Self, StorageError> {
+        Self::open_on(path, selector_key, identity_key, None)
+    }
+
+    pub(super) fn open_on(
+        path: &str,
+        selector_key: &str,
+        identity_key: &str,
+        io: Option<Arc<dyn turso_core::IO>>,
+    ) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
         #[cfg(not(target_arch = "wasm32"))]
         let owner_lease = owner_lease(path, &path_key)?;
         let driver = {
             let _guard = operation_lock.lock();
-            Driver::open(path)?
+            match io {
+                Some(io) => Driver::open_on(path, io)?,
+                None => Driver::open(path)?,
+            }
         };
         let store = Self {
             instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -87,6 +99,7 @@ impl EmbeddedStore {
             change_baseline_active: Guarded::new(FxHashMap::default()),
             candidate_seed_source: Guarded::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),
+            closed: super::AtomicBool::new(false),
         };
         store.lock().validate_layout()?;
         let meta_table =
@@ -111,6 +124,16 @@ impl EmbeddedStore {
             }
         }
         Ok(store)
+    }
+
+    /// Close the store: every deferred commit is fenced and the shutdown checkpoint runs before
+    /// this returns, and a failure of either is the error. Idempotent and terminal for the handle.
+    pub fn close(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        txn.driver.close(!self.path_key.starts_with(":memory:"))
     }
 
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {

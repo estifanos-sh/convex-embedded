@@ -198,7 +198,7 @@ export interface MutationRecord {
   error?: string;
   mutationId: string;
   result?: string;
-  status: "accepted" | "committed" | "failed";
+  status: "accepted" | "committed" | "failed" | "rejected";
 }
 
 export type StorageRowChange =
@@ -435,9 +435,17 @@ export interface MutationSurface {
   fail(mutationId: string, error: string): Promise<void>;
 }
 
+/** What one bounded WAL write did: frames it backfilled, and frames still in the log. */
+export interface WalWrite {
+  frames: number;
+  remaining: number;
+}
+
 export interface WalSurface {
   fence: { write(): Promise<void> };
   write(): Promise<void>;
+  /** At most `frames` frames of `write`, as one store job; the log truncates once drained. */
+  bounded: { write(frames: number): Promise<WalWrite> };
   /** The store's own demand for a checkpoint, set by the last commit and cleared by `write`. */
   checkpointDue(): boolean;
 }
@@ -598,7 +606,7 @@ export type RemoteMutationSettlement =
       mutationId: string;
       functionName: string;
       outcome: "rejected";
-      code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+      code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE" | "EMBEDDED_REPLAY_RECLAIMED";
       cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */

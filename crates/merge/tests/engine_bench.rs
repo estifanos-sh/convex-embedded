@@ -4,6 +4,8 @@
 //! has already moved past. Rebuilding that view from the history is what made a bold toggle in a
 //! long document cost the whole document.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::time::Instant;
 
 use merge::{
@@ -13,6 +15,58 @@ use merge::{
         Operation, TextMarkAffinity,
     },
 };
+
+thread_local! {
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    static BYTES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts what this thread allocates, so a gate reads the work a delivery did rather than the
+/// time a loaded machine gave it.
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS
+            .try_with(|count| count.set(count.get() + 1))
+            .unwrap_or_default();
+        BYTES
+            .try_with(|bytes| bytes.set(bytes.get() + layout.size() as u64))
+            .unwrap_or_default();
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS
+            .try_with(|count| count.set(count.get() + 1))
+            .unwrap_or_default();
+        BYTES
+            .try_with(|bytes| bytes.set(bytes.get() + new_size as u64))
+            .unwrap_or_default();
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Allocations and allocated bytes on this thread while `run` runs.
+fn counted<R>(run: impl FnOnce() -> R) -> ((u64, u64), R) {
+    let allocations = ALLOCATIONS.with(Cell::get);
+    let bytes = BYTES.with(Cell::get);
+    let result = run();
+    (
+        (
+            ALLOCATIONS.with(Cell::get) - allocations,
+            BYTES.with(Cell::get) - bytes,
+        ),
+        result,
+    )
+}
 
 const A: [u8; 16] = [0xaa; 16];
 const B: [u8; 16] = [0xbb; 16];
@@ -234,14 +288,14 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
             ],
         );
         b_engine.deliver(&marked).expect("b marks");
-        let started = Instant::now();
-        engine.deliver(&marked).expect("a receives b's mark");
-        samples.push(started.elapsed().as_micros());
+        let ((allocations, _), ()) =
+            counted(|| engine.deliver(&marked).expect("a receives b's mark"));
+        samples.push(u128::from(allocations));
         b_engine.deliver(&typed).expect("b receives a's keystroke");
     }
     let p50 = percentile(&mut samples, 50);
     println!(
-        "concurrent mark @ {blocks}x{chars}: p50={p50}us max={}us",
+        "cost matrix: concurrent mark text blocks={blocks}x{chars} allocations p50={p50} max={}",
         percentile(&mut samples, 100)
     );
     p50
@@ -253,7 +307,7 @@ fn a_concurrent_mark_costs_the_same_in_a_document_eight_times_larger() {
     let large = concurrent_marks_cost(200, 40);
     assert!(
         large <= small.max(20) * 2,
-        "a concurrent mark grew with the document: {small}us at 25 blocks, {large}us at 200"
+        "a concurrent mark grew with the document: {small} allocations at 25 blocks, {large} at 200"
     );
 }
 
@@ -444,21 +498,25 @@ fn replaying_a_pasted_document_costs_its_blocks_not_their_square() {
     let cost = |blocks: usize| {
         let history = editor_history(blocks, 16);
         std::thread::spawn(move || {
-            let started = Instant::now();
-            let mut replay = self::engine();
-            for group in &history {
-                replay.deliver(group).expect("replay");
-            }
-            started.elapsed()
+            counted(|| {
+                let mut replay = self::engine();
+                for group in &history {
+                    replay.deliver(group).expect("replay");
+                }
+            })
+            .0
         })
         .join()
         .expect("replay thread")
     };
     let small = cost(125);
     let large = cost(500);
-    println!("editor replay: 125 blocks {small:?}, 500 blocks {large:?}");
+    println!(
+        "cost matrix: replay editor blocks=125 allocations={} bytes={} | blocks=500 allocations={} bytes={}",
+        small.0, small.1, large.0, large.1
+    );
     assert!(
-        large < small * 8,
+        large.0 < small.0 * 8 && large.1 < small.1 * 8,
         "replaying four times the blocks cost more than eight times as much: {small:?} vs {large:?}"
     );
 }

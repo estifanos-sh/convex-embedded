@@ -9,6 +9,7 @@ import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
+import type { PlanValue } from "../../src/merge/plan";
 import type { ContainerRef, PointObservation } from "../../src/merge/binding";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { Update, operationText } from "../../src/merge/frame";
@@ -53,6 +54,7 @@ const rootSchema: StoreSchema = {
         { field: "text", kind: "text" },
         { field: "count", kind: "count" },
         { field: "set", kind: "set", member: { type: "string" } },
+        { field: "bag", kind: "set", member: { type: "any" } },
       ],
     },
   ],
@@ -154,7 +156,7 @@ async function commitRoot(
       {
         table: "roots",
         id: rowId,
-        data: { count: 0, doc: {}, set: [], text: "" },
+        data: { bag: [], count: 0, doc: {}, set: [], text: "" },
         cols: {},
         creationTime: 1,
       },
@@ -485,12 +487,27 @@ describe("native storage details", () => {
     component.replay(staleBytes);
     expect(holds(component, "set", unrelated)).toBe(true);
 
-    const spelled = await other.author((group) =>
+    await expect(
+      other.author((group) => group.set.add({ target: group.root, value: { b: 1, a: 2 } })),
+    ).rejects.toThrow(/memberSchemaMismatch/);
+    expect(await other.root.has({ value: { a: 2, b: 1 } })).toBe(false);
+    const bag = await Field.open<unknown, "set", Value>(
+      native(store),
+      { table: "roots", rowId: rows[1] ?? "", field: "bag", kind: "set" },
+      async (update) => {
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rows[1] ?? ""), "bag", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const spelled = await bag.author((group) =>
       group.set.add({ target: group.root, value: { b: 1, a: 2 } }),
     );
-    const respelled = await other.observation.get({ set: null, member: { a: 2, b: 1 } });
+    const respelled = await bag.observation.get({ set: null, member: { a: 2, b: 1 } });
     expect(respelled.operationId?.key).toBe(spelled.result.key);
-    expect(await other.root.has({ value: { a: 2, b: 1 } })).toBe(true);
+    expect(await bag.root.has({ value: { a: 2, b: 1 } })).toBe(true);
+    await bag.close();
 
     await other.author((group) => {
       group.set.add({ target: group.root, value: "a" });
@@ -1257,7 +1274,7 @@ describe("native storage details", () => {
           {
             table: "roots",
             id: rowId,
-            data: { count: 0, doc: {}, set: [], text: "" },
+            data: { bag: [], count: 0, doc: {}, set: [], text: "" },
             cols: {},
             creationTime: 1,
           },
@@ -1280,6 +1297,104 @@ describe("native storage details", () => {
     await expect(doc.root.get({ key: "missing" })).resolves.toBeNull();
     await doc.close();
     await store.close();
+  });
+
+  test("an empty field on a fresh local row reads as its kind's empty value before any group", async () => {
+    const store = await open(tmp("native_fresh_local_empty.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000013";
+    const mutationId = crypto.randomUUID();
+    await store.commit(
+      {
+        deletes: [],
+        docWrites: [
+          {
+            table: "roots",
+            id: rowId,
+            data: { bag: [], count: 0, doc: {}, set: [], text: "" },
+            cols: {},
+            creationTime: 1,
+          },
+        ],
+        freshIds: [{ table: "roots", id: rowId }],
+      },
+      {
+        changes: "omit",
+        source: "local",
+        mutation: "push",
+        mutationId,
+        push: { json: JSON.stringify({ mutationId, merge: [] }), nowMs: 1 },
+      },
+    );
+    const mapped = "roots|00000000000040008000000000000015";
+    await commitRoot(store, mapped, "roots:fresh-mapped");
+    const empty = [
+      ["doc", {}],
+      ["text", ""],
+      ["count", 0],
+      ["set", []],
+    ] as const;
+    for (const row of [rowId, mapped]) {
+      for (const [field, value] of empty) {
+        const opened = await Field.open(
+          native(store),
+          { table: "roots", rowId: row, field, kind: field },
+          async () => undefined,
+        );
+        expect(await store.merge.value.read({ table: "roots", rowId: row, field })).toEqual(value);
+        await opened.close();
+      }
+      const doc = await Field.open<unknown, "map">(
+        native(store),
+        { table: "roots", rowId: row, field: "doc", kind: "doc" },
+        async () => undefined,
+      );
+      await expect(doc.root.get({ key: "title" })).resolves.toBeNull();
+      await doc.close();
+    }
+    await store.close();
+  });
+
+  test("a field whose history arrives only by a local foreign merge reads the merged value", async () => {
+    const author = await open(tmp("native_foreign_merge_author.db"));
+    const reader = await open(tmp("native_foreign_merge_reader.db"));
+    const rowId = "roots|00000000000040008000000000000014";
+    for (const store of [author, reader]) {
+      await store.setup(rootSchema);
+      await commitRoot(store, rowId, "roots:foreign-merge");
+    }
+    const updates: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(author),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        updates.push(update.slice(0));
+      },
+    );
+    await doc.author((group) => {
+      group.map.assign({ target: group.root, key: "title", value: "shipped" });
+      return null;
+    });
+    const [update] = updates;
+    if (update === undefined) throw new Error("the group was published");
+    const staged = new Staged();
+    const writer = new Writer(reader, tables(rootSchema), new Ids(), staged);
+    await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+    await reader.commit(staged.batch());
+
+    const merged = await Field.open<unknown, "map">(
+      native(reader),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async () => undefined,
+    );
+    expect((await merged.root.get({ key: "title" }))?.value).toBe("shipped");
+    expect(await reader.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual({
+      title: "shipped",
+    });
+    await merged.close();
+    await doc.close();
+    await author.close();
+    await reader.close();
   });
 
   test("the component re-derives a device's text seed longer than one insertion", async () => {
@@ -2699,5 +2814,194 @@ describe("inert operations", () => {
     ]);
     await handle.close();
     await store.close();
+  });
+});
+
+describe("operation provenance", () => {
+  const field = async (name: string, rowId: string) => {
+    const store = await open(tmp(`native_operation_${name}.db`));
+    await store.setup(rootSchema);
+    await commitRoot(store, rowId, `roots:${name}`);
+    const handle = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const title = (value: string) =>
+      handle.author((group) => {
+        group.map.assign({ target: group.root, key: "title", value });
+        return null;
+      });
+    return { store, handle, title };
+  };
+
+  test("a slot's contributions page with provenance, independent dispositions and one basis", async () => {
+    const { store, handle, title } = await field(
+      "provenance",
+      "roots|000000000000400080000000000000c1",
+    );
+    const earlier = await title("first");
+    const later = await title("second");
+    const listing = (cursor: string | null) =>
+      handle.root.operation.list({ key: "title", paginationOpts: { numItems: 1, cursor } });
+    const head = await listing(null);
+    expect(head).toMatchObject({ isDone: false, total: 2n });
+    expect(first(head.page)).toMatchObject({
+      key: "title",
+      value: "second",
+      disposition: "current",
+    });
+    expect(first(head.page).groupId.key).toBe(later.id.key);
+    const tail = await listing(head.continueCursor);
+    expect(tail).toMatchObject({ isDone: true, total: 2n, basis: head.basis });
+    expect(first(tail.page)).toMatchObject({ value: "first", disposition: "replaced" });
+    expect(first(tail.page).groupId.key).toBe(earlier.id.key);
+    for (const entry of [...head.page, ...tail.page]) {
+      await expect(handle.operation.get({ id: entry.operationId })).resolves.toMatchObject({
+        disposition: entry.disposition,
+        value: entry.value,
+      });
+    }
+    const conflict = await handle.root.operation.list({
+      key: "title",
+      maximal: true,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(conflict).toMatchObject({ isDone: true, total: 1n });
+    expect(conflict.basis).toBe(head.basis);
+    await expect(
+      handle.root.operation.list({
+        key: "title",
+        paginationOpts: { numItems: 65, cursor: null },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handle.root.operation.list({
+        key: "title",
+        maximal: true,
+        paginationOpts: { numItems: 1, cursor: head.continueCursor },
+      }),
+    ).rejects.toThrow();
+    await handle.close();
+    await store.close();
+  });
+
+  test("a resolution holds only against the basis it read", async () => {
+    const { store, handle, title } = await field(
+      "resolve",
+      "roots|000000000000400080000000000000c4",
+    );
+    await title("first");
+    const second = await title("second");
+    const basis = async () =>
+      (
+        await handle.root.operation.list({
+          key: "title",
+          maximal: true,
+          paginationOpts: { numItems: 64, cursor: null },
+        })
+      ).basis;
+    const read = await basis();
+    await handle.author((group) => {
+      group.map.assign({ target: group.root, key: "elsewhere", value: 1 });
+      return null;
+    });
+    expect(await basis()).toBe(read);
+    const resolved = await handle.author((group) => {
+      group.map.assign({ target: group.root, key: "title", value: "resolved", basis: read });
+      return null;
+    });
+    const conflict = await handle.root.operation.list({
+      key: "title",
+      maximal: true,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(conflict.total).toBe(1n);
+    expect(first(conflict.page).groupId.key).toBe(resolved.id.key);
+    const replaced = await handle.root.operation.list({
+      key: "title",
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    const secondEntry = first(replaced.page.filter((entry) => entry.groupId.key === second.id.key));
+    const links = await handle.operation.replacement.list({
+      id: secondEntry.operationId,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(links.page.map((entry) => entry.groupId.key)).toEqual([resolved.id.key]);
+
+    await expect(
+      handle.author((group) => {
+        group.map.assign({ target: group.root, key: "title", value: "stale", basis: read });
+        return null;
+      }),
+    ).rejects.toThrow(/basis/);
+    await handle.close();
+    await store.close();
+  });
+
+  test("a resolution re-creates a nested value and never republishes an existing container", async () => {
+    const { store, handle } = await field("nested", "roots|000000000000400080000000000000c5");
+    await handle.author((group) => {
+      group.map.assign({ target: group.root, key: "page", value: group.map() });
+      return null;
+    });
+    const existing = first(
+      [await handle.root.get({ key: "page" })].flatMap((entry) => entry ?? []),
+    );
+    const read = (
+      await handle.root.operation.list({
+        key: "page",
+        maximal: true,
+        paginationOpts: { numItems: 64, cursor: null },
+      })
+    ).basis;
+    await expect(
+      handle.author((group) => {
+        group.map.assign({
+          target: group.root,
+          key: "page",
+          value: forged<PlanValue>(existing.value),
+          basis: read,
+        });
+        return null;
+      }),
+    ).rejects.toThrow();
+    await handle.author((group) => {
+      const page = group.map();
+      group.map.assign({ target: page, key: "title", value: "kept" });
+      group.map.assign({ target: group.root, key: "page", value: page, basis: read });
+      return null;
+    });
+    const conflict = await handle.root.operation.list({
+      key: "page",
+      maximal: true,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(conflict.total).toBe(1n);
+    await handle.close();
+    await store.close();
+  });
+
+  test("an operation token of another field rejects", async () => {
+    const one = await field("provenance_one", "roots|000000000000400080000000000000c2");
+    const two = await field("provenance_two", "roots|000000000000400080000000000000c3");
+    await one.title("one");
+    await two.title("two");
+    const listed = await two.handle.root.operation.list({
+      key: "title",
+      paginationOpts: { numItems: 1, cursor: null },
+    });
+    await expect(
+      one.handle.operation.get({ id: first(listed.page).operationId }),
+    ).rejects.toThrow();
+    for (const { handle, store } of [one, two]) {
+      await handle.close();
+      await store.close();
+    }
   });
 });

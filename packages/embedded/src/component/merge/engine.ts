@@ -8,7 +8,7 @@ import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
  * different order still reads the same field.
  */
 
-import { Clock } from "../../merge/clock.js";
+import { Clock, type Context } from "../../merge/clock.js";
 import {
   Checkpoint,
   Frame,
@@ -361,6 +361,10 @@ export class FieldEngine implements History {
     return this.#clock.height(groupId);
   }
 
+  cut(groupId: string): Context | undefined {
+    return this.#clock.cut(groupId);
+  }
+
   /**
    * Admit a whole update or none of it. Each frame is judged by the same laws a push is; one
    * standing on work not held is withheld rather than refused, because history may arrive in any
@@ -479,7 +483,7 @@ export class FieldEngine implements History {
     const { frames } = Checkpoint.decode(FieldEngine.#source(bytes));
     const restored = Clock.decode(
       clock,
-      frames.map(({ group, context }) => ({ id: group.id, context })),
+      frames.map(({ group, root, context }) => ({ id: group.id, root, context })),
     );
     const epoch = frames[0]?.group.epoch;
     if (epoch !== undefined && restored.epoch.toString() !== epoch) {
@@ -498,9 +502,11 @@ export class FieldEngine implements History {
 
   /** Every group this field holds with the height its context resolved to, in delivery order. */
   groupHeights(): Placed[] {
-    return [...this.#held.values()].flatMap(({ group, known, withheld }) => {
+    return [...this.#held.values()].flatMap(({ group, frame, known, withheld }) => {
       const height = withheld ? undefined : this.#clock.height(group.id);
-      return height === undefined ? [] : [{ groupId: group.id, height, known }];
+      return height === undefined
+        ? []
+        : [{ groupId: group.id, height, known, root: frame.root, context: frame.context }];
     });
   }
 
@@ -745,7 +751,13 @@ export class FieldEngine implements History {
     const context = this.#clock.resolve(frame.root, frame.context);
     if (context !== undefined) {
       const known = Known.of(frame, Depth.of(frame.group, this).creates);
-      this.#placed = { groupId: frame.group.id, height: context.height, known };
+      this.#placed = {
+        groupId: frame.group.id,
+        height: context.height,
+        known,
+        root: frame.root,
+        context: frame.context,
+      };
       return true;
     }
     if (this.#clock.missing(frame.context)) throw new DeferredContext();

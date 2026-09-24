@@ -129,6 +129,32 @@ impl Author<'_> {
             let field = txn.store().merge_author_field(request)?;
             let (result, group_id, update) = txn.atomic(|| {
                 let scope = txn.merge_lineage_ensure(&field.at())?;
+                let bases = plan.bases(field.kind.root())?;
+                if !bases.is_empty() {
+                    let manifest = txn.merge_manifest_read(&field.at())?.ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "basis no longer names the slot's maximal contributions".to_owned(),
+                        )
+                    })?;
+                    let cursor_key = txn.merge_materialized_cursor_key()?;
+                    txn.merge_field_current_read(&manifest, |doc| {
+                        let reader = crate::field::MergeMaterializedReader::new(
+                            doc,
+                            field.kind,
+                            scope,
+                            manifest.version,
+                            cursor_key,
+                        );
+                        bases.iter().try_for_each(|basis| {
+                            reader.basis_holds(
+                                &basis.address,
+                                basis.kind,
+                                basis.key.as_deref(),
+                                &basis.basis,
+                            )
+                        })
+                    })?;
+                }
                 let reservation =
                     txn.merge_writer_reserve_field_in_transaction(&field.at(), field.kind)?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
@@ -143,8 +169,11 @@ impl Author<'_> {
                 let result = draft.execute_plan(plan)?;
                 let (scope, inner) = draft.into_parts();
                 let MergeGroupDraft { authority, author } = inner;
-                txn.merge_draft_authority(authority, "encoding")?;
                 let authored = author.finish().map_err(StorageError::from)?;
+                if let Some(authority) = &authority {
+                    txn.merge_member_check(&authority.field.at(), authored.frame())?;
+                }
+                txn.merge_draft_authority(authority, "encoding")?;
                 Ok((
                     result,
                     crate::field::group_token(scope, &authored.group_id)?,
@@ -385,7 +414,6 @@ impl Materialized<'_> {
                     if read_json_path(&row, at.field).is_some() {
                         return Ok(absent());
                     }
-                    txn.merge_lineage_ensure(at)?;
                     txn.ensure_merge_manifest_for(at, definition.kind)?
                 };
                 if manifest.kind != definition.kind {
@@ -393,11 +421,7 @@ impl Materialized<'_> {
                         "merge field kind does not match its manifest".to_owned(),
                     ));
                 }
-                let scope = txn.merge_lineage_scope(at)?.ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge materialized read has no durable lineage".to_owned(),
-                    )
-                })?;
+                let scope = txn.merge_lineage_ensure(at)?;
                 if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
                     return Err(StorageError::Unsatisfiable(
                         "merge lineage epoch does not match its manifest".to_owned(),

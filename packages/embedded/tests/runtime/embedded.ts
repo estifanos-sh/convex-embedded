@@ -47,6 +47,7 @@ import type {
 import { defineFunctions } from "../testkit/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
+import { afterImages } from "../../src/runtime/push-envelope";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
 import { bytesHash, hashValue as textBase } from "../../src/lib/hash";
@@ -769,12 +770,15 @@ class FakeStorage implements RuntimeStorage {
 
   readonly id = idStorage(this.ids);
 
-  precommitMutation(call: MutationCall): void {
+  precommitMutation(
+    call: MutationCall,
+    settled: Pick<MutationRecord, "error" | "status"> = { status: "committed" },
+  ): void {
     this.mutations.set(call.mutationId, {
       args: call.args,
       mutationId: call.mutationId,
       name: call.name,
-      status: "committed",
+      ...settled,
     });
   }
 
@@ -1294,6 +1298,67 @@ describe("runtime", () => {
       expect(Object.isFrozen(at(result, "rows", 0))).toBe(true);
     }
   });
+
+  test.each(["row", "nested", "list", "hidden"] as const)(
+    "a watched query's $mode rows survive structured clone and postMessage",
+    async (mode) => {
+      const mergeSchema = defineSchema({
+        docs: defineTable({ body: e.text(), title: e.text(), label: v.string() }),
+      });
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
+      const docs = {
+        seed: mergeMutation({
+          args: {},
+          handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title", label: "plain" }),
+        }),
+        read: mergeQuery({
+          args: {},
+          ...(mode === "hidden" ? { merge: { docs: ["title"] } } : {}),
+          handler: async (ctx) => {
+            const rows = await ctx.db.query("docs").collect();
+            switch (mode) {
+              case "row":
+              case "hidden":
+                return rows[0] ?? null;
+              case "nested":
+                return Object.freeze({ rows: Object.freeze(rows) });
+              case "list":
+                return rows;
+            }
+          },
+        }),
+      };
+      const store = new FakeStorage();
+      const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+      const id = text(await runner.mutation("docs:seed", {}));
+      Value.freeze(await store.doc.read("docs", id));
+      const delivered = new Promise<unknown>((resolve, reject) => {
+        const off = runner.watch(
+          "docs:read",
+          {},
+          (value) => {
+            off();
+            resolve(value);
+          },
+          reject,
+        );
+      });
+      const result = await delivered;
+      expect(result).not.toBeNull();
+      if (mode === "hidden") expect(Object.keys(result ?? {})).not.toContain("body");
+      expect(structuredClone(result)).toEqual(result);
+      const channel = new MessageChannel();
+      const received = new Promise((resolve) => {
+        channel.port2.onmessage = (event) => resolve(event.data);
+      });
+      channel.port1.postMessage(result);
+      expect(await received).toEqual(result);
+      channel.port1.close();
+      channel.port2.close();
+    },
+  );
 
   test("seeds every entropy source from one stream on the local push path", async () => {
     const entropySchema = defineSchema({ notes: defineTable({ body: v.string() }) });
@@ -1893,6 +1958,88 @@ describe("runtime", () => {
     );
     expect(title).toBe("first!");
     expect(await r.query("docs:get", { id })).toMatchObject({ body: "Zab", title: "first!" });
+  });
+
+  test("a patch or replace by a writer that did not disclose a merge field never changes or drops it", async () => {
+    const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
+    const docs = {
+      ...textDocs,
+      retitle: mergeMutation({
+        args: { id: v.id("docs"), title: v.string() },
+        merge: { docs: [] },
+        handler: (ctx, args) => ctx.db.patch(args.id, { title: args.title }),
+      }),
+      rewrite: mergeMutation({
+        args: { id: v.id("docs"), title: v.string() },
+        merge: { docs: [] },
+        handler: (ctx, args) => ctx.db.replace(args.id, { title: args.title, body: "" }),
+      }),
+    };
+    const path = tmp("rt_merge_undisclosed_patch.db");
+    const store = await openNativeStore(nativeModule().Store, path);
+    const schema = embedded(mergeSchema).store;
+    await store.setup(schema);
+    const r = new LocalRunner({ docs }, store, schema);
+    const id = text(await r.mutation("docs:seed", { body: "history" }));
+    await r.mutation("docs:splice", { id, index: 7, delete: 0, insert: "!" });
+    const at = { table: "docs", rowId: id, field: "body" };
+    const manifest = await store.merge.manifest.read(at);
+    expect(manifest?.held).toBe(true);
+
+    const batches: WriteBatch[] = [];
+    const commit = store.commit.bind(store);
+    store.commit = async (batch, options) => {
+      batches.push(batch);
+      return await commit(batch, options);
+    };
+    const docCommit = store.doc.commit;
+    store.doc.commit = async (one, options) => {
+      batches.push({ docWrites: [one.docWrite], deletes: [] });
+      return await docCommit(one, options);
+    };
+
+    await r.mutation(
+      "docs:retitle",
+      { id, title: "patched" },
+      { mutationIsFresh: true, mutationId: "mutation:retitle" },
+    );
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "history!", title: "patched" });
+    await expect(
+      r.mutation(
+        "docs:rewrite",
+        { id, title: "replaced" },
+        { mutationIsFresh: true, mutationId: "mutation:rewrite" },
+      ),
+    ).rejects.toThrow(/replace cannot write embedded merge fields/);
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "history!", title: "patched" });
+    expect(await store.merge.manifest.read(at)).toEqual(manifest);
+
+    expect(batches).toHaveLength(1);
+    for (const batch of batches) {
+      expect(batch.mergeOps ?? []).toEqual([]);
+      for (const write of batch.docWrites) expect(write.data).not.toHaveProperty("body");
+    }
+    // The push carries these after-images; hosted replay reruns the handler and compares against
+    // them, so a body in either would be a device-rendered value the host could adopt.
+    const tables = new Map(schema.tables.map((table) => [table.name, table]));
+    for (const image of batches.flatMap((batch) => afterImages(batch, tables))) {
+      expect(image.content).toBe("value");
+      if (image.content === "value") expect(image.value).not.toHaveProperty("body");
+    }
+
+    await store.close();
+    const reopened = await openNativeStore(nativeModule().Store, path);
+    try {
+      await reopened.setup(schema);
+      expect(await reopened.merge.manifest.read(at)).toEqual(manifest);
+      const again = new LocalRunner({ docs }, reopened, schema);
+      expect(await again.query("docs:get", { id })).toMatchObject({
+        body: "history!",
+        title: "patched",
+      });
+    } finally {
+      await reopened.close();
+    }
   });
 
   test("applies multiple splices in one mutation using progressive indices and replays idempotently", async () => {
@@ -3078,6 +3225,33 @@ describe("runtime", () => {
     ).toBeNull();
     expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
   });
+
+  test.each(["EMBEDDED_REJECTED", "EMBEDDED_REPLAY_RECLAIMED"] as const)(
+    "a same-id retry of a mutation settled %s answers the rejection, never the local result",
+    async (code) => {
+      const store = new FakeStorage();
+      const r = new LocalRunner({ messages }, store, runtimeSchema);
+      const id = text(
+        await r.mutation("messages:send", {
+          channel: "rejected-replay",
+          body: "before",
+        }),
+      );
+      store.precommitMutation(
+        {
+          args: Value.encode({ id, body: "after" }),
+          mutationId: "mutation:rejected",
+          name: "messages:rename",
+        },
+        { error: code, status: "rejected" },
+      );
+
+      await expect(
+        r.mutation("messages:rename", { id, body: "after" }, { mutationId: "mutation:rejected" }),
+      ).rejects.toMatchObject({ code, name: "ConvexEmbeddedMutationRejectedError" });
+      expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
+    },
+  );
 
   test("runner loads lazy modules on demand and caches successful imports", async () => {
     let loads = 0;

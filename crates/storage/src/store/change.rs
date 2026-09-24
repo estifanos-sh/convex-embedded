@@ -705,9 +705,7 @@ impl Txn<'_> {
         limit: usize,
         cursor: Option<&str>,
     ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
-        let scope = self.merge_lineage_scope(at)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
-        })?;
+        let scope = self.merge_lineage_ensure(at)?;
         for bounded_limit in (1..=limit).rev() {
             let raw = self.merge_change_page_read(at, bounded_limit, cursor)?;
             let page = native_change_page(scope, raw)?;
@@ -731,9 +729,7 @@ impl Txn<'_> {
         let manifest = self.merge_manifest_read(at)?.ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
         })?;
-        let scope = self.merge_lineage_scope(at)?.ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT change list has no durable lineage".to_owned())
-        })?;
+        let scope = self.merge_lineage_ensure(at)?;
         if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
             return Err(StorageError::Unsatisfiable(
                 "CRDT change lineage epoch does not match its manifest".to_owned(),

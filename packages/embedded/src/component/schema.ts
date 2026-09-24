@@ -116,9 +116,27 @@ export default defineSchema({
     ),
     /** The hex SHA-256 of the group's frame, so a replay compares bytes without reading them. */
     digest: v.optional(v.string()),
+    /**
+     * The root of the causal context the group was authored against: its cut is the `contexts`
+     * row of that root. A row without one is judged on the folded field.
+     */
+    root: v.optional(v.string()),
   })
     .index("by_fieldid_and_epoch_and_groupid", ["fieldId", "epoch", "groupId"])
     .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"]),
+
+  /**
+   * Each distinct causal context a placed group was authored against, by the root it digests to:
+   * the cut the closure law joins when a later context names that group as a head. Groups authored
+   * on one clock share one row.
+   */
+  contexts: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    root: v.string(),
+    /** The context's leaves as the wire spells them. */
+    leaves: v.bytes(),
+  }).index("by_fieldid_and_epoch_and_root", ["fieldId", "epoch", "root"]),
 
   checkpoints: defineTable({
     fieldId: v.id("fields"),
@@ -141,6 +159,11 @@ export default defineSchema({
     hash: v.string(),
     bytes: v.number(),
     chunks: v.number(),
+    /**
+     * The SHA-256 state over every chunk before the last, from which an append resumes `hash`.
+     * Derived, so a blob stored without it has it rebuilt by the first fold that extends it.
+     */
+    state: v.optional(v.bytes()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_hash", ["hash"]),

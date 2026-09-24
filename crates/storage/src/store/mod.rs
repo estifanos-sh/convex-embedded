@@ -20,15 +20,15 @@ use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
     ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn,
-    DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent,
-    MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
-    MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page, PendingUpload,
-    ReadSpec, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RevKey, RevState, RowChange,
-    RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
-    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED,
+    DeleteResult, DirtyHeadDebug, Disposition, DocWrite, FileMetadata, FileStore, IdMapping,
+    IdMappingContent, MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall,
+    MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
+    PendingUpload, ReadSpec, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
+    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite,
+    WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
 };
 
 mod author;
@@ -59,7 +59,7 @@ pub(super) mod writer;
 pub(crate) mod writer_state;
 
 pub(crate) use txn::Txn;
-pub use views::FieldAt;
+pub use views::{wal::WalWrite, FieldAt};
 
 use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]
@@ -268,6 +268,7 @@ pub struct EmbeddedStore {
     change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
+    closed: AtomicBool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

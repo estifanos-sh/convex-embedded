@@ -23,7 +23,7 @@ use super::{
         ActiveRemoteWrite, PendingRemoteWrite, PullSubscription, RemoteWrite, WriteQueue,
     },
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
-    RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission,
+    RemoteCommand, RemoteDriver, RemoteExit, RemoteScope, RemoteSubscription, WriteAdmission,
 };
 use crate::push::{PushEnvelope, PushOutcome};
 use crate::{
@@ -3392,6 +3392,86 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     assert_eq!(envelope.replay_id, rotated_front.replay_id);
 }
 
+fn replay_reclaimed_result(consumed_seq: i64) -> FunctionResult {
+    FunctionResult::ConvexError(ConvexError {
+        message: "Mutation was already settled and reclaimed; its replay cannot run again."
+            .to_owned(),
+        data: Value::Object(BTreeMap::from([
+            (
+                "code".to_owned(),
+                Value::String("EMBEDDED_REPLAY_RECLAIMED".to_owned()),
+            ),
+            ("consumedSeq".to_owned(), Value::Int64(consumed_seq)),
+        ])),
+    })
+}
+
+/// A replica restored from an older copy of its store replays what the deployment already
+/// settled and reclaimed. It settles those envelopes as reclaimed, takes a fresh replica id, and
+/// pushes the rest under it; it never retries into the refusal.
+#[tokio::test]
+async fn a_reclaimed_replay_rotates_the_replica_and_settles_what_the_deployment_consumed() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-replay-reclaimed.db");
+    for (mutation_id, commit_seq) in [("old-1", 1), ("old-2", 2), ("new", 5)] {
+        storage::testkit::envelope_write(
+            &store,
+            mutation_id,
+            commit_seq,
+            &replay_envelope_json(mutation_id, commit_seq),
+            1,
+        )
+        .unwrap();
+    }
+    let restored = store.replica().id().unwrap();
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    let (send, result) = oneshot::channel();
+    driver.pushes.inflight.push_back(InflightPush {
+        request_id: 0,
+        envelope: Box::new(PushEnvelope::decode(&replay_envelope_json("old-1", 1)).unwrap()),
+        direct: false,
+        result,
+        sent_at: 0,
+        consumed_seq: 0,
+    });
+
+    send.send(replay_reclaimed_result(2)).unwrap();
+    let tick = driver.settle().unwrap();
+
+    assert_ne!(store.replica().id().unwrap(), restored);
+    let durable = store.remote().envelope().list(10).unwrap();
+    assert_eq!(durable.len(), 1);
+    assert_eq!(
+        PushEnvelope::decode(&durable[0]).unwrap().mutation_id,
+        "new"
+    );
+    assert_eq!(
+        tick.settlements
+            .iter()
+            .map(|settlement| (settlement.mutation_id.as_str(), settlement.outcome))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "old-1",
+                crate::RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Reclaimed)
+            ),
+            (
+                "old-2",
+                crate::RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Reclaimed)
+            ),
+        ],
+    );
+
+    driver.session.connected = true;
+    driver.dispatch().await.unwrap();
+    assert_eq!(driver.pushes.inflight.len(), 1);
+    assert_eq!(driver.pushes.inflight[0].envelope.mutation_id, "new");
+    assert_eq!(sent_mutation_frames(&trace), 1);
+}
+
 #[test]
 fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -6681,4 +6761,229 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
         rows[0]["title"], "settled",
         "an older page does not regress a row a later settlement placed"
     );
+}
+
+/// A transport that panics on its first wait. `trap` catches the panic where it is raised, so
+/// the hook has run and nothing unwinds: the actor then hangs with every channel open, exactly
+/// as a wasm actor thread does once its abort traps.
+struct PanickingTransport {
+    trap: bool,
+}
+
+impl RemoteTransport for PanickingTransport {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Ok(())).boxed()
+    }
+
+    fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Ok(())).boxed()
+    }
+
+    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        future::ready(Ok(TransportEvent::Timeout)).boxed()
+    }
+
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
+        if self.trap {
+            assert!(std::panic::catch_unwind(|| panic!("injected actor trap")).is_err());
+            return future::pending().boxed();
+        }
+        panic!("injected actor panic");
+    }
+
+    fn arm_wake(&mut self, _delay: Duration) {}
+
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
+        future::ready(Ok(())).boxed()
+    }
+}
+
+/// Runs `driver` the way both hosts do: alone on a thread of its own.
+fn run_on_own_thread(driver: RemoteDriver) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(driver.run(|_| {}))
+        }))
+        .ok();
+    })
+}
+
+fn assert_panic_exit(error: &RemoteError, reason: &str) {
+    let RemoteError::Exited(exit) = error else {
+        panic!("expected the actor's typed exit, got {error:?}");
+    };
+    assert_eq!(exit.code, "EMBEDDED_REPLICATION");
+    assert!(
+        exit.message
+            .starts_with(&format!("remote actor panicked: {reason} at ")),
+        "{}",
+        exit.message
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_settlement_reaches_every_waiting_caller_as_the_actors_typed_error() {
+    let store = test_store("remote-malformed-settlement-exit.db");
+    storage::testkit::envelope_write(&store, "queued", 1, &replay_envelope_json("queued", 1), 1)
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([applied_push_result("someone-else")]),
+        ..TransportTrace::default()
+    }));
+    let mut driver = test_driver(store, TraceTransport { trace });
+    driver.session.connected = true;
+    let handle = driver.handle();
+    let end = driver.end();
+    let actor = tokio::spawn(driver.run(|_| {}));
+
+    let mut failure = None;
+    for _ in 0..4 {
+        if let Err(error) = handle.pull_ready(false).await {
+            failure = Some(error);
+            break;
+        }
+    }
+    let failure = failure.expect("the malformed settlement ends the actor");
+    let RemoteError::Exited(exit) = &failure else {
+        panic!("expected the actor's typed exit, got {failure:?}");
+    };
+    assert_eq!(failure.code(), "EMBEDDED_REPLICATION");
+    assert_eq!(
+        exit.message,
+        "Convex protocol error: remote push settlement mutation ID does not match its queued \
+         envelope"
+    );
+    let returned = actor.await.unwrap().unwrap_err();
+    assert!(matches!(returned, RemoteError::Protocol(_)));
+    assert_eq!(RemoteExit::from(&returned), *exit);
+    assert!(
+        matches!(end.finished().await, Err(RemoteError::Exited(ref finished)) if finished == exit)
+    );
+    assert!(
+        matches!(handle.pull_ready(false).await, Err(RemoteError::Exited(ref later)) if later == exit)
+    );
+    assert!(
+        matches!(handle.queue_scope_write(RemoteScope::default()), Err(RemoteError::Exited(ref queued)) if queued == exit)
+    );
+}
+
+#[tokio::test]
+async fn an_actor_panic_reaches_waiting_callers_as_a_typed_exit() {
+    let mut driver = test_driver(
+        test_store("remote-actor-panic-exit.db"),
+        PanickingTransport { trap: false },
+    );
+    driver.session.connected = true;
+    let handle = driver.handle();
+    let end = driver.end();
+    let actor = run_on_own_thread(driver);
+
+    assert_panic_exit(
+        &handle.pull_ready(false).await.unwrap_err(),
+        "injected actor panic",
+    );
+    assert_panic_exit(&end.finished().await.unwrap_err(), "injected actor panic");
+    actor.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_trapped_actor_still_answers_its_callers_and_its_run_with_the_panic() {
+    let mut driver = test_driver(
+        test_store("remote-actor-trap-exit.db"),
+        PanickingTransport { trap: true },
+    );
+    driver.session.connected = true;
+    let handle = driver.handle();
+    let end = driver.end();
+    let _trapped = run_on_own_thread(driver);
+
+    let pulled = tokio::time::timeout(Duration::from_secs(5), handle.pull_ready(false))
+        .await
+        .expect("a trapped actor must not leave its caller waiting");
+    assert_panic_exit(&pulled.unwrap_err(), "injected actor trap");
+    let finished = tokio::time::timeout(Duration::from_secs(5), end.finished())
+        .await
+        .expect("a trapped actor must not leave its run waiting");
+    assert_panic_exit(&finished.unwrap_err(), "injected actor trap");
+}
+
+/// The applied settlement a hosted push answers with, as the one fixture the browser actor's
+/// loopback also speaks: a `MutationResponse` frame offered through host ingress settles its
+/// envelope and maps the insert it declares.
+#[tokio::test]
+async fn the_applied_settlement_fixture_settles_its_envelope_through_host_ingress() {
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../protocol/remote/envelopes.json")).unwrap();
+    // The fixture pins the frame's shape; like the browser loopback, the test fills the values a
+    // settlement echoes from its request: here the insert's table, one the test schema declares.
+    let mut frame = corpus["frames"]["mutationResponse"]["applied"].clone();
+    frame["result"]["inserts"][0]["table"] = serde_json::json!("issues");
+    let settlement = &frame["result"];
+    let mutation_id = settlement["mutationId"].as_str().unwrap();
+    let insert = &settlement["inserts"][0];
+    let table = insert["table"].as_str().unwrap();
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&replay_envelope_json(mutation_id, 1)).unwrap();
+    envelope["localInserts"] = serde_json::json!([format!("{table}|local-1")]);
+    envelope["inserts"] = serde_json::json!([
+        { "mutationId": mutation_id, "ordinal": 0, "table": table }
+    ]);
+    let store = test_store("remote-applied-settlement-fixture.db");
+    storage::testkit::envelope_write(&store, mutation_id, 1, &envelope.to_string(), 1).unwrap();
+    let (ingress, signals) = HostIngress::new(16, 1 << 20);
+    let mut driver = test_driver(Arc::clone(&store), IngressTransport { signals });
+    driver.session.connected = true;
+    let handle = driver.handle();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let actor = tokio::spawn(driver.run({
+        let observed = Arc::clone(&observed);
+        move |tick: RemoteTick| {
+            observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(tick.settlements);
+        }
+    }));
+
+    assert_eq!(handle.pull_ready(false).await.unwrap().push_attempted, 1);
+    assert!(ingress.frame(frame.to_string()));
+    assert!(ingress.frame(
+        serde_json::json!({
+            "type": "Transition",
+            "startVersion": { "querySet": 0, "identity": 0, "ts": "AAAAAAAAAAA=" },
+            "endVersion": { "querySet": 0, "identity": 0, "ts": frame["ts"] },
+            "modifications": [],
+            "clientClockSkew": null,
+            "serverTs": null,
+        })
+        .to_string()
+    ));
+    let mut settlements = Vec::new();
+    for _ in 0..4 {
+        settlements.extend(handle.pull_ready(false).await.unwrap().settlements);
+        settlements.append(
+            &mut observed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !settlements.is_empty() {
+            break;
+        }
+    }
+
+    assert_eq!(settlements.len(), 1);
+    assert_eq!(settlements[0].mutation_id, mutation_id);
+    assert_eq!(settlements[0].outcome.as_str(), "applied");
+    assert!(store
+        .id()
+        .local()
+        .read(table, insert["id"].as_str().unwrap())
+        .unwrap()
+        .is_some());
+    handle.close().await.unwrap();
+    actor.await.unwrap().unwrap();
 }

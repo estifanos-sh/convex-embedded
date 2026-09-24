@@ -264,7 +264,15 @@ describe("native merge verification", () => {
       ]),
     );
     expect(engine.admit("doc", [candidate])).toEqual({
-      placed: [{ groupId: candidate.group.id, height: 1n, known: Known.of(candidate) }],
+      placed: [
+        {
+          groupId: candidate.group.id,
+          height: 1n,
+          known: Known.of(candidate),
+          root: candidate.root,
+          context: candidate.context,
+        },
+      ],
     });
     expect(engine.snapshot()).toBeNull();
   });
@@ -317,7 +325,15 @@ describe("native merge verification", () => {
     );
     expect(engine.admit("doc", [first, collision])).toEqual({ refused: "duplicateIdentity" });
     expect(engine.admit("doc", [first, first])).toEqual({
-      placed: [{ groupId: first.group.id, height: 1n, known: Known.of(first) }],
+      placed: [
+        {
+          groupId: first.group.id,
+          height: 1n,
+          known: Known.of(first),
+          root: first.root,
+          context: first.context,
+        },
+      ],
     });
     expect(engine.snapshot()).toBeNull();
   });

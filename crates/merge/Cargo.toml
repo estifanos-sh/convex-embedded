@@ -8,6 +8,10 @@ description = "Opinionated merge primitives optimized for Convex"
 [lints]
 workspace = true
 
+[features]
+# Work counters for cost gates in this crate's own integration tests.
+testkit = []
+
 [dependencies]
 base64 = "0.22"
 imbl = "7"

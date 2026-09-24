@@ -35,7 +35,7 @@ impl Iterator for MarkedScalars<'_> {
         let state = self.keys.state;
         self.sweep.advance(&self.plan, self.rank);
         self.rank += 1;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         state
             .work()
             .schedule(std::mem::take(&mut self.sweep.examined));
