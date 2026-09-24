@@ -1,3 +1,4 @@
+import type { Context } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import { sha256Sync } from "../../merge/hash.js";
 import { hex } from "../../merge/identity.js";
@@ -126,6 +127,11 @@ export interface History {
   held(groupId: string): Held | undefined;
   /** The height a placed group stands at; `undefined` for a group not placed. */
   height(groupId: string): bigint | undefined;
+  /**
+   * The context a placed group was authored against, which the closure law joins. A history that
+   * holds no cuts leaves closure to the folded field.
+   */
+  cut?(groupId: string): Context | undefined;
 }
 
 /** Thrown by a history asked for a group it holds but cannot read. */

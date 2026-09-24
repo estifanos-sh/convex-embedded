@@ -11,6 +11,12 @@
 //! The scope binds the epoch and not the field lineage. Lineage binding is the host's admission
 //! guard over published contexts, which is component-side; here both the author and the resolver
 //! are the same local engine, so what the root has to identify is which applied set the author saw.
+//!
+//! A context is also downward closed: every leaf's own context is below it, so one counter per
+//! actor names the author's whole causal past, never a cut that skips an ancestor of a group it
+//! holds. With the actor-chain law this is transitive. The check joins only the cut's heads —
+//! leaves in descending height, skipping one a heavier head's cut already covers — so its work is
+//! the sum of the heads' cut sizes. `packages/embedded/src/merge/clock.ts` is the same law.
 
 use std::cell::OnceCell;
 
@@ -36,6 +42,9 @@ pub(super) struct ContextClock {
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
+    /// The context every applied group was authored against. A group authored on this whole clock
+    /// shares its map, so a single-writer history stores no cut of its own.
+    cuts: HashMap<([u8; 16], u64), OrdMap<[u8; 16], ActorClockLeaf>>,
     /// Derived from `leaves` when first asked for: a root is 129 hashes, and a clock that only
     /// ever applies never needs one.
     root: OnceCell<[u8; 32]>,
@@ -54,6 +63,7 @@ impl ContextClock {
             scope,
             leaves: OrdMap::new(),
             heights: HashMap::new(),
+            cuts: HashMap::new(),
             root: OnceCell::new(),
             usable: true,
         }
@@ -84,6 +94,9 @@ impl ContextClock {
             }
         }
         let prefix_closed = leaves == self.leaves;
+        if !prefix_closed && !self.closed(&leaves) {
+            return None;
+        }
         if verify {
             let derived = if prefix_closed {
                 self.current_root()
@@ -115,8 +128,45 @@ impl ContextClock {
         self.usable.then(|| self.leaves.values().copied().collect())
     }
 
-    /// Fold one applied group into the clock.
-    pub(super) fn apply(&mut self, actor: &str, counter: &str, height: u64) {
+    /// Whether `claimed` is downward closed over the cuts of the groups it names.
+    fn closed(&self, claimed: &OrdMap<[u8; 16], ActorClockLeaf>) -> bool {
+        let mut heads: Vec<&ActorClockLeaf> = claimed.values().collect();
+        heads.sort_by(|left, right| right.terminal_height.cmp(&left.terminal_height));
+        let mut covered: std::collections::HashMap<[u8; 16], u64> =
+            std::collections::HashMap::with_capacity(claimed.len());
+        for head in heads {
+            if covered
+                .get(&head.actor)
+                .is_some_and(|through| *through >= head.through_counter)
+            {
+                continue;
+            }
+            let Some(cut) = self.cuts.get(&(head.actor, head.through_counter)) else {
+                return false;
+            };
+            covered.insert(head.actor, head.through_counter);
+            for leaf in cut.values() {
+                if claimed
+                    .get(&leaf.actor)
+                    .is_none_or(|bound| bound.through_counter < leaf.through_counter)
+                {
+                    return false;
+                }
+                let through = covered.entry(leaf.actor).or_insert(leaf.through_counter);
+                *through = (*through).max(leaf.through_counter);
+            }
+        }
+        true
+    }
+
+    /// Fold one applied group, authored against `claimed`, into the clock.
+    pub(super) fn apply(
+        &mut self,
+        actor: &str,
+        counter: &str,
+        height: u64,
+        claimed: &[ActorClockLeaf],
+    ) {
         if !self.usable {
             return;
         }
@@ -124,6 +174,12 @@ impl ContextClock {
             self.usable = false;
             return;
         };
+        let cut = if self.leaves.values().eq(claimed.iter()) {
+            self.leaves.clone()
+        } else {
+            claimed.iter().map(|leaf| (leaf.actor, *leaf)).collect()
+        };
+        self.cuts.insert((actor, counter), cut);
         self.heights.insert((actor, counter), height);
         let leaf = self.leaves.entry(actor).or_insert(ActorClockLeaf {
             actor,

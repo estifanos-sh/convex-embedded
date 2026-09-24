@@ -209,14 +209,47 @@ export class Context {
   }
 
   /**
+   * Whether this context is downward closed: every leaf's own context is below it, so the cut it
+   * names holds everything each group in it stood on. With the actor-chain law this is transitive,
+   * which is what lets one counter per actor stand for the author's whole causal past. `cutOf` is
+   * the context a placed group was authored against.
+   *
+   * A leaf a heavier leaf's cut already covers is skipped: that cut is closed and below this one,
+   * so only the heads of the cut are joined, and the work is the sum of their cuts' sizes.
+   * `crates/merge/src/engine/context.rs` is the same law.
+   */
+  closed(cutOf: (groupId: string) => Context | undefined): boolean {
+    const bound = new Map(this.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));
+    const covered = new Map<string, bigint>();
+    const heads = [...this.leaves].sort((left, right) =>
+      left.height === right.height ? 0 : left.height > right.height ? -1 : 1,
+    );
+    for (const head of heads) {
+      const actor = hex(head.actor);
+      if ((covered.get(actor) ?? -1n) >= head.counter) continue;
+      const cut = cutOf(`${actor}:${head.counter}`);
+      if (cut === undefined) return false;
+      covered.set(actor, head.counter);
+      for (const leaf of cut.leaves) {
+        const below = hex(leaf.actor);
+        if ((bound.get(below) ?? -1n) < leaf.counter) return false;
+        if ((covered.get(below) ?? -1n) < leaf.counter) covered.set(below, leaf.counter);
+      }
+    }
+    return true;
+  }
+
+  /**
    * Resolve against the heights `heightOf` knows: every leaf names a distinct actor's group at the
-   * height it was placed, and the leaves digest to `rootHex`. `undefined` when the claim does not
-   * hold; the caller decides whether a leaf it cannot find is early or wrong.
+   * height it was placed, the context is closed over `cutOf` when the caller can read cuts, and the
+   * leaves digest to `rootHex`. `undefined` when the claim does not hold; the caller decides
+   * whether a leaf it cannot find is early or wrong.
    */
   resolve(
     epoch: bigint,
     rootHex: string,
     heightOf: (groupId: string) => bigint | undefined,
+    cutOf?: (groupId: string) => Context | undefined,
   ): ResolvedContext | undefined {
     let maximum = 0n;
     const dependencies: string[] = [];
@@ -229,6 +262,7 @@ export class Context {
       dependencies.push(id);
       if (leaf.height > maximum) maximum = leaf.height;
     }
+    if (cutOf !== undefined && !this.closed(cutOf)) return undefined;
     if (this.root(epoch) !== rootHex) return undefined;
     return { height: maximum + 1n, dependencies };
   }
@@ -257,6 +291,8 @@ export class Clock {
   readonly #epoch: bigint;
   #leaves = new Map<string, ContextLeaf>();
   #heights = new Map<string, bigint>();
+  /** The context each placed group was authored against: what closure joins. */
+  #cuts = new Map<string, Context>();
   #trie = ClockTrie.EMPTY;
   #resolved = new Map<string, ResolvedContext>();
   #root: string;
@@ -309,6 +345,7 @@ export class Clock {
     }
     for (const { id, context } of frames) {
       if (unresolved.has(id)) continue;
+      clock.#cuts.set(id, context);
       clock.#heights.set(
         id,
         context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n,
@@ -350,7 +387,12 @@ export class Clock {
     if (!this.#usable) return undefined;
     const cached = this.#resolved.get(rootHex);
     if (cached !== undefined) return cached;
-    const context = claimed.resolve(this.#epoch, rootHex, (id) => this.#heights.get(id));
+    const context = claimed.resolve(
+      this.#epoch,
+      rootHex,
+      (id) => this.#heights.get(id),
+      (id) => this.#cuts.get(id),
+    );
     if (context !== undefined) this.#resolved.set(rootHex, context);
     return context;
   }
@@ -363,8 +405,8 @@ export class Clock {
     return claimed.groupIds.some((id) => !this.#heights.has(id));
   }
 
-  /** Place one group that resolved to `context`; the clock then stands on it too. */
-  apply(group: ClockGroup, context: ResolvedContext): void {
+  /** Place one group that resolved to `context` from `claimed`; the clock then stands on it too. */
+  apply(group: ClockGroup, context: ResolvedContext, claimed: Context): void {
     if (!this.#usable) return;
     const actor = actorBytes(group.actorId);
     if (actor === null || !/^[0-9]+$/.test(group.counter)) {
@@ -373,6 +415,7 @@ export class Clock {
     }
     const counter = BigInt(group.counter);
     this.#heights.set(group.id, context.height);
+    this.#cuts.set(group.id, claimed);
     const held = this.#leaves.get(group.actorId);
     if (held === undefined || counter >= held.counter) {
       const leaf = { actor, counter, height: context.height };
@@ -393,7 +436,7 @@ export class Clock {
   /** Resolve and, when it resolves, apply in one step. */
   advance(group: ClockGroup, rootHex: string, claimed: Context): ResolvedContext | undefined {
     const context = this.resolve(rootHex, claimed);
-    if (context !== undefined) this.apply(group, context);
+    if (context !== undefined) this.apply(group, context, claimed);
     return context;
   }
 
@@ -401,6 +444,7 @@ export class Clock {
     const copy = new Clock(this.#epoch);
     copy.#leaves = new Map(this.#leaves);
     copy.#heights = new Map(this.#heights);
+    copy.#cuts = new Map(this.#cuts);
     copy.#trie = this.#trie;
     copy.#resolved = new Map(this.#resolved);
     copy.#root = this.#root;

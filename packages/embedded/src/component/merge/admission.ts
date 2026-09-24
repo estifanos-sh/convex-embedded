@@ -216,7 +216,12 @@ export class Admission {
     if (frame.context.groupIds.some((id) => history.height(id) === undefined)) {
       return { deferred: true };
     }
-    const context = frame.context.resolve(frame.epoch, frame.root, (id) => history.height(id));
+    const context = frame.context.resolve(
+      frame.epoch,
+      frame.root,
+      (id) => history.height(id),
+      history.cut?.bind(history),
+    );
     if (context === undefined) return { refused: "contextMismatch" };
     const candidate = { ...group, dependencyGroupIds: context.dependencies };
     const clock = new Map(frame.context.leaves.map((leaf) => [hex(leaf.actor), leaf.counter]));

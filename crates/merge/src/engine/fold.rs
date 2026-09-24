@@ -101,8 +101,12 @@ impl Engine {
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
         self.actors.insert(Arc::clone(&record.actor));
         self.order.push_back(Arc::clone(&record));
-        self.context
-            .apply(&group.actor_id, &group.counter, record.height as u64);
+        self.context.apply(
+            &group.actor_id,
+            &group.counter,
+            record.height as u64,
+            &group.context,
+        );
         for target in &changed_visibility {
             if *target != group.id && self.reachable.contains_key(target) {
                 self.set_visible(target);

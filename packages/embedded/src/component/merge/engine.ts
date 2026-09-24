@@ -8,7 +8,7 @@ import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
  * different order still reads the same field.
  */
 
-import { Clock } from "../../merge/clock.js";
+import { Clock, type Context } from "../../merge/clock.js";
 import {
   Checkpoint,
   Frame,
@@ -359,6 +359,11 @@ export class FieldEngine implements History {
 
   height(groupId: string): bigint | undefined {
     return this.#clock.height(groupId);
+  }
+
+  cut(groupId: string): Context | undefined {
+    const held = this.#held.get(groupId);
+    return held === undefined || held.withheld ? undefined : held.frame.context;
   }
 
   /**
