@@ -154,8 +154,11 @@ error; it is separate from connection status. A rejected group is a `settled` ev
 `outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
 decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
-and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. Semantic
-applicability is not a settlement: an admitted operation that cannot render is inert with a
+and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A write's
+`Disposition` is its durable lifecycle after any restart: `absent`, `failed`, `queued` (committed,
+its envelope replayed under its `replayId`), or `committed` (no longer queued);
+`docs/content/features/guarantees/+page.md` is its normative matrix. Semantic applicability is not
+a settlement: an admitted operation that cannot render is inert with a
 typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.
 Diagnostics are spans: named, attributed, timed, and published to `trace.subscribe` when they open

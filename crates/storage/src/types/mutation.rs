@@ -664,6 +664,39 @@ impl MutationStatus {
     }
 }
 
+/// The zero-loss lifecycle of one acknowledged local write — a mutation and the field groups its
+/// push envelope carries — decoded from the durable facts that survive a crash. It is the
+/// fault-class contract of `docs/content/features/guarantees/+page.md`:
+///
+/// ```text
+///   call ──accept──▶ (memory only) ──commit──▶ Queued ──settle──▶ Committed ──reclaim──▶ Absent
+///                         │                    (replayed under replay_id)
+///                         └──fail──▶ Failed
+///   local-only commit, no push envelope ──────────────────────▶ Committed
+/// ```
+///
+/// Acceptance is not durable: a crash before commit leaves `Absent`, and the caller was never
+/// acknowledged. Commit writes rows, the mutation record, field groups, and the push envelope in
+/// one transaction, so no crash leaves a partial `Queued`. `Committed` does not say whether the
+/// deployment applied or rejected the write: a rejection is durable per effect — an archived
+/// revision for a lost row, a `Rejected` field group — never on the mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Disposition {
+    /// No durable trace: never acknowledged here, or reclaimed after the deployment reported
+    /// progress past it.
+    Absent,
+    /// The handler failed locally; nothing it wrote committed.
+    Failed { error: String },
+    /// Committed locally with its push envelope queued. The deployment has not settled it; after
+    /// a restart the driver replays the same bytes under `replay_id`.
+    Queued { commit_seq: i64, replay_id: String },
+    /// Committed locally and no longer queued: settled by the deployment, or never replicated.
+    Committed {
+        commit_seq: i64,
+        result: Option<String>,
+    },
+}
+
 /// Rows removed by `ledger_delete`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DeleteResult {

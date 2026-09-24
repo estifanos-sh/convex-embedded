@@ -1,7 +1,8 @@
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
-    text_value, MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError, Value,
+    text_value, Disposition, MutationCall, MutationRecord, MutationStatus, OriginKind,
+    StorageError, Value, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 
 scoped! { Mutation, Cache }
@@ -43,6 +44,70 @@ impl Mutation<'_> {
                     ],
                 )?;
                 txn.origin_delete(OriginKind::Mutation, mutation_id.as_bytes())
+            })
+        })
+    }
+}
+
+impl Mutation<'_> {
+    pub fn disposition(&self, mutation_id: &str) -> Result<Disposition, StorageError> {
+        self.store.read(|txn| {
+            let envelope = txn
+                .driver
+                .run_row(
+                    sql::replication::READ_REMOTE_PUSH_ENVELOPE,
+                    vec![
+                        text_value(txn.identity_key),
+                        text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
+                    ],
+                    |row| Ok((row.int(0)?, row.optional_text(1)?)),
+                )?
+                .map(|(commit_seq, stored)| {
+                    let stored = stored.ok_or_else(|| {
+                        StorageError::IncompatibleStore(format!(
+                            "push envelope {mutation_id} has no payload"
+                        ))
+                    })?;
+                    let replay_id = serde_json::from_str::<serde_json::Value>(
+                        &txn.hydrate_push_envelope(&stored)?,
+                    )
+                    .ok()
+                    .and_then(|value| value.get("replayId")?.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| mutation_id.to_owned());
+                    Ok::<_, StorageError>((commit_seq, replay_id))
+                })
+                .transpose()?;
+            let record = txn.mutation_record(mutation_id)?;
+            Ok(match (record, envelope) {
+                (None, None) => Disposition::Absent,
+                (Some(record), None) => match record.status {
+                    MutationStatus::Accepted => Disposition::Absent,
+                    MutationStatus::Failed => Disposition::Failed {
+                        error: record.error.unwrap_or_default(),
+                    },
+                    MutationStatus::Committed => Disposition::Committed {
+                        commit_seq: record.commit_seq.ok_or_else(|| {
+                            StorageError::IncompatibleStore(format!(
+                                "committed mutation {mutation_id} has no commit sequence"
+                            ))
+                        })?,
+                        result: record.result,
+                    },
+                },
+                (record, Some((commit_seq, replay_id))) => {
+                    if record.is_some_and(|record| {
+                        record.status != MutationStatus::Committed
+                            || record.commit_seq != Some(commit_seq)
+                    }) {
+                        return Err(StorageError::IncompatibleStore(format!(
+                            "queued push envelope {mutation_id} disagrees with its mutation record"
+                        )));
+                    }
+                    Disposition::Queued {
+                        commit_seq,
+                        replay_id,
+                    }
+                }
             })
         })
     }
