@@ -587,6 +587,19 @@ impl MergeField {
         read(&engine)
     }
 
+    /// Refuse an authored group that writes into a container this replica holds retired: its
+    /// author saw the retirement, so the edit could only land inert.
+    pub(crate) fn authorable_frame(
+        &self,
+        kind: MergeFieldKind,
+        frame: &[u8],
+    ) -> Result<(), StorageError> {
+        let group = decode_group(frame).map_err(|error| {
+            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+        })?;
+        self.with_materialized_engine(kind, |engine| authorable(engine, &group))
+    }
+
     pub(crate) fn validate_group(
         &self,
         kind: MergeFieldKind,

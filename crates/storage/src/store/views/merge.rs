@@ -157,6 +157,8 @@ impl Author<'_> {
                 }
                 let reservation =
                     txn.merge_writer_reserve_field_in_transaction(&field.at(), field.kind)?;
+                let kind = field.kind;
+                let held = txn.merge_manifest_read(&field.at())?;
                 let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
                 if i64::try_from(scope.epoch).ok()
                     != inner.authority.as_ref().map(|authority| authority.epoch)
@@ -170,6 +172,11 @@ impl Author<'_> {
                 let (scope, inner) = draft.into_parts();
                 let MergeGroupDraft { authority, author } = inner;
                 let authored = author.finish().map_err(StorageError::from)?;
+                if let Some(manifest) = &held {
+                    txn.merge_field_current_read(manifest, |doc| {
+                        doc.authorable_frame(kind, authored.frame())
+                    })?;
+                }
                 if let Some(authority) = &authority {
                     txn.merge_member_check(&authority.field.at(), authored.frame())?;
                 }
