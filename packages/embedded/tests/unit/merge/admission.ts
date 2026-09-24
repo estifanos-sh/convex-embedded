@@ -48,7 +48,11 @@ type Outcome = {
 };
 
 /** The reasons a tree operation holds no place; the field must list each one it admits. */
-const TREE_REASONS: ReadonlySet<string> = new Set(["structuralIdentityNotLive", "treeCycle"]);
+const LISTED_REASONS: ReadonlySet<string> = new Set([
+  "structuralIdentityNotLive",
+  "treeCycle",
+  "invalidTextMarkRange",
+]);
 
 const FILES = ["admission.json", "cross-reference-and-authoring.json", "group-structure.json"];
 const production = readMergeFixture<Record<string, Production>>("invalid/semantic/production.json");
@@ -318,7 +322,7 @@ function miss(verdict: Verdict, outcome: Outcome | string): string | undefined {
   if (
     "reason" in verdict &&
     verdict.reason !== undefined &&
-    TREE_REASONS.has(verdict.reason) &&
+    LISTED_REASONS.has(verdict.reason) &&
     admission === "admitted" &&
     outcome.inert !== undefined &&
     !outcome.inert.includes(verdict.reason)

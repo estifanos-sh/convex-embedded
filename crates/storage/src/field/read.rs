@@ -723,12 +723,11 @@ impl<'a> MergeMaterializedReader<'a> {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
             let (start, end) =
                 self.range_bounds(engine, address, container, PositionKind::Text, range)?;
-            let scalars = engine
+            engine
                 .materialized()
-                .text(container)
-                .ok_or_else(|| read_error("text is not active"))?;
-            scalars[start..end]
-                .iter()
+                .text_scalars(container, start)
+                .ok_or_else(|| read_error("text is not active"))?
+                .take(end - start)
                 .map(|scalar| {
                     self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)
                 })
@@ -849,11 +848,9 @@ impl<'a> MergeMaterializedReader<'a> {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
             engine
                 .materialized()
-                .plain_text(container)
+                .text_scalar(container, &scalar_name(&id)?)
                 .ok_or_else(|| read_error("text is not active"))?
-                .iter()
-                .find(|scalar| scalar.production_scalar_id.as_ref() == Some(&id))
-                .map(|scalar| self.text_scalar(scalar).and_then(checked_result))
+                .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
                 .transpose()
         })
     }
@@ -875,30 +872,32 @@ impl<'a> MergeMaterializedReader<'a> {
                 PositionKind::Text,
                 position,
             )?;
-            let rendered = engine
-                .materialized()
-                .text(container)
-                .ok_or_else(|| read_error("text is not active"))?;
-            let scalars = &rendered[start.min(rendered.len())..];
+            let materialized = engine.materialized();
+            let length = materialized
+                .text_length(container)
+                .ok_or_else(|| read_error("text is not active"))?
+                .saturating_sub(start);
             if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
                 return Err(read_error("page item bound is invalid"));
             }
             let selector = format!("{selector}:text.list:{position_selector}");
-            let length = scalars.len();
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
+            let scalars = materialized
+                .text_scalars(container, start + offset)
+                .ok_or_else(|| read_error("text is not active"))?;
             // A page holds `num_items` runs within the byte bound. The bound is kept with a
             // running estimate that never undercounts the encoding — the text as UTF-8, a fixed
             // width per scalar run, the marks once per run — so a long run costs its length
             // once, not once per scalar it grows by.
             let mut runs: Vec<MergeReadTextRun> = Vec::new();
             let mut open: Option<MergeReadTextRun> = None;
-            let mut run_marks: Option<&[merge::engine::MaterializedTextMark]> = None;
+            let mut run_marks: Option<Vec<merge::engine::MaterializedTextMark>> = None;
             let mut span: Option<(OperationId, u16, u32)> = None;
             let mut bytes = 0;
             let mut next = offset;
-            for scalar in scalars.iter().skip(offset) {
+            for scalar in scalars {
                 let run = match &mut open {
-                    Some(run) if run_marks == Some(scalar.marks.as_slice()) => run,
+                    Some(run) if run_marks.as_deref() == Some(scalar.marks.as_slice()) => run,
                     slot => {
                         if let Some(closed) = slot.take() {
                             runs.push(closed);
@@ -914,7 +913,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         };
                         bytes += opened.binding_bytes()?.len();
                         opened.text.reserve(64);
-                        run_marks = Some(scalar.marks.as_slice());
+                        run_marks = Some(scalar.marks.clone());
                         slot.insert(opened)
                     }
                 };
@@ -1071,12 +1070,15 @@ impl<'a> MergeMaterializedReader<'a> {
                 })
             }
             PositionKind::Text => {
-                let entries = engine
-                    .materialized()
-                    .plain_text(container)
+                let materialized = engine.materialized();
+                let length = materialized
+                    .text_length(container)
                     .ok_or_else(|| read_error("text is not active"))?;
-                capture_anchor(entries.len(), index, affinity, |at| {
-                    let entry = &entries[at];
+                capture_anchor(length, index, affinity, |at| {
+                    let entry = materialized
+                        .text_scalar_at(container, at)
+                        .flatten()
+                        .ok_or_else(|| read_error("position capture index is invalid"))?;
                     let id = required(entry.production_scalar_id, &entry.scalar_id)?;
                     let mut bytes = [0; 27];
                     bytes[..25].copy_from_slice(id.operation_id.as_bytes());
@@ -1144,15 +1146,16 @@ impl<'a> MergeMaterializedReader<'a> {
         let scalar = self.checked_scalar_selector(scalar)?;
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            let scalars = engine
+            let marked = engine
                 .materialized()
-                .text(container)
+                .text_marked_scalar(container, &scalar_name(&scalar)?)
                 .ok_or_else(|| read_error("text is not active"))?;
-            let marks = scalars
-                .iter()
-                .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
-                .map_or(&[][..], |entry| entry.marks.as_slice());
-            let marks = self.text_marks(engine, marks)?;
+            let marks = self.text_marks(
+                engine,
+                marked
+                    .as_ref()
+                    .map_or(&[][..], |entry| entry.marks.as_slice()),
+            )?;
             self.page(&format!("{selector}:text.mark.list"), marks, pagination)
         })
     }
@@ -1859,6 +1862,14 @@ fn capture_anchor(
         PositionAffinity::Right if index == length => Ok(PositionAnchor::End),
         PositionAffinity::Right => anchor(index),
     }
+}
+
+/// The engine's name for a production scalar.
+fn scalar_name(id: &merge::ScalarId) -> Result<String, StorageError> {
+    let mut raw = [0; 27];
+    raw[..25].copy_from_slice(id.operation_id.as_bytes());
+    raw[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+    merge::scalar_text(&raw).ok_or_else(|| read_error("scalar identity is invalid"))
 }
 
 fn read_error(error: impl std::fmt::Display) -> StorageError {

@@ -38,6 +38,7 @@ pub use context::empty_context_root;
 mod fold;
 mod group;
 mod materialized;
+pub use text_scalars::MarkedScalars;
 pub use materialized::{
     Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
     MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
@@ -48,8 +49,11 @@ mod order;
 mod sequence;
 mod state;
 mod text;
+mod text_keys;
+mod text_marks;
 mod text_cursor;
 mod text_order;
+mod text_scalars;
 pub use text_cursor::TextCursor;
 mod transaction;
 pub use transaction::EngineTxn;
@@ -402,6 +406,8 @@ pub struct Engine {
     registered: PersistentSet<String>,
     coverage: PersistentMap<String, Vec<String>>,
     windows: PersistentMap<String, Arc<MarkWindow>>,
+    /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
+    skipped: PersistentMap<String, OpRef>,
     slots: PersistentMap<String, Slot>,
     creates: PersistentMap<String, CreateRecord>,
     op_container: PersistentMap<String, String>,
@@ -446,6 +452,7 @@ impl Engine {
             registered: PersistentSet::new(),
             coverage: PersistentMap::new(),
             windows: PersistentMap::new(),
+            skipped: PersistentMap::new(),
             slots: PersistentMap::new(),
             creates: PersistentMap::new(),
             op_container: PersistentMap::new(),

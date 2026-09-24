@@ -97,8 +97,12 @@ fn read(field: &MergeField, kind: MergeFieldKind) -> Result<Value, String> {
 }
 
 /// Why `path` misses the case's verdict, or `None` when it meets it.
-/// The reasons a tree operation holds no place; `field.inert.list` must name each one it admits.
-const TREE_REASONS: [&str; 2] = ["structuralIdentityNotLive", "treeCycle"];
+/// The reasons an admitted operation holds no place; `field.inert.list` must name each one.
+const LISTED_REASONS: [&str; 3] = [
+    "structuralIdentityNotLive",
+    "treeCycle",
+    "invalidTextMarkRange",
+];
 
 fn judge(case: &Value, production: &Value, path: Path) -> Option<String> {
     let kind: MergeFieldKind =
@@ -158,7 +162,7 @@ fn judge(case: &Value, production: &Value, path: Path) -> Option<String> {
                 .iter()
                 .any(|(_, listed)| serde_json::to_value(listed).ok() == Some(Value::from(reason)))
         });
-        if admitted.is_ok() && TREE_REASONS.contains(&reason) && !listed {
+        if admitted.is_ok() && LISTED_REASONS.contains(&reason) && !listed {
             return missed(&format!("the field lists no {reason} operation"));
         }
     }

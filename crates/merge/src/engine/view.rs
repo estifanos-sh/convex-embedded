@@ -259,16 +259,23 @@ pub(super) fn mark_window(
     scalar_ids: &[String],
     (first, last): (&str, &str),
     affinity: TextMarkAffinity,
-) -> MarkWindow {
-    let order = author_scalars(&author_view(engine, source));
+) -> Option<MarkWindow> {
+    let order = author_scalars(&author_known(engine, source), &author_view(engine, source));
     let named = |id: &str| order.iter().position(|(scalar, _)| scalar == id);
     let (Some(first_at), Some(last_at)) = (named(first), named(last)) else {
-        return MarkWindow {
+        return Some(MarkWindow {
             targets: scalar_ids.iter().cloned().collect(),
             start: StartBound::At(first.to_owned()),
             end: EndBound::Through(first.to_owned()),
-        };
+        });
     };
+    let listed: HashSet<&str> = scalar_ids.iter().map(String::as_str).collect();
+    if order[first_at.min(last_at)..=first_at.max(last_at)]
+        .iter()
+        .any(|(id, held)| *held && !listed.contains(id.as_str()))
+    {
+        return None;
+    }
     let before = order[..first_at]
         .iter()
         .rev()
@@ -278,18 +285,37 @@ pub(super) fn mark_window(
         .iter()
         .find(|(_, held)| *held)
         .map(|(id, _)| id.clone());
-    MarkWindow::frozen(scalar_ids, (first, last), affinity, (before, after))
+    Some(MarkWindow::frozen(
+        scalar_ids,
+        (first, last),
+        affinity,
+        (before, after),
+    ))
 }
 
-/// The author's document: every scalar its view inserted, in order, each with whether the author
-/// still held it rather than having retracted it.
+/// Every operation of every group the author had merged, hidden ones included, plus its own
+/// earlier ordinals: the topology a hidden scalar still anchors, though the author could not hold it.
+fn author_known(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
+    let mut known = Vec::new();
+    for record in &engine.order {
+        if source.group.knows(record) {
+            push_ordinary(record, record.operations.len(), &mut known);
+        }
+    }
+    push_ordinary(&source.group, source.ordinal, &mut known);
+    known
+}
+
+/// The author's document: every scalar it knew inserted, in order, each with whether the author
+/// held it: inserted by a group its view shows, and not retracted in that view.
 ///
 /// This deliberately spans containers, because the reference's mark evaluation does. A mark's
-/// boundary anchor is looked up in a topology built from the whole view rather than from the
-/// mark's own container.
-fn author_scalars(view: &[OpRef]) -> Vec<(String, bool)> {
-    let mut scalars: Vec<(String, Option<String>, Priority)> = Vec::new();
-    for op in view {
+/// boundary anchor is looked up in a topology built from everything the author knew rather than
+/// from the mark's own container; a hidden group's scalars keep their place and are not held.
+fn author_scalars(known: &[OpRef], view: &[OpRef]) -> Vec<(String, bool)> {
+    let shown: HashSet<&str> = view.iter().map(|op| op.group.id.as_ref()).collect();
+    let mut scalars: Vec<(String, Option<String>, Priority, bool)> = Vec::new();
+    for op in known {
         let Operation::TextInsert {
             id,
             after_scalar_id,
@@ -305,7 +331,12 @@ fn author_scalars(view: &[OpRef]) -> Vec<(String, bool)> {
             } else {
                 Some(format!("{id}/{}", offset - 1))
             };
-            scalars.push((format!("{id}/{offset}"), anchor, op.priority()));
+            scalars.push((
+                format!("{id}/{offset}"),
+                anchor,
+                op.priority(),
+                shown.contains(op.group.id.as_ref()),
+            ));
         }
     }
     let removed: HashSet<&str> = view
@@ -331,7 +362,7 @@ fn author_scalars(view: &[OpRef]) -> Vec<(String, bool)> {
         .unwrap_or_default();
     while let Some(index) = pending.pop() {
         let scalar = &scalars[index];
-        output.push((scalar.0.clone(), !removed.contains(scalar.0.as_str())));
+        output.push((scalar.0.clone(), scalar.3 && !removed.contains(scalar.0.as_str())));
         if let Some(next) = children.get(&Some(scalar.0.clone())) {
             pending.extend(next.iter().rev().copied());
         }

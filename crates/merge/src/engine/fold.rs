@@ -391,7 +391,7 @@ impl Engine {
                 affinity,
                 ..
             } => {
-                if self.windows.contains_key(id) {
+                if self.windows.contains_key(id) || self.skipped.contains_key(id) {
                     return;
                 }
                 let Some((affinity, bounds)) = affinity.zip(mark_bounds(scalar_ids)) else {
@@ -403,7 +403,14 @@ impl Engine {
                         self.frozen_window(container_id, scalar_ids, bounds, affinity, known.of(op))
                     }
                 };
-                self.windows.insert(id.clone(), Arc::new(window));
+                match window {
+                    Some(window) => {
+                        self.windows.insert(id.clone(), Arc::new(window));
+                    }
+                    None => {
+                        self.skipped.insert(id.clone(), op.clone());
+                    }
+                }
             }
             _ => {}
         }
@@ -435,14 +442,22 @@ impl Engine {
         (first, last): (&str, &str),
         affinity: TextMarkAffinity,
         known: Option<&OpRef>,
-    ) -> super::MarkWindow {
+    ) -> Option<super::MarkWindow> {
         let neighbours = match self.slots.get(container_id).map(|slot| &slot.out) {
             Some(KindState::Text(state)) => {
+                if state.skips(scalar_ids, (first, last), known) {
+                    return None;
+                }
                 state.neighbours(first, last, known).unwrap_or((None, None))
             }
             _ => (None, None),
         };
-        super::MarkWindow::frozen(scalar_ids, (first, last), affinity, neighbours)
+        Some(super::MarkWindow::frozen(
+            scalar_ids,
+            (first, last),
+            affinity,
+            neighbours,
+        ))
     }
 }
 

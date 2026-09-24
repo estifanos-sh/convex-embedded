@@ -516,6 +516,7 @@ const INERT_REASON_LIST: readonly binding.InertReason[] = [
   "targetNotLive",
   "structuralIdentityNotLive",
   "treeCycle",
+  "invalidTextMarkRange",
 ];
 const INERT_REASONS: ReadonlyMap<string, binding.InertReason> = new Map(
   INERT_REASON_LIST.map((reason) => [reason, reason]),

@@ -122,12 +122,15 @@ export type InertReason =
   | "limitExceeded"
   | "targetNotLive"
   | "structuralIdentityNotLive"
-  | "treeCycle";
+  | "treeCycle"
+  | "invalidTextMarkRange";
 /**
  * One operation of a field that renders nothing, and why. For a reference the render could not
  * follow, `operationId` is the operation the reference names; for an edit whose container a
  * concurrent group retired, or a tree operation that holds no place, it is that operation. A
- * `treeCycle` entry is a placement the cycle law discarded; its node still renders elsewhere.
+ * `treeCycle` entry is a placement the cycle law discarded; its node still renders elsewhere. An
+ * `invalidTextMarkRange` entry is a mark whose named run skips a scalar its author held; it applies
+ * nothing.
  *
  * @typeParam S The field scope.
  */

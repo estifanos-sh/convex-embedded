@@ -39,6 +39,8 @@ pub(crate) enum InertReason {
     StructuralIdentityNotLive,
     /// The cycle law refused the tree placement; its node renders at the next candidate.
     TreeCycle,
+    /// The mark's named run skips a scalar its author held, so it applies nothing.
+    InvalidTextMarkRange,
 }
 
 /// One container reference a projection rendered as `null`, and why.

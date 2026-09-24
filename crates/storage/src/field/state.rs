@@ -687,6 +687,9 @@ impl MergeField {
                             InertReason::StructuralIdentityNotLive
                         }
                         merge::engine::Discard::TreeCycle => InertReason::TreeCycle,
+                        merge::engine::Discard::InvalidTextMarkRange => {
+                            InertReason::InvalidTextMarkRange
+                        }
                     };
                     entry
                         .production_operation_id

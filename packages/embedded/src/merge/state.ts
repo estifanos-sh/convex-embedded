@@ -105,10 +105,13 @@ type Placement = Located<OperationOf<"sequenceInsert" | "sequenceMove">> & {
   readonly anchor: string | null;
   readonly item: string;
 };
-/** A tree operation that holds no place: its node is gone, or the cycle law refused it. */
+/**
+ * An operation that holds no place: a tree operation whose node is gone or whose placement the
+ * cycle law refused, or a mark whose named run skips a scalar its author held.
+ */
 export interface Discarded {
   readonly operationId: string;
-  readonly reason: "structuralIdentityNotLive" | "treeCycle";
+  readonly reason: "structuralIdentityNotLive" | "treeCycle" | "invalidTextMarkRange";
 }
 
 type TreePlacement = Located<OperationOf<"treeInsert" | "treeMove">> & {
@@ -694,18 +697,31 @@ export class State {
     return result;
   }
 
-  /** Everything the author of one operation could see: its dependencies, plus its own earlier work. */
-  authorView(source: Located): Located[] {
+  /**
+   * The author's cut of the history: every operation its dependencies authored, hidden ones
+   * included, plus its own earlier work, each at its own priority; and the groups its view shows.
+   *
+   * Hidden groups stay in the cut because their scalars still anchor what was inserted after
+   * them; they are simply not shown, so the author held none of their scalars.
+   */
+  authorCut(source: Located): { readonly operations: Located[]; readonly shown: Set<string> } {
     const dependencyIds = this.dependencies(source.group);
     const groups = this.scenario.groups.filter(({ id }) => dependencyIds.has(id));
     const view = new State({ ...this.scenario, groups });
-    const result = view.visibleFrom(view.reachable(groups.map(({ id }) => id)));
+    const reachable = view.reachable(groups.map(({ id }) => id));
+    const operations = view.reachedFrom(reachable);
+    const shown = new Set(view.visibleFrom(reachable).map(({ group }) => group.id));
     const authored = Number(ordinal(source.operation));
     for (const operation of source.group.operations.slice(0, authored)) {
       if (operation.type === "groupVisibilityAssign") continue;
-      result.push({ group: source.group, operation, priority: source.priority });
+      operations.push({
+        group: source.group,
+        operation,
+        priority: this.priority(source.group, operation),
+      });
     }
-    return result;
+    shown.add(source.group.id);
+    return { operations, shown };
   }
 
   /**
@@ -821,8 +837,14 @@ export class State {
     const live = delivered.filter((item) => referencesAreActive(item.operation, active));
     const discarded: Discarded[] = [];
     for (const [containerId, kind] of this.#kinds(delivered)) {
-      if (kind !== "tree" || !active.has(containerId)) continue;
-      discarded.push(...treeLayout(scoped(live, containerId)).discarded);
+      if (!active.has(containerId)) continue;
+      if (kind === "tree") discarded.push(...treeLayout(scoped(live, containerId)).discarded);
+      if (kind !== "text") continue;
+      for (const mark of ofType(scoped(live, containerId), "textMarkAssign", "textMarkRetract")) {
+        if (this.#run(mark).skips) {
+          discarded.push({ operationId: mark.operation.id, reason: "invalidTextMarkRange" });
+        }
+      }
     }
     return discarded.toSorted((left, right) => byIdentity(left.operationId, right.operationId));
   }
@@ -896,6 +918,18 @@ export class State {
         );
       }
     }
+  }
+
+  /**
+   * Every visible operation whose container is not active: an edit that landed in a container a
+   * concurrent group retired. It stays held and renders nothing.
+   */
+  dormant(delivery: readonly string[]): readonly string[] {
+    const delivered = this.visibleFrom(this.reachable(delivery));
+    const active = this.active(delivered);
+    return delivered.flatMap(({ operation }) =>
+      "containerId" in operation && !active.has(operation.containerId) ? [operation.id] : [],
+    );
   }
 
   /**
@@ -1069,6 +1103,46 @@ export class State {
    * span the author's own anchors describe. A scalar the author could already see and chose not to
    * name is never swept in later.
    */
+  /**
+   * A mark's run as its author held the text: the author's order, which of its scalars the author
+   * held, where the named ends sit, and whether the named run skips a scalar the author held
+   * without naming it — such a mark is admitted and applies nothing.
+   */
+  #run(mark: TextMark): {
+    readonly order: readonly Scalar[];
+    readonly held: (at: number) => string | undefined;
+    readonly first: number;
+    readonly last: number;
+    readonly skips: boolean;
+  } {
+    const cut = this.authorCut(mark);
+    const retracted = new Set(
+      ofType(
+        cut.operations.filter(({ group }) => cut.shown.has(group.id)),
+        "textRetract",
+      ).flatMap(({ operation }) => operation.scalarIds),
+    );
+    const order = State.topology(cut.operations);
+    const held = (at: number): string | undefined => {
+      const scalar = order[at];
+      return scalar === undefined || !cut.shown.has(scalar.contributor) || retracted.has(scalar.id)
+        ? undefined
+        : scalar.id;
+    };
+    const { scalarIds } = mark.operation;
+    const first = order.findIndex(({ id }) => id === scalarIds[0]);
+    const last = order.findIndex(({ id }) => id === scalarIds.at(-1));
+    const named = new Set(scalarIds);
+    let skips = false;
+    if (first >= 0 && last >= 0) {
+      for (let at = Math.min(first, last); at <= Math.max(first, last) && !skips; at += 1) {
+        const id = held(at);
+        skips = id !== undefined && !named.has(id);
+      }
+    }
+    return { order, held, first, last, skips };
+  }
+
   #covers(
     mark: TextMark,
     topology: readonly Scalar[],
@@ -1079,25 +1153,15 @@ export class State {
     const known = this.dependencies(mark.group);
     let span: { readonly start: number; readonly end: number } | undefined;
     // The span's boundaries are the scalars the author could see on either side of what it named,
-    // found by walking out from the named ends through what the author had retracted. A named end
+    // found by walking out from the named ends through what the author did not hold. A named end
     // the author never held bounds nothing, so the mark covers only what it names.
     const resolved = (): { readonly start: number; readonly end: number } => {
-      const authorOperations = this.authorView(mark);
-      const authorRetracted = new Set(
-        ofType(authorOperations, "textRetract").flatMap(({ operation }) => operation.scalarIds),
-      );
-      const authorOrder = State.topology(authorOperations);
-      const first = authorOrder.findIndex(({ id }) => id === scalarIds[0]);
-      const last = authorOrder.findIndex(({ id }) => id === scalarIds.at(-1));
+      const { order, held, first, last } = this.#run(mark);
       if (first < 0 || last < 0) return { start: 0, end: 0 };
-      const held = (at: number): string | undefined => {
-        const scalar = authorOrder[at];
-        return scalar === undefined || authorRetracted.has(scalar.id) ? undefined : scalar.id;
-      };
       let before = first - 1;
       while (before >= 0 && held(before) === undefined) before -= 1;
       let after = last + 1;
-      while (after < authorOrder.length && held(after) === undefined) after += 1;
+      while (after < order.length && held(after) === undefined) after += 1;
       const at = (id: string | undefined): number =>
         id === undefined ? -1 : (index.get(id) ?? -1);
       const beforeId = held(before);
@@ -1117,6 +1181,7 @@ export class State {
               : at(afterId),
       };
     };
+    if (this.#run(mark).skips) return () => false;
     return (scalar) => {
       if (named.has(scalar.id)) return true;
       if (

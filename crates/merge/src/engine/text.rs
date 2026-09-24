@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     sync::{Arc, OnceLock},
 };
 
@@ -14,7 +14,10 @@ use crate::{token::PositionAffinity, ScalarId};
 
 use super::{
     text_cursor::{TextCursor, TextCursorSource},
+    text_keys::VisibleKeys,
+    text_marks::{MarkPlan, MarkSpan, MarkSweep},
     text_order::{TextOrder, TextOrderPosition},
+    text_scalars::MarkedScalars,
     MarkBoundaryAffinity, MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan,
     OpRef, Operation, Priority,
 };
@@ -118,13 +121,17 @@ pub(super) struct TextState {
     retracts: PersistentMap<String, Arc<[ScalarKey]>>,
     retractors: PersistentMap<ScalarKey, PersistentVector<OpRef>>,
     marks: PersistentOrdMap<Priority, MarkEntry>,
+    /// The marks naming each scalar, kept as marks come and go so no read rebuilds it.
+    named: PersistentMap<String, PersistentVector<Priority>>,
     order: TextOrder,
+    plan: OnceLock<Arc<MarkPlan>>,
     rendered: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
     plain: OnceLock<Arc<Vec<MaterializedTextScalar>>>,
 }
 
 impl TextState {
     fn changed(&mut self) {
+        self.plan = OnceLock::new();
         self.rendered = OnceLock::new();
         self.plain = OnceLock::new();
     }
@@ -264,6 +271,12 @@ impl TextState {
             }
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
                 let Some(window) = window else { return };
+                for target in &window.targets {
+                    self.named
+                        .entry(target.clone())
+                        .or_default()
+                        .push_back(op.priority());
+                }
                 self.marks.insert(
                     op.priority(),
                     MarkEntry {
@@ -308,7 +321,18 @@ impl TextState {
                 }
             }
             Operation::TextMarkAssign { .. } | Operation::TextMarkRetract { .. } => {
-                self.marks.remove(&op.priority());
+                let priority = op.priority();
+                let Some(mark) = self.marks.remove(&priority) else {
+                    return;
+                };
+                for target in &mark.window.targets {
+                    if let Some(named) = self.named.get_mut(target) {
+                        named.retain(|entry| *entry != priority);
+                        if named.is_empty() {
+                            self.named.remove(target);
+                        }
+                    }
+                }
             }
             _ => return,
         }
@@ -337,13 +361,6 @@ impl TextState {
 
     pub(super) fn retractions_empty(&self) -> bool {
         self.retracted.is_empty()
-    }
-
-    fn first(&self) -> Option<ScalarKey> {
-        self.root_children.get_max().map(|(_, insert)| ScalarKey {
-            insert: Arc::clone(insert),
-            offset: 0,
-        })
     }
 
     fn parent(&self, key: &ScalarKey) -> Option<ScalarKey> {
@@ -441,16 +458,6 @@ impl TextState {
         parent
     }
 
-    fn order(&self) -> Vec<ScalarKey> {
-        let mut order = Vec::new();
-        let mut cursor = self.first();
-        while let Some(key) = cursor {
-            cursor = self.successor(&key);
-            order.push(key);
-        }
-        order
-    }
-
     fn character(&self, key: &ScalarKey) -> char {
         self.inserts[&key.insert].characters[usize::from(key.offset)]
     }
@@ -480,13 +487,10 @@ impl TextState {
         Some((left.map(|key| key.encode()), right.map(|key| key.encode())))
     }
 
-    pub(super) fn neighbours(
-        &self,
-        first: &str,
-        last: &str,
-        known: Option<&OpRef>,
-    ) -> Option<(Option<String>, Option<String>)> {
-        let visible = |key: &ScalarKey| match known {
+    /// Whether the author held this scalar: the state as it is when the author saw all of it, or
+    /// else inserted by a group it saw and not retracted by one it saw.
+    fn held(&self, key: &ScalarKey, known: Option<&OpRef>) -> bool {
+        match known {
             None => self.shown(key),
             Some(author) => {
                 let insert = &self.inserts[&key.insert];
@@ -495,7 +499,42 @@ impl TextState {
                         retractors.iter().any(|retractor| author.saw(retractor))
                     })
             }
+        }
+    }
+
+    /// Whether a mark's named run, walked from its first named scalar to its last, passes a scalar
+    /// its author held without naming it. Such a mark is admitted and applies nothing.
+    pub(super) fn skips(
+        &self,
+        scalar_ids: &[String],
+        (first, last): (&str, &str),
+        known: Option<&OpRef>,
+    ) -> bool {
+        let named: HashSet<&str> = scalar_ids.iter().map(String::as_str).collect();
+        let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
+            return false;
         };
+        let walk = |from: &ScalarKey, to: &ScalarKey| -> Option<bool> {
+            let mut at = from.clone();
+            let mut skipped = false;
+            while at != *to {
+                at = self.successor(&at)?;
+                if at != *to && self.held(&at, known) && !named.contains(at.encode().as_str()) {
+                    skipped = true;
+                }
+            }
+            Some(skipped)
+        };
+        walk(&from, &to).or_else(|| walk(&to, &from)).unwrap_or(false)
+    }
+
+    pub(super) fn neighbours(
+        &self,
+        first: &str,
+        last: &str,
+        known: Option<&OpRef>,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let visible = |key: &ScalarKey| self.held(key, known);
         let mut left = self.predecessor(&self.key(first)?);
         while left.as_ref().is_some_and(|key| !visible(key)) {
             left = self.predecessor(left.as_ref()?);
@@ -570,9 +609,9 @@ impl TextState {
                 offset: 0,
             }
         } else {
-            TextCursorSource::Rendered {
-                scalars: self.scalars(),
-                offset: start,
+            TextCursorSource::Marked {
+                scalars: self.marked(start),
+                pending: None,
             }
         };
         TextCursor {
@@ -639,37 +678,147 @@ impl TextState {
             }
             return out;
         }
-        let order = self.order();
-        let identities = order.iter().map(ScalarKey::encode).collect::<Vec<_>>();
-        let position = identities
+        out.extend(self.marked(0));
+        out
+    }
+
+    /// The visible scalars from rank `start` onward, with their marks.
+    pub(super) fn marked(&self, start: usize) -> MarkedScalars<'_> {
+        let plan = self.plan();
+        MarkedScalars {
+            keys: self.keys(start),
+            sweep: MarkSweep::new(&plan, start),
+            plan,
+            rank: start,
+        }
+    }
+
+    /// One visible scalar with its marks, located by rank rather than by rendering the text.
+    pub(super) fn marked_scalar(&self, id: &str) -> Option<MaterializedTextScalar> {
+        let key = self.key(id)?;
+        if !self.shown(&key) {
+            return None;
+        }
+        let rank = self
+            .order
+            .visible_before(&key, &self.visible_inserts, &self.retracted)?;
+        let plan = self.plan();
+        let covering = MarkSweep::new(&plan, rank).at(&plan, rank);
+        Some(self.materialized_marked(&key, &covering))
+    }
+
+    /// A reader standing at visible rank `start`.
+    pub(super) fn keys(&self, start: usize) -> VisibleKeys<'_> {
+        VisibleKeys {
+            state: self,
+            position: self.order.position(start),
+            current: None,
+            offset: 0,
+            start,
+            #[cfg(test)]
+            stepped: 0,
+        }
+    }
+
+    /// The visible scalar at `index`, found by rank.
+    pub(super) fn scalar_key(&self, index: usize) -> Option<ScalarKey> {
+        self.order.scalar(index, &self.retracted)
+    }
+
+    pub(super) fn plan(&self) -> Arc<MarkPlan> {
+        Arc::clone(self.plan.get_or_init(|| Arc::new(self.derive_plan())))
+    }
+
+    /// Each mark's frozen boundaries located in the current order. A boundary the order does not
+    /// hold drops the mark's window, as a boundary the document never rendered always has.
+    fn derive_plan(&self) -> MarkPlan {
+        let length = self.length();
+        let rank = |id: &str| {
+            let key = self.key(id)?;
+            let before = self
+                .order
+                .visible_before(&key, &self.visible_inserts, &self.retracted)?;
+            Some((before, usize::from(self.shown(&key))))
+        };
+        let mut spans = self
+            .marks
             .iter()
-            .enumerate()
-            .map(|(index, id)| (id.as_str(), index))
-            .collect::<HashMap<_, _>>();
-        let marks = self.marks.values().collect::<Vec<_>>();
-        let (opens, closes) = schedule(&marks, &position, order.len());
-        let targeted = targeted(&marks);
-        let mut active: BTreeMap<&str, BTreeSet<(Priority, usize)>> = BTreeMap::new();
-        for (index, key) in order.iter().enumerate() {
-            update_active_marks(index, &opens, &closes, &marks, &mut active);
-            if !self.shown(key) {
+            .filter_map(|(priority, mark)| {
+                let start = match &mark.window.start {
+                    StartBound::At(id) => rank(id).map(|(before, _)| before),
+                    StartBound::After(None) => Some(0),
+                    StartBound::After(Some(id)) => rank(id).map(|(before, shown)| before + shown),
+                }?;
+                let end = match &mark.window.end {
+                    EndBound::Through(id) => rank(id).map(|(before, shown)| before + shown),
+                    EndBound::Before(None) => Some(length),
+                    EndBound::Before(Some(id)) => rank(id).map(|(before, _)| before),
+                }?;
+                (start < end).then(|| MarkSpan {
+                    start,
+                    end,
+                    priority: priority.clone(),
+                })
+            })
+            .collect::<Vec<_>>();
+        spans.sort_by_key(|span| span.start);
+        MarkPlan { spans }
+    }
+
+    /// One visible scalar with its marks: per key, the highest covering mark whose author had
+    /// not seen the scalar, unless a higher mark named the scalar itself.
+    pub(super) fn materialized_marked(
+        &self,
+        key: &ScalarKey,
+        covering: &[&MarkSpan],
+    ) -> MaterializedTextScalar {
+        let insert = &self.inserts[&key.insert];
+        let scalar_id = key.encode();
+        let mut winners: BTreeMap<&str, &MarkEntry> = BTreeMap::new();
+        for span in covering {
+            let mark = &self.marks[&span.priority];
+            if mark.op.saw(&insert.source) {
                 continue;
             }
-            let insert = &self.inserts[&key.insert];
-            let id = &identities[index];
-            let named = targeted.get(id.as_str()).map_or(&[][..], Vec::as_slice);
-            let marks = materialized_marks(&insert.source, &active, &marks, named);
-            out.push(MaterializedTextScalar {
-                scalar_id: id.clone(),
-                production_scalar_id: insert.source.production_id().map(|operation_id| ScalarId {
-                    operation_id,
-                    scalar_offset: key.offset,
-                }),
-                value: self.character(key),
-                marks,
-            });
+            if winners
+                .get(mark.key.as_str())
+                .is_none_or(|current| current.op.priority() < span.priority)
+            {
+                winners.insert(mark.key.as_str(), mark);
+            }
         }
-        out
+        for priority in self.named.get(&scalar_id).into_iter().flatten() {
+            let mark = &self.marks[priority];
+            if winners
+                .get(mark.key.as_str())
+                .is_none_or(|current| current.op.priority() < *priority)
+            {
+                winners.insert(mark.key.as_str(), mark);
+            }
+        }
+        let marks = winners
+            .into_iter()
+            .filter_map(|(key, winner)| {
+                let Operation::TextMarkAssign { value, .. } = winner.op.operation() else {
+                    return None;
+                };
+                Some(MaterializedTextMark {
+                    key: key.to_owned(),
+                    operation_id: winner.op.id().to_owned(),
+                    production_operation_id: winner.op.production_id(),
+                    value: value.clone(),
+                })
+            })
+            .collect();
+        MaterializedTextScalar {
+            scalar_id,
+            production_scalar_id: insert.source.production_id().map(|operation_id| ScalarId {
+                operation_id,
+                scalar_offset: key.offset,
+            }),
+            value: self.character(key),
+            marks,
+        }
     }
 
     pub(super) fn materialized_plain(&self, key: &ScalarKey) -> MaterializedTextScalar {
@@ -724,7 +873,7 @@ impl TextState {
     }
 
     pub(super) fn scalar_at(&self, index: usize) -> Option<MaterializedTextScalar> {
-        let key = self.order.scalar(index, &self.retracted)?;
+        let key = self.scalar_key(index)?;
         Some(self.materialized_plain(&key))
     }
 
@@ -739,115 +888,6 @@ enum ChildBound<'a> {
     Highest,
     Lower(&'a Priority),
     Higher(&'a Priority),
-}
-
-fn targeted<'a>(marks: &[&'a MarkEntry]) -> HashMap<&'a str, Vec<usize>> {
-    let mut result: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (entry, mark) in marks.iter().enumerate() {
-        for target in &mark.window.targets {
-            result.entry(target.as_str()).or_default().push(entry);
-        }
-    }
-    result
-}
-
-fn schedule(
-    marks: &[&MarkEntry],
-    position: &HashMap<&str, usize>,
-    length: usize,
-) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
-    let mut opens = vec![Vec::new(); length + 1];
-    let mut closes = vec![Vec::new(); length + 1];
-    for (entry, mark) in marks.iter().enumerate() {
-        let start = match &mark.window.start {
-            StartBound::At(id) => position.get(id.as_str()).copied(),
-            StartBound::After(None) => Some(0),
-            StartBound::After(Some(id)) => position.get(id.as_str()).map(|index| index + 1),
-        };
-        let end = match &mark.window.end {
-            EndBound::Through(id) => position.get(id.as_str()).map(|index| index + 1),
-            EndBound::Before(None) => Some(length),
-            EndBound::Before(Some(id)) => position.get(id.as_str()).copied(),
-        };
-        let (Some(start), Some(end)) = (start, end) else {
-            continue;
-        };
-        if start >= end || start > length {
-            continue;
-        }
-        opens[start].push(entry);
-        if end < length {
-            closes[end].push(entry);
-        }
-    }
-    (opens, closes)
-}
-
-fn update_active_marks<'a>(
-    index: usize,
-    opens: &[Vec<usize>],
-    closes: &[Vec<usize>],
-    marks: &[&'a MarkEntry],
-    active: &mut BTreeMap<&'a str, BTreeSet<(Priority, usize)>>,
-) {
-    for entry in &opens[index] {
-        let mark = marks[*entry];
-        active
-            .entry(mark.key.as_str())
-            .or_default()
-            .insert((mark.op.priority(), *entry));
-    }
-    for entry in &closes[index] {
-        let mark = marks[*entry];
-        if let Some(set) = active.get_mut(mark.key.as_str()) {
-            set.remove(&(mark.op.priority(), *entry));
-            if set.is_empty() {
-                active.remove(mark.key.as_str());
-            }
-        }
-    }
-}
-
-fn materialized_marks(
-    source: &OpRef,
-    active: &BTreeMap<&str, BTreeSet<(Priority, usize)>>,
-    marks: &[&MarkEntry],
-    named: &[usize],
-) -> Vec<MaterializedTextMark> {
-    let mut winners = BTreeMap::new();
-    for (&key, candidates) in active {
-        if let Some(winner) = candidates
-            .iter()
-            .rev()
-            .map(|(_, entry)| marks[*entry])
-            .find(|mark| !mark.op.saw(source))
-        {
-            winners.insert(key, winner);
-        }
-    }
-    for entry in named {
-        let mark = marks[*entry];
-        if winners
-            .get(mark.key.as_str())
-            .is_none_or(|current: &&MarkEntry| current.op.priority() < mark.op.priority())
-        {
-            winners.insert(mark.key.as_str(), mark);
-        }
-    }
-    winners
-        .into_iter()
-        .filter_map(|(key, winner)| {
-            let Operation::TextMarkAssign { value, .. } = winner.op.operation() else {
-                return None;
-            };
-            Some(MaterializedTextMark {
-                key: key.to_owned(),
-                operation_id: winner.op.id().to_owned(),
-                production_operation_id: winner.op.production_id(),
-                value: value.clone(),
-            })
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -920,5 +960,80 @@ mod tests {
         );
         assert!(state.plain.get().is_none());
         assert!(state.rendered.get().is_none());
+    }
+    /// Scalars a 64-scalar marked page steps over from the middle of one `size`-scalar insertion
+    /// under four marks each naming every scalar.
+    fn page_steps(size: usize) -> usize {
+        let mut engine = Engine::new(
+            "1",
+            &[Container {
+                id: "text".to_owned(),
+                kind: ContainerKind::Text,
+            }],
+        )
+        .expect("engine opens");
+        // One insertion, so a page entered at its middle has to reach its start inside it.
+        engine
+            .deliver(&Group {
+                id: "actor:1".to_owned(),
+                actor_id: "actor".to_owned(),
+                counter: "1".to_owned(),
+                epoch: "1".to_owned(),
+                dependency_group_ids: Vec::new(),
+                context_root: None,
+                context: Vec::new(),
+                operations: vec![Operation::TextInsert {
+                    id: "actor:1:0".to_owned(),
+                    container_id: "text".to_owned(),
+                    after_scalar_id: None,
+                    text: "p".repeat(size),
+                }],
+            })
+            .expect("insert delivers");
+        let scalars = (0..size)
+            .map(|offset| format!("actor:1:0/{offset}"))
+            .collect::<Vec<_>>();
+        let mut previous = "actor:1".to_owned();
+        for mark in 0..4 {
+            let counter = 2 + mark;
+            let id = format!("actor:{counter}");
+            engine
+                .deliver(&Group {
+                    id: id.clone(),
+                    actor_id: "actor".to_owned(),
+                    counter: counter.to_string(),
+                    epoch: "1".to_owned(),
+                    dependency_group_ids: vec![previous.clone()],
+                    context_root: None,
+                    context: Vec::new(),
+                    operations: vec![Operation::TextMarkAssign {
+                        id: format!("{id}:0"),
+                        container_id: "text".to_owned(),
+                        scalar_ids: scalars.clone(),
+                        key: format!("m{mark}"),
+                        value: crate::protocol::CanonicalValue::Boolean { value: true },
+                        affinity: Some(crate::protocol::TextMarkAffinity {
+                            start: crate::protocol::MarkBoundaryAffinity::Fixed,
+                            end: crate::protocol::MarkBoundaryAffinity::Fixed,
+                        }),
+                    }],
+                })
+                .expect("mark delivers");
+            previous = id;
+        }
+        let slot = engine.slots.get("text").expect("text slot");
+        let KindState::Text(state) = &slot.out else {
+            panic!("text state");
+        };
+        let mut page = state.marked(size / 2);
+        assert_eq!(page.by_ref().take(64).count(), 64);
+        page.keys.stepped
+    }
+
+    #[test]
+    fn a_marked_page_steps_over_its_own_scalars_only() {
+        let small = page_steps(2_000);
+        let large = page_steps(30_000);
+        assert!(large <= 2 * small, "{large} steps at 30k scalars vs {small} at 2k");
     }
 }

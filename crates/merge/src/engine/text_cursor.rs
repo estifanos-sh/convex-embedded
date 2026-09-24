@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    text::ScalarKey, text_order::TextOrderPosition, MaterializedTextScalar, MaterializedTextSpan,
-    TextSegment, TextState,
+    text::ScalarKey, text_order::TextOrderPosition, text_scalars::MarkedScalars,
+    MaterializedTextScalar, MaterializedTextSpan, TextSegment, TextState,
 };
 
 pub struct TextCursor<'a> {
@@ -16,9 +16,9 @@ pub(super) enum TextCursorSource<'a> {
         current: Option<TextSegment>,
         offset: u16,
     },
-    Rendered {
-        scalars: Arc<Vec<MaterializedTextScalar>>,
-        offset: usize,
+    Marked {
+        scalars: MarkedScalars<'a>,
+        pending: Option<MaterializedTextScalar>,
     },
 }
 
@@ -27,32 +27,32 @@ impl Iterator for TextCursor<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match &mut self.source {
-            TextCursorSource::Rendered { scalars, offset } => {
-                let first = scalars.get(*offset)?;
+            TextCursorSource::Marked { scalars, pending } => {
+                let first = match pending.take() {
+                    Some(first) => first,
+                    None => scalars.next()?,
+                };
                 let mut text = String::new();
                 text.push(first.value);
-                let mut end = *offset + 1;
-                while let Some(next) = scalars.get(end) {
+                for (length, scalar) in (1_u32..).zip(scalars.by_ref()) {
                     let contiguous = first.production_scalar_id.as_ref().is_some_and(|first_id| {
-                        next.production_scalar_id.as_ref().is_some_and(|next_id| {
+                        scalar.production_scalar_id.as_ref().is_some_and(|next_id| {
                             first_id.operation_id == next_id.operation_id
-                                && u32::from(first_id.scalar_offset)
-                                    + u32::try_from(end - *offset).expect("span length fits")
+                                && u32::from(first_id.scalar_offset) + length
                                     == u32::from(next_id.scalar_offset)
                         })
                     });
-                    if !contiguous || first.marks != next.marks {
+                    if !contiguous || first.marks != scalar.marks {
+                        *pending = Some(scalar);
                         break;
                     }
-                    text.push(next.value);
-                    end += 1;
+                    text.push(scalar.value);
                 }
-                *offset = end;
                 Some(MaterializedTextSpan {
                     scalar_id: Arc::from(first.scalar_id.as_str()),
                     production_scalar_id: first.production_scalar_id,
                     text,
-                    marks: first.marks.clone(),
+                    marks: first.marks,
                 })
             }
             TextCursorSource::Runs {

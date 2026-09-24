@@ -29,6 +29,8 @@ pub enum Discard {
     StructuralIdentityNotLive,
     /// The cycle law refused the placement; the node renders at its next candidate.
     TreeCycle,
+    /// The mark's named run skips a scalar its author held, so it applies nothing.
+    InvalidTextMarkRange,
 }
 
 impl std::fmt::Display for Discard {
@@ -36,6 +38,7 @@ impl std::fmt::Display for Discard {
         formatter.write_str(match self {
             Self::StructuralIdentityNotLive => "structuralIdentityNotLive",
             Self::TreeCycle => "treeCycle",
+            Self::InvalidTextMarkRange => "invalidTextMarkRange",
         })
     }
 }
@@ -304,7 +307,8 @@ impl<'a> Materialized<'a> {
         state.changes_since(mark)
     }
 
-    /// Every tree operation of an active container that holds no place, in identity order.
+    /// Every tree operation of an active container that holds no place, and every mark of an active
+    /// text container that applies nothing, in identity order.
     #[must_use]
     pub fn discarded(self) -> Vec<MaterializedDiscard> {
         let mut discarded: Vec<MaterializedDiscard> = self
@@ -326,6 +330,22 @@ impl<'a> Materialized<'a> {
                     })
             })
             .collect();
+        discarded.extend(
+            self.engine
+                .skipped
+                .values()
+                .filter(|op| self.engine.registered.contains(op.group.id.as_ref()))
+                .filter(|op| {
+                    op.operation()
+                        .container_id()
+                        .is_some_and(|container| self.slot(container, ContainerKind::Text).is_some())
+                })
+                .map(|op| MaterializedDiscard {
+                    operation_id: op.id().to_owned(),
+                    production_operation_id: op.production_id(),
+                    reason: Discard::InvalidTextMarkRange,
+                }),
+        );
         discarded.sort_by(|left, right| identity_order(&left.operation_id, &right.operation_id));
         discarded
     }
@@ -374,6 +394,26 @@ impl<'a> Materialized<'a> {
         id: &str,
     ) -> Option<Option<MaterializedTextScalar>> {
         Some(self.text_state(container_id)?.scalar(id))
+    }
+
+    /// The visible scalars from rank `start` onward with their marks; a page reads what it takes.
+    #[must_use]
+    pub fn text_scalars(
+        self,
+        container_id: &str,
+        start: usize,
+    ) -> Option<super::MarkedScalars<'a>> {
+        Some(self.text_state(container_id)?.marked(start))
+    }
+
+    /// One visible scalar with its marks, by its fixture name.
+    #[must_use]
+    pub fn text_marked_scalar(
+        self,
+        container_id: &str,
+        id: &str,
+    ) -> Option<Option<MaterializedTextScalar>> {
+        Some(self.text_state(container_id)?.marked_scalar(id))
     }
 
     #[must_use]

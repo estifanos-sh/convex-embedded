@@ -317,6 +317,7 @@ const INERT_ORDER: readonly InertReason[] = [
   "targetNotLive",
   "structuralIdentityNotLive",
   "treeCycle",
+  "invalidTextMarkRange",
 ];
 
 /** `actor:counter:ordinal` in identity-byte order, then the reason in the device's order. */

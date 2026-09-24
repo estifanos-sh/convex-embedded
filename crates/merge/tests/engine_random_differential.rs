@@ -179,6 +179,7 @@ struct Builder {
     counters: HashMap<String, u64>,
     dynamics: usize,
     rng: Rng,
+    text_only: bool,
 }
 
 impl Builder {
@@ -197,7 +198,19 @@ impl Builder {
             counters: HashMap::new(),
             dynamics: 0,
             rng: Rng(seed | 1),
+            text_only: false,
         }
+    }
+
+    /// Histories over one text root only: inserts, retractions, marks and hidden groups.
+    fn text(seed: u64) -> Self {
+        let mut builder = Self::new(seed);
+        builder.scenario.containers = vec![Container {
+            id: "tx".to_owned(),
+            kind: ContainerKind::Text,
+        }];
+        builder.text_only = true;
+        builder
     }
 
     fn dependencies(&mut self) -> Vec<String> {
@@ -237,9 +250,14 @@ impl Builder {
         let id = format!("{actor}:{counter}");
         let dependencies = self.dependencies();
         let view = author_view(&self.scenario, &dependencies);
-        let operations = if !self.scenario.groups.is_empty() && self.rng.chance(15) {
-            self.visibility(&id)
-        } else if self.rng.chance(15) {
+        let controls = if !self.scenario.groups.is_empty() && self.rng.chance(15) {
+            self.visibility(&id, &dependencies)
+        } else {
+            Vec::new()
+        };
+        let operations = if !controls.is_empty() {
+            controls
+        } else if !self.text_only && self.rng.chance(15) {
             self.creation(&id, &view)
         } else {
             self.ordinary(&id, &view)
@@ -257,10 +275,25 @@ impl Builder {
     }
 
     /// A sole-operation control group, which is how visibility is authored.
-    fn visibility(&mut self, id: &str) -> Vec<Operation> {
-        let target = self.scenario.groups[self.rng.below(self.scenario.groups.len())]
-            .id
-            .clone();
+    fn visibility(&mut self, id: &str, dependencies: &[String]) -> Vec<Operation> {
+        let target = if self.text_only {
+            // Admission refuses a control over another actor's group or one its author has not
+            // seen, so the frozen cases hold only what a replica could actually receive.
+            let actor = id.split(':').next().unwrap_or_default();
+            let mut own = closure(&self.scenario, dependencies)
+                .into_iter()
+                .filter(|group| group.split(':').next() == Some(actor))
+                .collect::<Vec<_>>();
+            own.sort();
+            match self.pick(&own) {
+                Some(target) => target,
+                None => return Vec::new(),
+            }
+        } else {
+            self.scenario.groups[self.rng.below(self.scenario.groups.len())]
+                .id
+                .clone()
+        };
         vec![Operation::GroupVisibilityAssign {
             id: format!("{id}:0"),
             group_id: target,
@@ -347,6 +380,13 @@ impl Builder {
         run: &mut Vec<String>,
         spent: &mut HashSet<String>,
     ) -> Operation {
+        if self.text_only {
+            return match self.rng.below(8) {
+                0..=2 => self.text_insert(op_id, view, run),
+                3 => self.text_retract(op_id, view, spent),
+                _ => self.text_mark(op_id, view, run, spent),
+            };
+        }
         match self.rng.below(21) {
             0 => Operation::CountAdd {
                 id: op_id,
@@ -548,7 +588,11 @@ impl Builder {
     ) -> Operation {
         let live = Self::live(&view.text, spent);
         if live.is_empty() {
-            return self.cell(op_id, view);
+            return if self.text_only {
+                self.text_insert(op_id, view, &mut Vec::new())
+            } else {
+                self.cell(op_id, view)
+            };
         }
         let start = self.rng.below(live.len());
         let length = 1 + self.rng.below(2.min(live.len() - start));
@@ -574,7 +618,11 @@ impl Builder {
         } else {
             let live = Self::live(&view.text, spent);
             if live.is_empty() {
-                return self.cell(op_id, view);
+                return if self.text_only {
+                    self.text_insert(op_id, view, &mut Vec::new())
+                } else {
+                    self.cell(op_id, view)
+                };
             }
             let start = self.rng.below(live.len());
             let length = 1 + self.rng.below(3.min(live.len() - start));
@@ -717,4 +765,236 @@ fn collect_tree_nodes(
         descendants.insert(id.to_owned(), below);
     }
     here
+}
+
+/// Seeds whose generated histories are frozen as shared protocol cases.
+const GENERATED_TEXT_SEEDS: [u64; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+/// The history that split the frozen mark paths (sweep seed 136): an expanding start whose author
+/// saw the scalar before it hidden, frozen with the delivery that once diverged.
+#[test]
+fn a_mark_bounded_by_a_hidden_scalar_is_a_shared_case() {
+    let mut builder = Builder::text(136);
+    for _ in 0..9 {
+        builder.group();
+    }
+    let mut scenario = builder.scenario;
+    scenario.law = "text.marks".to_owned();
+    scenario.name = "an expanding mark start skips a scalar its author saw hidden".to_owned();
+    let ids: Vec<String> = scenario
+        .groups
+        .iter()
+        .map(|group| group.id.clone())
+        .collect();
+    let split = [
+        "carol:1", "alice:2", "carol:4", "bob:1", "carol:2", "bob:2", "alice:1", "carol:3", "alice:3",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    scenario.deliveries = vec![ids.clone(), split, sorted];
+    scenario.expected = protocol::evaluate(&scenario, &ids).expect("generated history");
+    for delivery in &scenario.deliveries {
+        assert_eq!(
+            protocol::evaluate(&scenario, delivery).expect("generated history"),
+            scenario.expected
+        );
+    }
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../protocol/merge/cases/text/marks-hidden-anchor.json");
+    let mut text = serde_json::to_string_pretty(&scenario).expect("json");
+    text.push('\n');
+    if std::env::var_os("MERGE_CASES_WRITE").is_some() {
+        std::fs::write(&path, text).expect("write case");
+    } else {
+        let recorded = std::fs::read_to_string(&path).expect("hidden-anchor case");
+        assert_eq!(
+            serde_json::from_str::<Value>(&recorded).expect("json"),
+            serde_json::to_value(&scenario).expect("json")
+        );
+    }
+}
+
+/// Generated text-mark histories frozen as protocol cases, so every engine and every read path is
+/// held to one rendering of marks over concurrency, retraction and hidden groups rather than only
+/// to its own convergence. `MERGE_CASES_WRITE=1` rewrites them after a deliberate change.
+#[test]
+fn generated_text_mark_cases_are_what_the_engine_renders() {
+    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../protocol/merge/cases/text");
+    let seeds = std::env::var("MERGE_CASES_SEEDS").map_or_else(
+        |_| GENERATED_TEXT_SEEDS.to_vec(),
+        |list| {
+            list.split(',')
+                .map(|seed| seed.parse().expect("seed"))
+                .collect()
+        },
+    );
+    for seed in seeds {
+        let mut builder = Builder::text(seed * 7919);
+        // Every case is checked under every delivery permutation and prefix, so a case stays at
+        // the size of the hand-written ones.
+        for _ in 0..6 {
+            builder.group();
+        }
+        let mut scenario = builder.scenario;
+        scenario.law = "text.marks".to_owned();
+        scenario.name = format!("generated text marks {seed}");
+        let ids: Vec<String> = scenario
+            .groups
+            .iter()
+            .map(|group| group.id.clone())
+            .collect();
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
+        scenario.deliveries = (0..3).map(|_| shuffled(&mut rng, &ids)).collect();
+        scenario.expected = protocol::evaluate(&scenario, &ids).expect("generated history");
+        for delivery in &scenario.deliveries {
+            assert_eq!(
+                protocol::evaluate(&scenario, delivery).expect("generated history"),
+                scenario.expected,
+                "seed {seed}"
+            );
+        }
+        let path = directory.join(format!("marks-generated-{seed:02}.json"));
+        let mut text = serde_json::to_string_pretty(&scenario).expect("json");
+        text.push('\n');
+        if std::env::var_os("MERGE_CASES_WRITE").is_some() {
+            std::fs::write(&path, text).expect("write case");
+        } else {
+            let recorded = std::fs::read_to_string(&path).expect("generated case");
+            assert_eq!(
+                serde_json::from_str::<Value>(&recorded).expect("json"),
+                serde_json::to_value(&scenario).expect("json"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn text_marks_converge_on_admissible_generated_histories() {
+    let mut compared = 0_usize;
+    for seed in 1..600_u64 {
+        let mut builder = Builder::text(seed);
+        for _ in 0..(6 + usize::try_from(seed % 7).unwrap()) {
+            builder.group();
+        }
+        let scenario = builder.scenario;
+        let ids: Vec<String> = scenario
+            .groups
+            .iter()
+            .map(|group| group.id.clone())
+            .collect();
+        let expected = protocol::evaluate(&scenario, &ids).expect("generated history");
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
+        for _ in 0..4 {
+            let order = shuffled(&mut rng, &ids);
+            assert_eq!(
+                protocol::evaluate(&scenario, &order).expect("generated history"),
+                expected,
+                "seed {seed} does not converge on delivery {order:?}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 2_000);
+}
+
+/// Every page and point read of marked text, at every rank of every state a generated history
+/// passes through, agrees with the document rendered whole: the sweep that opens mark windows
+/// from an arbitrary rank and the walk that skips hidden segments are held to the full render.
+#[test]
+fn marked_text_pages_and_points_agree_with_the_whole_render() {
+    let mut pages = 0_usize;
+    for seed in 1..300_u64 {
+        let mut builder = Builder::text(seed);
+        for _ in 0..(6 + usize::try_from(seed % 7).unwrap()) {
+            builder.group();
+        }
+        let scenario = builder.scenario;
+        let mut engine = merge::Engine::new(&scenario.epoch, &scenario.containers).unwrap();
+        for group in &scenario.groups {
+            engine.deliver(group).unwrap();
+            let materialized = engine.materialized();
+            let whole = materialized.text("tx").unwrap();
+            assert_eq!(
+                materialized.text_length("tx"),
+                Some(whole.len()),
+                "seed {seed}"
+            );
+            for start in 0..=whole.len() {
+                let page = materialized
+                    .text_scalars("tx", start)
+                    .unwrap()
+                    .take(3)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    page,
+                    whole[start..(start + 3).min(whole.len())],
+                    "seed {seed} page at {start}"
+                );
+                pages += 1;
+            }
+            for scalar in whole.iter() {
+                assert_eq!(
+                    materialized
+                        .text_marked_scalar("tx", &scalar.scalar_id)
+                        .unwrap()
+                        .as_ref(),
+                    Some(scalar),
+                    "seed {seed} point {}",
+                    scalar.scalar_id
+                );
+            }
+        }
+    }
+    assert!(pages > 5_000, "only {pages} pages compared");
+}
+
+
+/// Every delivery order of every six- and seven-group generated history reaches one value, and so
+/// does every order of seed 136, whose hidden anchor split the frozen mark paths: the sweep above
+/// samples orders, this one exhausts them.
+#[test]
+#[ignore = "release-only exhaustive delivery sweep"]
+fn text_marks_converge_on_every_delivery_order() {
+    let mut compared = 0_usize;
+    let seeds = (1..600_u64).filter(|seed| seed % 7 <= 1).chain([136]);
+    for seed in seeds {
+        let mut builder = Builder::text(seed);
+        for _ in 0..(6 + usize::try_from(seed % 7).unwrap()) {
+            builder.group();
+        }
+        let scenario = builder.scenario;
+        let ids: Vec<String> = scenario
+            .groups
+            .iter()
+            .map(|group| group.id.clone())
+            .collect();
+        let expected = protocol::evaluate(&scenario, &ids).expect("generated history");
+        let mut order = ids.clone();
+        permute(&mut order, 0, &mut |order| {
+            assert_eq!(
+                protocol::evaluate(&scenario, order).expect("generated history"),
+                expected,
+                "seed {seed} does not converge on delivery {order:?}"
+            );
+            compared += 1;
+        });
+    }
+    assert_eq!(compared, 85 * 720 + 86 * 5_040 + 362_880);
+}
+
+fn permute(order: &mut [String], at: usize, visit: &mut impl FnMut(&[String])) {
+    if at == order.len() {
+        visit(order);
+        return;
+    }
+    for index in at..order.len() {
+        order.swap(at, index);
+        permute(order, at + 1, visit);
+        order.swap(at, index);
+    }
 }
