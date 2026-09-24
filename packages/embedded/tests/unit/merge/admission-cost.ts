@@ -5,10 +5,11 @@ import { describe, expect, test } from "vitest";
 
 import { Blobs } from "../../../src/component/blob";
 import { commit } from "../../../src/component/protocol";
-import { FieldEngine, type MergeKind } from "../../../src/component/merge/engine";
+import { Admission } from "../../../src/component/merge/admission";
+import { FieldEngine, rootKind, type MergeKind } from "../../../src/component/merge/engine";
 import { Effects } from "../../../src/component/merge/effect";
 import { Fields } from "../../../src/component/merge/field";
-import { Known } from "../../../src/component/merge/history";
+import { Known, type History } from "../../../src/component/merge/history";
 import type { MutationCtx } from "../../../src/component/server";
 import { bytesHash } from "../../../src/lib/hash";
 import type { ContextLeaf } from "../../../src/merge/clock";
@@ -252,6 +253,40 @@ async function pushed(shape: Shape, groups: number, runs: number) {
   };
 }
 
+/**
+ * The history reads admission makes judging a push against an engine already holding `groups`:
+ * the same judgement `FieldEngine.admit` makes for a push without requirements, read through a
+ * history that counts what it is asked.
+ */
+function examined(shape: Shape, groups: number): number {
+  const { kind, history, push } = shaped(shape, groups);
+  const engine = new FieldEngine();
+  for (const group of history) engine.replay(group.bytes.slice().buffer);
+  let reads = 0;
+  const counting: History = {
+    get epoch() {
+      reads += 1;
+      return engine.epoch;
+    },
+    held: (groupId) => {
+      reads += 1;
+      return engine.held(groupId);
+    },
+    height: (groupId) => {
+      reads += 1;
+      return engine.height(groupId);
+    },
+    cut: (groupId) => {
+      reads += 1;
+      return engine.cut(groupId);
+    },
+  };
+  const judged = new Admission(counting, rootKind(kind)).judge([push], new Set());
+  if (!("placed" in judged))
+    throw new Error(`the push was not admitted: ${JSON.stringify(judged)}`);
+  return reads;
+}
+
 /** Admission alone, against an engine already holding the history: the judgement a fold feeds. */
 function judged(shape: Shape, groups: number, runs: number) {
   const { kind, history, push } = shaped(shape, groups);
@@ -293,9 +328,12 @@ describe("admission cost against history", () => {
       const paged = shape === "text" || shape === "page";
       const small = paged ? 16 : 100;
       const large = paged ? 1_024 : 10_000;
-      judged(shape, small, 3);
-      const ratio = judged(shape, large, 9) / Math.max(judged(shape, small, 9), 0.05);
-      expect(ratio, shape).toBeLessThan(4);
+      const few = examined(shape, small);
+      const many = examined(shape, large);
+      console.info(
+        `cost matrix: admission ${shape} groups=${small} reads=${few} | groups=${large} reads=${many}`,
+      );
+      expect(many, shape).toBeLessThanOrEqual(Math.max(few, 1) * 2);
     }
   }, 120_000);
 
