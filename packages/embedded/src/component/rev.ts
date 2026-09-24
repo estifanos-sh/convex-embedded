@@ -10,7 +10,7 @@ import { snapshotValidator } from "./model";
 import { Revisions } from "./revision";
 import { internalQuery, mutation, query } from "./server";
 
-const at = { table: v.string(), rowId: v.string(), revId: v.string() };
+export const at = { table: v.string(), rowId: v.string(), revId: v.string() };
 
 const row = {
   table: v.string(),

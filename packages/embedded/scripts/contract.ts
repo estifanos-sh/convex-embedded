@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { posix, resolve } from "node:path";
+import { posix, relative, resolve } from "node:path";
 import {
   isClassDeclaration,
   isExpressionWithTypeArguments,
@@ -22,7 +22,7 @@ import {
   type VariableStatement,
 } from "typescript/unstable/ast";
 import { API, SymbolFlags, type Symbol as CheckerSymbol } from "typescript/unstable/sync";
-import { parseSync } from "vite-plus";
+import { parseSync, runnerImport } from "vite-plus";
 import { workspaceVp } from "../../../config/workspace.ts";
 
 type JsonObject = Record<string, unknown>;
@@ -129,10 +129,11 @@ class TokenSource {
 }
 
 const root = resolve(import.meta.dirname, "../../..");
-const descriptor = JSON.parse(readFileSync(resolve(root, "protocol/embedded.json"), "utf8"));
-const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor);
 const sourceMutation = readSourceMutation();
 let sourceMutationApplied = false;
+const descriptor = JSON.parse(sourceText("protocol/embedded.json"));
+const { checkpoint, surface: wireSurface } = validateDescriptor(descriptor);
+wireSurface.validators = await transportValidators();
 const semanticSurfaces = new Map<string, unknown>([
   ["hosted", hostedSurface()],
   ["browser", browserSurface()],
@@ -196,6 +197,10 @@ const outputs = new Map([
       wireContractId: id,
     }),
   ],
+  [
+    resolve(root, "protocol/embedded.json"),
+    descriptorWithValidators("protocol/embedded.json", wireSurface.validators),
+  ],
   [resolve(root, "crates/mobile/src/dispatch.rs"), mobileDispatch()],
   [
     resolve(root, "protocol/mobile/envelopes.json"),
@@ -210,7 +215,7 @@ const changedPaths: string[] = [];
 for (const [path, content] of outputs) {
   let existing = "";
   try {
-    existing = readFileSync(path, "utf8");
+    existing = sourceText(relative(root, path));
   } catch {}
   if (!generatedEqual(path, existing, content)) {
     changed = true;
@@ -285,13 +290,75 @@ function fixtureWithCurrentContracts(path: string, contracts: Record<string, str
   return output;
 }
 
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const object = value as JsonObject;
+/**
+ * The hosted endpoints' exported Convex validators, each digested over its recursively
+ * canonicalized JSON. The wire contract ID appears in them as a literal and is itself derived from
+ * these digests, so it is replaced by a placeholder. The endpoints' validators read nothing from
+ * the installation, so an empty schema and component expose them.
+ */
+async function transportValidators(): Promise<Record<string, string>> {
+  const load = async (file: string): Promise<unknown> =>
+    (
+      await runnerImport<unknown>(resolve(root, file), {
+        configFile: false,
+        logLevel: "error",
+        root: resolve(root, "packages/embedded"),
+      })
+    ).module;
+  const [server, schema, generated] = await Promise.all([
+    load("packages/embedded/src/server.ts"),
+    load("packages/embedded/src/schema.ts"),
+    load("packages/embedded/src/contract/generated.ts"),
+  ]);
+  const contract = Reflect.get(Object(generated), "CURRENT_WIRE_CONTRACT_ID");
+  if (typeof contract !== "string") throw new Error("the generated wire contract ID is missing");
+  const call = (module: unknown, name: string, ...args: unknown[]): unknown => {
+    const fn = Reflect.get(Object(module), name);
+    if (typeof fn !== "function") throw new Error(`${name} is not exported`);
+    return Reflect.apply(fn, undefined, args);
+  };
+  const embedded = call(server, "defineEmbedded", {
+    component: {},
+    schema: call(schema, "defineEmbeddedSchema", {}),
+  });
+  const exported = (endpoint: string, part: "exportArgs" | "exportReturns"): string => {
+    const text = call(Reflect.get(Object(embedded), endpoint), part);
+    if (typeof text !== "string") throw new Error(`${endpoint} does not export its ${part}`);
+    const canonical = canonicalJson(JSON.parse(text), (value) =>
+      value === contract ? "$CURRENT_WIRE_CONTRACT_ID" : value,
+    );
+    return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
+  };
+  return {
+    pullArgs: exported("pull", "exportArgs"),
+    pushArgs: exported("push", "exportArgs"),
+    uploadArgs: exported("upload", "exportArgs"),
+    pullReturns: exported("pull", "exportReturns"),
+    pushReturns: exported("push", "exportReturns"),
+    uploadReturns: exported("upload", "exportReturns"),
+  };
+}
+
+function descriptorWithValidators(path: string, validators: unknown): string {
+  let output = sourceText(path);
+  for (const [name, digest] of Object.entries(Object(validators))) {
+    output = output.replace(
+      new RegExp(`"${name}": "sha256:[0-9a-f]{64}"`),
+      `"${name}": ${JSON.stringify(digest)}`,
+    );
+  }
+  return output;
+}
+
+function canonicalJson(value: unknown, leaf: (value: unknown) => unknown = (same) => same): string {
+  const current = leaf(value);
+  if (current === null || typeof current !== "object") return JSON.stringify(current);
+  if (Array.isArray(current))
+    return `[${current.map((item) => canonicalJson(item, leaf)).join(",")}]`;
+  const object = current as JsonObject;
   return `{${Object.keys(object)
     .sort()
-    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key])}`)
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(object[key], leaf)}`)
     .join(",")}}`;
 }
 

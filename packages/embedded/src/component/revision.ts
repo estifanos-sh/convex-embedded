@@ -19,6 +19,14 @@ type Origin = Revision["origin"];
 type Snapshot = { field: string; kind: MergeKind; bytes: ArrayBuffer; hash: string };
 type Where = { table: string; rowId: string };
 
+/**
+ * Who holds a row's collaborative fields. The deployment's component proves each restored group
+ * against its own admitted history and republishes the field. A replica's fields live in its native
+ * store: its runtime folds every snapshot the replica retains from that store, applies the ones it
+ * restores there itself, and the deployment proves the restore again when it replays.
+ */
+export type Holder = "component" | "replica";
+
 const MAX_DELETE = 1024;
 const MAX_LINEAGE = 256;
 
@@ -27,7 +35,10 @@ const MAX_LINEAGE = 256;
  * snapshot of every collaborative field the row held when it was taken.
  */
 export class Revisions<Ctx extends QueryCtx = QueryCtx> {
-  constructor(private readonly ctx: Ctx) {}
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly holder: Holder = "component",
+  ) {}
 
   async get(table: string, rowId: string, revId: string) {
     const row = await this.#read(table, rowId, revId);
@@ -119,15 +130,40 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return await this.#value(row);
   }
 
-  /**
-   * Make a retained revision the row's active one. Each snapshot opens a new epoch of its field
-   * whose checkpoint is the snapshot rekeyed to that epoch; the restored groups are the epoch's
-   * clock, so the next group any replica authors stands on them.
-   */
+  /** Make a retained revision the row's active one, republishing its fields where they are held. */
   async restore(this: Revisions<MutationCtx>, table: string, rowId: string, revId: string) {
     const target = await this.#read(table, rowId, revId);
     if (!target) throw new Error("Revision not found.");
     if (target.status === "active") return await this.#value(target);
+    if (this.holder === "component") await this.#republish(target);
+    const active = await this.ctx.db
+      .query("revisions")
+      .withIndex("by_table_and_rowid_and_status", (q) =>
+        q.eq("table", table).eq("rowId", rowId).eq("status", "active"),
+      )
+      .take(2);
+    if (active.length > 1 && active.some((row) => row._id !== target._id))
+      throw new Error("Revision active state is inconsistent.");
+    let prior: Revision | undefined;
+    for (const row of active)
+      if (row._id !== target._id) {
+        await this.ctx.db.patch("revisions", row._id, { status: "retained" });
+        prior = row;
+      }
+    const parentRevId =
+      prior && (await this.#lineage(prior.parentRevId, target.revId)) === "unreached"
+        ? prior.revId
+        : target.parentRevId;
+    await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
+    return await this.#value({ ...target, status: "active", parentRevId });
+  }
+
+  /**
+   * Open a new epoch of each field the revision holds, its checkpoint the snapshot rekeyed there;
+   * the restored groups are the epoch's clock, so the next group any replica authors stands on them.
+   */
+  async #republish(this: Revisions<MutationCtx>, target: Revision): Promise<void> {
+    const { table, rowId, revId } = target;
     const blobs = new Blobs(this.ctx);
     const fields = new Fields(this.ctx);
     for (const link of await this.#links(target.revId)) {
@@ -174,26 +210,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       });
       await new Effects(this.ctx).append(field, `restore:${revId}`, engine.groupHeights());
     }
-    const active = await this.ctx.db
-      .query("revisions")
-      .withIndex("by_table_and_rowid_and_status", (q) =>
-        q.eq("table", table).eq("rowId", rowId).eq("status", "active"),
-      )
-      .take(2);
-    if (active.length > 1 && active.some((row) => row._id !== target._id))
-      throw new Error("Revision active state is inconsistent.");
-    let prior: Revision | undefined;
-    for (const row of active)
-      if (row._id !== target._id) {
-        await this.ctx.db.patch("revisions", row._id, { status: "retained" });
-        prior = row;
-      }
-    const parentRevId =
-      prior && (await this.#lineage(prior.parentRevId, target.revId)) === "unreached"
-        ? prior.revId
-        : target.parentRevId;
-    await this.ctx.db.patch("revisions", target._id, { status: "active", parentRevId });
-    return await this.#value({ ...target, status: "active", parentRevId });
   }
 
   /**

@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "vitest";
 
@@ -96,6 +97,30 @@ impl TreeRead {`,
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
 });
+
+test("a hand-edited transport validator pin is drift", () => {
+  const cwd = resolve(import.meta.dirname, "../../../..");
+  const pinned = /"pushReturns": "(sha256:[0-9a-f]{64})"/.exec(
+    readFileSync(resolve(cwd, "protocol/embedded.json"), "utf8"),
+  )?.[1];
+  expect(pinned).toBeDefined();
+  const result = spawnSync(
+    process.execPath,
+    [
+      "packages/embedded/scripts/contract.ts",
+      "--check",
+      "--test-source-mutation",
+      "protocol/embedded.json",
+      `"pushReturns": "${pinned}"`,
+      `"pushReturns": "sha256:${"0".repeat(64)}"`,
+    ],
+    { cwd, encoding: "utf8" },
+  );
+  expect(result.stderr).toBe(
+    `Generated contract drift: ${resolve(cwd, "protocol/embedded.json")}\n`,
+  );
+  expect(result.status).toBe(1);
+}, 60_000);
 
 const wireId = (mutation?: readonly [string, string, string]) => {
   const result = spawnSync(

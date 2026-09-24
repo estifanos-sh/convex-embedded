@@ -28,15 +28,20 @@ export const updatePair = replicated.mutation({
 });
 
 /**
- * Inserts only plain columns. A collaborative field's initial state is a seed group an Embedded
- * client authors, which a hand-built replay envelope cannot carry; the replay and settlement laws
- * these tests pin do not depend on it.
+ * Inserts a document whose collaborative fields start empty. An empty field needs no seed group, so
+ * a hand-built replay envelope carries no merge initializer; a non-empty one would need a seed an
+ * Embedded client authors.
  */
 export const insertNull = replicated.mutation({
   args: { slug: v.string(), updatedAt: v.number() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await ctx.db.insert("documents", { slug: args.slug, updatedAt: args.updatedAt });
+    await ctx.db.insert("documents", {
+      body: {},
+      slug: args.slug,
+      title: "",
+      updatedAt: args.updatedAt,
+    });
     return null;
   },
 });

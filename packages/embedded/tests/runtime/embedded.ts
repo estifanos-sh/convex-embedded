@@ -49,7 +49,7 @@ import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
-import { hashValue as textBase } from "../../src/lib/hash";
+import { bytesHash, hashValue as textBase } from "../../src/lib/hash";
 import { TextField } from "../../src/text";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { embedded } from "../testkit/schema";
@@ -2329,6 +2329,79 @@ describe("runtime", () => {
     await r.mutation("docs:edit", { id, index: 9, insert: " later" });
     await r.mutation("docs:restore", { id, revId: text(at(sameMutation, "revId")) });
     expect(await r.query("docs:get", { id })).toMatchObject({ body: "fresh now" });
+    await store.close();
+  });
+
+  test("a replica restores the snapshot its runtime folded, never one a savepoint carries", async () => {
+    const revisionSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: v.string() }),
+    });
+    type RevisionDataModel = DataModelFromSchemaDefinition<typeof revisionSchema>;
+    const { mutation: revisionMutation, query: revisionQuery } =
+      defineFunctions<RevisionDataModel>().replicated;
+    const forgedBytes = new TextEncoder().encode("carried by the caller").buffer;
+    const forgedHash = await bytesHash(forgedBytes);
+    const docs = {
+      seed: revisionMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "", title: "draft" }),
+      }),
+      edit: revisionMutation({
+        args: { id: v.id("docs"), index: v.number(), insert: v.string() },
+        handler: (ctx, args) =>
+          ctx.db.text.splice("docs", args.id, "body", {
+            index: args.index,
+            delete: 0,
+            insert: args.insert,
+          }),
+      }),
+      carried: revisionMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, args) => {
+          const document = await ctx.db.get(args.id);
+          if (!document) throw new Error("Document not found.");
+          return await ctx.runMutation(embeddedComponentReference("rev/create"), {
+            table: "docs",
+            rowId: args.id,
+            value: { body: document.body, title: document.title },
+            deleted: false,
+            snapshots: [{ field: "body", kind: "text", bytes: forgedBytes, hash: forgedHash }],
+          });
+        },
+      }),
+      restore: revisionMutation({
+        args: { id: v.id("docs"), revId: v.string() },
+        handler: async (ctx, args) => {
+          const revision = await ctx.runMutation(embeddedComponentReference("rev/restore"), {
+            table: "docs",
+            rowId: args.id,
+            revId: args.revId,
+          });
+          await ctx.db.replace(args.id, {
+            body: text(at(revision, "value", "body")),
+            title: text(at(revision, "value", "title")),
+          });
+        },
+      }),
+      get: revisionQuery({
+        args: { id: v.id("docs") },
+        handler: (ctx, args) => ctx.db.get(args.id),
+      }),
+    };
+    const revisionStoreSchema = embedded(revisionSchema).runtime;
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_rev_carried.db"));
+    await store.setup(revisionStoreSchema);
+    const r = new LocalRunner({ docs }, store, revisionStoreSchema);
+
+    const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:carried:seed" }));
+    await r.mutation("docs:edit", { id, index: 0, insert: "hello" });
+    const saved = await r.mutation("docs:carried", { id });
+    expect(at(saved, "merge", 0, "hash")).not.toBe(forgedHash);
+    await r.mutation("docs:edit", { id, index: 5, insert: " world" });
+    await r.mutation("docs:restore", { id, revId: text(at(saved, "revId")) });
+    await r.mutation("docs:edit", { id, index: 5, insert: "!" });
+
+    expect(await r.query("docs:get", { id })).toMatchObject({ body: "hello!" });
     await store.close();
   });
 

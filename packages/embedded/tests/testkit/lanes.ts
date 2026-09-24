@@ -6,7 +6,7 @@ export const laneTestCounts = {
   browser: 39,
   bun: 5,
   demo: 21,
-  remote: 39,
+  remote: 40,
   webkit: 6,
 } as const;
 
