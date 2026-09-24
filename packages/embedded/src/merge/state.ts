@@ -1122,7 +1122,12 @@ export class State {
         "textRetract",
       ).flatMap(({ operation }) => operation.scalarIds),
     );
-    const order = State.topology(cut.operations);
+    // A mark belongs to one container: no other container's text bounds it or is skipped by it.
+    const order = State.topology(
+      ofType(cut.operations, "textInsert").filter(
+        ({ operation }) => operation.containerId === mark.operation.containerId,
+      ),
+    );
     const held = (at: number): string | undefined => {
       const scalar = order[at];
       return scalar === undefined || !cut.shown.has(scalar.contributor) || retracted.has(scalar.id)

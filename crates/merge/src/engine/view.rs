@@ -297,13 +297,18 @@ pub(super) fn mark_window(
 pub(super) struct AuthorCut {
     group: Arc<str>,
     own: usize,
+    container: String,
     order: Vec<(String, bool)>,
     at: HashMap<String, usize>,
 }
 
 impl AuthorCut {
-    pub(super) fn new(engine: &Engine, source: &OpRef) -> Self {
-        let order = author_scalars(&author_known(engine, source), &author_view(engine, source));
+    pub(super) fn new(engine: &Engine, source: &OpRef, container: &str) -> Self {
+        let order = author_scalars(
+            container,
+            &author_known(engine, source),
+            &author_view(engine, source),
+        );
         #[cfg(test)]
         engine
             .cut_scalars
@@ -316,14 +321,17 @@ impl AuthorCut {
         Self {
             group: Arc::clone(&source.group.id),
             own: Self::own(source),
+            container: container.to_owned(),
             order,
             at,
         }
     }
 
-    /// Whether this is the cut `source`'s author wrote against.
-    pub(super) fn serves(&self, source: &OpRef) -> bool {
-        self.group == source.group.id && self.own == Self::own(source)
+    /// Whether this is the cut `source`'s author wrote against in `container`.
+    pub(super) fn serves(&self, source: &OpRef, container: &str) -> bool {
+        self.group == source.group.id
+            && self.own == Self::own(source)
+            && self.container == container
     }
 
     /// The text operations `source`'s group wrote before it, which its author's document holds.
@@ -353,25 +361,26 @@ fn author_known(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
     known
 }
 
-/// The author's document: every scalar it knew inserted, in order, each with whether the author
-/// held it: inserted by a group its view shows, and not retracted in that view.
-///
-/// This deliberately spans containers, because the reference's mark evaluation does. A mark's
-/// boundary anchor is looked up in a topology built from everything the author knew rather than
-/// from the mark's own container; a hidden group's scalars keep their place and are not held.
-fn author_scalars(known: &[OpRef], view: &[OpRef]) -> Vec<(String, bool)> {
+/// The author's text in `container`: every scalar of it the author knew inserted, in order, each
+/// with whether the author held it: inserted by a group its view shows, and not retracted in that
+/// view. A hidden group's scalars keep their place and are not held. A mark belongs to one
+/// container, so no other container's text can bound it or be skipped by it.
+fn author_scalars(container: &str, known: &[OpRef], view: &[OpRef]) -> Vec<(String, bool)> {
     let shown: HashSet<&str> = view.iter().map(|op| op.group.id.as_ref()).collect();
     let mut scalars: Vec<(String, Option<String>, Priority, bool)> = Vec::new();
     for op in known {
         let Operation::TextInsert {
             id,
+            container_id,
             after_scalar_id,
             text,
-            ..
         } = op.operation()
         else {
             continue;
         };
+        if container_id != container {
+            continue;
+        }
         for (offset, _) in text.chars().enumerate() {
             let anchor = if offset == 0 {
                 after_scalar_id.clone()

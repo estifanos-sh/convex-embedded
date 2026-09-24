@@ -407,8 +407,8 @@ impl Engine {
                 let window = match frozen {
                     Frozen::Rebuilt => {
                         let cut = match cut {
-                            Some(cut) if cut.serves(op) => cut,
-                            _ => cut.insert(view::AuthorCut::new(self, op)),
+                            Some(cut) if cut.serves(op, container_id) => cut,
+                            _ => cut.insert(view::AuthorCut::new(self, op, container_id)),
                         };
                         view::mark_window(cut, scalar_ids, bounds, affinity)
                     }
