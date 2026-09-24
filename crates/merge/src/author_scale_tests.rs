@@ -1,0 +1,255 @@
+//! Law: an author locates an anchor, a scalar, or a placement by rank in the persistent order it
+//! holds, so the entries it visits are bounded by the edit, never by the document. The gate counts
+//! visited order entries; wall time is not asserted.
+
+use std::sync::Arc;
+
+use super::{
+    visited, AuthorSequence, AuthorSource, AuthorText, AuthorTree, RawPosition, RawScalar,
+};
+use crate::encode::GroupHeader;
+use crate::identity::EncodedScalarId;
+use crate::protocol::ContainerKind;
+use crate::{Author, ScalarId};
+
+const SCALARS_PER_OPERATION: usize = 1_000;
+
+struct Held {
+    text: AuthorText,
+}
+
+impl AuthorSource for Held {
+    fn container_kind(&self, _: &str) -> Option<ContainerKind> {
+        None
+    }
+
+    fn scalars(&self, _: &str) -> Option<AuthorText> {
+        Some(self.text.clone())
+    }
+
+    fn sequence(&self, _: &str) -> Option<AuthorSequence> {
+        None
+    }
+
+    fn tree(&self, _: &str) -> Option<AuthorTree> {
+        None
+    }
+}
+
+fn operation(index: usize) -> RawPosition {
+    let mut raw = [0; 25];
+    raw[..16].copy_from_slice(&[2; 16]);
+    raw[16..24].copy_from_slice(&(index as u64).to_be_bytes());
+    raw
+}
+
+fn scalars(count: usize) -> Vec<RawScalar> {
+    (0..count)
+        .map(|at| {
+            super::raw_scalar_at(
+                &operation(at / SCALARS_PER_OPERATION),
+                at % SCALARS_PER_OPERATION,
+            )
+            .expect("scalar offset fits")
+        })
+        .collect()
+}
+
+fn held_text(held: &[RawScalar]) -> AuthorText {
+    let mut text = AuthorText::default();
+    text.insert(None, held.iter().copied());
+    text
+}
+
+fn scalar(raw: &RawScalar) -> ScalarId {
+    EncodedScalarId::decode(raw)
+        .expect("raw scalar")
+        .scalar_id()
+}
+
+fn author(text: &AuthorText) -> Author {
+    Author::new(
+        GroupHeader {
+            actor: [1; 16],
+            counter: 0,
+            epoch: 1,
+            context_root: crate::engine::empty_context_root(1),
+            context: Vec::new(),
+        },
+        ContainerKind::Text,
+        Arc::new(Held { text: text.clone() }),
+    )
+    .expect("author opens")
+}
+
+fn counted(run: impl FnOnce()) -> usize {
+    let before = visited();
+    run();
+    visited() - before
+}
+
+#[derive(Debug)]
+struct Visits {
+    anchored_insert: usize,
+    pasted_delete: usize,
+    capture: usize,
+}
+
+fn text_visits(count: usize) -> Visits {
+    let held = scalars(count);
+    let text = held_text(&held);
+    let middle = scalar(&held[count / 2]);
+    let anchored_insert = counted(|| {
+        author(&text)
+            .text_insert(None, Some(&middle), "z")
+            .expect("insert after a middle scalar");
+    });
+    let pasted: Vec<ScalarId> = held[count / 2..count / 2 + 512]
+        .iter()
+        .map(scalar)
+        .collect();
+    let pasted_delete = counted(|| {
+        author(&text)
+            .text_retract(None, &pasted)
+            .expect("retract a pasted range");
+    });
+    let capture = counted(|| {
+        author(&text)
+            .position_capture(
+                None,
+                None,
+                (count / 2) as u64,
+                crate::token::PositionAffinity::Right,
+            )
+            .expect("capture a middle position");
+    });
+    Visits {
+        anchored_insert,
+        pasted_delete,
+        capture,
+    }
+}
+
+fn gate(sizes: &[usize], bound: usize) {
+    let visits: Vec<Visits> = sizes.iter().map(|count| text_visits(*count)).collect();
+    for (count, visit) in sizes.iter().zip(&visits) {
+        println!("author text scalars={count} {visit:?}");
+    }
+    let (Some(small), Some(large)) = (visits.first(), visits.last()) else {
+        return;
+    };
+    for (name, small, large) in [
+        (
+            "anchored insert",
+            small.anchored_insert,
+            large.anchored_insert,
+        ),
+        ("pasted delete", small.pasted_delete, large.pasted_delete),
+        ("capture", small.capture, large.capture),
+    ] {
+        assert!(
+            large < small.max(1) * bound,
+            "{name} visits grew with the document: {visits:?}"
+        );
+    }
+}
+
+#[test]
+fn text_authoring_visits_the_edit_not_the_document() {
+    gate(&[4_000, 16_000], 2);
+}
+
+#[test]
+#[ignore = "release scale gate: cargo nextest run --release -p merge --lib --run-ignored only"]
+fn text_authoring_visits_stay_bounded_from_4k_to_100k_scalars() {
+    gate(&[4_000, 16_000, 100_000], 4);
+}
+
+struct Placed {
+    kind: ContainerKind,
+    order: Vec<RawPosition>,
+}
+
+impl AuthorSource for Placed {
+    fn container_kind(&self, _: &str) -> Option<ContainerKind> {
+        None
+    }
+
+    fn scalars(&self, _: &str) -> Option<AuthorText> {
+        None
+    }
+
+    fn sequence(&self, _: &str) -> Option<AuthorSequence> {
+        (self.kind == ContainerKind::Sequence).then(|| AuthorSequence {
+            order: self.order.clone(),
+            placements: self.order.iter().map(|at| (*at, *at)).collect(),
+            current: self.order.iter().map(|at| (*at, *at)).collect(),
+        })
+    }
+
+    fn tree(&self, _: &str) -> Option<AuthorTree> {
+        (self.kind == ContainerKind::Tree).then(|| AuthorTree {
+            nodes: self.order.iter().copied().collect(),
+            children: std::iter::once((None, self.order.clone())).collect(),
+            placements: self.order.iter().map(|at| (*at, *at)).collect(),
+            current: self.order.iter().map(|at| (*at, *at)).collect(),
+        })
+    }
+}
+
+/// Entries visited moving the first placement to right after the middle one.
+fn move_visits(kind: ContainerKind, count: usize) -> usize {
+    let order: Vec<RawPosition> = (0..count).map(operation).collect();
+    let mut author = Author::new(
+        GroupHeader {
+            actor: [1; 16],
+            counter: 0,
+            epoch: 1,
+            context_root: crate::engine::empty_context_root(1),
+            context: Vec::new(),
+        },
+        kind,
+        Arc::new(Placed {
+            kind,
+            order: order.clone(),
+        }),
+    )
+    .expect("author opens");
+    let position = author
+        .position_capture(
+            None,
+            None,
+            (count / 2) as u64,
+            crate::token::PositionAffinity::Left,
+        )
+        .expect("capture a middle gap");
+    let moved = crate::OperationId::decode(&order[0]).expect("operation");
+    counted(|| match kind {
+        ContainerKind::Sequence => {
+            author
+                .sequence_move_at(None, &crate::ElementId::from_operation(moved), &position)
+                .expect("move an element to the middle");
+        }
+        _ => {
+            author
+                .tree_move_at(None, &crate::NodeId::from_operation(moved), &position)
+                .expect("move a node to the middle");
+        }
+    })
+}
+
+#[test]
+#[ignore = "red: sequence and tree placement still scan their orders; remaining gap"]
+fn sequence_and_tree_moves_visit_the_edit_not_the_document() {
+    let visits: Vec<(ContainerKind, usize, usize)> = [ContainerKind::Sequence, ContainerKind::Tree]
+        .into_iter()
+        .map(|kind| (kind, move_visits(kind, 4_000), move_visits(kind, 100_000)))
+        .collect();
+    println!("author move visits at 4000 and 100000 placements: {visits:?}");
+    for (kind, small, large) in visits {
+        assert!(
+            large < small.max(1) * 4,
+            "{kind:?} move visits grew: {small} vs {large}"
+        );
+    }
+}

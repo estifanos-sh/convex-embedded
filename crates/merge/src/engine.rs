@@ -45,7 +45,7 @@ pub use materialized::{
 };
 pub use text_scalars::MarkedScalars;
 mod names;
-mod order;
+pub(crate) mod order;
 mod sequence;
 mod state;
 mod text;

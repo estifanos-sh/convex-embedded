@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod author;
+mod author_text;
 pub mod bytes;
 pub mod change;
 pub mod checkpoint;
@@ -21,8 +22,9 @@ mod wire;
 
 pub use author::{
     raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSequence, AuthorSource,
-    AuthorText, AuthorTree, AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
+    AuthorTree, AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
 };
+pub use author_text::AuthorText;
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
 pub use encode::{

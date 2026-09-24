@@ -750,8 +750,7 @@ impl MergeField {
 pub(crate) struct AuthorHistory {
     kinds: PersistentOrdMap<String, ContainerKind>,
     sequences: PersistentOrdMap<String, PersistentVector<String>>,
-    scalars: PersistentOrdMap<String, PersistentVector<merge::RawScalar>>,
-    retracted: PersistentSet<merge::RawScalar>,
+    scalars: PersistentOrdMap<String, merge::AuthorText>,
     tree_nodes: PersistentOrdMap<String, PersistentOrdSet<String>>,
     tree_orders: PersistentOrdMap<(String, Option<String>), PersistentVector<String>>,
     /// The element or node each sequence and tree placement stands for.
@@ -767,7 +766,6 @@ impl AuthorHistory {
             kinds: PersistentOrdMap::new(),
             sequences: PersistentOrdMap::new(),
             scalars: PersistentOrdMap::new(),
-            retracted: PersistentSet::new(),
             tree_nodes: PersistentOrdMap::new(),
             tree_orders: PersistentOrdMap::new(),
             placements: PersistentOrdMap::new(),
@@ -814,26 +812,34 @@ impl AuthorHistory {
                 let Some(operation) = merge::raw_position(id) else {
                     return;
                 };
-                let entry = self.scalars.entry(container_id.clone()).or_default();
-                let index = after_scalar_id
-                    .as_deref()
-                    .and_then(merge::raw_scalar)
-                    .and_then(|anchor| entry.iter().position(|scalar| *scalar == anchor))
-                    .map_or(0, |index| index + 1);
                 let inserted = text
                     .chars()
                     .enumerate()
                     .filter_map(|(offset, _)| merge::raw_scalar_at(&operation, offset));
-                for (at, scalar) in (index..).zip(inserted) {
-                    entry.insert(at, scalar);
-                }
+                self.scalars
+                    .entry(container_id.clone())
+                    .or_default()
+                    .insert(
+                        after_scalar_id
+                            .as_deref()
+                            .and_then(merge::raw_scalar)
+                            .as_ref(),
+                        inserted,
+                    );
             }
-            ProtocolOperation::TextRetract { scalar_ids, .. } => {
-                self.retracted.extend(
-                    scalar_ids
-                        .iter()
-                        .filter_map(|scalar| merge::raw_scalar(scalar)),
-                );
+            ProtocolOperation::TextRetract {
+                container_id,
+                scalar_ids,
+                ..
+            } => {
+                self.scalars
+                    .entry(container_id.clone())
+                    .or_default()
+                    .retract(
+                        scalar_ids
+                            .iter()
+                            .filter_map(|scalar| merge::raw_scalar(scalar)),
+                    );
             }
             ProtocolOperation::TreeInsert {
                 id,
@@ -876,10 +882,7 @@ impl merge::AuthorSource for AuthorHistory {
     }
 
     fn scalars(&self, container: &str) -> Option<merge::AuthorText> {
-        Some(merge::AuthorText {
-            scalars: self.scalars.get(container)?.clone(),
-            retracted: self.retracted.clone(),
-        })
+        self.scalars.get(container).cloned()
     }
 
     fn sequence(&self, container: &str) -> Option<merge::AuthorSequence> {

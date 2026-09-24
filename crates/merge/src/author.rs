@@ -1,8 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use imbl::{HashSet as PersistentSet, Vector as PersistentVector};
-
+use crate::author_text::AuthorText;
 use crate::bytes::{decode_hex_array, hex};
 use crate::encode::{
     encode_group, AuthoredOperation, Boundary, EncodeError, GroupHeader, Holds, Selector,
@@ -17,13 +16,30 @@ use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, Sc
 const MAX_SCALAR_OFFSET: u16 = 32_767;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 32_768;
+
+#[cfg(test)]
+#[path = "author_scale_tests.rs"]
+mod author_scale_tests;
+
+#[cfg(test)]
+thread_local! {
+    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Order entries an author has examined on this thread: the work the scale gate bounds.
+#[cfg(test)]
+fn visited() -> usize {
+    VISITED.with(std::cell::Cell::get)
+}
+
+#[cfg_attr(not(test), allow(unused_variables, reason = "counted only under test"))]
+pub(crate) fn visit(entries: usize) {
+    #[cfg(test)]
+    VISITED.with(|visited| visited.set(visited.get() + entries));
+}
+
 pub type RawPosition = [u8; 25];
 pub type RawScalar = [u8; 27];
-#[derive(Clone, Default)]
-pub struct AuthorText {
-    pub scalars: PersistentVector<RawScalar>,
-    pub retracted: PersistentSet<RawScalar>,
-}
 /// A container's operation bytes; `None` is the root.
 type Scope = Option<RawPosition>;
 
@@ -135,9 +151,9 @@ impl Container {
         }
     }
 
-    fn scalars(&self) -> Result<&PersistentVector<RawScalar>, EncodeError> {
+    fn scalars(&self) -> Result<&AuthorText, EncodeError> {
         match self {
-            Self::Text(text) => Ok(&text.scalars),
+            Self::Text(text) => Ok(text),
             _ => Err(EncodeError::InvalidReference),
         }
     }
@@ -164,20 +180,12 @@ impl Container {
     }
 
     fn scalar_position(&self, scalar: &ScalarId) -> Option<usize> {
-        let scalar = scalar_bytes(scalar).ok()?;
-        self.scalars()
-            .ok()?
-            .iter()
-            .position(|candidate| candidate == &scalar)
+        self.scalars().ok()?.rank(&scalar_bytes(scalar).ok()?)
     }
 
     /// A nonempty run of scalars in order with no visible scalar between two of them.
     fn validate_scalar_range(&self, scalars: &[ScalarId]) -> Result<(), EncodeError> {
-        let Self::Text(AuthorText {
-            scalars: held,
-            retracted,
-        }) = self
-        else {
+        let Self::Text(held) = self else {
             return Err(EncodeError::InvalidReference);
         };
         if scalars.len() > MAX_REFERENCED_SCALARS {
@@ -189,14 +197,9 @@ impl Container {
             .collect::<Option<Vec<_>>>()
             .ok_or(EncodeError::InvalidReference)?;
         if positions.is_empty()
-            || positions.windows(2).any(|pair| {
-                pair[1] <= pair[0]
-                    || held
-                        .iter()
-                        .skip(pair[0] + 1)
-                        .take(pair[1] - pair[0] - 1)
-                        .any(|between| !retracted.contains(between))
-            })
+            || positions
+                .windows(2)
+                .any(|pair| pair[1] <= pair[0] || held.visible_between(pair[0], pair[1]))
         {
             return Err(EncodeError::InvalidReference);
         }
@@ -477,7 +480,7 @@ impl Author {
     ) -> Result<(), EncodeError> {
         let held = self.require(container, ContainerKind::Text)?;
         let order = held.scalars()?;
-        let written = |raw: &RawScalar| order.iter().any(|scalar| scalar == raw);
+        let written = |raw: &RawScalar| order.holds(raw);
         let anchored = |boundary: Boundary| match boundary.anchor {
             PositionAnchor::Scalar(raw) => written(&raw),
             PositionAnchor::Position(_) => false,
@@ -707,6 +710,7 @@ impl Author {
                 sequence
                     .order
                     .iter()
+                    .inspect(|_| visit(1))
                     .position(|candidate| candidate == &anchor)
                     .map(|index| index + 1)
             })
@@ -743,13 +747,9 @@ impl Author {
         text: impl Into<String>,
     ) -> Result<TextInsertion, EncodeError> {
         let held = self.require(container, ContainerKind::Text)?;
-        let insertion_index = match after {
-            Some(scalar) => held
-                .scalar_position(scalar)
-                .map(|position| position + 1)
-                .ok_or(EncodeError::InvalidReference)?,
-            None => 0,
-        };
+        if after.is_some_and(|scalar| held.scalar_position(scalar).is_none()) {
+            return Err(EncodeError::InvalidReference);
+        }
         let text = text.into();
         let scalar_count = text.chars().count();
         if scalar_count == 0 {
@@ -771,14 +771,10 @@ impl Author {
                 scalar_offset,
             })
             .collect::<Vec<_>>();
-        let Some(Container::Text(AuthorText { scalars: held, .. })) =
-            self.containers.get_mut(&scope(container))
-        else {
+        let Some(Container::Text(held)) = self.containers.get_mut(&scope(container)) else {
             unreachable!("the container kind was checked")
         };
-        let mut tail = held.split_off(insertion_index);
-        held.append(scalars.iter().map(scalar_raw).collect());
-        held.append(std::mem::take(&mut tail));
+        held.insert(after.as_ref(), scalars.iter().map(scalar_raw));
         Ok(TextInsertion {
             operation_id,
             scalars,
@@ -852,6 +848,7 @@ impl Author {
             .map_or(Some(0), |anchor| {
                 order
                     .iter()
+                    .inspect(|_| visit(1))
                     .position(|candidate| candidate == &anchor)
                     .map(|index| index + 1)
             })
@@ -940,11 +937,11 @@ impl Author {
     ) -> Result<OperationId, EncodeError> {
         let held = self.require(container, ContainerKind::Text)?;
         held.validate_scalar_range(scalars)?;
-        let Container::Text(AuthorText { retracted, .. }) = held else {
+        let Container::Text(held) = held else {
             unreachable!("the container kind was checked")
         };
         let scalars = sorted_scalars(scalars)?;
-        retracted.extend(scalars.iter().copied());
+        held.retract(scalars.iter().copied());
         self.push(AuthoredOperation::TextRetract {
             container: container.map(operation_bytes),
             scalars,
@@ -1068,9 +1065,7 @@ impl Author {
             (PositionKind::Sequence, PositionAnchor::Position(raw)) => {
                 held.sequence()?.contains(&raw)
             }
-            (PositionKind::Text, PositionAnchor::Scalar(raw)) => {
-                held.scalars()?.iter().any(|candidate| *candidate == raw)
-            }
+            (PositionKind::Text, PositionAnchor::Scalar(raw)) => held.scalars()?.holds(&raw),
             (PositionKind::Tree, PositionAnchor::Position(raw)) => {
                 held.siblings(parent)?.contains(&raw)
             }
@@ -1367,46 +1362,48 @@ fn capture_anchor<T: Copy>(
 }
 
 fn capture_text_anchor(
-    order: &PersistentVector<RawScalar>,
+    order: &AuthorText,
     index: usize,
     affinity: PositionAffinity,
 ) -> Result<PositionAnchor, EncodeError> {
-    if index > order.len() {
+    let length = order.length();
+    if index > length {
         return Err(EncodeError::InvalidReference);
     }
+    let at = |index| {
+        order
+            .get(index)
+            .map(PositionAnchor::Scalar)
+            .ok_or(EncodeError::InvalidReference)
+    };
     Ok(match affinity {
         PositionAffinity::Left if index == 0 => PositionAnchor::Start,
-        PositionAffinity::Left => PositionAnchor::Scalar(order[index - 1]),
-        PositionAffinity::Right if index == order.len() => PositionAnchor::End,
-        PositionAffinity::Right => PositionAnchor::Scalar(order[index]),
+        PositionAffinity::Left => at(index - 1)?,
+        PositionAffinity::Right if index == length => PositionAnchor::End,
+        PositionAffinity::Right => at(index)?,
     })
 }
 
 fn resolve_text_anchor(
-    order: &PersistentVector<RawScalar>,
+    order: &AuthorText,
     position: &GroupPosition,
 ) -> Result<PositionAnchor, EncodeError> {
     match position.affinity {
         PositionAffinity::Left => match position.anchor {
             PositionAnchor::Start => Ok(PositionAnchor::Start),
-            PositionAnchor::Scalar(raw) if order.iter().any(|item| *item == raw) => {
-                Ok(PositionAnchor::Scalar(raw))
-            }
+            PositionAnchor::Scalar(raw) if order.holds(&raw) => Ok(PositionAnchor::Scalar(raw)),
             _ => Err(EncodeError::InvalidReference),
         },
         PositionAffinity::Right => match position.anchor {
             PositionAnchor::End => Ok(order
-                .back()
-                .copied()
+                .last()
                 .map_or(PositionAnchor::Start, PositionAnchor::Scalar)),
             PositionAnchor::Scalar(raw) => {
-                let index = order
-                    .iter()
-                    .position(|item| *item == raw)
-                    .ok_or(EncodeError::InvalidReference)?;
-                Ok(index.checked_sub(1).map_or(PositionAnchor::Start, |index| {
-                    PositionAnchor::Scalar(order[index])
-                }))
+                let index = order.rank(&raw).ok_or(EncodeError::InvalidReference)?;
+                Ok(index
+                    .checked_sub(1)
+                    .and_then(|index| order.get(index))
+                    .map_or(PositionAnchor::Start, PositionAnchor::Scalar))
             }
             _ => Err(EncodeError::InvalidReference),
         },
@@ -1421,7 +1418,14 @@ fn resolve_anchor<T: Copy>(
     match position.affinity {
         PositionAffinity::Left => match &position.anchor {
             PositionAnchor::Start => Ok(PositionAnchor::Start),
-            anchor if order.iter().any(|item| identity(*item) == *anchor) => Ok(*anchor),
+            anchor
+                if order
+                    .iter()
+                    .inspect(|_| visit(1))
+                    .any(|item| identity(*item) == *anchor) =>
+            {
+                Ok(*anchor)
+            }
             _ => Err(EncodeError::InvalidReference),
         },
         PositionAffinity::Right => match &position.anchor {
@@ -1432,6 +1436,7 @@ fn resolve_anchor<T: Copy>(
             anchor => {
                 let index = order
                     .iter()
+                    .inspect(|_| visit(1))
                     .position(|item| identity(*item) == *anchor)
                     .ok_or(EncodeError::InvalidReference)?;
                 Ok(index

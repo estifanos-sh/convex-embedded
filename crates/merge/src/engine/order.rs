@@ -9,21 +9,21 @@
 
 use std::sync::Arc;
 
-pub(super) const CHUNK_MAX: usize = 64;
+pub(crate) const CHUNK_MAX: usize = 64;
 /// The smallest label range a relabel spreads over: `2^2` labels, so every step is at least two.
 const SPREAD_FROM_LEVEL: u8 = 2;
 
 /// What one ordered entry contributes: how many visible items it stands for, and how deep it
 /// sits in its container's anchor forest.
-pub(super) trait Item: Clone {
+pub(crate) trait Item: Clone {
     fn weight(&self) -> usize;
     fn depth(&self) -> usize;
 }
 
-pub(super) struct Chunk<E> {
-    pub(super) label: u128,
-    pub(super) entries: Vec<E>,
-    pub(super) total: usize,
+pub(crate) struct Chunk<E> {
+    pub(crate) label: u128,
+    pub(crate) entries: Vec<E>,
+    pub(crate) total: usize,
     minimum_depth: usize,
 }
 
@@ -38,17 +38,17 @@ struct Node<E> {
 }
 
 /// A walk over visible entries from a weighted offset.
-pub(super) struct Cursor<'a, E> {
+pub(crate) struct Cursor<'a, E> {
     pending: Vec<&'a Node<E>>,
-    pub(super) current: Option<&'a Chunk<E>>,
-    pub(super) entry: usize,
+    pub(crate) current: Option<&'a Chunk<E>>,
+    pub(crate) entry: usize,
     /// How far into `current`'s entry the offset lands.
-    pub(super) skip: usize,
+    pub(crate) skip: usize,
     #[cfg(test)]
-    pub(super) examined: usize,
+    pub(crate) examined: usize,
 }
 
-pub(super) struct Order<E> {
+pub(crate) struct Order<E> {
     root: Option<Arc<Node<E>>>,
 }
 
@@ -68,7 +68,7 @@ impl<E> Default for Order<E> {
 
 impl<E: Item> Order<E> {
     /// Replace the whole order with `entries`, evenly labelled.
-    pub(super) fn replace(&mut self, entries: &[E], index: &mut impl FnMut(&Chunk<E>)) {
+    pub(crate) fn replace(&mut self, entries: &[E], index: &mut impl FnMut(&Chunk<E>)) {
         let count = entries.len().div_ceil(CHUNK_MAX);
         let step = u128::MAX / u128::try_from(count + 1).expect("chunk count fits");
         let chunks = entries
@@ -88,18 +88,18 @@ impl<E: Item> Order<E> {
     }
 
     /// Start an empty order with one entry.
-    pub(super) fn seed(&mut self, entry: E, index: &mut impl FnMut(&Chunk<E>)) {
+    pub(crate) fn seed(&mut self, entry: E, index: &mut impl FnMut(&Chunk<E>)) {
         let chunk = Self::chunk(u128::MAX / 2, vec![entry]);
         self.root = Some(Self::node(None, Arc::clone(&chunk), None));
         index(&chunk);
     }
 
     #[must_use]
-    pub(super) fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.root.is_none()
     }
 
-    pub(super) fn find(&self, label: u128) -> Option<&Arc<Chunk<E>>> {
+    pub(crate) fn find(&self, label: u128) -> Option<&Arc<Chunk<E>>> {
         let mut root = self.root.as_ref()?;
         loop {
             match label.cmp(&root.chunk.label) {
@@ -110,7 +110,7 @@ impl<E: Item> Order<E> {
         }
     }
 
-    pub(super) fn first(&self) -> Option<&Arc<Chunk<E>>> {
+    pub(crate) fn first(&self) -> Option<&Arc<Chunk<E>>> {
         let mut root = self.root.as_ref()?;
         while let Some(left) = root.left.as_ref() {
             root = left;
@@ -121,7 +121,7 @@ impl<E: Item> Order<E> {
     /// Rewrite the chunk at `label` with `edit`, splitting it when it outgrows a chunk and
     /// relabelling neighbours when no label is left between them. Every chunk written is handed
     /// to `index`. Answers how many chunks a relabel moved.
-    pub(super) fn edit(
+    pub(crate) fn edit(
         &mut self,
         label: u128,
         edit: impl FnOnce(&mut Vec<E>),
@@ -169,7 +169,7 @@ impl<E: Item> Order<E> {
 
     /// Take out every entry from `from` through `to`, inclusive and in order. Labels are only
     /// removed, never moved, so the chunks after `from` are still found by their labels.
-    pub(super) fn cut(
+    pub(crate) fn cut(
         &mut self,
         from: (u128, usize),
         to: (u128, usize),
@@ -203,7 +203,7 @@ impl<E: Item> Order<E> {
 
     /// Where an entry ordered by `compare` sits in an order kept sorted by it: the chunk and the
     /// index of the first entry not before it, or the last chunk's end.
-    pub(super) fn seek(&self, compare: impl Fn(&E) -> std::cmp::Ordering) -> Option<(u128, usize)> {
+    pub(crate) fn seek(&self, compare: impl Fn(&E) -> std::cmp::Ordering) -> Option<(u128, usize)> {
         let mut root = self.root.as_ref()?;
         loop {
             let entries = &root.chunk.entries;
@@ -235,7 +235,7 @@ impl<E: Item> Order<E> {
     }
 
     /// The total weight of every chunk before `label`.
-    pub(super) fn prefix(&self, label: u128) -> usize {
+    pub(crate) fn prefix(&self, label: u128) -> usize {
         let mut cursor = self.root.as_deref();
         let mut before = 0;
         while let Some(node) = cursor {
@@ -255,7 +255,7 @@ impl<E: Item> Order<E> {
 
     /// The last entry of the subtree that starts at entry `at` of chunk `label`, whose depth is
     /// `depth`: the entry before the first later one no deeper than it, or the order's last.
-    pub(super) fn subtree_end(
+    pub(crate) fn subtree_end(
         &self,
         label: u128,
         at: usize,
@@ -285,7 +285,7 @@ impl<E: Item> Order<E> {
     }
 
     /// Where a walk of visible weight from offset `start` begins.
-    pub(super) fn position(&self, mut start: usize) -> Cursor<'_, E> {
+    pub(crate) fn position(&self, mut start: usize) -> Cursor<'_, E> {
         let mut pending = Vec::new();
         let mut current = None;
         let mut entry = 0;
@@ -326,7 +326,7 @@ impl<E: Item> Order<E> {
     }
 
     /// The next entry of weight from `cursor`.
-    pub(super) fn next<'a>(&'a self, cursor: &mut Cursor<'a, E>) -> Option<&'a E> {
+    pub(crate) fn next<'a>(&'a self, cursor: &mut Cursor<'a, E>) -> Option<&'a E> {
         self.root.as_ref()?;
         loop {
             if let Some(chunk) = cursor.current {
@@ -353,11 +353,11 @@ impl<E: Item> Order<E> {
         }
     }
 
-    pub(super) fn length(&self) -> usize {
+    pub(crate) fn length(&self) -> usize {
         Self::total(self.root.as_ref())
     }
 
-    pub(super) fn chunks(&self) -> Vec<Arc<Chunk<E>>> {
+    pub(crate) fn chunks(&self) -> Vec<Arc<Chunk<E>>> {
         fn walk<E>(root: Option<&Node<E>>, into: &mut Vec<Arc<Chunk<E>>>) {
             let Some(root) = root else { return };
             walk(root.left.as_deref(), into);
