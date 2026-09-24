@@ -62,9 +62,9 @@ unsupported or untested. The claim is not made.
 | hosted fold keeps the group set               | T    | T     | T   | T   | T        | T    | T    | `tests/unit/fields.ts` "merge fold" (kind-agnostic bytes); Hegel `crates/merge/tests/checkpoint/candidate.rs` and `tests/storage/hegel-derivation.ts` (context roots alike in both languages)               |
 | device-side compaction of field history       | U    | U     | U   | U   | U        | U    | U    | the device never folds, by design                                                                                                                                                                           |
 | restore to an admitted savepoint              | U    | U     | U   | T   | U        | T    | U    | `tests/unit/merge/restore-authority.ts`; `tests/runtime/embedded.ts` "revision restore replaces the opaque merge head atomically"                                                                           |
-| epoch change withholds foreign groups         | T    | T     | T   | T   | T        | T    | T    | `crates/merge/tests/engine/delivery.rs::a_foreign_epoch_group_contributes_nothing`                                                                                                                          |
+| epoch change withholds foreign groups         | T    | T     | T   | T   | T        | T    | T    | `crates/merge/tests/engine/delivery.rs::a_foreign_epoch_group_is_refused_and_contributes_nothing`                                                                                                           |
 | conflicts converge                            | T    | T     | T   | T   | T        | T    | T    | Hegel: `crates/merge/tests/convergence/drawn.rs` (any two delivery orders), `tests/storage/hegel-parity.ts` (TypeScript = Rust)                                                                             |
-| inadmissible group lands nothing              | U    | U     | U   | T   | U        | T    | U    | `tests/storage/transact.ts` "one store commit whose second field is inadmissible lands neither field nor the row"                                                                                           |
+| inadmissible group lands nothing              | U    | T     | U   | T   | U        | T    | U    | `tests/storage/transact.ts` "one store commit whose second field is inadmissible lands neither field nor the row"; `tests/storage/inventory.ts` (count)                                                     |
 | rejected group state after a restart          | N    | N     | N   | N   | N        | N    | N    | **N** same test, edge `Rejected`: the group stays `Rejected`, renders nothing, and the field stays authorable                                                                                               |
 | inert operations visible and non-blocking     | T    | T     | T   | T   | T        | T    | T    | Hegel `tests/storage/native.ts` "device and component parity" (the device lists exactly the operations the component renders inert)                                                                         |
 | tree cycle keeps a real placement             | —    | —     | —   | —   | —        | —    | T    | `crates/merge/tests/read/materialized.rs::every_registered_tree_cycle_keeps_a_real_selected_placement`                                                                                                      |
@@ -252,6 +252,30 @@ try {
   }
 }
 ```
+
+## Reservation and inventory workload
+
+`tests/storage/inventory.ts` runs native devices, offline queues, and a restocking job against the
+component under convex-test, which is the only acknowledger. Stock is a `count` per SKU. Of the
+operations, only a decrement is unsafe to merge. A reservation stands on the SKU's version entry
+it observed, so admission orders decrements. A restock or return only adds, so it merges without
+coordination.
+
+| Operation | Sequential law                                                    | Concurrent pairs                                                                                         | Invariant                                                                             | Identity and requirements                                                            | Authorization, undo, scope                                                                        | Measured cost, 100 vs 10k SKUs                                                                         |
+| --------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| reserve   | units fall by the quantity; the reservation is held               | two reservations on one observed version: the first is admitted, the second refused `requirementNotHeld` | no acknowledged reservation beyond stock; units plus held equal initial plus restocks | reservation key required absent; SKU version entry required as observed and replaced | a `Summary` rule refuses a viewer; undo is a cancellation; one group in one field, all or nothing | writes flat; reads follow the SKU count (19 KB to 1.3 MB): a requirement is judged on the folded field |
+| cancel    | units rise by the reserved quantity; the reservation is cancelled | two cancellations of one reservation: exactly one returns units                                          | units return once                                                                     | reservation entry required as observed                                               | same rule; the resolution of a refused cancel is to re-read, where it is already cancelled        | as reserve                                                                                             |
+| restock   | units rise                                                        | commutes with everything                                                                                 | never lowers a count                                                                  | none; coordination-free                                                              | issued by the job; not undone                                                                     | flat: 9 documents, 29 KB at both sizes                                                                 |
+
+A refused reservation or cancellation lands nothing: the hosted group count and every device's
+value are unchanged. The randomized run (three devices, offline staging, a job) checks both
+invariants after every acknowledged write, and every device converges to the component's fold.
+Without the version requirement, the last-unit and randomized tests fail with a negative count.
+Without the cancellation's requirement, the cancel-once test fails.
+
+**Open finding.** Reservation cost is not flat in the SKU count. The field's whole checkpoint is
+read to judge the requirement. A per-SKU field, or requirement judgment that reads the selected
+entry, would bound it.
 
 ## Explicit non-guarantees
 
