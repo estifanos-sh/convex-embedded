@@ -57,12 +57,19 @@ async function scoped(effect: MergeEffect): Promise<MergeEffect> {
 
 /** The embedded component under convex-test, pushed one commit request at a time. */
 export class Host {
-  readonly convex: TestConvex<typeof schema> = convexTest({
-    schema,
-    modules,
-    transactionLimits: true,
-  });
+  readonly convex: TestConvex<typeof schema>;
   #sequence = 0n;
+
+  /** `limits` loosens convex-test's per-execution limits, so a measurement can exceed them. */
+  constructor(
+    limits: {
+      readonly databaseQueries?: number;
+      readonly documentsRead?: number;
+      readonly bytesRead?: number;
+    } = {},
+  ) {
+    this.convex = convexTest({ schema, modules, transactionLimits: { ...limits } });
+  }
 
   async measure<T>(body: (ctx: GenericMutationCtx<DataModel>) => Promise<T>) {
     return await this.convex.run(async (ctx) => {
