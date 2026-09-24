@@ -1190,7 +1190,7 @@ describe("native storage details", () => {
         group.map.assign({ target: group.root, key: "x", value: "2" });
         return null;
       });
-    await expect(naming(groupId)).rejects.toThrow(/forged identity token/);
+    await expect(naming(groupId)).rejects.toThrow(/unknownIdentity/);
     await expect(naming(operationId)).rejects.toThrow(/wrongIdentityKind/);
     await expect(doc.observation.get({ tree: null, node: nodes.n })).rejects.toThrow();
 

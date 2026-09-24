@@ -160,9 +160,14 @@ these:
 - Identity: `move` keeps an element's or node's identity. Concurrent moves converge on one
   winner, and a cycle is broken by `treeCycle`.
 - Epoch: a restore re-keys content into a new epoch. A token or group from another epoch rejects.
-- Field scope: a token from another field rejects at authoring. A group's bytes carry its epoch
-  but not its field, so nothing yet refuses a foreign group in a local commit (an open
-  violation).
+- Field scope: a group belongs to exactly one field and epoch. An actor writes one field at one
+  epoch, and a group names its actor. A token from another field rejects at authoring
+  (`scopeMismatch`), and a forged token names nothing (`unknownIdentity`, `unknownGroup`). Every
+  ingest path refuses a group authored for another field as `foreignField`:
+  - A device store binds each writer it mints to its field, durably once a group commits. A
+    local commit or forward refuses a group whose actor it bound to another field.
+  - The hosted component binds an actor to the first field its effects land in.
+  - A pull carries only what the component admitted.
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
 terminal for the handle; a store's close fences every deferred commit and runs its shutdown

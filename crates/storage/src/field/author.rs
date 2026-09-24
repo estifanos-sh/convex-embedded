@@ -54,7 +54,7 @@ impl MergeToken {
         kind: IdentityKind,
     ) -> Result<IdentityTokenValue, String> {
         if IdentityTokenValue::key(&self.bytes) != self.key {
-            return Err("forged identity token".to_owned());
+            return Err("unknownIdentity".to_owned());
         }
         let value = IdentityTokenValue::decode(&self.bytes)?;
         if value.field_lineage_key != scope.lineage_key {
@@ -65,6 +65,22 @@ impl MergeToken {
         }
         if value.kind != kind {
             return Err("wrongIdentityKind".to_owned());
+        }
+        Ok(value)
+    }
+
+    /// The group this token names at `scope`. A key that does not seal its bytes names a group
+    /// this scope never issued.
+    pub(crate) fn group(&self, scope: CausalScope) -> Result<GroupTokenValue, String> {
+        if GroupTokenValue::key(&self.bytes) != self.key {
+            return Err("unknownGroup".to_owned());
+        }
+        let value = GroupTokenValue::decode(&self.bytes)?;
+        if value.field_lineage_key != scope.lineage_key {
+            return Err("scopeMismatch".to_owned());
+        }
+        if value.epoch != scope.epoch {
+            return Err("staleEpoch".to_owned());
         }
         Ok(value)
     }
@@ -1927,6 +1943,127 @@ mod tests {
         );
         let mut forged = token(LINEAGE, 2, IdentityKind::Operation);
         forged.key = token(LINEAGE, 3, IdentityKind::Operation).key;
-        assert_eq!(refusal(forged).as_deref(), Some("forged identity token"));
+        assert_eq!(refusal(forged).as_deref(), Some("unknownIdentity"));
+    }
+
+    fn behavior() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../../protocol/merge/binding/behavior.json"
+        ))
+        .expect("binding behavior json")
+    }
+
+    fn fixed<const N: usize>(fixture: &serde_json::Value, key: &str) -> [u8; N] {
+        merge::bytes::decode_hex(fixture[key].as_str().expect(key))
+            .expect(key)
+            .try_into()
+            .expect(key)
+    }
+
+    fn epoch(fixture: &serde_json::Value, key: &str) -> u64 {
+        fixture[key].as_str().expect(key).parse().expect(key)
+    }
+
+    fn verdict(result: Result<impl Sized, String>) -> String {
+        result.map_or_else(|error| error, |_| "accepted".to_owned())
+    }
+
+    /// Every token expectation the binding corpus states is what the device answers.
+    #[test]
+    fn identity_and_group_tokens_answer_the_corpus_expectations() {
+        let corpus = behavior();
+        for (name, group) in [("identityToken", false), ("groupToken", true)] {
+            let fixture = &corpus[name];
+            let lineage: [u8; 32] = fixed(fixture, "fieldLineageKeyHex");
+            let other: [u8; 32] = fixed(fixture, "otherLineageKeyHex");
+            let source = epoch(fixture, "sourceEpoch");
+            let restored = epoch(fixture, "restoredEpoch");
+            let token = |lineage: [u8; 32], epoch: u64, kind: IdentityKind| -> MergeToken {
+                let bytes = if group {
+                    merge::token::GroupTokenValue {
+                        field_lineage_key: lineage,
+                        epoch,
+                        raw_group_id: fixed(fixture, "rawGroupIdHex"),
+                    }
+                    .encode()
+                    .expect("group token")
+                    .to_vec()
+                } else {
+                    IdentityTokenValue {
+                        kind,
+                        field_lineage_key: lineage,
+                        epoch,
+                        raw_identity: fixed(fixture, "rawIdentityHex"),
+                    }
+                    .encode()
+                    .expect("identity token")
+                    .to_vec()
+                };
+                MergeToken {
+                    key: if group {
+                        merge::token::GroupTokenValue::key(&bytes)
+                    } else {
+                        IdentityTokenValue::key(&bytes)
+                    },
+                    bytes,
+                }
+            };
+            let answer = |token: &MergeToken, epoch: u64| {
+                let scope = CausalScope {
+                    lineage_key: lineage,
+                    epoch,
+                };
+                if group {
+                    verdict(token.group(scope))
+                } else {
+                    verdict(token.identity(scope, IdentityKind::Operation))
+                }
+            };
+            let mut forged = token(lineage, source, IdentityKind::Operation);
+            forged.key = token(lineage, restored, IdentityKind::Operation).key;
+            let mut cases = vec![
+                (
+                    "structuredClone",
+                    answer(&token(lineage, source, IdentityKind::Operation), source),
+                ),
+                (
+                    "crossScope",
+                    answer(&token(other, source, IdentityKind::Operation), source),
+                ),
+                ("forged", answer(&forged, source)),
+                (
+                    "staleAfterRestore",
+                    answer(&token(lineage, source, IdentityKind::Operation), restored),
+                ),
+                (
+                    "freshReadAfterRestore",
+                    answer(&token(lineage, restored, IdentityKind::Operation), restored),
+                ),
+            ];
+            if group {
+                cases.push((
+                    "reopen",
+                    answer(&token(lineage, source, IdentityKind::Operation), source),
+                ));
+            } else {
+                cases.push((
+                    "wrongKind",
+                    answer(&token(lineage, source, IdentityKind::Node), source),
+                ));
+            }
+            let expected = fixture["expected"].as_object().expect("expected");
+            assert_eq!(
+                cases.len(),
+                expected.len(),
+                "{name}: every expectation is read"
+            );
+            for (case, answer) in cases {
+                assert_eq!(
+                    Some(answer.as_str()),
+                    expected[case].as_str(),
+                    "{name}.{case}"
+                );
+            }
+        }
     }
 }

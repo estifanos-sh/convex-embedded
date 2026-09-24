@@ -342,6 +342,9 @@ export class Commit {
         (error: unknown) => ({ error }),
       ),
     ]);
+    if (effect.actorId !== SEED_ACTOR && (await this.#effects.foreign(field, effect.actorId))) {
+      throw this.#inadmissible("foreignField");
+    }
     if (prior) {
       if (!Effects.same(prior, effect)) {
         throw new Error("merge effect ID was reused with different causal bytes.");

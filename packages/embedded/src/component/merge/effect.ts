@@ -82,6 +82,18 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       .unique();
   }
 
+  /**
+   * Whether `actorId` already writes a field other than `field`. An actor writes exactly one
+   * field, so the first effect it lands binds it; the seed actor is every field's and binds none.
+   */
+  async foreign(field: Field, actorId: string): Promise<boolean> {
+    const bound = await this.ctx.db
+      .query("effects")
+      .withIndex("by_actorid", (q) => q.eq("actorId", actorId))
+      .first();
+    return bound !== null && bound.fieldId !== field._id;
+  }
+
   /** Up to `limit` effects past `after`, oldest first. */
   tail(field: Field, after: bigint | undefined, limit: number): Promise<Effect[]> {
     return this.#log(field, after).take(limit);

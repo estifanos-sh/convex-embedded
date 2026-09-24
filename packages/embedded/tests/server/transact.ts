@@ -7,7 +7,7 @@ import type { Frame } from "../../src/merge/frame";
 import { hex } from "../../src/merge/identity";
 import type { Requirement } from "../../src/merge/requirement";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
-import { ACTOR, OTHER, frame, operationId } from "../testkit/merge/requirement";
+import { ACTOR, OTHER, THIRD, frame, operationId } from "../testkit/merge/requirement";
 
 const encoder = new TextEncoder();
 const title: Address = { table: "documents", rowId: "documents:transaction", field: "title" };
@@ -85,10 +85,10 @@ describe("one commit carries an transaction's groups on several fields all-or-no
   test("a requirement refused on one field publishes no group on any field", async () => {
     const host = new Host();
     await seeded(host);
-    const titled = frame(ACTOR, 0n, [], [assign("text", "new")]);
+    const titled = frame(THIRD, 0n, [], [assign("text", "new")]);
     const outlined = frame(ACTOR, 0n, seen, [assign("k", "mine")], [onKey("k", null)]);
     const pushed = host.push([
-      await effect(title, ACTOR, titled, "transaction:title"),
+      await effect(title, THIRD, titled, "transaction:title"),
       await effect(outline, ACTOR, outlined, "transaction:outline"),
     ]);
     await expect(pushed).rejects.toSatisfy(refused);
@@ -99,7 +99,7 @@ describe("one commit carries an transaction's groups on several fields all-or-no
   test("a transaction whose requirements hold publishes every field, and its replay publishes nothing more", async () => {
     const host = new Host();
     await seeded(host);
-    const titled = frame(ACTOR, 0n, [], [assign("text", "new")]);
+    const titled = frame(THIRD, 0n, [], [assign("text", "new")]);
     const outlined = frame(
       ACTOR,
       0n,
@@ -108,7 +108,7 @@ describe("one commit carries an transaction's groups on several fields all-or-no
       [onKey("k", operationId(OTHER, 0n, 0))],
     );
     const request = await host.request([
-      await effect(title, ACTOR, titled, "transaction:title"),
+      await effect(title, THIRD, titled, "transaction:title"),
       await effect(outline, ACTOR, outlined, "transaction:outline"),
     ]);
     const first = await host.measure((ctx) => ctx.runMutation(api.protocol.commit, { request }));
@@ -125,10 +125,10 @@ describe("one commit carries an transaction's groups on several fields all-or-no
 
   test("a structural refusal on the second field unwinds the first", async () => {
     const host = new Host();
-    const titled = frame(ACTOR, 0n, [], [assign("text", "new")]);
+    const titled = frame(THIRD, 0n, [], [assign("text", "new")]);
     const skipped = frame(ACTOR, 1n, [], [assign("k", "gap")]);
     const pushed = host.push([
-      await effect(title, ACTOR, titled, "transaction:title"),
+      await effect(title, THIRD, titled, "transaction:title"),
       await effect(outline, ACTOR, skipped, "transaction:outline"),
     ]);
     await expect(pushed).rejects.toSatisfy(

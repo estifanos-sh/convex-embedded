@@ -397,7 +397,16 @@ impl Txn<'_> {
         let effect_actor_id = match &request.intent {
             crate::types::MergeRepositoryIntentKind::Operation(
                 crate::types::MergeOperation::FieldMerge { update },
-            ) => crate::field::update_actor(update)?,
+            ) => {
+                let actor_id = crate::field::update_actor(update)?;
+                // An actor writes exactly one field at one epoch, and a group's bytes name its
+                // actor but not its field: a group whose actor this store minted for another
+                // field was authored there.
+                if self.merge_actor_bound_elsewhere(&request.at(), manifest.epoch, &actor_id)? {
+                    return Err(StorageError::Inadmissible(merge::Refusal::ForeignField));
+                }
+                actor_id
+            }
             _ => request.actor_id.clone(),
         };
         let mut doc = doc;

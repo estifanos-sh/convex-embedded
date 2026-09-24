@@ -82,12 +82,8 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
-    .index("by_fieldid_and_epoch_and_appendcursor", [
-      "fieldId",
-      "epoch",
-      "appendCursor",
-      "ordinal",
-    ]),
+    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor", "ordinal"])
+    .index("by_actorid", ["actorId"]),
 
   /** The field's causal clock, one row per applied group, written once and never changed. */
   groups: defineTable({

@@ -183,18 +183,9 @@ impl Visibility<'_> {
                     "merge visibility reservation no longer matches its field epoch".to_owned(),
                 ));
             }
-            if merge::token::GroupTokenValue::key(&target_group.bytes) != target_group.key {
-                return Err(StorageError::Unsatisfiable(
-                    "merge visibility target token is forged".to_owned(),
-                ));
-            }
-            let decoded = merge::token::GroupTokenValue::decode(&target_group.bytes)
-                .map_err(StorageError::Unsatisfiable)?;
-            if decoded.field_lineage_key != scope.lineage_key || decoded.epoch != scope.epoch {
-                return Err(StorageError::Unsatisfiable(
-                    "merge visibility target belongs to another field scope".to_owned(),
-                ));
-            }
+            let decoded = target_group.group(scope).map_err(|refusal| {
+                StorageError::Unsatisfiable(format!("merge visibility target token: {refusal}"))
+            })?;
             let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
             let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
                 StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
