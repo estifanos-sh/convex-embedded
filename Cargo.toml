@@ -28,6 +28,12 @@ lto = false
 codegen-units = 1
 strip = "symbols"
 
+# Digest checks run on every frame a test builds, and an unoptimized SHA-256 made the debug scale
+# tests spend most of their time hashing. Optimizing the one dependency keeps the test profile's
+# checks and debug assertions everywhere else.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [profile.release-wasm]
 inherits = "release"
 lto = "fat"

@@ -13,7 +13,7 @@
 //! stays addressable by later operations instead of the last arrival winning.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use serde_json::{Map, Value};
@@ -54,7 +54,7 @@ pub(in crate::engine) type TreeChange = (
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
 pub(super) struct TreeState {
-    operations: BTreeMap<Priority, OpRef>,
+    operations: imbl::OrdMap<Priority, OpRef>,
     /// The rendered entries, derived once per state: a page of one parent's children is asked
     /// for per block a reader opens, and each answer is the same walk until the next operation.
     rendered: OnceLock<Arc<TreeRead>>,
@@ -627,7 +627,7 @@ fn node_of(op: &OpRef) -> &str {
 fn resolve_cycles<'a>(
     nodes: &HashSet<&'a str>,
     candidates: &HashMap<&'a str, Vec<&'a OpRef>>,
-    operations: &'a BTreeMap<Priority, OpRef>,
+    operations: &'a imbl::OrdMap<Priority, OpRef>,
     visits: &mut usize,
 ) -> HashMap<&'a str, usize> {
     let ids: HashMap<&str, usize> = nodes

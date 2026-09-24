@@ -93,9 +93,61 @@ impl ScalarKey {
     }
 }
 
+/// An insertion's characters. An ASCII text is read byte by byte from the operation that carries
+/// it, which the insertion keeps as its source anyway, so it holds no second copy; any other text
+/// is held decoded, one `char` per scalar, because there a scalar offset is not a byte offset.
+#[derive(Clone)]
+enum Characters {
+    Ascii(usize),
+    Wide(Arc<[char]>),
+}
+
+impl Characters {
+    fn new(text: &str) -> Self {
+        if text.is_ascii() {
+            Self::Ascii(text.len())
+        } else {
+            Self::Wide(text.chars().collect::<Vec<_>>().into())
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Ascii(len) => *len,
+            Self::Wide(characters) => characters.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn at(&self, source: &OpRef, offset: usize) -> char {
+        match self {
+            Self::Ascii(_) => char::from(inserted(source).as_bytes()[offset]),
+            Self::Wide(characters) => characters[offset],
+        }
+    }
+
+    fn run(&self, source: &OpRef, first: usize, last: usize) -> String {
+        match self {
+            Self::Ascii(_) => inserted(source)[first..=last].to_owned(),
+            Self::Wide(characters) => characters[first..=last].iter().collect(),
+        }
+    }
+}
+
+/// The text a text insertion carries.
+fn inserted(source: &OpRef) -> &str {
+    match source.operation() {
+        Operation::TextInsert { text, .. } => text,
+        _ => "",
+    }
+}
+
 #[derive(Clone)]
 struct TextInsert {
-    characters: Arc<[char]>,
+    characters: Characters,
     anchor: Option<ScalarKey>,
     priority: Priority,
     source: OpRef,
@@ -186,7 +238,7 @@ impl TextState {
         }
         let insert: Arc<str> = Arc::from(id.as_str());
         let anchor = after_scalar_id.as_deref().and_then(ScalarKey::decode);
-        let characters: Arc<[char]> = text.chars().collect::<Vec<_>>().into();
+        let characters = Characters::new(text);
         if characters.is_empty() {
             return;
         }
@@ -492,7 +544,10 @@ impl TextState {
     }
 
     fn character(&self, key: &ScalarKey) -> char {
-        self.inserts[&key.insert].characters[usize::from(key.offset)]
+        let insert = &self.inserts[&key.insert];
+        insert
+            .characters
+            .at(&insert.source, usize::from(key.offset))
     }
 
     pub(super) fn renders_scalar(&self, id: &str) -> bool {
@@ -944,9 +999,9 @@ impl TextState {
                 operation_id,
                 scalar_offset: first,
             }),
-            text: insert.characters[usize::from(first)..=usize::from(last)]
-                .iter()
-                .collect(),
+            text: insert
+                .characters
+                .run(&insert.source, usize::from(first), usize::from(last)),
             marks: Vec::new(),
         }
     }
@@ -1031,18 +1086,14 @@ mod tests {
         };
         let fork = state.clone();
         assert_eq!(state.inserts.len(), 4);
-        assert_eq!(
-            state
-                .inserts
-                .values()
-                .map(|insert| insert.characters.len() * size_of::<char>())
-                .sum::<usize>(),
-            16 * 1024
-        );
+        assert!(state
+            .inserts
+            .values()
+            .all(|insert| matches!(insert.characters, super::Characters::Ascii(1024))));
         assert!(state
             .inserts
             .iter()
-            .all(|(id, insert)| Arc::ptr_eq(&insert.characters, &fork.inserts[id].characters)));
+            .all(|(id, insert)| Arc::ptr_eq(&insert.source.group, &fork.inserts[id].source.group)));
         let page = state.cursor(0).take(64).collect::<Vec<_>>();
         assert_eq!(page.len(), 4);
         assert_eq!(

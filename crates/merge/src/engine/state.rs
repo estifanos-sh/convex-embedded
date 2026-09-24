@@ -5,7 +5,7 @@
 //! now.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
@@ -145,18 +145,19 @@ fn parse_delta(delta: &str) -> BigInt {
 }
 
 /// Add-wins membership. A retraction carries the frozen set of contributions it covers, so
-/// applying one is a bounded decrement rather than a rescan.
+/// applying one is a bounded decrement rather than a rescan. Every table is persistent, as the
+/// map's are, so a write on a forked engine copies what it touches.
 #[derive(Default, Clone)]
 pub(super) struct SetState {
-    adds: HashMap<String, OpRef>,
-    retracts: HashMap<String, Vec<String>>,
-    covered: HashMap<String, usize>,
+    adds: imbl::HashMap<String, OpRef>,
+    retracts: imbl::HashMap<String, Vec<String>>,
+    covered: imbl::HashMap<String, usize>,
     /// The retractions covering each contribution, so a concurrent author's view of one is
     /// answered by asking which of them it had seen.
-    coverers: HashMap<String, Vec<OpRef>>,
-    live: BTreeMap<String, BTreeSet<String>>,
+    coverers: imbl::HashMap<String, Vec<OpRef>>,
+    live: imbl::OrdMap<String, BTreeSet<String>>,
     /// Every contribution by value, covered or not.
-    held: BTreeMap<String, BTreeSet<String>>,
+    held: imbl::OrdMap<String, BTreeSet<String>>,
     /// Contributions whose rendering flipped since activation last asked.
     moved: HashSet<Arc<str>>,
 }
@@ -346,7 +347,7 @@ impl SetState {
     }
 }
 
-fn drop_member(live: &mut BTreeMap<String, BTreeSet<String>>, key: &str, id: &str) {
+fn drop_member(live: &mut imbl::OrdMap<String, BTreeSet<String>>, key: &str, id: &str) {
     let Some(members) = live.get_mut(key) else {
         return;
     };
@@ -381,13 +382,16 @@ fn edit(entry: &mut KeyEntry, moved: &mut HashSet<Arc<str>>, edit: impl FnOnce(&
 }
 
 /// Last writer wins per key, with retraction coverage handled the same way the set handles it.
+///
+/// Every table is persistent: an engine is forked for each author and commit, and a write then
+/// copies the path to what it touches rather than every key the map has ever held.
 #[derive(Default, Clone)]
 pub(super) struct MapState {
-    assigns: HashMap<String, (String, Priority)>,
-    keys: BTreeMap<String, KeyEntry>,
-    retracts: HashMap<String, Vec<String>>,
-    covered: HashMap<String, usize>,
-    coverers: HashMap<String, Vec<OpRef>>,
+    assigns: imbl::HashMap<String, (String, Priority)>,
+    keys: imbl::OrdMap<String, KeyEntry>,
+    retracts: imbl::HashMap<String, Vec<String>>,
+    covered: imbl::HashMap<String, usize>,
+    coverers: imbl::HashMap<String, Vec<OpRef>>,
     /// Assignments whose winning flipped since activation last asked.
     moved: HashSet<Arc<str>>,
 }

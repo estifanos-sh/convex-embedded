@@ -32,8 +32,15 @@ impl Engine {
                     .entry(container.clone())
                     .or_default()
                     .insert(id.clone());
+                if let Some(uncreated) = self.uncreated.get_mut(&container) {
+                    uncreated.remove(id);
+                }
                 self.activity_dirty.insert(container);
             }
+            self.created_by
+                .entry(owner.to_owned())
+                .or_default()
+                .insert(id.clone());
             let depth = self.nesting(&op.group.operations).creates.get(id).copied();
             self.creates.insert(
                 id.clone(),
@@ -79,7 +86,20 @@ impl Engine {
         self.resync(&key);
         if let Operation::ContainerCreate { id, owner, .. } = operation {
             self.creates.remove(id);
+            if let Some(created) = self.created_by.get_mut(&owner.operation_id) {
+                created.remove(id);
+            }
             if let Some(container) = self.owner_container(op, &owner.operation_id) {
+                if self
+                    .owned
+                    .get(&container)
+                    .is_some_and(|owned| owned.contains(id))
+                {
+                    self.uncreated
+                        .entry(container.clone())
+                        .or_default()
+                        .insert(id.clone());
+                }
                 self.activity_dirty.insert(container);
             }
         } else if let Some(container) = operation.container_id() {
@@ -154,10 +174,13 @@ impl Engine {
                 continue;
             }
             let root = self.root_kinds.contains_key(&container);
-            let moved = self
-                .slots
-                .get_mut(&container)
-                .and_then(|slot| slot.raw.take_moved());
+            // Only activation reads which operations moved, and it reads `raw`'s; `out` notes its
+            // own moves the same way and is drained here too, or it would keep every one for the
+            // life of the field and copy them on every fork.
+            let moved = self.slots.get_mut(&container).and_then(|slot| {
+                let _ = slot.out.take_moved();
+                slot.raw.take_moved()
+            });
             let mut activation = Activation {
                 creates: &self.creates,
                 op_container: &self.op_container,
@@ -171,7 +194,22 @@ impl Engine {
             // rendering flipped since the last pass. A child whose create is gone is always
             // looked at, so it goes dormant with it.
             let moved = moved.filter(|_| !flipped && activation.active.contains(&container));
-            for child in self.owned.get(&container).into_iter().flatten() {
+            let owned = self.owned.get(&container);
+            let children: Vec<String> = match &moved {
+                None => owned.into_iter().flatten().cloned().collect(),
+                Some(moved) => moved
+                    .iter()
+                    .filter_map(|owner| self.created_by.get(owner.as_ref()))
+                    .flatten()
+                    .filter(|child| owned.is_some_and(|owned| owned.contains(*child)))
+                    .chain(self.uncreated.get(&container).into_iter().flatten())
+                    .cloned()
+                    .collect(),
+            };
+            for child in &children {
+                #[cfg(test)]
+                self.activation_visits
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let follows = moved.as_ref().is_none_or(|moved| {
                     activation
                         .creates

@@ -306,10 +306,13 @@ fn a_follower_reads_the_forwarded_field_exactly() {
 /// What a paged field keeps per character once its groups are committed: the field's history,
 /// its engine, and the order an author reads. Measured on the committing thread across 1 MiB of
 /// 16 KiB groups. The author order held one 27-byte identity per character, in chunks that kept
-/// their splice slack, which came to about 72 bytes; it now holds one stretch per insert.
+/// their splice slack, which came to about 72 bytes; it now holds one stretch per insert. The
+/// engine held every inserted character decoded as a 4-byte `char`; an ASCII insertion now reads
+/// them from the operation it keeps. What is left is the text itself, once in the field's groups,
+/// once in the engine's, and once in the frames.
 #[test]
 fn a_paged_field_retains_its_text_not_a_copy_per_character() {
-    const RETAINED_PER_CHARACTER: usize = 16;
+    const RETAINED_TENTHS_PER_CHARACTER: usize = 40;
     let store = store();
     let created = store
         .merge()
@@ -345,13 +348,14 @@ fn a_paged_field_retains_its_text_not_a_copy_per_character() {
             commit(&store, executed.update, &format!("group-{group}"));
         }
     });
-    let per_character = retained.max(0).cast_unsigned() / (GROUPS * CHUNK);
+    let tenths = retained.max(0).cast_unsigned() * 10 / (GROUPS * CHUNK);
+    let per_character = format!("{}.{}", tenths / 10, tenths % 10);
     eprintln!(
         "PAGED retained {} KiB, {per_character} bytes per character",
         retained / 1024
     );
     assert!(
-        per_character <= RETAINED_PER_CHARACTER,
+        tenths <= RETAINED_TENTHS_PER_CHARACTER,
         "a paged field retains {per_character} bytes per character"
     );
 }
@@ -403,20 +407,24 @@ fn keystroke_allocations(groups: usize) -> (usize, usize) {
         authored.push(between - before);
         committed.push(COUNT.with(Cell::get) - between);
     }
-    authored.sort_unstable();
-    committed.sort_unstable();
-    (authored[4], committed[4])
+    // The least of eight: a commit that lands on the WAL's periodic checkpoint allocates for it,
+    // and that is the log's cadence, not the field's history.
+    (
+        authored.into_iter().min().unwrap_or(0),
+        committed.into_iter().min().unwrap_or(0),
+    )
 }
 
 /// A keystroke is a run of one scalar. Its author and commit allocate for the keystroke, not for
-/// the thousands of single-scalar runs before it.
+/// the single-scalar runs before it: each writes one path through the persistent trees and SQLite
+/// b-trees it touches, whose depth is all that may grow, and across sixty-four times the history
+/// that stays within a tenth.
 #[test]
 fn a_keystroke_allocates_the_same_after_thirty_times_the_groups() {
-    let small = keystroke_allocations(100);
-    let large = keystroke_allocations(3_000);
-    eprintln!("PAGED keystroke allocations at 100 groups {small:?}, at 3000 {large:?}");
+    let [small, middle, large] = [50, 400, 3_200].map(keystroke_allocations);
+    eprintln!("PAGED keystroke allocations at 50 {small:?}, 400 {middle:?}, 3200 {large:?}");
     assert!(
-        large.0 <= small.0 + small.0 / 10 && large.1 <= small.1 + small.1 / 4,
-        "a keystroke's allocations grew with the groups: {small:?} vs {large:?}"
+        large.0 <= small.0 + small.0 / 10 && large.1 <= small.1 + small.1 / 10,
+        "a keystroke's allocations grew with the groups: {small:?}, {middle:?}, {large:?}"
     );
 }

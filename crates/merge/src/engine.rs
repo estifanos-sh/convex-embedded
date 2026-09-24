@@ -64,6 +64,8 @@ mod tree;
 mod tree_read;
 pub use tree::{TreeList, TreeView};
 pub use tree_read::TreeRead;
+#[cfg(test)]
+mod activation_tests;
 mod view;
 
 use context::ContextClock;
@@ -425,7 +427,16 @@ pub struct Engine {
     active: PersistentSet<String>,
     /// The dynamic containers each container's operations publish, by the owner's container. A
     /// container whose create was taken back stays listed: activation reads it as dormant.
-    owned: PersistentMap<String, HashSet<String>>,
+    owned: PersistentMap<String, PersistentSet<String>>,
+    /// The dynamic containers each owner operation publishes, so activation re-examines only the
+    /// children of the owners a write moved.
+    created_by: PersistentMap<String, PersistentSet<String>>,
+    /// The children of each container whose create was taken back; activation always re-examines
+    /// them, so they go dormant with their create.
+    uncreated: PersistentMap<String, PersistentSet<String>>,
+    /// Children activation examined, so cost gates count work rather than time.
+    #[cfg(test)]
+    activation_visits: Arc<std::sync::atomic::AtomicUsize>,
     /// Containers whose operations changed since activation was last brought in line with them.
     activity_dirty: PersistentSet<String>,
     admitted: PersistentSet<OpKey>,
@@ -473,6 +484,10 @@ impl Engine {
             references: PersistentMap::new(),
             active: PersistentSet::new(),
             owned: PersistentMap::new(),
+            created_by: PersistentMap::new(),
+            uncreated: PersistentMap::new(),
+            #[cfg(test)]
+            activation_visits: Arc::default(),
             activity_dirty: PersistentSet::new(),
             admitted: PersistentSet::new(),
             rendered: PersistentSet::new(),
