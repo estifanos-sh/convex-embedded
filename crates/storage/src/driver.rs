@@ -2,7 +2,7 @@ use std::{
     num::NonZeroUsize,
     ops::ControlFlow,
     sync::{
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
         Arc,
     },
     time::Duration,
@@ -30,6 +30,9 @@ pub(crate) struct Driver {
     _keep_alive: Arc<Database>,
     conn: Arc<Connection>,
     generation: AtomicI64,
+    /// Set when a durable sync failed. The instance never runs another statement: the pages that
+    /// sync covered may be gone from the OS cache, so only a reopen reads what storage holds.
+    ended: AtomicBool,
     /// Prepared statements keyed by SQL text. The key stays resident while the statement is checked
     /// out, avoiding a key allocation on every hot statement execution. Failed statements are left as
     /// empty slots and re-prepared on the next run.
@@ -84,6 +87,7 @@ impl Driver {
             _keep_alive: db,
             conn,
             generation: AtomicI64::new(0),
+            ended: AtomicBool::new(false),
             stmts: Guarded::new(FxHashMap::default()),
         })
     }
@@ -114,13 +118,37 @@ impl Driver {
     }
 
     pub(crate) fn wal_fence_write(&self) -> Result<(), StorageError> {
+        self.live()?;
         if self.transaction_active() {
             return Err(StorageError::Unsatisfiable(
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
-        self.conn.wal_sync()?;
+        self.conn.wal_sync().map_err(|source| {
+            self.ended.store(true, Ordering::Release);
+            StorageError::CommitIndeterminate(Box::new(source.into()))
+        })
+    }
+
+    /// Refuses every call once a durable sync failed, with the error that asks for a reopen.
+    fn live(&self) -> Result<(), StorageError> {
+        if self.ended.load(Ordering::Acquire) {
+            return Err(StorageError::CommitIndeterminate(Box::new(
+                StorageError::Unsatisfiable(
+                    "the store instance ended after a durable sync failed; reopen it".into(),
+                ),
+            )));
+        }
         Ok(())
+    }
+
+    /// A statement's error, or the instance's end when the engine ended the connection under it.
+    fn failed(&self, error: StorageError) -> StorageError {
+        if !self.conn.is_closed() || matches!(error, StorageError::CommitIndeterminate(_)) {
+            return error;
+        }
+        self.ended.store(true, Ordering::Release);
+        StorageError::CommitIndeterminate(Box::new(error))
     }
 
     /// Frames appended to the WAL since its last reset. An in-memory read of the shared WAL header.
@@ -171,6 +199,7 @@ impl Driver {
     where
         I: IntoIterator<Item = Value>,
     {
+        self.live()?;
         let sql = sql::bootstrap::generation_sql(sql, self.generation());
         let sql = sql.as_ref();
         let mut stmt = self.take_stmt(sql)?;
@@ -180,7 +209,7 @@ impl Driver {
         if result.is_ok() {
             self.put_stmt(sql, stmt);
         }
-        result
+        result.map_err(|error| self.failed(error))
     }
 
     /// Run a statement expected to yield at most one row and decode it.
@@ -445,5 +474,174 @@ mod tests {
         break_after_first_row(&driver);
         assert_eq!(scan_ids(&driver), seeded_ids());
         driver.execute(sql::bootstrap::COMMIT, []).expect("commit");
+    }
+
+    /// Memory storage whose WAL syncs fail while `fail` is set, reporting it on the completion.
+    struct FailingSync {
+        inner: std::sync::Arc<dyn turso_core::IO>,
+        fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct FailingFile {
+        inner: std::sync::Arc<dyn turso_core::File>,
+        fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        wal: bool,
+    }
+
+    impl turso_core::Clock for FailingSync {
+        fn current_time_monotonic(&self) -> turso_core::MonotonicInstant {
+            self.inner.current_time_monotonic()
+        }
+
+        fn current_time_wall_clock(&self) -> turso_core::WallClockInstant {
+            self.inner.current_time_wall_clock()
+        }
+    }
+
+    impl turso_core::IO for FailingSync {
+        fn open_file(
+            &self,
+            path: &str,
+            flags: turso_core::OpenFlags,
+            direct: bool,
+        ) -> turso_core::Result<std::sync::Arc<dyn turso_core::File>> {
+            Ok(std::sync::Arc::new(FailingFile {
+                inner: self.inner.open_file(path, flags, direct)?,
+                fail: self.fail.clone(),
+                wal: path.ends_with("-wal"),
+            }))
+        }
+
+        fn remove_file(&self, path: &str) -> turso_core::Result<()> {
+            self.inner.remove_file(path)
+        }
+
+        fn file_id(&self, path: &str) -> turso_core::Result<turso_core::io::FileId> {
+            self.inner.file_id(path)
+        }
+
+        fn step(&self) -> turso_core::Result<()> {
+            self.inner.step()
+        }
+    }
+
+    impl turso_core::File for FailingFile {
+        fn lock_file(&self, exclusive: bool) -> turso_core::Result<()> {
+            self.inner.lock_file(exclusive)
+        }
+
+        fn unlock_file(&self) -> turso_core::Result<()> {
+            self.inner.unlock_file()
+        }
+
+        fn pread(
+            &self,
+            pos: u64,
+            c: turso_core::Completion,
+        ) -> turso_core::Result<turso_core::Completion> {
+            self.inner.pread(pos, c)
+        }
+
+        fn pwrite(
+            &self,
+            pos: u64,
+            buffer: std::sync::Arc<turso_core::Buffer>,
+            c: turso_core::Completion,
+        ) -> turso_core::Result<turso_core::Completion> {
+            self.inner.pwrite(pos, buffer, c)
+        }
+
+        fn sync(
+            &self,
+            c: turso_core::Completion,
+            kind: turso_core::io::FileSyncType,
+        ) -> turso_core::Result<turso_core::Completion> {
+            if self.wal && self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                c.error(turso_core::CompletionError::IOError(
+                    std::io::ErrorKind::Other,
+                    "sync",
+                ));
+                return Ok(c);
+            }
+            self.inner.sync(c, kind)
+        }
+
+        fn size(&self) -> turso_core::Result<u64> {
+            self.inner.size()
+        }
+
+        fn truncate(
+            &self,
+            len: u64,
+            c: turso_core::Completion,
+        ) -> turso_core::Result<turso_core::Completion> {
+            self.inner.truncate(len, c)
+        }
+    }
+
+    fn keys(driver: &Driver) -> i64 {
+        driver
+            .run_row("SELECT COUNT(*) FROM t", [], |row| row.int(0))
+            .expect("count")
+            .expect("row")
+    }
+
+    /// A failed durable sync — a FULL commit's or the WAL fence's — ends the driver: the call that
+    /// issued it and every later one answer with the indeterminate-commit code, and a reopen of the
+    /// same storage reads the acknowledged row with the doubtful one whole or absent.
+    #[test]
+    fn a_failed_durable_sync_ends_the_driver_until_a_reopen() {
+        for full in [true, false] {
+            let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let io: std::sync::Arc<dyn turso_core::IO> = std::sync::Arc::new(FailingSync {
+                inner: std::sync::Arc::new(turso_core::MemoryIO::new()),
+                fail: fail.clone(),
+            });
+            let path = format!("sync-ends-{full}.db");
+            {
+                let driver = Driver::new(&path, io.clone()).expect("open");
+                driver.conn.wal_auto_actions_disable();
+                for pragma in sql::bootstrap::PRAGMAS {
+                    driver.execute(pragma, []).expect("pragma");
+                }
+                if full {
+                    driver
+                        .execute("PRAGMA synchronous = FULL", [])
+                        .expect("full");
+                }
+                driver
+                    .execute("CREATE TABLE t (k INTEGER PRIMARY KEY)", [])
+                    .expect("schema");
+                driver
+                    .execute("INSERT INTO t VALUES (1)", [])
+                    .expect("insert");
+                driver.wal_fence_write().expect("fence");
+                fail.store(true, std::sync::atomic::Ordering::SeqCst);
+                let failed = if full {
+                    driver.execute("INSERT INTO t VALUES (2)", []).unwrap_err()
+                } else {
+                    driver
+                        .execute("INSERT INTO t VALUES (2)", [])
+                        .expect("insert");
+                    driver.wal_fence_write().unwrap_err()
+                };
+                assert_eq!(failed.code(), "EMBEDDED_COMMIT_INDETERMINATE", "{failed}");
+                fail.store(false, std::sync::atomic::Ordering::SeqCst);
+                for later in [
+                    driver.execute("INSERT INTO t VALUES (3)", []).unwrap_err(),
+                    driver.run_rows("SELECT 1", [], |_| Ok(())).unwrap_err(),
+                    driver.wal_fence_write().unwrap_err(),
+                    driver.wal_write().unwrap_err(),
+                ] {
+                    assert_eq!(later.code(), "EMBEDDED_COMMIT_INDETERMINATE", "{later}");
+                }
+            }
+            let reopened = Driver::new(&path, io).expect("reopen");
+            let held = keys(&reopened);
+            assert!(held == 1 || held == 2, "{held}");
+            reopened
+                .execute("INSERT INTO t VALUES (3)", [])
+                .expect("write after reopen");
+        }
     }
 }

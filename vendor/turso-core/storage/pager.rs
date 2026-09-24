@@ -3109,11 +3109,15 @@ impl Pager {
                     return Ok(IOResult::Done(()));
                 }
                 _ => {
-                    return_if_io!(self.commit_wal(
+                    let committed = self.commit_wal(
                         connection.wal_auto_actions(),
                         connection.get_sync_mode(),
                         connection.get_data_sync_retry(),
-                    ));
+                    );
+                    if matches!(committed, Err(LimboError::SyncFailed)) {
+                        connection.end_after_failed_sync();
+                    }
+                    return_if_io!(committed);
 
                     let schema_did_change = match connection.get_tx_state() {
                         TransactionState::Write { schema_did_change } => schema_did_change,
@@ -4095,6 +4099,16 @@ impl Pager {
         result
     }
 
+    /// Whether this pager's commit is waiting on a durable WAL sync that has failed.
+    pub(crate) fn commit_sync_failed(&self) -> bool {
+        let info = self.commit_info.read();
+        info.state == CommitState::WaitSync
+            && info
+                .completions
+                .iter()
+                .any(|completion| completion.finished() && !completion.succeeded())
+    }
+
     pub fn commit_wal_end(&self) {
         self.commit_info.write().reset();
     }
@@ -4367,7 +4381,13 @@ impl Pager {
                             && (wal.is_dirty()
                                 || !self.commit_info.read().prepared_frames.is_empty()) =>
                         {
-                            let sync_c = wal.sync(self.get_sync_type())?;
+                            let sync_c = wal.sync(self.get_sync_type()).map_err(|error| {
+                                if data_sync_retry {
+                                    return error;
+                                }
+                                tracing::error!("fsync submission error: {error:?}");
+                                LimboError::SyncFailed
+                            })?;
                             self.commit_info.write().completions.push(sync_c.clone());
                             Some(sync_c)
                         }
@@ -4385,10 +4405,8 @@ impl Pager {
                             commit_info.prepared_frames.clear();
 
                             if !data_sync_retry {
-                                panic!(
-                                    "fsync error (data_sync_retry=off): {:?}",
-                                    sync_c.get_error()
-                                );
+                                tracing::error!("fsync error: {:?}", sync_c.get_error());
+                                return Err(LimboError::SyncFailed);
                             }
                             return Err(LimboError::CompletionError(CompletionError::IOError(
                                 std::io::ErrorKind::Other,

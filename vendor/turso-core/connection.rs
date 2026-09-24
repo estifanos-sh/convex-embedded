@@ -2184,11 +2184,15 @@ impl Connection {
                 pager
                     .io
                     .block(|| {
-                        return_if_io!(pager.commit_wal(
+                        let committed = pager.commit_wal(
                             WalAutoActions::empty(),
                             self.get_sync_mode(),
                             self.get_data_sync_retry(),
-                        ));
+                        );
+                        if matches!(committed, Err(LimboError::SyncFailed)) {
+                            self.end_after_failed_sync();
+                        }
+                        return_if_io!(committed);
                         pager.commit_wal_end();
                         Ok(IOResult::Done(()))
                     })
@@ -2585,6 +2589,13 @@ impl Connection {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Ends this connection after a durable sync failed: every later statement fails with
+    /// "Connection closed", and nothing runs on close, since a checkpoint would copy WAL pages whose
+    /// durability the failed sync left unknown.
+    pub(crate) fn end_after_failed_sync(&self) {
+        self.closed.store(true, Ordering::SeqCst);
     }
 
     pub fn is_query_only(&self) -> bool {

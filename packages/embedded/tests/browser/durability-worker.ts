@@ -13,7 +13,12 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  */
 import { makeFunctionReference } from "convex/server";
 
+import { Coordinator } from "../../src/browser/coordinator/runtime";
+import { BundleIdentity } from "../../src/browser/identity";
 import { Opfs } from "../../src/browser/opfs";
+import { getTimerTime } from "../../src/lib/time";
+import type { WorkerResponse } from "../../src/browser/protocol";
+import type { RunnerPath } from "../../src/runtime/runner";
 import { record as decoded } from "../../src/lib/record";
 import { Worker } from "../../src/browser/runtime";
 
@@ -68,13 +73,25 @@ export interface Verdict {
 }
 
 export interface SyncFaultResult {
-  acknowledged: boolean;
-  error: string | undefined;
-  /** What the store wrote to stderr when the failed sync aborted it. */
-  panic: string | undefined;
+  /** The code the commit whose sync failed answered with. */
+  pending: string;
+  /** The codes a mutation, a query, and a FULL commit on the ended instance answered with. */
+  later: string[];
+  closed: string;
+  trapped: boolean;
   failed: Ack;
   images: { kill: string; power: string };
-  retried: { ack: Ack; image: string } | undefined;
+}
+
+export interface ReopenResult {
+  acknowledged: string[];
+  pending: string;
+  next: string;
+  opens: number;
+  recovered: string[];
+  retried: string;
+  after: string[];
+  terminal: boolean;
 }
 
 type Fault = { op: "write" | "flush"; suffix: string; mode: "submit" | "completion" };
@@ -90,6 +107,7 @@ type Request =
       recover: boolean;
     }
   | { op: "syncFault"; durability: Workload["durability"]; mode: Fault["mode"]; storageId: string }
+  | { op: "reopen"; mode: Fault["mode"]; storageId: string }
   | { op: "delete"; storageIds: string[] };
 
 interface SyncHandle {
@@ -283,7 +301,9 @@ self.onmessage = (event: MessageEvent<Request>) => {
           ? certify(request.storageId, request.acked, request.durability, request.recover)
           : request.op === "syncFault"
             ? syncFault(request.durability, request.mode, request.storageId)
-            : remove(request.storageIds),
+            : request.op === "reopen"
+              ? reopen(request.mode, request.storageId)
+              : remove(request.storageIds),
   );
 };
 
@@ -436,12 +456,33 @@ async function certify(
   return verdict;
 }
 
+/** How long a call on an ended store instance may take to answer before it counts as a hang. */
+const ANSWER_MS = 5_000;
+
+/** The stable code a settled call answered with, or `hang` when it did not settle in time. */
+async function settle(call: () => unknown): Promise<string> {
+  const timeout = new Promise<string>((resolve) => setTimeout(() => resolve("hang"), ANSWER_MS));
+  const answer = Promise.resolve()
+    .then(call)
+    .then(
+      () => "ok",
+      (error: unknown) => {
+        const fields = decoded(error);
+        for (const code of [fields?.code, fields?.embeddedCode]) {
+          if (typeof code === "string" && code.startsWith("EMBEDDED_")) return code;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        return /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1] ?? message;
+      },
+    );
+  return await Promise.race([answer, timeout]);
+}
+
 /**
  * A durability commit whose WAL flush fails — before the flush reaches storage (`submit`) or
- * after it did (`completion`) — must reject. The kill and power-cut images taken at that moment
- * must still hold everything acknowledged before it. With `data_sync_retry` off, as the store
- * runs, a failed FULL commit sync aborts the store instance, so its next commit is the first after
- * crash recovery; a failed WAL fence leaves the instance serving, and its retry must be durable.
+ * after it did (`completion`) — ends the store instance: the pending commit and every later call
+ * answer with the indeterminate-commit code, and none hangs or traps. The kill and power-cut images
+ * taken then must hold everything acknowledged before it.
  */
 async function syncFault(
   durability: Workload["durability"],
@@ -451,43 +492,120 @@ async function syncFault(
   const path = storagePath(storageId);
   const session = new Recorder(path);
   const state = await open(storageId);
-  let panic: string | undefined;
+  const first = await commit(state, 1, durability);
+  session.ack(first);
+  session.fault = { op: "flush", suffix: "-wal", mode };
+  const pending = await settle(() => commit(state, 2, durability));
+  if (session.faults !== 1) throw new Error("the WAL flush fault never fired");
+  const later = [
+    await settle(() => state.runner.mutation(createDocument, fields(3))),
+    await settle(() => state.runner.query(listDocuments, { limit: 64, prefix: "crash-" })),
+    await settle(() => state.store.leader.fence.write()),
+  ];
+  const stderr = state.wasm?.stderr ?? "";
+  const replay = session.replay();
+  const at = session.operations.length;
+  const images = { kill: `${storageId}-kill`, power: `${storageId}-power` };
+  await materialize(session, replay.image(at, false), images.kill);
+  await materialize(session, replay.image(at, true), images.power);
+  const closed = await settle(() => state.close());
+  return {
+    closed,
+    failed: first,
+    images,
+    later,
+    pending,
+    trapped: stderr.includes("panicked"),
+  };
+}
+
+/**
+ * The runtime's half of the law, through the coordinator the packaged worker runs: a failed WAL
+ * fence ends the leader's store instance, the leader's owner reopens the same path under a new
+ * term, and a retry of the commit that was in doubt is decided by the reopened store's mutation
+ * ledger — the document lands exactly once or not at all, and nothing acknowledged is lost.
+ */
+async function reopen(mode: Fault["mode"], storageId: string): Promise<ReopenResult> {
+  const path = storagePath(storageId);
+  const session = new Recorder(path);
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
+  const bundle = new BundleIdentity("modules", "schema");
+  const responses: WorkerResponse[] = [];
+  const opens: Worker[] = [];
+  const quiet = { addEventListener() {}, close() {}, postMessage() {}, removeEventListener() {} };
+  const coordinator = new Coordinator(
+    {
+      id: 1,
+      identity: bundle.runtime(storageId),
+      op: "init",
+      runnerId: "durability",
+      storagePath: path,
+      storageOwner: true,
+    },
+    bundle,
+    { postMessage: (response) => responses.push(response) },
+    { request: async (_name, callback) => await callback() },
+    { open: () => quiet },
+    async () => {
+      const worker = await Worker.open({ modules, storagePath: path, storeSchema, wasm });
+      opens.push(worker);
+      return worker;
+    },
+  );
+  let id = 1;
+  const call = (path: RunnerPath, args: unknown[]) => {
+    id += 1;
+    const at = id;
+    coordinator.handle({ args, id: at, op: "call", path, runnerId: "durability" });
+    return new Promise<unknown>((resolve, reject) => {
+      const poll = setInterval(() => {
+        const answer = responses.find(
+          (response): response is Extract<WorkerResponse, { op: "result" }> =>
+            response.op === "result" && response.id === at,
+        );
+        if (answer === undefined) return;
+        clearInterval(poll);
+        if (answer.error === undefined) resolve(answer.result);
+        else reject(Object.assign(new Error(answer.error.message), answer.error));
+      }, 5);
+    });
+  };
+  const mutate = (key: number) =>
+    call("mutation", [createDocument, fields(key), { mutationId: `${storageId}:${key}` }]);
+  const held = async () => {
+    const rows = await call("query", [listDocuments, { limit: 64, prefix: "crash-" }]);
+    return Array.isArray(rows) ? rows.map((row: unknown) => String(decoded(row)?.slug)) : [];
+  };
   try {
-    const first = await commit(state, 1, durability);
-    session.ack(first);
+    await coordinator.start();
+    await mutate(1);
+    await call("merge.wal.fence.write", []);
+    const acknowledged = await held();
+    await mutate(2);
     session.fault = { op: "flush", suffix: "-wal", mode };
-    let acknowledged = false;
-    let error: string | undefined;
-    try {
-      await commit(state, 2, durability);
-      acknowledged = true;
-    } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
-    }
+    const pending = await settle(() => call("merge.wal.fence.write", []));
     if (session.faults !== 1) throw new Error("the WAL flush fault never fired");
-    const stderr = state.wasm?.stderr ?? "";
-    panic = stderr.includes("panicked") ? stderr.trim() : undefined;
-    const replay = session.replay();
-    const at = session.operations.length;
-    const images = { kill: `${storageId}-kill`, power: `${storageId}-power` };
-    await materialize(session, replay.image(at, false), images.kill);
-    await materialize(session, replay.image(at, true), images.power);
-    let retried: SyncFaultResult["retried"];
-    if (panic === undefined) {
-      const held = await documents(state);
-      let fence = 0;
-      if (durability === "full") fence = Number(await state.store.leader.fence.write());
-      else await state.store.wal.fence.write();
-      const ack = { key: held.length, fence };
-      session.ack(ack);
-      const image = `${storageId}-retried`;
-      await materialize(session, replay.image(session.operations.length, true), image);
-      retried = { ack, image };
+    const next = await settle(() => held());
+    const deadline = getTimerTime() + 20_000;
+    while (opens.length < 2 || coordinator.state.kind !== "leader") {
+      if (getTimerTime() > deadline) throw new Error("the runtime never reopened its store");
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    return { acknowledged, error, panic, failed: first, images, retried };
+    const recovered = await held();
+    const retried = await settle(() => mutate(2));
+    const after = await held();
+    return {
+      acknowledged,
+      after,
+      next,
+      opens: opens.length,
+      pending,
+      recovered,
+      retried,
+      terminal: responses.some((response) => response.op === "terminal"),
+    };
   } finally {
-    // An aborted instance never answers again; the page terminates this worker instead.
-    if (panic === undefined) await state.close().catch(() => undefined);
+    await coordinator.close().catch(() => undefined);
   }
 }
 

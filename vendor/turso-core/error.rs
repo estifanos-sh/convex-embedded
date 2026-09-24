@@ -111,6 +111,10 @@ pub enum LimboError {
     UnsupportedEncoding(String),
     #[error("Out of memory")]
     OutOfMemory,
+    /// A commit's durable sync failed with `data_sync_retry` off. The kernel may already have
+    /// dropped the pages it could not write, so the connection that issued it has ended.
+    #[error("durable sync failed (data_sync_retry=off); the connection has ended")]
+    SyncFailed,
 }
 
 impl From<crate::alloc::AllocError> for LimboError {

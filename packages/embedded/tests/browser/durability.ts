@@ -2,7 +2,14 @@ import { describe, expect, test } from "vitest";
 
 import workloads from "../../../../protocol/storage/crash.json";
 import { getTimerTime } from "../../src/lib/time";
-import type { Ack, Recording, SyncFaultResult, Verdict, Workload } from "./durability-worker";
+import type {
+  Ack,
+  Recording,
+  ReopenResult,
+  SyncFaultResult,
+  Verdict,
+  Workload,
+} from "./durability-worker";
 
 type Reply<T> = { error: string; ok: false } | { ok: true; result: T };
 
@@ -155,25 +162,42 @@ describe("OPFS crash images", () => {
     { durability: "fence", mode: "submit" },
     { durability: "fence", mode: "completion" },
   ] as const)(
-    "a $durability commit whose WAL flush fails at $mode is never acknowledged, and the next one is durable",
+    "a $durability commit whose WAL flush fails at $mode ends the store instance with a typed error, and its images reopen",
     async ({ durability, mode }) => {
       const storageId = id(`sync-${durability}-${mode}`);
       const workload: Workload = { ...workloads.fence, durability };
       const result = await once<SyncFaultResult>({ op: "syncFault", durability, mode, storageId });
-      expect(result.acknowledged).toBe(false);
-      expect(result.error).toBeDefined();
-      if (durability === "full") {
-        expect(result.panic).toContain("fsync error (data_sync_retry=off)");
-        expect(result.retried).toBeUndefined();
-      } else {
-        expect(result.panic).toBeUndefined();
-      }
+      expect(result.trapped).toBe(false);
+      expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
+      expect(result.later).toEqual([
+        "EMBEDDED_COMMIT_INDETERMINATE",
+        "EMBEDDED_COMMIT_INDETERMINATE",
+        "EMBEDDED_COMMIT_INDETERMINATE",
+      ]);
+      expect(result.closed).not.toBe("hang");
       const label = `${durability} ${mode} sync failure`;
       await certify(result.images.kill, result.failed, workload, `${label} kill`);
       await certify(result.images.power, result.failed, workload, `${label} power cut`);
-      if (result.retried !== undefined) {
-        await certify(result.retried.image, result.retried.ack, workload, `${label} retry`);
-      }
+      await once({ op: "delete", storageIds: [storageId] });
+    },
+    120_000,
+  );
+
+  test.each(["submit", "completion"] as const)(
+    "a WAL fence that fails at %s reopens the runtime, keeps what was acknowledged, and settles the doubtful commit exactly once",
+    async (mode) => {
+      const storageId = id(`reopen-${mode}`);
+      const result = await once<ReopenResult>({ op: "reopen", mode, storageId });
+      expect(result.pending).toBe("EMBEDDED_COMMIT_INDETERMINATE");
+      expect(result.next).not.toBe("hang");
+      expect(["ok", "EMBEDDED_COMMIT_INDETERMINATE"]).toContain(result.next);
+      expect(result.opens).toBe(2);
+      expect(result.terminal).toBe(false);
+      expect(result.acknowledged).toEqual(["crash-0001"]);
+      expect(result.recovered.slice(0, 1)).toEqual(["crash-0001"]);
+      expect(result.recovered.length).toBeLessThanOrEqual(2);
+      expect(result.retried).toBe("ok");
+      expect(result.after).toEqual(["crash-0001", "crash-0002"]);
       await once({ op: "delete", storageIds: [storageId] });
     },
     120_000,

@@ -1792,7 +1792,14 @@ impl Program {
                         }
                         return Err(checkpoint_err);
                     }
-                    let err = err.into();
+                    let err = if !self.connection.get_data_sync_retry() && pager.commit_sync_failed()
+                    {
+                        tracing::error!("fsync error: {err:?}");
+                        self.connection.end_after_failed_sync();
+                        LimboError::SyncFailed
+                    } else {
+                        err.into()
+                    };
                     if let Err(abort_err) = self.abort(pager, Some(&err), state) {
                         tracing::error!("Abort failed during error handling: {abort_err}");
                     }
