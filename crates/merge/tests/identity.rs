@@ -1,50 +1,53 @@
-use merge::checkpoint::{authenticated_identity_key, FieldLineage};
+//! The public identity derivations: an authenticated key is never the unauthenticated one, and
+//! provisional lineages separate every insert that differs in any part, under either key.
+#![cfg(feature = "testkit")]
+
+#[path = "support/history.rs"]
+mod history;
+
+use hegel::{generators as gs, Hegel, TestCase};
+use merge::checkpoint::{authenticated_identity_key, unauthenticated_identity_key, FieldLineage};
+
+fn text(tc: &TestCase) -> String {
+    tc.draw(gs::text().max_size(24))
+}
 
 #[test]
-fn field_lineage_constructors_consume_registered_identity_vectors() {
-    let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../protocol/merge/identity/vectors.json"
-    ))
-    .expect("identity vectors decode");
-    let identity = &corpus["identityKeys"][0];
-    let identity_key = authenticated_identity_key(
-        identity["tokenIdentifier"]
-            .as_str()
-            .expect("tokenIdentifier is text"),
-    )
-    .expect("identity key derives");
-    assert_eq!(
-        identity_key,
-        merge::bytes::decode_hex_array(identity["rawHex"].as_str().expect("rawHex is text"))
-            .expect("identity key is canonical hex")
-    );
-
-    let vector = &corpus["provisionalLineages"][0];
-    let lineage = FieldLineage::from_insert_provenance(
-        &identity_key,
-        vector["mutationId"].as_str().expect("mutationId is text"),
-        u32::try_from(
-            vector["insertOrdinal"]
-                .as_u64()
-                .expect("insertOrdinal is u64"),
-        )
-        .expect("insertOrdinal fits u32"),
-        vector["table"].as_str().expect("table is text"),
-        vector["field"].as_str().expect("field is text"),
-    )
-    .expect("provisional lineage derives");
-    let FieldLineage::Provisional { digest } = lineage else {
-        panic!("insert provenance must produce provisional lineage");
-    };
-    assert_eq!(
-        digest,
-        merge::bytes::decode_hex_array(
-            vector["expected"]
-                .as_str()
-                .expect("expected is text")
-                .strip_prefix("pf_")
-                .expect("expected uses pf prefix")
-        )
-        .expect("provisional digest is canonical hex")
-    );
+fn drawn_identities_and_provisional_lineages_are_distinct() {
+    Hegel::new(|tc: TestCase| {
+        let token = text(&tc);
+        let authenticated = authenticated_identity_key(&token).expect("a short token derives");
+        assert_ne!(authenticated, unauthenticated_identity_key());
+        let key = if tc.draw(gs::booleans()) {
+            authenticated
+        } else {
+            unauthenticated_identity_key()
+        };
+        let inserts: Vec<(String, u32, String, String)> = tc.draw(
+            gs::vecs(hegel::tuples!(
+                gs::text().max_size(8),
+                gs::integers::<u32>().max_value(3),
+                gs::text().max_size(8),
+                gs::text().max_size(8),
+            ))
+            .min_size(2)
+            .max_size(6)
+            .unique(true),
+        );
+        let lineages: std::collections::BTreeSet<[u8; 32]> = inserts
+            .iter()
+            .map(|(mutation, ordinal, table, field)| {
+                let FieldLineage::Provisional { digest } =
+                    FieldLineage::from_insert_provenance(&key, mutation, *ordinal, table, field)
+                        .expect("bounded provenance derives")
+                else {
+                    panic!("insert provenance is provisional");
+                };
+                digest
+            })
+            .collect();
+        assert_eq!(lineages.len(), inserts.len());
+    })
+    .settings(history::settings(200))
+    .run();
 }

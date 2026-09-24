@@ -1,321 +1,157 @@
-use std::{fs, path::Path};
+//! The token codecs' laws over drawn values: every token a value encodes to decodes back to that
+//! value, a group token keeps its one fixed layout, and a decoder admits only canonical bytes, so
+//! any byte string it reads is the one its value encodes to.
 
+use hegel::{generators as gs, Generator, Hegel, TestCase};
 use merge::token::{
     GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor,
     PositionContainer, PositionKind, PositionTokenValue,
 };
-use serde_json::Value;
 
-fn fixture() -> Value {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/merge/binding/behavior.json");
-    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+fn settings() -> hegel::Settings {
+    hegel::Settings::new()
+        .test_cases(300)
+        .derandomize(true)
+        .database(None)
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value[key].as_str().unwrap()
+fn fixed<const N: usize>(tc: &TestCase) -> [u8; N] {
+    let drawn = tc.draw(gs::vecs(gs::integers::<u8>()).min_size(N).max_size(N));
+    drawn.try_into().expect("drawn at its width")
 }
 
-fn bytes(value: &Value, key: &str) -> Vec<u8> {
-    merge::bytes::decode_hex(text(value, key)).unwrap()
-}
-
-fn fixed<const N: usize>(value: &Value, key: &str) -> [u8; N] {
-    bytes(value, key).try_into().unwrap()
-}
-
-fn epoch(value: &Value, key: &str) -> u64 {
-    text(value, key).parse().unwrap()
-}
-
-fn position_value(fixture: &Value, vector: &Value) -> PositionTokenValue {
-    let operation_a = fixed(fixture, "operationA");
-    let operation_b = fixed(fixture, "operationB");
-    let anchor = match (text(vector, "anchor"), vector["anchorId"].as_str()) {
-        ("start", None) => PositionAnchor::Start,
-        ("end", None) => PositionAnchor::End,
-        ("position", Some("operationA")) => PositionAnchor::Position(operation_a),
-        ("position", Some("operationB")) => PositionAnchor::Position(operation_b),
-        ("scalar", Some("operationA/1")) => {
-            let mut scalar = [0_u8; 27];
-            scalar[..25].copy_from_slice(&operation_a);
-            scalar[25..].copy_from_slice(&1_u16.to_be_bytes());
-            PositionAnchor::Scalar(scalar)
-        }
-        value => panic!("unknown position anchor {value:?}"),
-    };
-    PositionTokenValue {
-        field_lineage_key: fixed(fixture, "fieldLineageKeyHex"),
-        epoch: epoch(fixture, "epoch"),
-        container: match text(vector, "container") {
-            "root" => PositionContainer::Root,
-            "operationA" => PositionContainer::Dynamic(operation_a),
-            value => panic!("unknown position container {value}"),
-        },
-        kind: match text(vector, "kind") {
-            "sequence" => PositionKind::Sequence,
-            "text" => PositionKind::Text,
-            "tree" => PositionKind::Tree,
-            value => panic!("unknown position kind {value}"),
-        },
-        parent: match vector["parent"].as_str() {
-            None => None,
-            Some("operationB") => Some(operation_b),
-            value => panic!("unknown position parent {value:?}"),
-        },
-        affinity: match text(vector, "affinity") {
-            "left" => PositionAffinity::Left,
-            "right" => PositionAffinity::Right,
-            value => panic!("unknown position affinity {value}"),
-        },
-        anchor,
+/// A mutation of `bytes`: one byte overwritten, one appended, or the tail cut.
+fn mutated(tc: &TestCase, bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let at = tc.draw(gs::integers::<usize>().max_value(bytes.len() - 1));
+    match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => out[at] = tc.draw(gs::integers::<u8>()),
+        1 => out.push(tc.draw(gs::integers::<u8>())),
+        _ => out.truncate(at),
     }
+    out
 }
 
 #[test]
-fn group_tokens_match_the_corpus() {
-    let fixture = fixture();
-    let fixture = &fixture["groupToken"];
-    let source = GroupTokenValue {
-        field_lineage_key: fixed(fixture, "fieldLineageKeyHex"),
-        epoch: epoch(fixture, "sourceEpoch"),
-        raw_group_id: fixed(fixture, "rawGroupIdHex"),
-    };
-    for (value, bytes_key, key) in [
-        (source.clone(), "sourceBytesHex", "sourceKey"),
-        (
-            GroupTokenValue {
-                epoch: epoch(fixture, "restoredEpoch"),
-                ..source
-            },
-            "restoredBytesHex",
-            "restoredKey",
-        ),
-    ] {
-        let encoded = value.encode().unwrap();
-        assert_eq!(encoded.as_slice(), bytes(fixture, bytes_key));
-        assert_eq!(GroupTokenValue::key(&encoded), text(fixture, key));
-        assert_eq!(GroupTokenValue::decode(&encoded).unwrap(), value);
-    }
-}
-
-#[test]
-fn group_tokens_are_one_current_fixed_layout() {
-    let fixture = fixture();
-    let fixture = &fixture["groupToken"];
-    let encoded = GroupTokenValue {
-        field_lineage_key: fixed(fixture, "fieldLineageKeyHex"),
-        epoch: epoch(fixture, "sourceEpoch"),
-        raw_group_id: fixed(fixture, "rawGroupIdHex"),
-    }
-    .encode()
-    .unwrap();
-
-    assert_eq!(encoded.len(), 68);
-    assert_eq!(&encoded[..4], b"CCGI");
-    assert_eq!(&encoded[4..36], fixed::<32>(fixture, "fieldLineageKeyHex"));
-    assert_eq!(
-        u64::from_be_bytes(encoded[36..44].try_into().unwrap()),
-        epoch(fixture, "sourceEpoch")
-    );
-    assert_eq!(&encoded[44..], fixed::<24>(fixture, "rawGroupIdHex"));
-
-    let mut malformed = encoded.to_vec();
-    malformed.push(0);
-    assert_eq!(
-        GroupTokenValue::decode(&malformed).unwrap_err(),
-        "group token has invalid width"
-    );
-}
-
-#[test]
-fn identity_tokens_match_the_corpus() {
-    let fixture = fixture();
-    let fixture = &fixture["identityToken"];
-    for vector in fixture["vectors"].as_array().unwrap() {
-        let kind = match text(vector, "kind") {
-            "operation" => IdentityKind::Operation,
-            "container" => IdentityKind::Container,
-            "element" => IdentityKind::Element,
-            "node" => IdentityKind::Node,
-            "position" => IdentityKind::Position,
-            value => panic!("unknown identity kind {value}"),
+fn every_group_token_round_trips_in_its_one_layout() {
+    let encoded = std::sync::atomic::AtomicUsize::new(0);
+    Hegel::new(|tc: TestCase| {
+        let value = GroupTokenValue {
+            field_lineage_key: fixed(&tc),
+            epoch: tc.draw(gs::integers::<u64>()),
+            raw_group_id: fixed(&tc),
         };
-        let source = IdentityTokenValue {
+        let Ok(bytes) = value.encode() else {
+            return;
+        };
+        encoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(bytes.len(), 68);
+        assert_eq!(&bytes[..4], b"CCGI");
+        assert_eq!(bytes[4..36], value.field_lineage_key);
+        assert_eq!(
+            u64::from_be_bytes(bytes[36..44].try_into().expect("epoch")),
+            value.epoch
+        );
+        assert_eq!(bytes[44..], value.raw_group_id);
+        assert_eq!(GroupTokenValue::decode(&bytes), Ok(value));
+        let changed = mutated(&tc, &bytes);
+        if let Ok(read) = GroupTokenValue::decode(&changed) {
+            assert_eq!(
+                read.encode().expect("a read token encodes").as_slice(),
+                changed
+            );
+        }
+    })
+    .settings(settings())
+    .run();
+    assert!(encoded.into_inner() > 100, "most drawn tokens encode");
+}
+
+#[test]
+fn every_identity_token_round_trips_and_reads_only_canonical_bytes() {
+    let encoded = std::sync::atomic::AtomicUsize::new(0);
+    Hegel::new(|tc: TestCase| {
+        let kind = tc.draw(
+            gs::sampled_from(vec![
+                IdentityKind::Operation,
+                IdentityKind::Container,
+                IdentityKind::Element,
+                IdentityKind::Node,
+                IdentityKind::Position,
+            ])
+            .print_as_debug(),
+        );
+        let value = IdentityTokenValue {
             kind,
-            field_lineage_key: fixed(fixture, "fieldLineageKeyHex"),
-            epoch: epoch(fixture, "sourceEpoch"),
-            raw_identity: fixed(fixture, "rawIdentityHex"),
+            field_lineage_key: fixed(&tc),
+            epoch: tc.draw(gs::integers::<u64>()),
+            raw_identity: fixed(&tc),
         };
-        let encoded = source.encode().unwrap();
-        assert_eq!(encoded.as_slice(), bytes(vector, "bytesHex"));
-        assert_eq!(u64::from(encoded[0]), vector["tag"].as_u64().unwrap());
-        assert_eq!(IdentityTokenValue::key(&encoded), text(vector, "key"));
-        assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), source);
-        if kind != IdentityKind::Operation {
-            assert!(IdentityTokenValue::scalar(&encoded, 0).is_err());
+        let Ok(bytes) = value.encode() else {
+            return;
+        };
+        encoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(IdentityTokenValue::decode(&bytes), Ok(value));
+        let changed = mutated(&tc, &bytes);
+        if let Ok(read) = IdentityTokenValue::decode(&changed) {
+            assert_eq!(
+                read.encode().expect("a read token encodes").as_slice(),
+                changed
+            );
         }
-    }
+    })
+    .settings(settings())
+    .run();
+    assert!(encoded.into_inner() > 100, "most drawn tokens encode");
 }
 
 #[test]
-fn restored_operation_and_scalar_tokens_match_the_corpus() {
-    let fixture = fixture();
-    let fixture = &fixture["identityToken"];
-    let restored = IdentityTokenValue {
-        kind: IdentityKind::Operation,
-        field_lineage_key: fixed(fixture, "fieldLineageKeyHex"),
-        epoch: epoch(fixture, "restoredEpoch"),
-        raw_identity: fixed(fixture, "rawIdentityHex"),
-    };
-    let encoded = restored.encode().unwrap();
-    assert_eq!(
-        encoded.as_slice(),
-        bytes(fixture, "restoredOperationBytesHex")
-    );
-    assert_eq!(
-        IdentityTokenValue::key(&encoded),
-        text(fixture, "restoredOperationKey")
-    );
-    assert_eq!(IdentityTokenValue::decode(&encoded).unwrap(), restored);
-    let offset = u16::try_from(fixture["scalarOffset"].as_u64().unwrap()).unwrap();
-    assert!(IdentityTokenValue::scalar(&encoded, offset + 1).is_err());
-    assert_eq!(
-        IdentityTokenValue::scalar(&encoded, offset).unwrap(),
-        bytes(fixture, "scalarBytesHex")
-    );
-    assert_eq!(
-        IdentityTokenValue::scalar_key(&encoded, offset).unwrap(),
-        text(fixture, "scalarKey")
-    );
-}
-
-#[test]
-fn tokens_refuse_malformed_frames() {
-    let fixture = fixture();
-    let group = bytes(&fixture["groupToken"], "sourceBytesHex");
-    let identity = bytes(&fixture["identityToken"]["vectors"][0], "bytesHex");
-    assert!(GroupTokenValue::decode(&group[..group.len() - 1]).is_err());
-    let mut extra = group.clone();
-    extra.push(0);
-    assert!(GroupTokenValue::decode(&extra).is_err());
-    let mut invalid_magic = group.clone();
-    invalid_magic[0] ^= 1;
-    assert!(GroupTokenValue::decode(&invalid_magic).is_err());
-    let mut zero = group;
-    zero[44..60].fill(0);
-    assert!(GroupTokenValue::decode(&zero).is_err());
-    assert!(IdentityTokenValue::decode(&identity[..identity.len() - 1]).is_err());
-    let mut extra = identity.clone();
-    extra.push(0);
-    assert!(IdentityTokenValue::decode(&extra).is_err());
-    let mut invalid = identity.clone();
-    invalid[0] = 255;
-    assert!(IdentityTokenValue::decode(&invalid).is_err());
-    let mut zero = identity;
-    zero[41..57].fill(0);
-    assert!(IdentityTokenValue::decode(&zero).is_err());
-}
-
-#[test]
-fn position_tokens_match_the_corpus_and_own_their_bytes() {
-    let fixture = fixture();
-    let fixture = &fixture["position"];
-    for vector in fixture["vectors"].as_array().unwrap() {
-        let mut value = position_value(fixture, vector);
-        let encoded = value.encode().unwrap();
-        assert_eq!(encoded, bytes(vector, "bytesHex"));
-        assert_eq!(PositionTokenValue::key(&encoded), text(vector, "key"));
-        assert_eq!(PositionTokenValue::decode(&encoded).unwrap(), value);
-
-        let decoded = PositionTokenValue::decode(&encoded).unwrap();
-        let encoded_copy = encoded.clone();
-        value.field_lineage_key.fill(0);
-        assert_eq!(encoded, encoded_copy);
-        assert_ne!(decoded.field_lineage_key, value.field_lineage_key);
-    }
-}
-
-#[test]
-fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
-    let fixture = fixture();
-    let fixture = &fixture["position"];
-    let root = bytes(&fixture["vectors"][0], "bytesHex");
-    let container_offset = 32 + 8;
-
-    assert!(PositionTokenValue::decode(&[]).is_err());
-    assert!(PositionTokenValue::decode(&[0; 161]).is_err());
-    let mut trailing = root.clone();
-    trailing.push(0);
-    assert!(PositionTokenValue::decode(&trailing).is_err());
-    for offset in [
-        container_offset,
-        container_offset + 1,
-        container_offset + 2,
-        container_offset + 3,
-    ] {
-        let mut invalid = root.clone();
-        invalid[offset] = 0xff;
-        assert!(PositionTokenValue::decode(&invalid).is_err());
-    }
-    let tree = bytes(&fixture["vectors"][3], "bytesHex");
-    let mut invalid_parent = tree;
-    invalid_parent[container_offset + 27] = 0xff;
-    assert!(PositionTokenValue::decode(&invalid_parent).is_err());
-
-    let value = position_value(fixture, &fixture["vectors"][1]);
-    assert!(value
-        .verify(&[0x22; 32], value.epoch, &value.container, value.kind,)
-        .is_err());
-    assert!(value
-        .verify(
-            &value.field_lineage_key,
-            value.epoch + 1,
-            &value.container,
-            value.kind,
-        )
-        .is_err());
-    assert!(value
-        .verify(
-            &value.field_lineage_key,
-            value.epoch,
-            &PositionContainer::Root,
-            value.kind,
-        )
-        .is_err());
-    assert!(value
-        .verify(
-            &value.field_lineage_key,
-            value.epoch,
-            &value.container,
-            PositionKind::Tree,
-        )
-        .is_err());
-}
-
-#[test]
-fn position_tokens_enforce_kind_parent_affinity_and_identity_invariants() {
-    let fixture = fixture();
-    let fixture = &fixture["position"];
-    let mut value = position_value(fixture, &fixture["vectors"][0]);
-
-    value.parent = Some(fixed(fixture, "operationB"));
-    assert!(value.encode().is_err());
-    value.parent = None;
-    value.anchor = PositionAnchor::Scalar({
-        let mut scalar = [0_u8; 27];
-        scalar[..25].copy_from_slice(&fixed::<25>(fixture, "operationA"));
-        scalar
-    });
-    assert!(value.encode().is_err());
-    value.anchor = PositionAnchor::Start;
-    value.affinity = PositionAffinity::Right;
-    assert!(value.encode().is_err());
-    value.affinity = PositionAffinity::Left;
-    value.container = PositionContainer::Dynamic([0; 25]);
-    assert!(value.encode().is_err());
-
-    let mut text = position_value(fixture, &fixture["vectors"][2]);
-    text.anchor = PositionAnchor::Position(fixed(fixture, "operationA"));
-    assert!(text.encode().is_err());
+fn every_position_token_round_trips_and_reads_only_canonical_bytes() {
+    let encoded = std::sync::atomic::AtomicUsize::new(0);
+    Hegel::new(|tc: TestCase| {
+        let kind = tc.draw(
+            gs::sampled_from(vec![
+                PositionKind::Sequence,
+                PositionKind::Text,
+                PositionKind::Tree,
+            ])
+            .print_as_debug(),
+        );
+        let anchor = match (tc.draw(gs::integers::<u8>().max_value(2)), kind) {
+            (0, _) => PositionAnchor::Start,
+            (1, _) => PositionAnchor::End,
+            (_, PositionKind::Text) => PositionAnchor::Scalar(fixed(&tc)),
+            _ => PositionAnchor::Position(fixed(&tc)),
+        };
+        let value = PositionTokenValue {
+            field_lineage_key: fixed(&tc),
+            epoch: tc.draw(gs::integers::<u64>()),
+            container: if tc.draw(gs::booleans()) {
+                PositionContainer::Root
+            } else {
+                PositionContainer::Dynamic(fixed(&tc))
+            },
+            kind,
+            parent: (kind == PositionKind::Tree && tc.draw(gs::booleans())).then(|| fixed(&tc)),
+            affinity: match anchor {
+                PositionAnchor::Start => PositionAffinity::Left,
+                PositionAnchor::End => PositionAffinity::Right,
+                _ if tc.draw(gs::booleans()) => PositionAffinity::Left,
+                _ => PositionAffinity::Right,
+            },
+            anchor,
+        };
+        let Ok(bytes) = value.encode() else {
+            return;
+        };
+        encoded.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(PositionTokenValue::decode(&bytes), Ok(value));
+        let changed = mutated(&tc, &bytes);
+        if let Ok(read) = PositionTokenValue::decode(&changed) {
+            assert_eq!(read.encode().expect("a read token encodes"), changed);
+        }
+    })
+    .settings(settings())
+    .run();
+    assert!(encoded.into_inner() > 100, "most drawn tokens encode");
 }

@@ -1,5 +1,5 @@
-//! Test-only exports: the protocol equivalence harness and the heap counters the browser memory
-//! gates read. Built only with the `testkit` feature, which no shipped artifact enables, so no
+//! Test-only exports: the parity harness's authoring and ingest hooks and the heap counters the
+//! browser memory gates read. Built only with the `testkit` feature, which no shipped artifact enables, so no
 //! shipped artifact carries the counting allocator or these exports; left out of the binding
 //! contract.
 #![expect(
@@ -41,7 +41,7 @@ impl Heap {
     }
 }
 
-/// A semantic-corpus attempt through one device ingest path (`pull`, `checkpoint`, `hydrate`),
+/// An attempt after an admitted prefix through one device ingest path (`pull`, `checkpoint`, `hydrate`),
 /// frames as hex, answered as the outcome JSON `storage::testkit::semantic_attempt` reports.
 #[napi(js_name = "testkitSemanticAttempt")]
 pub fn testkit_semantic_attempt(
@@ -65,7 +65,8 @@ pub fn testkit_semantic_attempt(
 
 /// Deliver frames (hex) in order to one Rust merge engine of `kind` at `epoch`, answered as JSON
 /// `{ observed, verdicts }`: the engine's observation table, and per frame `applied`, `withheld`,
-/// a refusal code, or `undecodable`.
+/// the refusal code its decoder or admission gave it, or `repeated` for a frame naming a group id
+/// an earlier frame named, whose verdict the engine keeps only per id.
 #[napi(js_name = "testkitMergeApply")]
 pub fn testkit_merge_apply(
     kind: String,
@@ -88,25 +89,32 @@ pub fn testkit_merge_apply(
         }],
     )
     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let mut ids = Vec::with_capacity(frames.len());
+    let mut seen = std::collections::HashSet::new();
+    let mut judged = Vec::with_capacity(frames.len());
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
             .map_err(|_| napi::Error::from_reason("frames must be hex"))?;
         match merge::decode_group(&bytes) {
+            Ok(group) if !seen.insert(group.id.clone()) => {
+                engine
+                    .deliver(&group)
+                    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+                judged.push(Err("repeated".to_owned()));
+            }
             Ok(group) => {
                 engine
                     .deliver(&group)
                     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-                ids.push(Some(group.id));
+                judged.push(Ok(group.id));
             }
-            Err(_) => ids.push(None),
+            Err(error) => judged.push(Err(error.refusal().to_string())),
         }
     }
-    let verdicts: Vec<String> = ids
+    let verdicts: Vec<String> = judged
         .iter()
         .map(|id| match id {
-            None => "undecodable".to_owned(),
-            Some(id) => engine.refusal(id).map_or_else(
+            Err(verdict) => verdict.clone(),
+            Ok(id) => engine.refusal(id).map_or_else(
                 || {
                     if engine.applied(id) {
                         "applied".to_owned()
@@ -121,105 +129,125 @@ pub fn testkit_merge_apply(
     Ok(serde_json::json!({ "observed": engine.observe(), "verdicts": verdicts }).to_string())
 }
 
-/// The root map is the only container these histories touch, so the author reads nothing.
-struct RootOnly;
-
-impl merge::AuthorSource for RootOnly {
-    fn container_kind(&self, _: &str) -> Option<merge::protocol::ContainerKind> {
-        None
-    }
-    fn scalars(&self, _: &str) -> Option<merge::AuthorText> {
-        None
-    }
-    fn sequence(&self, _: &str) -> Option<merge::AuthorSequence> {
-        None
-    }
-    fn tree(&self, _: &str) -> Option<merge::AuthorTree> {
-        None
-    }
+/// Author a drawn history (`merge::testkit::Step`s as JSON) into a field of `kind` at epoch 0,
+/// answered per step as its frame (hex), or `None` for a step that authored nothing.
+#[napi(js_name = "testkitMergeAuthor")]
+pub fn testkit_merge_author(kind: String, steps: String) -> napi::Result<Vec<Option<String>>> {
+    use merge::protocol::ContainerKind;
+    let root = match kind.as_str() {
+        "text" => ContainerKind::Text,
+        "count" => ContainerKind::Count,
+        "set" => ContainerKind::Set,
+        "doc" => ContainerKind::Map,
+        _ => return Err(napi::Error::from_reason("unknown field kind")),
+    };
+    let steps: Vec<merge::testkit::Step> = serde_json::from_str(&steps)
+        .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+    Ok(merge::testkit::History::new(root)
+        .author(&steps)
+        .into_iter()
+        .map(|frame| frame.map(|frame| merge::bytes::hex(&frame)))
+        .collect())
 }
 
-/// Author a two-actor root-map history through `merge::Author` at epoch 0, answered as frames in
-/// authored order (hex). Each step is `[author 0|1, sync, retract, key, value]`: a `sync` first
-/// delivers every group the other author holds, and each author stands on everything it holds.
-#[napi(js_name = "testkitMergeAuthorMap")]
-pub fn testkit_merge_author_map(steps: String) -> napi::Result<Vec<String>> {
-    use merge::protocol::{CanonicalValue, Container, ContainerKind, Group};
-    let reason = |error: &dyn std::fmt::Debug| napi::Error::from_reason(format!("{error:?}"));
-    let steps: Vec<(usize, bool, bool, String, u64)> =
-        serde_json::from_str(&steps).map_err(|error| reason(&error))?;
-    let field = || {
-        merge::Engine::new(
-            "0",
-            &[Container {
-                id: String::new(),
-                kind: ContainerKind::Map,
-            }],
-        )
-    };
-    let mut engines = [
-        field().map_err(|error| reason(&error))?,
-        field().map_err(|error| reason(&error))?,
-    ];
-    let mut seen: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-    let mut counters = [0u64; 2];
-    let mut groups: Vec<Group> = Vec::with_capacity(steps.len());
-    let mut frames = Vec::with_capacity(steps.len());
-    let source: std::sync::Arc<dyn merge::AuthorSource> = std::sync::Arc::new(RootOnly);
-    for (who, sync, retract, key, value) in steps {
-        if who > 1 {
-            return Err(napi::Error::from_reason("an author is 0 or 1"));
-        }
-        if sync {
-            for index in seen[1 - who].clone() {
-                if !seen[who].contains(&index) {
-                    engines[who]
-                        .deliver(&groups[index])
-                        .map_err(|error| reason(&error))?;
-                    seen[who].push(index);
-                }
-            }
-        }
-        let engine = &engines[who];
-        let mut author = merge::Author::new(
-            merge::GroupHeader {
-                actor: [if who == 0 { 0xaa } else { 0x99 }; 16],
-                counter: counters[who],
-                epoch: 0,
-                context_root: engine
-                    .context_root()
-                    .ok_or_else(|| napi::Error::from_reason("no context root"))?,
-                context: engine.context_leaves().unwrap_or_default(),
-            },
-            ContainerKind::Map,
-            source.clone(),
-        )
-        .map_err(|error| reason(&error))?;
-        if retract {
-            author.map_retract(None, key)
-        } else {
-            author.map_assign(
-                None,
-                key,
-                CanonicalValue::Integer {
-                    value: value.to_string(),
-                },
-            )
-        }
-        .map_err(|error| reason(&error))?;
-        counters[who] += 1;
-        let frame = author
-            .finish()
-            .map_err(|error| reason(&error))?
-            .frame()
-            .to_vec();
-        let group = merge::decode_group(&frame).map_err(|error| reason(&error))?;
-        engines[who]
-            .deliver(&group)
-            .map_err(|error| reason(&error))?;
-        seen[who].push(groups.len());
-        groups.push(group);
-        frames.push(merge::bytes::hex(&frame));
+/// One step of a transport envelope on the native side, for the cross-language envelope
+/// property: `remote` encodes a request or decodes a response of the Convex wire
+/// (`remote::testkit::envelope`), `mobile` reads or writes a bridge envelope
+/// (`convex_embedded_mobile::testkit::envelope`). Answers the step's JSON; a refusal rejects.
+#[napi(js_name = "testkitEnvelope")]
+pub fn testkit_envelope(family: String, input: String) -> napi::Result<String> {
+    match family.as_str() {
+        "remote" => remote::testkit::envelope(&input),
+        "mobile" => convex_embedded_mobile::testkit::envelope(&input),
+        _ => Err(format!("no envelope family {family}")),
     }
-    Ok(frames)
+    .map_err(napi::Error::from_reason)
+}
+
+/// One identity or causal-context derivation on the Rust side, for the cross-language derivation
+/// property. `request` is JSON tagged by `kind`: `identityKey { tokenIdentifier }`,
+/// `unauthenticated`, `provisionalKey { identityKey (hex), mutationId, insertOrdinal, table, field }`,
+/// `lineageKey { table, rowId, field }`, or `contextRoot { table, rowId, field, epoch,
+/// leaves: [[actor (hex), counter, height]] }` with counters, heights and the epoch as decimal
+/// strings. Answers the derived value as the TypeScript side spells it, or `null` when refused.
+#[napi(js_name = "testkitMergeDerive")]
+pub fn testkit_merge_derive(request: String) -> napi::Result<Option<String>> {
+    use merge::bytes::{decode_hex, hex};
+    use merge::checkpoint::{
+        actor_clock_root, authenticated_identity_key, context_digest, unauthenticated_identity_key,
+        ActorClockLeaf, CausalScope, FieldLineage,
+    };
+    let reason = |message: &str| napi::Error::from_reason(message.to_owned());
+    let request: serde_json::Value =
+        serde_json::from_str(&request).map_err(|error| reason(&error.to_string()))?;
+    let text = |name: &str| {
+        request[name]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| reason(name))
+    };
+    let number = |value: &serde_json::Value| {
+        value
+            .as_str()
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| reason("a decimal u64"))
+    };
+    let final_lineage = || -> napi::Result<FieldLineage> {
+        Ok(FieldLineage::Final {
+            table: text("table")?,
+            hosted_row_id: text("rowId")?,
+            field: text("field")?,
+        })
+    };
+    Ok(match request["kind"].as_str() {
+        Some("identityKey") => authenticated_identity_key(&text("tokenIdentifier")?)
+            .ok()
+            .map(|key| format!("ik_{}", hex(&key))),
+        Some("unauthenticated") => Some(format!("ik_{}", hex(&unauthenticated_identity_key()))),
+        Some("provisionalKey") => {
+            let key: [u8; 32] = decode_hex(&text("identityKey")?)
+                .ok()
+                .and_then(|key| key.try_into().ok())
+                .ok_or_else(|| reason("a 32-byte identity key"))?;
+            let ordinal = u32::try_from(number(&request["insertOrdinal"])?).ok();
+            ordinal
+                .and_then(|ordinal| {
+                    FieldLineage::from_insert_provenance(
+                        &key,
+                        &text("mutationId").ok()?,
+                        ordinal,
+                        &text("table").ok()?,
+                        &text("field").ok()?,
+                    )
+                    .ok()
+                })
+                .and_then(|lineage| match lineage {
+                    FieldLineage::Provisional { digest } => Some(format!("pf_{}", hex(&digest))),
+                    FieldLineage::Final { .. } => None,
+                })
+        }
+        Some("lineageKey") => Some(hex(&final_lineage()?.key())),
+        Some("contextRoot") => {
+            let leaves = request["leaves"]
+                .as_array()
+                .ok_or_else(|| reason("leaves"))?
+                .iter()
+                .map(|leaf| {
+                    Ok(ActorClockLeaf {
+                        actor: decode_hex(leaf[0].as_str().ok_or_else(|| reason("actor"))?)
+                            .ok()
+                            .and_then(|actor| actor.try_into().ok())
+                            .ok_or_else(|| reason("a 16-byte actor"))?,
+                        through_counter: number(&leaf[1])?,
+                        terminal_height: number(&leaf[2])?,
+                    })
+                })
+                .collect::<napi::Result<Vec<_>>>()?;
+            let scope = CausalScope::new(&final_lineage()?, number(&request["epoch"])?);
+            actor_clock_root(&leaves)
+                .ok()
+                .map(|clock| format!("cc_{}", hex(&context_digest(&scope, &clock))))
+        }
+        _ => return Err(reason("unknown derivation")),
+    })
 }

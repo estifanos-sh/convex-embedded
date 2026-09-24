@@ -1,7 +1,6 @@
 //! Admission laws a wire group is judged by on delivery, each pinned by the refusal it must draw.
 
 use std::collections::BTreeMap;
-use std::{fs, path::PathBuf};
 
 use merge::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
 use merge::protocol::{CanonicalValue, Container, ContainerKind, Group, ObjectEntry};
@@ -119,32 +118,6 @@ fn ladder(length: u8, wrap: Wrap) -> Vec<AuthoredOperation> {
         });
     }
     operations
-}
-
-#[test]
-fn every_corpus_refusal_decodes_to_the_refusal_spelling_it() {
-    let directory =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/merge/invalid/semantic");
-    let mut decoded = 0;
-    for name in [
-        "admission.json",
-        "cross-reference-and-authoring.json",
-        "group-structure.json",
-    ] {
-        let corpus: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(directory.join(name)).expect("corpus"))
-                .expect("json");
-        for case in corpus["cases"].as_array().expect("cases") {
-            let Some(code) = case["expected"]["verdict"]["refused"].as_str() else {
-                continue;
-            };
-            let refusal = Refusal::decode(code).unwrap_or_else(|| panic!("{code} decodes"));
-            assert_eq!(refusal.code(), code);
-            decoded += 1;
-        }
-    }
-    assert!(decoded > 20);
-    assert_eq!(Refusal::decode("notARefusal"), None);
 }
 
 #[test]

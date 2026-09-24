@@ -1,12 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import workloads from "../../../../protocol/storage/crash.json";
 import { getTimerTime } from "../../src/lib/time";
 import type {
   Ack,
   Recording,
   ReopenResult,
-  Shape,
   SyncFaultResult,
   Verdict,
   Workload,
@@ -92,18 +90,19 @@ async function certify(
   return verdict;
 }
 
-const SHAPES: readonly Shape[] = ["plain", "vacuum", "rearrange", "cancel", "refuse"];
+/** The crash workloads, by the names the native sweep (`crates/storage/tests/native_crash.rs`) runs. */
+const workloads = {
+  fence: { durability: "fence", commits: 16, every: 3, shape: "plain" },
+  full: { durability: "full", commits: 16, every: 3, shape: "plain" },
+  vacuum: { durability: "fence", commits: 18, every: 2, shape: "vacuum" },
+  cancel: { durability: "fence", commits: 12, every: 2, shape: "cancel" },
+  rearrange: { durability: "fence", commits: 12, every: 2, shape: "rearrange" },
+  async: { durability: "fence", commits: 400, every: 7, shape: "plain" },
+  refuse: { durability: "fence", commits: 9, every: 3, shape: "refuse" },
+} as const satisfies Record<string, Workload>;
 
-/** Decodes one workload of `protocol/storage/crash.json`. */
 function named(name: keyof typeof workloads): Workload {
-  const shape = SHAPES.find((candidate) => candidate === workloads[name].shape);
-  if (shape === undefined) throw new Error(`${name}: unknown shape ${workloads[name].shape}`);
-  return {
-    commits: workloads[name].commits,
-    every: workloads[name].every,
-    durability: workloads[name].durability === "full" ? "full" : "fence",
-    shape,
-  };
+  return workloads[name];
 }
 
 async function sweep(name: "fence" | "full" | "cancel"): Promise<Recording> {

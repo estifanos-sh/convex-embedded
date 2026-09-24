@@ -122,17 +122,9 @@ fn test_driver(
 
 #[test]
 fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
-    let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../../protocol/merge/identity/vectors.json"
-    ))
-    .unwrap();
-    let baseline = corpus["identityKeys"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["name"] == "baseline")
-        .unwrap();
-    let snapshot = serde_json::json!({"tokenIdentifier": baseline["tokenIdentifier"], "subject": "alpha", "issuer": "https://issuer.example"});
+    let token_identifier = "https://issuer.example|user:alpha";
+    let raw_key = "ab".repeat(32);
+    let snapshot = serde_json::json!({"tokenIdentifier": token_identifier, "subject": "alpha", "issuer": "https://issuer.example"});
     let accepted = parse_identity_response(&serde_json::json!({"identity": snapshot, "identityKey": "existing-namespace", "contractId": storage::CURRENT_WIRE_CONTRACT_ID}), &[storage::CURRENT_WIRE_CONTRACT_ID]).unwrap();
     assert_eq!(accepted.identity_key, "existing-namespace");
     assert_eq!(
@@ -141,7 +133,7 @@ fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snap
         snapshot
     );
     for identity in [
-        serde_json::json!({"identityKey": baseline["rawHex"]}),
+        serde_json::json!({"identityKey": raw_key}),
         serde_json::json!({"tokenIdentifier": 1}),
         serde_json::json!({"tokenIdentifier": "x".repeat(1025)}),
         serde_json::json!([]),
@@ -7115,17 +7107,29 @@ async fn a_caller_queued_before_the_trap_is_answered_with_the_panic() {
     assert_panic_exit(&pulled.unwrap_err(), "injected actor trap");
 }
 
-/// The applied settlement a hosted push answers with, as the one fixture the browser actor's
-/// loopback also speaks: a `MutationResponse` frame offered through host ingress settles its
-/// envelope and maps the insert it declares.
+/// The applied settlement a hosted push answers with, the frame the browser actor's loopback also
+/// speaks: a `MutationResponse` offered through host ingress settles its envelope and maps the
+/// insert it declares.
 #[tokio::test]
-async fn the_applied_settlement_fixture_settles_its_envelope_through_host_ingress() {
-    let corpus: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../protocol/remote/envelopes.json")).unwrap();
-    // The fixture pins the frame's shape; like the browser loopback, the test fills the values a
-    // settlement echoes from its request: here the insert's table, one the test schema declares.
-    let mut frame = corpus["frames"]["mutationResponse"]["applied"].clone();
-    frame["result"]["inserts"][0]["table"] = serde_json::json!("issues");
+async fn an_applied_settlement_settles_its_envelope_through_host_ingress() {
+    let frame = serde_json::json!({
+        "type": "MutationResponse",
+        "requestId": 0,
+        "success": true,
+        "result": {
+            "mutationId": "mutation:1",
+            "outcome": "applied",
+            "result": null,
+            "inserts": [{ "ordinal": 0, "table": "issues", "id": "documents:1" }],
+            "schedules": [],
+            "uploads": [],
+            "revisions": [],
+            "merge": [],
+            "authoritative": [],
+        },
+        "ts": "AQAAAAAAAAA=",
+        "logLines": [],
+    });
     let settlement = &frame["result"];
     let mutation_id = settlement["mutationId"].as_str().unwrap();
     let insert = &settlement["inserts"][0];

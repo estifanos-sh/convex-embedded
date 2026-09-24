@@ -1,30 +1,45 @@
-//! Hostile inputs a fuzz target found, kept as protocol cases so both languages refuse them.
+//! Hostile inputs both languages refuse, drawn rather than recorded.
+#![cfg(feature = "testkit")]
 
-use std::path::PathBuf;
+#[path = "support/history.rs"]
+mod history;
 
-use merge::checkpoint::Checkpoint;
-use serde_json::Value;
+use hegel::{generators as gs, Generator, Hegel, TestCase};
+use merge::{checkpoint::Checkpoint, protocol::ContainerKind};
 
-fn case(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol/merge/hostile")
-        .join(name);
-    serde_json::from_slice(&std::fs::read(path).expect("case")).expect("case json")
-}
+const ROOT: std::ops::Range<usize> = 36..68;
 
+/// A carried checkpoint refuses a frame whose context root its leaves do not digest to, whatever
+/// epoch it is carried into, and carrying the honest frames before it into their own epoch changes
+/// nothing: a rekey never launders a root.
 #[test]
-fn a_carried_checkpoint_refuses_a_root_its_leaves_do_not_digest_to() {
-    let case = case("rekey-laundered-root.json");
-    let bytes = merge::bytes::decode_hex(case["checkpoint"].as_str().expect("hex")).expect("hex");
-    let checkpoint = Checkpoint::decode(&bytes).expect("the page decodes");
-    for epoch in [1, 2] {
-        assert!(checkpoint.rekey(epoch).is_err(), "epoch {epoch}");
-    }
-    let prefix = usize::try_from(case["prefix"].as_u64().expect("prefix")).expect("prefix");
-    let honest = Checkpoint::new(checkpoint.frames()[..prefix].to_vec()).encode();
-    assert_eq!(
-        Checkpoint::decode(&honest).expect("prefix").rekey(1),
-        Ok(honest.clone()),
-        "carrying an honest page into its own epoch changes nothing"
-    );
+fn a_carried_checkpoint_refuses_any_root_its_leaves_do_not_digest_to() {
+    Hegel::new(|tc: TestCase| {
+        let root = tc
+            .draw(gs::sampled_from(vec![ContainerKind::Map, ContainerKind::Text]).print_as_debug());
+        let frames = history::frames(&tc, root);
+        if frames.is_empty() {
+            return;
+        }
+        let at = tc.draw(gs::integers::<usize>().max_value(frames.len() - 1));
+        let fill = tc.draw(gs::integers::<u8>());
+        let mut forged = frames.clone();
+        forged[at][ROOT].fill(fill);
+        if forged[at] == frames[at] {
+            return;
+        }
+        let page = Checkpoint::new(forged.iter().map(Vec::as_slice).collect()).encode();
+        let checkpoint = Checkpoint::decode(&page).expect("the page decodes");
+        for epoch in [0, 1, 2] {
+            assert!(checkpoint.rekey(epoch).is_err(), "epoch {epoch}");
+        }
+        let honest = Checkpoint::new(frames[..at].iter().map(Vec::as_slice).collect()).encode();
+        assert_eq!(
+            Checkpoint::decode(&honest).expect("prefix").rekey(0),
+            Ok(honest.clone()),
+            "carrying an honest page into its own epoch changes nothing"
+        );
+    })
+    .settings(history::settings(200))
+    .run();
 }

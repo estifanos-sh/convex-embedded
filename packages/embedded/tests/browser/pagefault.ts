@@ -10,7 +10,6 @@
  */
 import { makeFunctionReference } from "convex/server";
 
-import corpus from "../../../../protocol/remote/envelopes.json";
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { Worker } from "../../src/browser/runtime";
 import type { RemoteTransportHost } from "../../src/storage/types";
@@ -373,7 +372,25 @@ interface ReplayRequest {
   mutationId?: string;
 }
 
-const APPLIED = corpus.frames.mutationResponse.applied;
+/** The applied settlement a hosted push answers with, as the native driver's ingress test sends it. */
+const APPLIED = {
+  type: "MutationResponse",
+  requestId: 0,
+  success: true,
+  result: {
+    mutationId: "mutation:1",
+    outcome: "applied",
+    result: null,
+    inserts: [{ ordinal: 0, table: "documents", id: "documents:1" }],
+    schedules: [],
+    uploads: [],
+    revisions: [],
+    merge: [],
+    authoritative: [],
+  },
+  ts: "AQAAAAAAAAA=",
+  logLines: [],
+};
 
 function transition(
   baseQuerySet: number,

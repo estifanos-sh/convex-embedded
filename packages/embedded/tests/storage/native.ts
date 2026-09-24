@@ -1,3 +1,4 @@
+import * as hegel from "@hegeldev/hegel";
 import type { Value } from "convex/values";
 import { commitTsPlaceholder } from "../../src/runtime/value";
 
@@ -26,27 +27,21 @@ import { adapter, native, nativeModule, openNativeStore } from "../testkit/nativ
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
 import { ACTOR, OTHER, frame, holds, ladder, operationId } from "../testkit/merge/requirement";
-import { mergeFixtures, readMergeFixture } from "../testkit/merge/fixture";
-import type { Scenario } from "../../src/merge/model";
-import { State } from "../../src/merge/state";
+import { delivery, FORGERIES, forge, history, settings } from "../testkit/merge/history";
+import * as gs from "@hegeldev/hegel/generators";
 import { emptyMergeValue } from "../../src/schema/field";
 import {
   carried,
   code as refusalCode,
   hostedPaths,
-  miss,
-  semanticCases,
   update as joined,
   type Outcome,
   type Path,
 } from "../testkit/merge/verdict";
-import { Value as RuntimeValue } from "../../src/runtime/value";
-import {
-  applicationJson,
-  treeScenario,
-  treeSummary,
-  type ProjectionCase,
-} from "../testkit/merge/projection";
+import { ClockTrie } from "../../src/merge/clock";
+import { hex, unhex } from "../../src/merge/identity";
+import { ADMISSION_CODES } from "../../src/merge/refusal";
+import type { MergeValue } from "../../src/merge/value";
 import { at, bytes, fields, first, forged, last } from "../testkit/value";
 
 const schema: StoreSchema = {
@@ -2648,18 +2643,6 @@ describe("native storage details", () => {
   });
 });
 
-interface InertCase extends Scenario {
-  readonly name: string;
-  readonly deliveries: readonly (readonly string[])[];
-  readonly expected: {
-    readonly projection: unknown;
-    readonly inert: readonly { readonly containerId: string; readonly reason: string }[];
-    readonly sameAsWithout?: readonly string[];
-    readonly table?: unknown;
-    readonly operations?: readonly { readonly operationId: string; readonly reason: string }[];
-  };
-}
-
 function resultEntry(key: string): ResultEntry {
   return {
     key,
@@ -2742,179 +2725,54 @@ const deliverEverywhere = async (
   return { ...device, hosted, refused };
 };
 
-type CaseFrames = {
-  readonly field: FieldKind;
-  readonly groups: readonly string[];
-  readonly expected: Record<string, unknown>;
-  /** Each symbolic container's production key; the field's root is `""`. */
-  readonly containers: Record<string, string>;
-};
-
 /**
- * The path from a field's projected value to one of its containers: the root is the value itself,
- * and a fixture root that had to live inside a document is published at the document's `root` key.
+ * Any drawn history of any field kind, authored once in Rust and delivered in a drawn order,
+ * reaches the device store and the hosted component alike: each refuses the same frames with the
+ * same code, the device row reads as the component materializes, and the device lists exactly
+ * the operations the component renders inert.
  */
-const containerValue = (projected: unknown, production: string): unknown =>
-  production === "" ? projected : (projected as Record<string, unknown>).root;
-
-/**
- * One harness over every engine path. Each semantic case is rendered by the TypeScript `State` from
- * its symbolic groups under every declared delivery and prefix, and by the hosted component and
- * the device from the same groups' production frames; every path must reach the case's expected
- * state. The Rust engine is held to the same cases, and to every delivery order and prefix, by
- * `engine_differential`.
- */
-
-describe("protocol equivalence", () => {
-  const frames = readMergeFixture<Record<string, CaseFrames>>("cases-frames.json");
-  test.each(mergeFixtures("cases"))("%s", async (path) => {
-    const scenario = readMergeFixture<
-      Scenario & {
-        deliveries: string[][];
-        prefixes?: { delivery: string[]; expected: unknown }[];
-        expected: unknown;
-      }
-    >(path);
-    for (const delivery of scenario.deliveries) {
-      expect(new State(scenario).materialize(delivery).table, delivery.join(",")).toEqual(
-        scenario.expected,
+describe("device and component parity", () => {
+  test("any drawn history renders alike on the device and the component", async () => {
+    let cases = 0;
+    await hegel.testAsync(async (tc) => {
+      const { kind, frames } = delivery(tc);
+      cases += 1;
+      const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
+        kind,
+        frames.map((frame) => Buffer.from(frame).toString("hex")),
+        `parity_${cases}`,
       );
-    }
-    for (const prefix of scenario.prefixes ?? []) {
-      expect(
-        new State(scenario).materialize(prefix.delivery).table,
-        `prefix ${prefix.delivery.join(",")}`,
-      ).toEqual(prefix.expected);
-    }
-    const production = at(frames, path.slice("cases/".length)) as
-      | CaseFrames
-      | { readonly inadmissible: string };
-    // A symbolic-only regression pin: no replica can receive its groups.
-    if ("inadmissible" in production) return;
-    const name = path.replace(/[^a-z0-9]+/gi, "_");
-    const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
-      production.field,
-      production.groups,
-      name,
-      BigInt(scenario.epoch),
-    );
-    expect(refused.device, "the device refuses what the component refuses").toEqual(refused.hosted);
-    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown> | undefined;
-    expect(row?.[production.field], "device").toEqual(hosted.materialize(production.field));
-    const table = hosted.materialized(production.field).table as Record<string, unknown>;
-    for (const [container, state] of Object.entries(production.expected)) {
-      expect(table[container], `hosted ${container}`).toEqual(state);
-    }
-    await handle.close();
-    await store.close();
-  });
-});
-
-describe("projection and observation", () => {
-  const frames = readMergeFixture<Record<string, CaseFrames>>("cases-frames.json");
-  const projections = mergeFixtures("projection").flatMap(
-    (path) => readMergeFixture<{ cases: ProjectionCase[] }>(path).cases,
-  );
-
-  test.each(projections.map((projection) => [projection.name, projection] as const))(
-    "projection: %s",
-    async (_, projection) => {
-      if (projection.type === "generatedTree") {
-        const scenario = treeScenario(projection.depth, projection.operationsPerGroup);
-        const materialized = new State(scenario).materialize(scenario.deliveries[0]!);
-        const { renderedDepth, ...leaf } = projection.expected;
-        expect(treeSummary(materialized.project("generated"))).toEqual({
-          depth: renderedDepth,
-          ...leaf,
-        });
-        return;
-      }
-      const scenario = readMergeFixture<Scenario & { readonly deliveries: readonly string[][] }>(
-        projection.scenario,
-      );
-      expect(scenario.containers.map(({ id }) => id)).toEqual([projection.containerId]);
-      const encoded = (value: unknown) =>
-        projection.encoding === "convexJson" ? applicationJson(value) : value;
-      const owned = (value: unknown, where: string) => {
-        for (const key of projection.ownKeys ?? []) {
-          expect(Object.getPrototypeOf(value), where).toBe(Object.prototype);
-          expect(Object.hasOwn(value as object, key), `${where} ${key}`).toBe(true);
-        }
-      };
-      for (const delivery of scenario.deliveries) {
-        const projected = new State(scenario).materialize(delivery).project(projection.containerId);
-        owned(projected, "symbolic");
-        expect(encoded(projected), `symbolic ${delivery.join(",")}`).toEqual(projection.expected);
-      }
-      const production = at(frames, projection.scenario.slice("cases/".length)) as CaseFrames;
-      const container = at(production.containers, projection.containerId) as string;
-      const { store, handle, hosted, rowId } = await deliverEverywhere(
-        production.field,
-        production.groups,
-        `projection_${projection.containerId}`,
-        BigInt(scenario.epoch),
-      );
-      const component = containerValue(hosted.materialize(production.field), container);
-      const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
-      const device = containerValue(row[production.field], container);
-      owned(component, "hosted");
-      owned(device, "device");
-      // Tree identities travel as production identities: the actor's name as sixteen bytes and
-      // its counters numbered from zero. Spelled back, the value is the symbolic one.
-      const symbolic = (actor: string, counter: string, ordinal: string): string => {
-        const name = Buffer.from(actor, "hex").toString("latin1").replace(/\0+$/, "");
-        const counters = [
-          ...new Set(
-            scenario.groups
-              .filter((group) => group.actorId === name)
-              .map((group) => BigInt(group.counter)),
-          ),
-        ].sort((left, right) => (left < right ? -1 : 1));
-        return `${name}:${counters[Number(counter)]}:${ordinal}`;
-      };
-      const identities = (value: unknown): unknown =>
-        JSON.parse(
-          JSON.stringify(value).replaceAll(
-            /"([0-9a-f]{32}):(\d+):(\d+)"/g,
-            (_, actor: string, counter: string, ordinal: string) =>
-              `"${symbolic(actor, counter, ordinal)}"`,
-          ),
+      try {
+        expect(refused.device, "the device refuses what the component refuses").toEqual(
+          refused.hosted,
         );
-      expect(identities(encoded(component)), "hosted").toEqual(projection.expected);
-      expect(RuntimeValue.convexJson(device), "device").toEqual(RuntimeValue.convexJson(component));
-      await handle.close();
-      await store.close();
-    },
-  );
-
-  // The observation vectors' frame is the one production encoding of a semantic group (held to it
-  // by `tests/unit/merge/observation.ts`); the component and the device must render it alike.
-  test.each(
-    readMergeFixture<{ cases: { name: string; kind: "doc"; expectedGroupHex: string }[] }>(
-      "observation/cases.json",
-    ).cases.map((vector) => [vector.name, vector] as const),
-  )("observation: %s", async (_, vector) => {
-    const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
-      vector.kind,
-      [vector.expectedGroupHex],
-      "observation",
-    );
-    // The vector's group is counter 1 with no counter 0 before it, so admission refuses it
-    // (`actorChain`); the Rust engine renders it unadmitted in `crates/merge/tests/observation.rs`.
-    expect(refused.device).toEqual(refused.hosted);
-    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
-    // Nothing was admitted, so the device row still holds no field state: this raw row was
-    // written without the empty value an insert through the runtime fills in.
-    expect(row[vector.kind] ?? emptyMergeValue(vector.kind), "device").toEqual(
-      hosted.materialize(vector.kind),
-    );
-    await handle.close();
-    await store.close();
-  });
+        const row = (await store.doc.read("roots", rowId)) as Record<string, unknown> | undefined;
+        expect(row?.[kind], "device").toEqual(hosted.materialize(kind));
+        const inert: string[][] = [];
+        let cursor: string | null = null;
+        for (;;) {
+          const page = await handle.inert.list({ paginationOpts: { numItems: 2, cursor } });
+          inert.push(
+            ...page.page.map((entry) => [
+              operationText(new Uint8Array(entry.operationId.bytes).slice(41)),
+              entry.reason,
+            ]),
+          );
+          if (page.isDone) break;
+          cursor = page.continueCursor;
+        }
+        expect(inert).toEqual(hosted.inert(kind).map((entry) => [entry.operationId, entry.reason]));
+      } finally {
+        await handle.close();
+        await store.close();
+      }
+    }, settings(40));
+    expect(cases).toBeGreaterThan(0);
+  }, 600_000);
 });
 
 /**
- * The device's ingest paths for the semantic corpus: the structural merge an application forwards
+ * The device's ingest paths: the structural merge an application forwards
  * (`field.merge`), and pull, checkpoint and hydrate admission, which the native artifact reaches
  * through its testkit hook (`CONVEX_EMBEDDED_NATIVE_FEATURES=testkit`).
  */
@@ -2976,33 +2834,77 @@ const devicePaths: readonly Path[] = [
 ];
 
 /**
- * Every semantic-invalid case through every ingest path — the hosted component's structural
- * commit, fold import, checkpoint import and restore, and the device's merge, pull, checkpoint and
- * hydrate — held to one judge, and every path that refuses names the same refusal.
+ * Any drawn history's authored prefix, then the next authored group or a forgery of it (another
+ * epoch, counter or actor, a context no clock digests to, a reference no group holds, a replay, a
+ * truncation) through every ingest path — the hosted component's structural commit, fold import,
+ * checkpoint import and restore, and the device's merge, pull, checkpoint and hydrate. Every path
+ * keeps the field readable, a refusal changes nothing and names an admission code, every path
+ * refuses or none does, and every path that reads the same envelope names the same code.
  */
-describe("semantic verdicts", () => {
-  test.each(semanticCases.map((entry) => [entry.key, entry] as const))(
-    "%s",
-    async (_, { verdict, production }) => {
+describe("ingest verdicts", () => {
+  test("every ingest path gives any drawn attempt one verdict", async () => {
+    let cases = 0;
+    await hegel.testAsync(async (tc) => {
+      const { kind, frames } = history(tc);
+      if (frames.length === 0) return;
+      const split = tc.draw(gs.integers({ minValue: 1, maxValue: frames.length }));
+      const forgery = tc.draw(gs.sampledFrom(FORGERIES));
+      const byte = tc.draw(gs.integers({ minValue: 0, maxValue: 255 }));
+      const accepted = frames.slice(0, split);
+      const next = frames[split] ?? frames[frames.length - 1]!;
+      const attempt = forge(next, accepted, forgery, byte);
+      const production = {
+        field: kind,
+        accepted: accepted.map((frame) => hex(frame)),
+        attempt: [hex(attempt)],
+      };
+      cases += 1;
+      const failures: string[] = [];
       const refusals = new Map<string, string | undefined>();
-      const misses: string[] = [];
       for (const path of [...hostedPaths, ...devicePaths]) {
         const outcome = await path.run(production);
-        const reason = miss(verdict, outcome);
-        if (reason !== undefined) misses.push(`${path.name}: ${reason}`);
-        if (typeof outcome !== "string" && outcome.admission === "refused") {
-          refusals.set(path.name, outcome.code);
+        // Drawn requirements need not hold, so a prefix the host refuses at its push is no
+        // history to attempt against.
+        if (typeof outcome === "string" && outcome.startsWith("accepted prefix refused")) return;
+        if (typeof outcome === "string") {
+          failures.push(`${path.name}: ${outcome}`);
+          continue;
+        }
+        if (outcome.admission !== "refused") continue;
+        refusals.set(path.name, outcome.code);
+        if (JSON.stringify(outcome.after) !== JSON.stringify(outcome.before)) {
+          failures.push(`${path.name}: refused but the field changed`);
+        }
+        if (!ADMISSION_CODES.some((known) => known === outcome.code)) {
+          failures.push(`${path.name}: refused untyped (${String(outcome.code)})`);
         }
       }
-      expect(misses).toEqual([]);
-      const paths = [...hostedPaths, ...devicePaths].map(({ name }) => name);
-      expect(Object.fromEntries(refusals), "every path names the case's refusal").toEqual(
-        "refused" in verdict
-          ? Object.fromEntries(paths.map((name) => [name, verdict.refused]))
-          : {},
+      expect(failures.join("\n"), forgery).toBe("");
+      // A checkpoint carries each frame behind its own length, so a cut frame reads there as
+      // `declaredLengthMismatch` and as `truncated` alone: codes agree within each envelope.
+      const envelope = (name: string) => (name.endsWith("checkpoint") ? "checkpoint" : "update");
+      for (const kind of ["checkpoint", "update"]) {
+        const codes = new Set(
+          [...refusals].filter(([name]) => envelope(name) === kind).map(([, code]) => code),
+        );
+        expect(codes.size <= 1, `${forgery}: ${JSON.stringify(Object.fromEntries(refusals))}`).toBe(
+          true,
+        );
+      }
+      // A requirement is judged where a push lands: the structural commit, and the restore that
+      // replays it. The paths that take history the host already admitted do not judge it.
+      const pushed = [...refusals].every(
+        ([name, code]) => code === "requirementNotHeld" && ["structural", "restore"].includes(name),
       );
-    },
-  );
+      if (refusals.size > 0 && !pushed) {
+        expect(
+          [...refusals.keys()],
+          `${forgery}: only some paths refuse ${JSON.stringify(Object.fromEntries(refusals))}`,
+        ).toEqual([...hostedPaths, ...devicePaths].map(({ name }) => name));
+      }
+    }, settings(24));
+    expect(cases).toBeGreaterThan(0);
+  }, 600_000);
 });
 
 describe("object keys are data", () => {
@@ -3010,18 +2912,49 @@ describe("object keys are data", () => {
   // `prototype`, and one nesting an object under `__proto__`. Every path must hold them as own
   // data, and no prototype anywhere may change.
   test("prototype-named keys round-trip as own data on the device and the component", async () => {
-    const production = at(
-      readMergeFixture<Record<string, CaseFrames>>("cases-frames.json"),
-      "cell/projection-values.json",
-    ) as CaseFrames;
+    const field = "doc";
+    const entry = (key: string, value: MergeValue) => ({ key, value });
+    const group = new Frame(
+      {
+        groupId: new Uint8Array(24).fill(0xaa, 0, 16),
+        epoch: 0n,
+        authorContextRoot: unhex(ClockTrie.EMPTY.root(new Uint8Array(32), 0n).slice(3)),
+      },
+      [
+        {
+          type: "mapAssign",
+          address: null,
+          key: new TextEncoder().encode("root"),
+          value: {
+            kind: "object",
+            entries: [
+              entry("__proto__", { kind: "string", value: "data" }),
+              entry("constructor", {
+                kind: "object",
+                entries: [entry("polluted", { kind: "boolean", value: true })],
+              }),
+              entry("nested", {
+                kind: "object",
+                entries: [
+                  entry("__proto__", {
+                    kind: "object",
+                    entries: [entry("polluted", { kind: "boolean", value: true })],
+                  }),
+                ],
+              }),
+              entry("prototype", { kind: "string", value: "data" }),
+            ],
+          },
+        },
+      ],
+    );
     const { store, handle, hosted, rowId } = await deliverEverywhere(
-      production.field,
-      production.groups,
+      field,
+      [Buffer.from(group.bytes).toString("hex")],
       "own_keys",
-      1n,
     );
     const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
-    for (const value of [row[production.field], hosted.materialize(production.field)]) {
+    for (const value of [row[field], hosted.materialize(field)]) {
       const root = (value as { root: Record<string, unknown> }).root;
       expect(Object.getPrototypeOf(root)).toBe(Object.prototype);
       for (const key of ["__proto__", "constructor", "prototype"]) {
@@ -3066,37 +2999,6 @@ describe("object keys are data", () => {
 });
 
 describe("inert operations", () => {
-  const frames =
-    readMergeFixture<Record<string, { field: "doc" | "text"; groups: string[] }>>(
-      "inert-frames.json",
-    );
-  const text = (token: { bytes: ArrayBuffer }): string =>
-    operationText(new Uint8Array(token.bytes).slice(41));
-
-  /** The fixture's own symbolic groups through the TypeScript `State`, under every delivery. */
-  const symbolic = (name: string) => {
-    const scenario = readMergeFixture<InertCase>(`inert/${name}`);
-    const [root] = scenario.containers;
-    if (root === undefined) throw new Error(`${name} names no root`);
-    for (const delivery of scenario.deliveries) {
-      const materialized = new State(scenario).materialize(delivery);
-      expect(materialized.project(root.id), delivery.join(",")).toEqual(
-        scenario.expected.projection,
-      );
-      expect(materialized.inert(root.id), delivery.join(",")).toEqual(scenario.expected.inert);
-      expect(new State(scenario).discarded(delivery), delivery.join(",")).toEqual(
-        scenario.expected.operations ?? [],
-      );
-      if (scenario.expected.table !== undefined) {
-        expect(materialized.table, delivery.join(",")).toEqual(scenario.expected.table);
-      }
-      const dropped = new Set(scenario.expected.sameAsWithout ?? []);
-      if (dropped.size === 0) continue;
-      const kept = delivery.filter((id) => !dropped.has(id));
-      expect(materialized.table).toEqual(new State(scenario).materialize(kept).table);
-    }
-  };
-
   const listed = async (handle: Pick<Field<unknown, "map">, "inert">) => {
     const all: { operationId: { bytes: ArrayBuffer; key: string }; reason: string }[] = [];
     let cursor: string | null = null;
@@ -3107,40 +3009,6 @@ describe("inert operations", () => {
       cursor = page.continueCursor;
     }
   };
-
-  const agree = async (name: string) => {
-    symbolic(name);
-    const { field: kind, groups } = at(frames, name) as { field: "doc" | "text"; groups: string[] };
-    const { store, handle, hosted } = await deliverEverywhere(
-      kind,
-      groups,
-      `inert_${name.replace(".json", "")}`,
-    );
-    const device = await listed(handle);
-    expect(device.map((entry) => [text(entry.operationId), entry.reason])).toEqual(
-      hosted.inert(kind).map((entry) => [entry.operationId, entry.reason]),
-    );
-    if (name === "dormant-target.json") {
-      expect(device.map((entry) => entry.reason)).toContain("targetNotLive");
-    }
-    const oracle = readMergeFixture<{ expected: { operations?: readonly { reason: string }[] } }>(
-      `inert/${name}`,
-    ).expected.operations;
-    if (oracle !== undefined) {
-      expect(device.map((entry) => entry.reason)).toEqual(oracle.map((entry) => entry.reason));
-    }
-    expect(await listed(handle)).toEqual(device);
-    await handle.close();
-    await store.close();
-  };
-
-  test.each(Object.keys(frames).filter((name) => name !== "owner-depth.json"))(
-    "%s: the device lists exactly what the component renders inert",
-    agree,
-  );
-
-  test("owner-depth.json: the device and the component admit the same nesting", () =>
-    agree("owner-depth.json"));
 
   test.each([
     [14, "admitted"],
@@ -3170,16 +3038,26 @@ describe("inert operations", () => {
       await empty.handle.inert.list({ paginationOpts: { numItems: 64, cursor: null } }),
     ).toEqual({ page: [], isDone: true, continueCursor: "" });
     const depth = await deviceField("depth", "doc");
-    for (const hex of at(frames, "dormant-target.json", "groups") as string[]) {
-      await depth.merge(Update.decode(Uint8Array.from(Buffer.from(hex, "hex"))).rekey(0n).buffer);
-    }
+    // One writer publishes a map at `a` and another edits inside it; the first, not having seen
+    // the edit, replaces `a`, so the edit is held inert against a retired target.
+    const retired = (
+      nativeModule() as unknown as { testkitMergeAuthor: (kind: string, steps: string) => string[] }
+    ).testkitMergeAuthor(
+      "doc",
+      JSON.stringify([
+        [0, 0, [[0, 0, 0, 0, 164]]],
+        [1, 0, [[1, 0, 1, 0, 0]]],
+        [0, 0, [[0, 0, 0, 0, 0]]],
+      ]),
+    );
+    for (const frame of retired) await depth.merge(unhex(frame).slice().buffer);
     for (const numItems of [0, 65]) {
       await expect(
         empty.handle.inert.list({ paginationOpts: { numItems, cursor: null } }),
       ).rejects.toThrow();
     }
     const [entry] = await listed(depth.handle);
-    if (entry === undefined) throw new Error("dormant-target lists an inert edit");
+    if (entry === undefined) throw new Error("a retired target lists an inert edit");
     await expect(
       empty.handle.author((group) => {
         group.require(

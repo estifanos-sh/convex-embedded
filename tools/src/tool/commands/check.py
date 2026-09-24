@@ -1,7 +1,7 @@
 import argparse
 
-from tool.core.budget import Budget
 from tool.commands.contract import Contract
+from tool.core.budget import Budget
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace

@@ -1,0 +1,204 @@
+//! The wire boundary a cross-language property drives: each request this crate encodes, and each
+//! response it decodes, reached by name with JSON in the Convex export spelling. Built only with
+//! the `testkit` feature.
+
+use convex::Value;
+use serde_json::{json, Value as JsonValue};
+use storage::{PendingUpload, UploadLease};
+
+use crate::{
+    driver, protocol, pull,
+    push::{PushEnvelope, PushResponse, ReplicaId, RuntimeWireIdentity},
+    upload, ConvexArgs,
+};
+
+fn field<'a>(input: &'a JsonValue, name: &str) -> Result<&'a JsonValue, String> {
+    input.get(name).ok_or_else(|| format!("missing {name}"))
+}
+
+fn text<'a>(input: &'a JsonValue, name: &str) -> Result<&'a str, String> {
+    field(input, name)?
+        .as_str()
+        .ok_or_else(|| format!("{name} is not a string"))
+}
+
+fn integer(input: &JsonValue, name: &str) -> Result<i64, String> {
+    field(input, name)?
+        .as_i64()
+        .ok_or_else(|| format!("{name} is not an integer"))
+}
+
+fn runtime(input: &JsonValue) -> Result<RuntimeWireIdentity, String> {
+    serde_json::from_value(field(input, "runtime")?.clone()).map_err(|error| error.to_string())
+}
+
+fn replica(input: &JsonValue) -> Result<ReplicaId, String> {
+    let hex = text(input, "replicaId")?;
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| {
+            hex.get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or_else(|| "a replica id is hex".to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    let bytes: [u8; 16] = bytes
+        .try_into()
+        .map_err(|_| "a replica id is 16 bytes".to_owned())?;
+    ReplicaId::decode(bytes).ok_or_else(|| "the zero replica id".to_owned())
+}
+
+fn args(args: ConvexArgs) -> JsonValue {
+    Value::Object(args).into()
+}
+
+fn value(input: &JsonValue) -> Result<Value, String> {
+    Value::try_from(field(input, "json")?.clone()).map_err(|error| error.to_string())
+}
+
+/// Encodes the request `input.request` names, or decodes the response `input.response` names;
+/// answers the request's arguments, `null` for a decoded response, or the refusal as an error.
+pub fn envelope(input: &str) -> Result<String, String> {
+    let input: JsonValue = serde_json::from_str(input).map_err(|error| error.to_string())?;
+    let answer = if let Some(kind) = input.get("request").and_then(JsonValue::as_str) {
+        request(kind, &input)?
+    } else {
+        response(text(&input, "response")?, &input)?;
+        json!(null)
+    };
+    Ok(answer.to_string())
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "it maps a `Result`'s error, which `map_err` hands over by value"
+)]
+fn refusal(error: crate::RemoteError) -> String {
+    error.to_string()
+}
+
+fn request(kind: &str, input: &JsonValue) -> Result<JsonValue, String> {
+    let error = refusal;
+    let function = || text(input, "functionName");
+    let pull_args = || field(input, "args");
+    let cursor = || input.get("cursor").and_then(JsonValue::as_str);
+    Ok(match kind {
+        "identity" => {
+            let ids: Vec<&str> = field(input, "contractIds")?
+                .as_array()
+                .ok_or("contractIds is not an array")?
+                .iter()
+                .filter_map(JsonValue::as_str)
+                .collect();
+            args(protocol::identity_args(&ids))
+        }
+        "live" => {
+            args(pull::live_args(&runtime(input)?, function()?, pull_args()?).map_err(error)?)
+        }
+        "checkpoint" => args(
+            pull::checkpoint_args(
+                &runtime(input)?,
+                function()?,
+                pull_args()?,
+                text(input, "table")?,
+                text(input, "rowId")?,
+                text(input, "field")?,
+                text(input, "checkpointId")?,
+                integer(input, "epoch")?,
+                cursor(),
+            )
+            .map_err(error)?,
+        ),
+        "causal" => args(
+            pull::causal_args(
+                &runtime(input)?,
+                function()?,
+                pull_args()?,
+                text(input, "table")?,
+                text(input, "rowId")?,
+                text(input, "field")?,
+                integer(input, "epoch")?,
+                cursor(),
+            )
+            .map_err(error)?,
+        ),
+        "cursor" => args(
+            pull::cursor_args(
+                &runtime(input)?,
+                function()?,
+                pull_args()?,
+                text(input, "path")?,
+                field(input, "boundary")?,
+                cursor(),
+            )
+            .map_err(error)?,
+        ),
+        "progress" => args(
+            replica(input)?
+                .progress(integer(input, "consumedSeq")?, &runtime(input)?)
+                .map_err(error)?,
+        ),
+        "mutation" => args(
+            PushEnvelope::decode(text(input, "envelope")?)
+                .map_err(error)?
+                .args(&replica(input)?, integer(input, "consumedSeq")?)
+                .map_err(error)?,
+        ),
+        "upload" => args(
+            upload::args(
+                &PendingUpload {
+                    local_storage_id: text(input, "localStorageId")?.to_owned(),
+                    sha256: text(input, "sha256")?.to_owned(),
+                    size: integer(input, "size")?,
+                    content_type: input
+                        .get("contentType")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_owned),
+                    lease: UploadLease::Pending,
+                    created_time: 0,
+                    updated_time: 0,
+                },
+                &runtime(input)?,
+            )
+            .map_err(error)?,
+        ),
+        other => return Err(format!("no request {other}")),
+    })
+}
+
+fn response(kind: &str, input: &JsonValue) -> Result<(), String> {
+    let error = refusal;
+    match kind {
+        "identity" => {
+            let ids: Vec<&str> = field(input, "contractIds")?
+                .as_array()
+                .ok_or("contractIds is not an array")?
+                .iter()
+                .filter_map(JsonValue::as_str)
+                .collect();
+            driver::session::parse_identity_response(field(input, "json")?, &ids)
+                .map(|_| ())
+                .map_err(error)?;
+        }
+        "live" => {
+            pull::PullPage::decode(value(input)?).map_err(error)?;
+        }
+        "checkpoint" => {
+            pull::CheckpointPage::decode(value(input)?).map_err(error)?;
+        }
+        "causal" => {
+            pull::CausalPage::decode(value(input)?).map_err(error)?;
+        }
+        "cursor" => {
+            pull::CursorPage::decode(value(input)?).map_err(error)?;
+        }
+        "push" => {
+            PushResponse::decode(&value(input)?).map_err(error)?;
+        }
+        "upload" => {
+            upload::UploadUrl::decode(value(input)?).map_err(error)?;
+        }
+        other => return Err(format!("no response {other}")),
+    }
+    Ok(())
+}

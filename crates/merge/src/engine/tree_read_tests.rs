@@ -1,6 +1,4 @@
 use std::{
-    fs,
-    path::PathBuf,
     sync::{atomic::Ordering, Arc},
     time::Instant,
 };
@@ -12,83 +10,121 @@ use crate::{
     token::PositionAffinity,
 };
 
-#[derive(serde::Deserialize)]
-struct Scenario {
-    name: String,
-    epoch: String,
-    containers: Vec<Container>,
-    groups: Vec<Group>,
-    deliveries: Vec<Vec<String>>,
+/// A tree history drawn as a collection of steps, so the shrinker removes whole groups.
+#[cfg(feature = "testkit")]
+fn drawn(tc: &hegel::TestCase) -> Vec<crate::testkit::Step> {
+    use crate::testkit::{Edit, Step};
+    use hegel::{generators as gs, tuples};
+    tc.draw(
+        gs::vecs(tuples!(
+            gs::integers::<u8>(),
+            gs::integers::<u8>(),
+            gs::vecs(tuples!(
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+                gs::integers::<u8>(),
+            ))
+            .min_size(1)
+            .max_size(3),
+        ))
+        .min_size(1)
+        .max_size(16),
+    )
+    .into_iter()
+    .map(|(author, peer, edits)| {
+        Step(
+            author,
+            peer,
+            edits
+                .into_iter()
+                .map(|(target, action, a, b, value)| Edit(target, action, a, b, value))
+                .collect(),
+        )
+    })
+    .collect()
 }
 
+/// At every prefix of a drawn tree history, delivered as authored, the indexed read agrees with the topology:
+/// each placement's position on either side, each parent's children, and each node's point read.
+#[cfg(feature = "testkit")]
 #[test]
-fn indexed_tree_reads_match_topology_at_every_protocol_prefix() {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol")
-        .join("merge/cases/tree");
-    for path in fs::read_dir(directory).unwrap() {
-        let scenario: Scenario =
-            serde_json::from_slice(&fs::read(path.unwrap().path()).unwrap()).unwrap();
-        for delivery in &scenario.deliveries {
-            let mut engine = Engine::new(&scenario.epoch, &scenario.containers).unwrap();
-            for id in delivery {
-                let group = scenario
-                    .groups
-                    .iter()
-                    .find(|group| &group.id == id)
-                    .unwrap();
-                engine.deliver(group).unwrap();
-                for slot in engine.slots.values() {
-                    let KindState::Tree(state) = &slot.out else {
-                        continue;
-                    };
-                    let topology = state.topology();
-                    let read = state.read();
-                    for (parent, order) in &topology.placement_order {
-                        let mut before = 0;
-                        let mut checked = std::collections::HashSet::new();
-                        for (anchor, visible) in order {
-                            if checked.insert(anchor) {
-                                assert_eq!(
-                                    read.position(*parent, anchor, PositionAffinity::Right),
-                                    Some(before),
-                                    "{} {id} {anchor}",
-                                    scenario.name
-                                );
-                                assert_eq!(
-                                    read.position(*parent, anchor, PositionAffinity::Left),
-                                    Some(before + usize::from(*visible)),
-                                    "{} {id} {anchor}",
-                                    scenario.name
-                                );
-                            }
-                            before += usize::from(*visible);
+fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
+    use crate::testkit::History;
+    use hegel::TestCase;
+    hegel::Hegel::new(|tc: TestCase| {
+        let steps = drawn(&tc);
+        let mut engine = Engine::new(
+            "0",
+            &[Container {
+                id: String::new(),
+                kind: ContainerKind::Tree,
+            }],
+        )
+        .unwrap();
+        for frame in History::new(ContainerKind::Tree)
+            .author(&steps)
+            .into_iter()
+            .flatten()
+        {
+            engine
+                .deliver(&crate::decode_group(&frame).unwrap())
+                .unwrap();
+            for slot in engine.slots.values() {
+                let KindState::Tree(state) = &slot.out else {
+                    continue;
+                };
+                let topology = state.topology();
+                let read = state.read();
+                for (parent, order) in &topology.placement_order {
+                    let mut before = 0;
+                    let mut checked = std::collections::HashSet::new();
+                    for (anchor, visible) in order {
+                        if checked.insert(anchor) {
+                            assert_eq!(
+                                read.position(*parent, anchor, PositionAffinity::Right),
+                                Some(before),
+                                "{anchor}"
+                            );
+                            assert_eq!(
+                                read.position(*parent, anchor, PositionAffinity::Left),
+                                Some(before + usize::from(*visible)),
+                                "{anchor}"
+                            );
                         }
+                        before += usize::from(*visible);
                     }
-                    for parent in
-                        std::iter::once(None).chain(topology.inserts.keys().copied().map(Some))
-                    {
-                        let expected: Vec<_> = read
-                            .entries
-                            .iter()
-                            .filter(|entry| entry.parent_node_id.as_deref() == parent)
-                            .collect();
-                        assert_eq!(
-                            read.list(parent, 0).collect::<Vec<_>>(),
-                            expected,
-                            "{} {id}",
-                            scenario.name
-                        );
-                        for entry in &expected {
-                            if let Some(node) = &entry.production_node_id {
-                                assert_eq!(read.get(node), Some(*entry));
-                            }
+                }
+                for parent in
+                    std::iter::once(None).chain(topology.inserts.keys().copied().map(Some))
+                {
+                    let expected: Vec<_> = read
+                        .entries
+                        .iter()
+                        .filter(|entry| entry.parent_node_id.as_deref() == parent)
+                        .collect();
+                    assert_eq!(
+                        read.list(parent, 0).collect::<Vec<_>>(),
+                        expected,
+                        "{parent:?}"
+                    );
+                    for entry in &expected {
+                        if let Some(node) = &entry.production_node_id {
+                            assert_eq!(read.get(node), Some(*entry));
                         }
                     }
                 }
             }
         }
-    }
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(200)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 #[test]

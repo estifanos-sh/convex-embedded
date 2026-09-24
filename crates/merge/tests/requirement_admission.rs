@@ -1,9 +1,6 @@
 //! Whether a group's requirements hold on the field it lands in, as the device judges its own
-//! group and the host judges a push: `protocol/merge/requirement/admission.json`, which the
-//! TypeScript host replays through `FieldEngine.admit`. `REQUIREMENT_CORPUS_WRITE=1` rewrites the
-//! corpus from the cases below; otherwise the file must equal what they author.
-
-use std::{fs, path::PathBuf};
+//! group, over hand-shaped cases each law needs. The host is held to the device's verdicts on
+//! drawn histories that carry requirements by the parity property.
 
 use merge::protocol::{CanonicalValue, Container, ContainerKind};
 use merge::token::{PositionAffinity, PositionAnchor};
@@ -11,7 +8,6 @@ use merge::{
     bytes::hex, decode_group, decode_requirements, encode_group, AuthoredOperation, Boundary,
     Engine, GroupHeader, Holds, Selector,
 };
-use serde_json::{json, Value};
 
 fn text(value: &str) -> CanonicalValue {
     CanonicalValue::String {
@@ -482,8 +478,7 @@ fn authored(engine: &Engine, index: u8, counter: u64, operations: &[AuthoredOper
 }
 
 #[test]
-fn the_device_judges_every_requirement_case_as_the_corpus_states() {
-    let mut rows = Vec::new();
+fn the_device_judges_every_requirement_case_as_it_states() {
     for case in cases() {
         let mut engine = Engine::new(
             "0",
@@ -493,41 +488,14 @@ fn the_device_judges_every_requirement_case_as_the_corpus_states() {
             }],
         )
         .expect("engine");
-        let mut history = Vec::new();
         for (index, counter, operations) in &case.history {
             let frame = authored(&engine, *index, *counter, operations);
             engine
                 .deliver(&decode_group(&frame).expect("decodes"))
                 .expect("delivers");
-            history.push(hex(&frame));
         }
         let candidate = authored(&engine, 9, 0, &case.candidate);
         let verdict = engine.require(&decode_requirements(&candidate).expect("decodes"));
         assert_eq!(verdict.is_ok(), case.held, "{}", case.name);
-        rows.push(json!({
-            "name": case.name,
-            "kind": case.kind,
-            "history": history,
-            "candidate": hex(&candidate),
-            "expected": if case.held { "placed" } else { "requirementNotHeld" },
-        }));
     }
-    let corpus = serde_json::to_string_pretty(&json!({
-        "description": "Requirements judged on the field a group lands in: each history frame is held, then the candidate is judged. `placed` when every requirement holds, else `requirementNotHeld`.",
-        "cases": rows,
-    }))
-    .expect("json")
-        + "\n";
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol/merge/requirement/admission.json");
-    if std::env::var_os("REQUIREMENT_CORPUS_WRITE").is_some() {
-        fs::write(&path, &corpus).expect("writes");
-    }
-    let held: Value =
-        serde_json::from_str(&fs::read_to_string(&path).expect("corpus")).expect("json");
-    let authored: Value = serde_json::from_str(&corpus).expect("json");
-    assert_eq!(
-        held, authored,
-        "the corpus differs from what its cases author"
-    );
 }

@@ -25,14 +25,24 @@ merge = { path = "../merge", optional = true }
 storage = { path = "../storage" }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 testkit = { path = "../testkit", optional = true }
+mobile = { path = "../mobile", optional = true }
 
 [features]
 # Test-only exports: the equivalence harness, and the counting allocator with its `Heap.read`
 # export for the memory gates' artifact.
-testkit = ["storage/testkit", "dep:merge", "dep:testkit"]
+testkit = [
+  "storage/testkit",
+  "dep:merge",
+  "merge/testkit",
+  "dep:testkit",
+  "remote/testkit",
+  "dep:mobile",
+  "mobile/testkit",
+]
 
 [build-dependencies]
 napi-build = "2"
 
 [dev-dependencies]
+hegeltest = "=0.47.0"
 storage = { path = "../storage", features = ["testkit"] }

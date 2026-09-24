@@ -2,7 +2,6 @@ import { commitTsPlaceholder } from "../../src/runtime/value";
 import { Frame, Update } from "../../src/merge/frame";
 import { knownOf } from "../../src/component/merge/history";
 import { describe, expect, test, vi } from "vitest";
-import { readFileSync } from "node:fs";
 
 /**
  * The fake engine reports what it was fed, so a materialization assertion states exactly which
@@ -127,10 +126,65 @@ import * as fn from "../testkit/registered";
 import { at, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
 import type { Requirement } from "../../src/merge/requirement";
-import { SEED_ACTOR, unhex, lineageKey } from "../../src/merge/identity";
+import {
+  SEED_ACTOR,
+  identityKey,
+  lineageKey,
+  provisionalKey,
+  unhex,
+} from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+
+/**
+ * One inserted row's field, and the settlements that would name its insert ambiguously; its keys
+ * are derived as production derives them, and held to the Rust derivation by the storage lane's
+ * `hegel-derivation` property.
+ */
+const lineageExample = async () => {
+  const tokenIdentifier = "https://issuer.example|user:alpha";
+  const [mutationId, insertOrdinal, table, rowId, field] = [
+    "mutation:alpha",
+    0,
+    "notes",
+    "row-1",
+    "body",
+  ] as const;
+  const identity = unhex((await identityKey(tokenIdentifier)).slice(3));
+  const provisional = unhex(
+    (await provisionalKey(identity, mutationId, insertOrdinal, table, field)).slice(3),
+  );
+  return {
+    tokenIdentifier,
+    mutationId,
+    insertOrdinal,
+    table,
+    rowId,
+    conflictingRowId: "row-2",
+    field,
+    restoredEpoch: 7,
+    invalidSettlements: [
+      {
+        name: "duplicate inserted row",
+        inserts: [
+          { ordinal: 0, table, id: rowId },
+          { ordinal: 1, table, id: rowId },
+        ],
+        error: "merge settlement inserts must identify unique rows.",
+      },
+      {
+        name: "noncanonical insert ordinal",
+        inserts: [{ ordinal: 1, table, id: rowId }],
+        error: "merge settlement insert ordinals must match their array positions.",
+      },
+    ],
+    expected: {
+      finalKey: await lineageKey({ kind: "final", table, rowId, field }),
+      provisionalKey: await lineageKey({ kind: "provisional", digest: provisional }),
+    },
+  };
+};
 
 /** Restores schedule their field's collection; these tests run no scheduled work. */
 const scheduler = { runAfter: async () => undefined };
@@ -1102,10 +1156,7 @@ describe("merge verification engine", () => {
   });
 
   test("persists derived hosted lineages and reconciles each provisional identity once", async () => {
-    const fixtureBytes = readFileSync(
-      new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
-    );
-    const fixture = JSON.parse(fixtureBytes.toString("utf8"));
+    const fixture = await lineageExample();
     for (const inserted of [false, true]) {
       const store = database({});
       const ctx = {
@@ -1195,12 +1246,7 @@ describe("merge verification engine", () => {
     }
   });
   test("rejects ambiguous or noncanonical settlement insert ordinals atomically", async () => {
-    const fixture = JSON.parse(
-      readFileSync(
-        new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
-        "utf8",
-      ),
-    );
+    const fixture = await lineageExample();
     const effect = {
       ...(await commitEffect({
         effectId: "lineage:ambiguous",
@@ -1244,12 +1290,7 @@ describe("merge verification engine", () => {
     }
   });
   test("rejects lineage epoch rollback and overflow without patching", async () => {
-    const fixture = JSON.parse(
-      readFileSync(
-        new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
-        "utf8",
-      ),
-    );
+    const fixture = await lineageExample();
     const lineage = {
       _id: "lineage:1",
       _creationTime: 1,

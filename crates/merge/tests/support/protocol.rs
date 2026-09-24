@@ -31,41 +31,6 @@ impl fmt::Display for FixtureError {
 
 impl std::error::Error for FixtureError {}
 
-/// Every `.json` fixture under `protocol/merge/{directory}`, relative to the corpus root and in
-/// UTF-8 byte order, so every reader walks one corpus in one order.
-pub(crate) fn fixtures(directory: &str) -> Vec<String> {
-    fn walk(root: &std::path::Path, at: &std::path::Path, out: &mut Vec<String>) {
-        for entry in
-            std::fs::read_dir(at).unwrap_or_else(|error| panic!("{}: {error}", at.display()))
-        {
-            let path = entry.expect("corpus entry").path();
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-            {
-                let relative = path.strip_prefix(root).expect("corpus path");
-                out.push(
-                    relative
-                        .to_str()
-                        .expect("UTF-8 corpus path")
-                        .replace('\\', "/"),
-                );
-            }
-        }
-    }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/merge");
-    let mut out = Vec::new();
-    walk(&root, &root.join(directory), &mut out);
-    out.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
-    assert!(
-        !out.is_empty(),
-        "protocol/merge/{directory} has no fixtures"
-    );
-    out
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Scenario {

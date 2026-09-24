@@ -4,8 +4,8 @@
  * scoped to it.
  *
  * Everything here is a pure function of the delivered groups, so two replicas holding the same set
- * agree whatever order they received it in. That is the property the semantic corpus exists to
- * check, and it is why nothing in this module reads a clock, a delivery index, or an arrival order.
+ * agree whatever order they received it in. That is the property the Hegel parity and convergence
+ * laws check, and it is why nothing in this module reads a clock, a delivery index, or an arrival order.
  *
  * Ordered kinds share one rule: a placement's children hang off it by anchor, siblings sort by
  * descending priority, and the walk is depth-first from the absent anchor. That is what makes two

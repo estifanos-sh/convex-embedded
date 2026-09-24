@@ -12,6 +12,12 @@ exclude_globs = [
   "**/_generated/**",
   "**/contract/generated.*",
   "**/*_tests.rs",
+  # Test harness behind the `testkit` feature, which no shipped artifact enables: the drawn-history
+  # interpreter and the envelope and napi hooks the Hegel properties read through. They are judged
+  # by those properties, not by mutating them.
+  "crates/*/src/testkit.rs",
+  "crates/storage/src/store/testkit.rs",
+  "crates/storage/src/field/corpus.rs",
 ]
 exclude_re = [
   # Test-only work counter: under test it feeds the author scale gate, a release-scale cost gate

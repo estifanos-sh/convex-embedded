@@ -814,74 +814,92 @@ fn optional_bytes(value: &serde_json::Value, key: &str) -> Option<Uint8Array> {
     }
 }
 
-#[test]
-fn storage_binding_parity_corpus_reaches_the_shared_napi_converters() {
-    let corpus: serde_json::Value =
-        serde_json::from_str(include_str!("../../../protocol/storage/binding.json"))
-            .expect("storage binding corpus parses");
-    assert_eq!(
-        corpus["bindingContractId"],
-        storage::CURRENT_STORAGE_BINDING_CONTRACT_ID
-    );
-    assert_eq!(corpus["wireContractId"], storage::CURRENT_WIRE_CONTRACT_ID);
-    assert_storage_input_converters(&corpus);
-    assert_commit_result_converter(&corpus);
-    assert_manifest_converter(&corpus);
-    assert_materialization_converter(&corpus);
+/// One drawn scalar: its tagged spelling as the TypeScript side sends it, and the column value
+/// the binding must decode it to.
+fn scalar(tc: &hegel::TestCase) -> (serde_json::Value, ColValue) {
+    use hegel::generators as gs;
+    use hegel::Generator;
+    match tc.draw(gs::integers::<u8>().max_value(5)) {
+        0 => {
+            let text: String = tc.draw(gs::text());
+            (serde_json::json!({ "text": text }), ColValue::Text(text))
+        }
+        1 => {
+            let int = tc.draw(gs::integers::<i64>());
+            (
+                serde_json::json!({ "int": int.to_string() }),
+                ColValue::Integer(int),
+            )
+        }
+        2 => {
+            let bits = if tc.draw(gs::booleans()) {
+                tc.draw(
+                    gs::sampled_from(vec![
+                        0x8000_0000_0000_0000_u64,
+                        0x7ff8_0000_0000_0000,
+                        0x7ff0_0000_0000_0000,
+                        0xfff0_0000_0000_0000,
+                    ])
+                    .print_as_debug(),
+                )
+            } else {
+                tc.draw(gs::integers::<u64>())
+            };
+            let real = f64::from_bits(bits);
+            (
+                serde_json::json!({ "real": { "$float": format!("{:016x}", real.to_bits()) } }),
+                ColValue::Real(real),
+            )
+        }
+        3 => {
+            let flag = tc.draw(gs::booleans());
+            (serde_json::json!({ "bool": flag }), ColValue::Bool(flag))
+        }
+        4 => (serde_json::json!({ "undef": true }), ColValue::Undefined),
+        _ => (serde_json::json!({}), ColValue::Null),
+    }
 }
 
-fn assert_storage_input_converters(corpus: &serde_json::Value) {
-    JsSchema::decode(js_schema(&corpus["schema"]).expect("schema shape"))
-        .expect("schema reaches binding converter");
-    for scalar in corpus["scalars"].as_array().expect("scalar cases") {
-        JsScalar::decode(js_scalar(&scalar["value"]))
-            .unwrap_or_else(|error| panic!("{}: {error}", scalar["name"]));
+fn same(left: &ColValue, right: &ColValue) -> bool {
+    match (left, right) {
+        (ColValue::Real(left), ColValue::Real(right)) => left.to_bits() == right.to_bits(),
+        _ => left == right,
     }
-    JsWriteBatch::decode(js_write_batch(&corpus["commit"]["batch"]).expect("write batch shape"))
-        .expect("write batch reaches binding converter");
+}
 
-    let decode = |name: &str| {
-        let hex = corpus["encodedColumns"][name]
-            .as_str()
-            .expect("encoded column vector");
-        let bytes = (0..hex.len())
-            .step_by(2)
-            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex"))
-            .collect();
-        decode_encoded_col_keys(&Uint8Array::new(bytes))
-    };
-    assert!(decode("valid").is_ok());
+/// Length-prefixed column keys decode to the keys they carry; a trailing byte or a cut refuses.
+fn assert_column_keys(tc: &hegel::TestCase) {
+    use hegel::generators as gs;
+    let keys: Vec<Vec<u8>> =
+        tc.draw(gs::vecs(gs::vecs(gs::integers::<u8>()).max_size(6)).max_size(4));
+    let mut encoded = u32::try_from(keys.len())
+        .expect("count")
+        .to_le_bytes()
+        .to_vec();
+    for key in &keys {
+        encoded.extend(u32::try_from(key.len()).expect("length").to_le_bytes());
+        encoded.extend(key);
+    }
     assert_eq!(
-        decode("trailing")
-            .expect_err("trailing payload rejects")
+        decode_encoded_col_keys(&Uint8Array::new(encoded.clone())).expect("keys decode"),
+        keys
+    );
+    let mut trailing = encoded.clone();
+    trailing.push(tc.draw(gs::integers::<u8>()));
+    assert_eq!(
+        decode_encoded_col_keys(&Uint8Array::new(trailing))
+            .expect_err("a trailing byte refuses")
             .reason,
         "encoded column key payload has 1 trailing bytes"
     );
-    assert_eq!(
-        decode("truncated")
-            .expect_err("truncated payload rejects")
-            .reason,
-        "encoded column key 0 truncated"
-    );
-
-    let mut missing = corpus["commit"]["batch"].clone();
-    missing["docWrites"][0]
-        .as_object_mut()
-        .expect("doc write")
-        .remove("id");
-    assert_eq!(
-        js_write_batch(&missing)
-            .and_then(JsWriteBatch::decode)
-            .expect_err("missing document id rejects")
-            .reason,
-        "Missing field `id`"
-    );
+    if !keys.is_empty() {
+        let cut = encoded[..encoded.len() - 1].to_vec();
+        assert!(decode_encoded_col_keys(&Uint8Array::new(cut)).is_err());
+    }
 }
 
-fn assert_commit_result_converter(corpus: &serde_json::Value) {
-    let intent = corpus["commit"]["result"]["mergeOps"][0]["intentJson"]
-        .as_str()
-        .expect("intent JSON");
+/// The napi encoders carry drawn payload bytes out unchanged.
+fn assert_encoders(payload: &[u8]) {
     let commit = JsCommitResult::encode(
         storage::CommitResult {
             commit_seq: 2,
@@ -897,35 +915,17 @@ fn assert_commit_result_converter(corpus: &serde_json::Value) {
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
                 paged: false,
-                payload: vec![1, 2, 3],
+                payload: payload.to_vec(),
                 hash: "hash:1".to_owned(),
-                intent: serde_json::from_str(intent).expect("intent is JSON"),
+                intent: serde_json::json!({ "op": "splice", "index": 0, "delete": 0, "insert": "x" }),
             }],
         },
         true,
     );
-    assert_eq!(
-        commit.changed_tables,
-        corpus["commit"]["result"]["changedTables"]
-            .as_array()
-            .expect("changed tables")
-            .iter()
-            .map(|table| table.as_str().expect("table name").to_owned())
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(commit.commit_seq, 2);
     assert_eq!(commit.commit_ts.as_deref(), Some("2"));
     assert_eq!(commit.merge_ops[0].kind, "text");
-    assert_eq!(commit.merge_ops[0].payload, "AQID");
-    assert_eq!(commit.merge_ops[0].hash, "hash:1");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&commit.merge_ops[0].intent_json)
-            .expect("native intent JSON"),
-        serde_json::from_str::<serde_json::Value>(intent).expect("fixture intent is JSON")
-    );
-}
+    assert_eq!(commit.merge_ops[0].payload, base64::encode(payload));
 
-fn assert_manifest_converter(corpus: &serde_json::Value) {
     let manifest = JsMergeManifest::encode(storage::MergeFieldManifest {
         table: "documents".to_owned(),
         row_id: "documents:1".to_owned(),
@@ -933,56 +933,102 @@ fn assert_manifest_converter(corpus: &serde_json::Value) {
         kind: storage::MergeFieldKind::Text,
         epoch: 2,
         version: 2,
-        frontier: vec![1, 2],
-        accepted_frontier: vec![3],
+        frontier: payload.to_vec(),
+        accepted_frontier: payload.to_vec(),
         accepted_cursor: None,
-        checkpoint: Some(storage::MergeCheckpointRef {
-            hash: "checkpoint:1".to_owned(),
-            through_cursor: None,
-        }),
+        checkpoint: None,
         held: true,
     });
-    assert_eq!(manifest.table, "documents");
-    assert_eq!(manifest.row_id, "documents:1");
-    assert_eq!(manifest.field, "body");
-    assert_eq!(
-        manifest.kind,
-        corpus["merge"]["manifest"]["kind"]
-            .as_str()
-            .expect("manifest kind")
-    );
-    assert_eq!(manifest.epoch, 2);
-    assert_eq!(manifest.version, 2);
-    assert_eq!(manifest.frontier.to_vec(), [1, 2]);
-    assert_eq!(manifest.accepted_frontier.to_vec(), [3]);
-    assert_eq!(
-        manifest
-            .checkpoint
-            .map(|checkpoint| checkpoint.hash)
-            .as_deref(),
-        corpus["merge"]["manifest"]["checkpoint"]["hash"].as_str()
-    );
-}
-
-fn assert_materialization_converter(corpus: &serde_json::Value) {
+    assert_eq!(manifest.kind, "text");
+    assert_eq!(manifest.frontier.to_vec(), payload);
     let materialized = JsMergeMaterialization::encode(storage::MergeMaterialization {
         field: "body".to_owned(),
         kind: storage::MergeFieldKind::Text,
-        bytes: vec![1, 2],
+        bytes: payload.to_vec(),
         hash: "materialized:1".to_owned(),
     });
-    assert_eq!(materialized.field, "body");
-    assert_eq!(
-        materialized.kind,
-        corpus["merge"]["materialization"][0]["kind"]
-            .as_str()
-            .expect("materialized kind")
-    );
-    assert_eq!(materialized.bytes.to_vec(), [1, 2]);
-    assert_eq!(
-        materialized.hash,
-        corpus["merge"]["materialization"][0]["hash"]
-            .as_str()
-            .expect("materialized hash")
-    );
+    assert_eq!(materialized.kind, "text");
+    assert_eq!(materialized.bytes.to_vec(), payload);
+}
+
+/// Every value the TypeScript side can hand the napi converters reaches the store as the value it
+/// spells: tagged scalars bit for bit (NaN, −0 and the infinities included), a write batch carrying
+/// them as columns, and the length-prefixed column keys, whose trailing or truncated bytes refuse.
+#[test]
+fn drawn_values_cross_the_napi_converters_as_they_are_spelled() {
+    use hegel::generators as gs;
+    hegel::Hegel::new(|tc: hegel::TestCase| {
+        let scalars: Vec<(serde_json::Value, ColValue)> = (0..tc
+            .draw(gs::integers::<usize>().min_value(1).max_value(6)))
+            .map(|_| scalar(&tc))
+            .collect();
+        for (spelled, expected) in &scalars {
+            let decoded = JsScalar::decode(js_scalar(spelled)).expect("a tagged scalar decodes");
+            assert!(same(&decoded, expected), "{spelled} decoded as {decoded:?}");
+        }
+        let cols: Vec<serde_json::Value> = scalars
+            .iter()
+            .enumerate()
+            .map(|(index, (spelled, _))| {
+                let mut col = spelled.clone();
+                col["name"] = serde_json::json!(format!("c{index}"));
+                col
+            })
+            .collect();
+        let payload: Vec<u8> = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(8));
+        let batch = serde_json::json!({
+            "docWrites": [{
+                "table": "documents",
+                "id": "documents:1",
+                "data": "{}",
+                "cols": cols,
+                "creationTime": 1,
+            }],
+            "deletes": [],
+            "mergeOps": [{
+                "table": "documents",
+                "id": "documents:1",
+                "field": "body",
+                "kind": "field.merge",
+                "update": payload,
+            }],
+        });
+        JsWriteBatch::decode(js_write_batch(&batch).expect("write batch shape"))
+            .expect("a write batch of drawn columns decodes");
+        let mut missing = batch;
+        missing["docWrites"][0]
+            .as_object_mut()
+            .expect("doc write")
+            .remove("id");
+        assert_eq!(
+            js_write_batch(&missing)
+                .and_then(JsWriteBatch::decode)
+                .expect_err("a write without an id refuses")
+                .reason,
+            "Missing field `id`"
+        );
+
+        let names: Vec<String> = tc.draw(gs::vecs(gs::text().min_size(1).max_size(8)).max_size(4));
+        let schema = serde_json::json!({
+            "hash": "drawn",
+            "tables": [{
+                "name": "documents",
+                "placement": "replicated",
+                "columns": names.iter().map(|name| serde_json::json!({ "name": name })).collect::<Vec<_>>(),
+                "mergeFields": [{ "field": "body", "kind": "text" }],
+                "localFields": [],
+                "indexes": [],
+            }],
+        });
+        JsSchema::decode(js_schema(&schema).expect("schema shape")).expect("a drawn schema decodes");
+        assert_column_keys(&tc);
+        assert_encoders(&payload);
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(200)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }

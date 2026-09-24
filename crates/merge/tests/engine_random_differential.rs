@@ -821,20 +821,18 @@ fn collect_tree_nodes(
     here
 }
 
-/// Seeds whose generated histories are frozen as shared protocol cases.
+/// Seeds of the generated text-mark histories.
 const GENERATED_TEXT_SEEDS: [u64; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 
 /// The history that split the frozen mark paths (sweep seed 136): an expanding start whose author
-/// saw the scalar before it hidden, frozen with the delivery that once diverged.
+/// saw the scalar before it hidden, with the delivery that once diverged.
 #[test]
-fn a_mark_bounded_by_a_hidden_scalar_is_a_shared_case() {
+fn a_mark_bounded_by_a_hidden_scalar_converges() {
     let mut builder = Builder::text(136);
     for _ in 0..9 {
         builder.group();
     }
     let mut scenario = builder.scenario;
-    scenario.law = "text.marks".to_owned();
-    scenario.name = "an expanding mark start skips a scalar its author saw hidden".to_owned();
     let ids: Vec<String> = scenario
         .groups
         .iter()
@@ -856,37 +854,12 @@ fn a_mark_bounded_by_a_hidden_scalar_is_a_shared_case() {
             scenario.expected
         );
     }
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol/merge/cases/text/marks-hidden-anchor.json");
-    let mut text = serde_json::to_string_pretty(&scenario).expect("json");
-    text.push('\n');
-    if std::env::var_os("MERGE_CASES_WRITE").is_some() {
-        std::fs::write(&path, text).expect("write case");
-    } else {
-        let recorded = std::fs::read_to_string(&path).expect("hidden-anchor case");
-        assert_eq!(
-            serde_json::from_str::<Value>(&recorded).expect("json"),
-            serde_json::to_value(&scenario).expect("json")
-        );
-    }
 }
 
-/// Generated text-mark histories frozen as protocol cases, so every engine and every read path is
-/// held to one rendering of marks over concurrency, retraction and hidden groups rather than only
-/// to its own convergence. `MERGE_CASES_WRITE=1` rewrites them after a deliberate change.
+/// Generated text-mark histories reach one rendering over three delivery orders each.
 #[test]
-fn generated_text_mark_cases_are_what_the_engine_renders() {
-    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol/merge/cases/text");
-    let seeds = std::env::var("MERGE_CASES_SEEDS").map_or_else(
-        |_| GENERATED_TEXT_SEEDS.to_vec(),
-        |list| {
-            list.split(',')
-                .map(|seed| seed.parse().expect("seed"))
-                .collect()
-        },
-    );
-    for seed in seeds {
+fn generated_text_mark_histories_converge() {
+    for seed in GENERATED_TEXT_SEEDS {
         let mut builder = Builder::text(seed * 7919);
         builder.admissible = true;
         // Every case is checked under every delivery permutation and prefix, so a case stays at
@@ -895,8 +868,6 @@ fn generated_text_mark_cases_are_what_the_engine_renders() {
             builder.group();
         }
         let mut scenario = builder.scenario;
-        scenario.law = "text.marks".to_owned();
-        scenario.name = format!("generated text marks {seed}");
         let ids: Vec<String> = scenario
             .groups
             .iter()
@@ -912,40 +883,21 @@ fn generated_text_mark_cases_are_what_the_engine_renders() {
                 "seed {seed}"
             );
         }
-        let path = directory.join(format!("marks-generated-{seed:02}.json"));
-        let mut text = serde_json::to_string_pretty(&scenario).expect("json");
-        text.push('\n');
-        if std::env::var_os("MERGE_CASES_WRITE").is_some() {
-            std::fs::write(&path, text).expect("write case");
-        } else {
-            let recorded = std::fs::read_to_string(&path).expect("generated case");
-            assert_eq!(
-                serde_json::from_str::<Value>(&recorded).expect("json"),
-                serde_json::to_value(&scenario).expect("json"),
-                "{}",
-                path.display()
-            );
-        }
     }
 }
 
 const GENERATED_SEEK_SEEDS: [u64; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
-/// The predecessor-seek corpus: concurrent insertions at shared gaps across priorities, split
-/// runs, and hidden or retracted siblings, frozen as protocol cases so every engine path renders
-/// them alike. `MERGE_CASES_WRITE=1` rewrites them after a deliberate change.
+/// Predecessor seeks: concurrent insertions at shared gaps across priorities, split runs, and
+/// hidden or retracted siblings reach one rendering over three delivery orders each.
 #[test]
-fn generated_text_seek_cases_are_what_the_engine_renders() {
-    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../protocol/merge/cases/text");
+fn generated_text_seek_histories_converge() {
     for seed in GENERATED_SEEK_SEEDS {
         let mut builder = Builder::seek(seed * 104_729);
         while builder.scenario.groups.len() < 6 {
             builder.group();
         }
         let mut scenario = builder.scenario;
-        scenario.law = "text.order".to_owned();
-        scenario.name = format!("generated predecessor seek {seed}");
         let ids: Vec<String> = scenario
             .groups
             .iter()
@@ -954,20 +906,6 @@ fn generated_text_seek_cases_are_what_the_engine_renders() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9) | 1);
         scenario.deliveries = (0..3).map(|_| shuffled(&mut rng, &ids)).collect();
         scenario.expected = protocol::evaluate(&scenario, &ids).expect("generated history");
-        let path = directory.join(format!("seek-generated-{seed:02}.json"));
-        let mut text = serde_json::to_string_pretty(&scenario).expect("json");
-        text.push('\n');
-        if std::env::var_os("MERGE_CASES_WRITE").is_some() {
-            std::fs::write(&path, text).expect("write case");
-        } else {
-            let recorded = std::fs::read_to_string(&path).expect("generated case");
-            assert_eq!(
-                serde_json::from_str::<Value>(&recorded).expect("json"),
-                serde_json::to_value(&scenario).expect("json"),
-                "{}",
-                path.display()
-            );
-        }
     }
 }
 

@@ -5,7 +5,6 @@ import type { ContextLeaf } from "../../../src/merge/clock";
 import { Frame } from "../../../src/merge/frame";
 import { unhex } from "../../../src/merge/identity";
 import type { Requirement } from "../../../src/merge/requirement";
-import { bytesFromHex as bytes } from "../../testkit/bytes";
 import {
   ACTOR,
   engineOf,
@@ -15,9 +14,7 @@ import {
   holds,
   LOW,
   operationId,
-  oracle,
   OTHER,
-  refusal,
   THIRD,
 } from "../../testkit/merge/requirement";
 import { at } from "../../testkit/value";
@@ -65,24 +62,6 @@ describe("requirement records", () => {
     };
     expect(new Frame(header, decoded.operations).bytes).toEqual(carrying.bytes);
     expect(Frame.decode(decoded.rekey(3n).bytes).requirements).toEqual([requirement]);
-  });
-
-  test.each(oracle())("agrees with the oracle: $name", ({ frameHex, expected }) => {
-    const source = bytes(frameHex);
-    if (expected.status === "invalid") {
-      expect(refusal(() => Frame.decode(source))).toBe(expected.error);
-      return;
-    }
-    const decoded = Frame.decode(source);
-    expect(decoded.operations).toHaveLength(expected.contributions);
-    const header = {
-      groupId: decoded.groupId,
-      epoch: decoded.epoch,
-      authorContextRoot: unhex(decoded.root),
-      authorContext: decoded.context.leaves,
-      requirements: decoded.requirements,
-    };
-    expect(new Frame(header, decoded.operations).bytes).toEqual(source);
   });
 });
 

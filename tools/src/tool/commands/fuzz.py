@@ -1,7 +1,5 @@
 import argparse
 import hashlib
-import json
-import re
 import struct
 
 from tool.core.budget import Budget
@@ -17,46 +15,26 @@ TARGETS = (
     "cross_index",
     "device_restore",
 )
-HEX = re.compile(r"^(?:[0-9a-f]{2})*$", re.I)
-KEY = re.compile(r"hex|frame|bytes", re.I)
-
-
-def _frames(value: object, key: str, into: list[bytes]) -> None:
-    """Every even-length hex string under a key that names bytes: the frames a fixture spells."""
-    if isinstance(value, str):
-        if KEY.search(key) and HEX.match(value):
-            into.append(bytes.fromhex(value))
-    elif isinstance(value, list):
-        for item in value:
-            _frames(item, key, into)
-    elif isinstance(value, dict):
-        for name, item in value.items():
-            _frames(item, name, into)
 
 
 def _checkpoint(frames: list[bytes]) -> bytes:
     return b"".join(struct.pack(">I", len(frame)) + frame for frame in frames)
 
 
-def corpora(workspace: Workspace) -> dict[str, list[bytes]]:
-    """Seeds per target, from the protocol fixtures, so every run starts from real traffic."""
-    merge = workspace.root / "protocol/merge"
+def corpora(workspace: Workspace, shell: Shell) -> dict[str, list[bytes]]:
+    """Seeds per target: the fixed drawn set of histories, authored in Rust."""
     seeds: list[bytes] = []
-    for path in [
-        *sorted((merge / "production-codec").iterdir()),
-        merge / "invalid/semantic/production.json",
-    ]:
-        _frames(json.loads(path.read_text()), "", seeds)
-    # Each semantic case and inert fixture, as the frames its groups encode to, is one admissible
-    # history; its checkpoint seeds the targets that read pages and publications.
+    # Each drawn history is admissible: its frames seed the decoders, and its checkpoint seeds the
+    # targets that read pages and publications.
+    drawn = shell.read(
+        "cargo", "run", "-q", "-p", "merge", "--features", "testkit", "--example", "drawn"
+    )
     histories: list[bytes] = []
-    for name in ("cases-frames.json", "inert-frames.json"):
-        for entry in json.loads((merge / name).read_text()).values():
-            groups = entry.get("groups") or []
-            if groups:
-                frames = [bytes.fromhex(frame) for frame in groups]
-                seeds += frames
-                histories.append(_checkpoint(frames))
+    for line in drawn.splitlines():
+        frames = [bytes.fromhex(frame) for frame in line.split()]
+        if frames:
+            seeds += frames
+            histories.append(_checkpoint(frames))
     indexed = [b"\0\0\0" + history for history in histories]
     return {
         target: {
@@ -78,7 +56,7 @@ def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
 
 def _fuzz(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
     targets = TARGETS if args.target == "all" else (args.target,)
-    seeds = corpora(workspace)
+    seeds = corpora(workspace, shell)
     fuzz = workspace.root / "crates/fuzz"
     for target in targets:
         corpus = fuzz / "corpus" / target
@@ -102,7 +80,7 @@ def register(commands: Commands) -> None:
     parser = command(
         commands,
         "fuzz",
-        "cargo-fuzz a codec or admission target, seeded from protocol/merge.",
+        "cargo-fuzz a codec or admission target, seeded from the codec vectors and drawn histories.",
         _run,
     )
     parser.add_argument("target", nargs="?", default="all", choices=[*TARGETS, "all"])

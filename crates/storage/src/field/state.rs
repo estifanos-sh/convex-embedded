@@ -20,7 +20,7 @@ use imbl::{
 
 use merge::{
     decode_group, encode_group,
-    protocol::{ContainerKind, Group, Operation as ProtocolOperation},
+    protocol::{Group, Operation as ProtocolOperation},
     AuthoredOperation, Engine, GroupHeader, Refusal,
 };
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
@@ -62,7 +62,7 @@ pub(crate) struct MergeField {
     /// placed in it, kept beside the groups and extended as they arrive. Built on first use, so a
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
     /// while it works copies rather than moves under it.
-    history: RefCell<Option<Arc<AuthorHistory>>>,
+    history: RefCell<Option<Arc<merge::AuthorHistory>>>,
     /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
     /// them rather than off every group; `None` once a counter is not numeric.
     counters: Option<PersistentOrdMap<String, PersistentVector<u64>>>,
@@ -313,10 +313,10 @@ impl MergeField {
     }
 
     /// This field as an author reads it, container by container.
-    pub(crate) fn author_source(&self) -> Arc<AuthorHistory> {
+    pub(crate) fn author_source(&self) -> Arc<merge::AuthorHistory> {
         let mut slot = self.history.borrow_mut();
         Arc::clone(slot.get_or_insert_with(|| {
-            Arc::new(AuthorHistory::from_groups(
+            Arc::new(merge::AuthorHistory::from_groups(
                 self.groups.iter().map(AsRef::as_ref),
             ))
         }))
@@ -786,153 +786,6 @@ impl MergeField {
         let projected = project_container(&observed, ROOT);
         super::project::drop_json_iteratively(observed);
         projected
-    }
-}
-
-/// Every container ever created and, for the ordered kinds, every placement ever authored in
-/// them — retracted and hidden ones included, since a later group may still anchor on them. An
-/// element or node is named by the placement that last placed it, which is what a reader hands
-/// out as its position.
-#[derive(Clone)]
-pub(crate) struct AuthorHistory {
-    kinds: PersistentOrdMap<String, ContainerKind>,
-    sequences: PersistentOrdMap<String, merge::AuthorSequence>,
-    scalars: PersistentOrdMap<String, merge::AuthorText>,
-    trees: PersistentOrdMap<String, merge::AuthorTree>,
-}
-
-impl AuthorHistory {
-    fn from_groups<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Self {
-        let mut history = Self {
-            kinds: PersistentOrdMap::new(),
-            sequences: PersistentOrdMap::new(),
-            scalars: PersistentOrdMap::new(),
-            trees: PersistentOrdMap::new(),
-        };
-        for group in groups {
-            for operation in &group.operations {
-                history.record(operation);
-            }
-        }
-        history
-    }
-
-    fn record(&mut self, operation: &ProtocolOperation) {
-        let position = |id: &Option<String>| id.as_deref().and_then(merge::raw_position);
-        match operation {
-            ProtocolOperation::ContainerCreate { id, kind, .. } => {
-                self.kinds.insert(id.clone(), *kind);
-            }
-            ProtocolOperation::SequenceInsert {
-                id,
-                container_id,
-                element_id,
-                after_position_id,
-                ..
-            }
-            | ProtocolOperation::SequenceMove {
-                id,
-                container_id,
-                element_id,
-                after_position_id,
-                ..
-            } => {
-                let (Some(placement), Some(element)) =
-                    (merge::raw_position(id), merge::raw_position(element_id))
-                else {
-                    return;
-                };
-                self.sequences
-                    .entry(container_id.clone())
-                    .or_default()
-                    .place(position(after_position_id).as_ref(), placement, element);
-            }
-            ProtocolOperation::TextInsert {
-                id,
-                container_id,
-                after_scalar_id,
-                text,
-            } => {
-                let Some(operation) = merge::raw_position(id) else {
-                    return;
-                };
-                let inserted = text
-                    .chars()
-                    .enumerate()
-                    .filter_map(|(offset, _)| merge::raw_scalar_at(&operation, offset));
-                self.scalars
-                    .entry(container_id.clone())
-                    .or_default()
-                    .insert(
-                        after_scalar_id
-                            .as_deref()
-                            .and_then(merge::raw_scalar)
-                            .as_ref(),
-                        inserted,
-                    );
-            }
-            ProtocolOperation::TextRetract {
-                container_id,
-                scalar_ids,
-                ..
-            } => {
-                self.scalars
-                    .entry(container_id.clone())
-                    .or_default()
-                    .retract(
-                        scalar_ids
-                            .iter()
-                            .filter_map(|scalar| merge::raw_scalar(scalar)),
-                    );
-            }
-            ProtocolOperation::TreeInsert {
-                id,
-                container_id,
-                node_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            }
-            | ProtocolOperation::TreeMove {
-                id,
-                container_id,
-                node_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            } => {
-                let (Some(placement), Some(node)) =
-                    (merge::raw_position(id), merge::raw_position(node_id))
-                else {
-                    return;
-                };
-                self.trees.entry(container_id.clone()).or_default().place(
-                    position(parent_node_id),
-                    position(after_position_id).as_ref(),
-                    placement,
-                    node,
-                );
-            }
-            _ => {}
-        }
-    }
-}
-
-impl merge::AuthorSource for AuthorHistory {
-    fn container_kind(&self, container: &str) -> Option<ContainerKind> {
-        self.kinds.get(container).copied()
-    }
-
-    fn scalars(&self, container: &str) -> Option<merge::AuthorText> {
-        self.scalars.get(container).cloned()
-    }
-
-    fn sequence(&self, container: &str) -> Option<merge::AuthorSequence> {
-        self.sequences.get(container).cloned()
-    }
-
-    fn tree(&self, container: &str) -> Option<merge::AuthorTree> {
-        self.trees.get(container).cloned()
     }
 }
 

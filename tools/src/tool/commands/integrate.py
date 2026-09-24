@@ -14,28 +14,6 @@ GENERATED = re.compile(
     r"|browser/coordinator/contract)\.ts|packages/embedded/src/component/_generated/.*"
     r"|Cargo\.lock|pnpm-lock\.yaml)$"
 )
-DIGEST = re.compile(
-    r'(sha256:[0-9a-f]+|"[A-Za-z]*(Contract|Digest|Hash|Id|contract|digest|hash)[A-Za-z]*"\s*:)'
-)
-MARKERS = ("%%%%%%% ", "+++++++ ", "------- ", "\\\\\\\\\\\\\\ ")
-
-
-def digest_only(path: Path) -> bool:
-    """Whether every line inside the file's jj conflict markers is a contract digest or id line."""
-    inside = seen = False
-    for line in path.read_text().splitlines():
-        if line.startswith("<<<<<<< "):
-            inside = True
-        elif line.startswith(">>>>>>> "):
-            inside = False
-        elif inside and not line.startswith(MARKERS):
-            body = line[1:] if line[:1] in "+- " else line
-            if body.strip() in {"", ",", "{", "}", "[", "]"}:
-                continue
-            if not DIGEST.search(body):
-                return False
-            seen = True
-    return seen
 
 
 def conflicts(shell: Shell) -> list[str]:
@@ -87,8 +65,7 @@ def resolve(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Non
         shell.run("jj", "new", change, "--quiet")
         regen, hand = [], []
         for path in conflicts(shell):
-            protocol = re.match(r"^protocol/([^/]+/)?[^/]+\.json$", path)
-            if GENERATED.match(path) or (protocol and digest_only(shell.cwd / path)):
+            if GENERATED.match(path):
                 regen.append(path)
             else:
                 hand.append(path)
@@ -129,9 +106,8 @@ def register(commands: Commands) -> None:
     parser = command(
         commands,
         "resolve",
-        "Resolve a rebased stack bottom-up: regenerate generated files (and protocol fixtures whose "
-        "conflicts are only contract digests) at each conflicted commit; stop at the first "
-        "hand-written conflict and name it.",
+        "Resolve a rebased stack bottom-up: regenerate generated files at each conflicted commit; "
+        "stop at the first hand-written conflict and name it.",
         resolve,
     )
     parser.add_argument("base")

@@ -9,26 +9,19 @@ import { ADMISSION_CODES, Refusal } from "../../../src/merge/refusal";
 import { hex, unhex } from "../../../src/merge/identity";
 import { commitContext, commitRequest, type CommitEffect } from "../commit";
 import { database } from "../database";
-import { readMergeFixture } from "./fixture";
 import * as fn from "../registered";
 import { at, first, text } from "../value";
 
 /**
- * The semantic-invalid corpus's hosted ingest paths — structural commit, fold import, checkpoint
- * import, and restore — and the one judge every path in the equivalence harness is held to: each
- * attempt reaches its case's documented verdict, and the field stays readable whatever it was.
+ * The hosted ingest paths — structural commit, fold import, checkpoint import, and restore — each
+ * judging one attempt after an admitted prefix, and reporting whether it admitted, refused or
+ * deferred it, the typed code of a refusal, and the field before and after.
  *
- * The hosted intent path takes no corpus attempt: an intent is derived from a count, set, splice,
- * or initialize the server itself performs, never from a group a replica sends.
+ * The hosted intent path takes no attempt: an intent is derived from a count, set, splice, or
+ * initialize the server itself performs, never from a group a replica sends.
  */
 
 export type Kind = "doc" | "text" | "count" | "set";
-export type Verdict =
-  | { readonly refused: string }
-  | { readonly deferred: true }
-  | { readonly admitted: "applicable"; readonly idempotent?: true }
-  | { readonly admitted: "inert" | "merged"; readonly reason?: string };
-type Case = { readonly name: string; readonly expected: { readonly verdict: Verdict } };
 export type Production = {
   readonly field: Kind;
   readonly accepted: readonly string[];
@@ -46,22 +39,6 @@ export type Outcome = {
   readonly inert?: readonly string[];
   /** The field reopened from exactly what it holds, where the path can reopen one. */
   readonly reopened?: unknown;
-};
-
-/** The reasons a tree operation holds no place; the field must list each one it admits. */
-const LISTED_REASONS: ReadonlySet<string> = new Set([
-  "structuralIdentityNotLive",
-  "treeCycle",
-  "invalidTextMarkRange",
-]);
-
-const FILES = ["admission.json", "cross-reference-and-authoring.json", "group-structure.json"];
-const production = readMergeFixture<Record<string, Production>>("invalid/semantic/production.json");
-
-const frames = (key: string): Production => {
-  const recorded = production[key];
-  if (recorded === undefined) throw new Error(`${key} has no recorded production frames`);
-  return recorded;
 };
 
 const bytes = (frames: readonly string[]): Uint8Array[] => frames.map(unhex);
@@ -95,7 +72,7 @@ const settled = (error: unknown): Admission =>
     ? "deferred"
     : "refused";
 
-/** The corpus code a refusal carries: a component rejection's, or a codec or admission `Refusal`'s. */
+/** The code a refusal carries: a component rejection's, or a codec or admission `Refusal`'s. */
 export const code = (error: unknown): string | undefined => {
   if (error instanceof ConvexError) {
     const refusal = at(error.data, "refusal");
@@ -133,7 +110,7 @@ async function structuralEffect(frame: Uint8Array, kind: Kind, index: number) {
 
 const rows = [{ table: "documents", rowId: "documents:1", fields: ["body"] }];
 
-/** The corpus pushed through the real structural commit: its prefix, then its attempt. */
+/** A prefix and an attempt pushed through the real structural commit. */
 async function pushed(
   store: ReturnType<typeof database>,
   { field, accepted, attempt }: Production,
@@ -176,7 +153,7 @@ async function pushed(
 }
 
 /**
- * The case's frames carried to epoch zero, where a fresh hosted or device field opens, as a restore
+ * The frames carried to epoch zero, where a fresh hosted or device field opens, as a restore
  * would carry them; a frame too short to name an epoch travels as it is.
  */
 export function carried({ accepted, attempt }: Production): {
@@ -202,7 +179,7 @@ export type Path = {
   readonly run: (production: Production) => Promise<Outcome | string>;
 };
 
-/** The epoch a field holding this corpus case is at: its first frame's. */
+/** The epoch a field holding these frames is at: its first frame's. */
 const fieldEpoch = ({ accepted, attempt }: Production): bigint => {
   const frame = unhex(first([...accepted, ...attempt]));
   return frame.length >= 36 ? new DataView(frame.buffer, frame.byteOffset).getBigUint64(28) : 0n;
@@ -325,49 +302,3 @@ export const hostedPaths: readonly Path[] = [
     },
   },
 ];
-
-/** Why an outcome misses the verdict, or `undefined` when it meets it. */
-export function miss(verdict: Verdict, outcome: Outcome | string): string | undefined {
-  if (typeof outcome === "string") return outcome;
-  if ("reopened" in outcome && JSON.stringify(outcome.reopened) !== JSON.stringify(outcome.after)) {
-    return "the field reopened from what it holds reads differently";
-  }
-  const unchanged = JSON.stringify(outcome.after) === JSON.stringify(outcome.before);
-  const { admission } = outcome;
-  if ("refused" in verdict) {
-    if (admission !== "refused") return `expected refusal ${verdict.refused}, got ${admission}`;
-    if (outcome.code !== undefined && outcome.code !== verdict.refused) {
-      return `expected refusal ${verdict.refused}, got ${outcome.code}`;
-    }
-    return unchanged ? undefined : "refused but the field changed";
-  }
-  if ("deferred" in verdict && admission === "deferred")
-    return unchanged ? undefined : "deferred but the field changed";
-  if (
-    "reason" in verdict &&
-    verdict.reason !== undefined &&
-    LISTED_REASONS.has(verdict.reason) &&
-    admission === "admitted" &&
-    outcome.inert !== undefined &&
-    !outcome.inert.includes(verdict.reason)
-  ) {
-    return `the field lists no ${verdict.reason} operation`;
-  }
-  if ("deferred" in verdict || verdict.admitted === "inert") {
-    if (admission !== "admitted") return `expected admission without effect, got ${admission}`;
-    return unchanged ? undefined : "held without effect expected, but the field changed";
-  }
-  if (admission !== "admitted") return `expected admission, got ${admission}`;
-  if (verdict.admitted === "merged") return undefined;
-  if ("idempotent" in verdict) return unchanged ? undefined : "a replay changed the field";
-  return unchanged ? "admitted but had no effect" : undefined;
-}
-
-/** Every semantic case with its verdict and recorded production frames. */
-export const semanticCases = FILES.flatMap((file) =>
-  readMergeFixture<{ cases: Case[] }>(`invalid/semantic/${file}`).cases.map((entry) => ({
-    key: `${file}/${entry.name}`,
-    verdict: entry.expected.verdict,
-    production: frames(`${file}/${entry.name}`),
-  })),
-);

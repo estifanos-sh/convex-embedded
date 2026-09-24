@@ -172,9 +172,9 @@ enum Durability {
     Fence,
 }
 
-/// One workload of `protocol/storage/crash.json`, which the OPFS sweep in the browser lane runs
-/// against the same names.
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
+/// One named crash workload; the OPFS sweep in the browser lane (`tests/browser/durability.ts`)
+/// runs the same names with the same parameters.
+#[derive(Clone, Copy, Debug)]
 struct Workload {
     durability: Durability,
     commits: i64,
@@ -183,8 +183,7 @@ struct Workload {
     shape: Shape,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
     Plain,
     /// Every third checkpoint is followed by VACUUM.
@@ -207,9 +206,22 @@ impl Shape {
 
 impl Workload {
     fn named(name: &str) -> Self {
-        let mut workloads: std::collections::HashMap<String, Self> =
-            serde_json::from_str(include_str!("../../../protocol/storage/crash.json")).unwrap();
-        workloads.remove(name).unwrap()
+        let (durability, commits, every, shape) = match name {
+            "fence" => (Durability::Fence, 16, 3, Shape::Plain),
+            "full" => (Durability::Full, 16, 3, Shape::Plain),
+            "vacuum" => (Durability::Fence, 18, 2, Shape::Vacuum),
+            "cancel" => (Durability::Fence, 12, 2, Shape::Cancel),
+            "rearrange" => (Durability::Fence, 12, 2, Shape::Rearrange),
+            "async" => (Durability::Fence, 400, 7, Shape::Plain),
+            "refuse" => (Durability::Fence, 9, 3, Shape::Refuse),
+            other => panic!("no crash workload {other}"),
+        };
+        Self {
+            durability,
+            commits,
+            every,
+            shape,
+        }
     }
 }
 

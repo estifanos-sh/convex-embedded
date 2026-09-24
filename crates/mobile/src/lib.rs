@@ -10,6 +10,8 @@ mod host;
 mod jni;
 mod model;
 mod remote;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod wire;
 
 pub use ffi::{

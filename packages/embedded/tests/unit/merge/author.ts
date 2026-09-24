@@ -1,55 +1,7 @@
-import { decodeValue } from "../../testkit/merge/codec.js";
-import { readMergeFixture } from "../../testkit/merge/fixture.js";
-import { bytesFromHex } from "../../testkit/bytes.js";
-
 import { describe, expect, it } from "vitest";
 
 import { Frame, decodePrelude } from "../../../src/merge/frame.js";
 import { hex } from "../../../src/merge/identity.js";
-import { OPERATION_TYPES, decodeAuthored, encodeAuthored } from "../../../src/merge/operation.js";
-import { ByteReader } from "../../../src/merge/bytes.js";
-import { encodeValue } from "../../../src/merge/value.js";
-
-const operations = readMergeFixture<{
-  cases: { name: string; inputHex: string; expected: { status: string; type?: string } }[];
-}>("production-codec/operation.json");
-const values = readMergeFixture<{
-  cases: { name: string; inputHex: string; expected: { status: string } }[];
-}>("production-codec/value.json");
-const valid = <T extends { expected: { status: string } }>(all: T[]): T[] =>
-  all.filter((each) => each.expected.status === "valid");
-
-describe("the operation encoder is the decoder's own grammar", () => {
-  for (const scenario of valid(operations.cases)) {
-    it(`re-encodes ${scenario.name} byte for byte`, () => {
-      const decoded = decodeAuthored(new ByteReader(bytesFromHex(scenario.inputHex)));
-      expect(decoded.type).toBe(scenario.expected.type);
-      expect(hex(encodeAuthored(decoded))).toBe(scenario.inputHex);
-    });
-  }
-
-  it("covers every operation type the wire defines", () => {
-    const seen = new Set(
-      valid(operations.cases)
-        .map((each) => each.expected.type)
-        .filter((type): type is string => type !== undefined),
-    );
-    expect([...seen].sort((left, right) => left.localeCompare(right))).toEqual(
-      [...OPERATION_TYPES].sort((left, right) => left.localeCompare(right)),
-    );
-  });
-});
-
-describe("the value encoder is the decoder's own grammar", () => {
-  for (const scenario of valid(values.cases)) {
-    it(`re-encodes ${scenario.name} byte for byte`, () => {
-      const decoded = decodeValue(bytesFromHex(scenario.inputHex));
-      expect(decoded.status).toBe("valid");
-      if (decoded.status !== "valid") return;
-      expect(hex(encodeValue(decoded.value))).toBe(scenario.inputHex);
-    });
-  }
-});
 
 describe("authoring one atomic group", () => {
   const header = {

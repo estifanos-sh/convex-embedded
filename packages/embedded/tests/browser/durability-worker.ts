@@ -1,8 +1,8 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /**
  * Dedicated worker for the OPFS crash-image sweep. It records every write, truncate, and flush the
- * WASM store issues through its OPFS sync access handles while it runs a workload of
- * `protocol/storage/crash.json`, and from that log derives the image a crash would leave:
+ * WASM store issues through its OPFS sync access handles while it runs one named workload of
+ * `durability.ts`, and from that log derives the image a crash would leave:
  *
  * - a kill at operation `i` keeps every write and truncate before `i` (OPFS writes land when the
  *   call returns, so a dead worker leaves exactly those);
@@ -37,7 +37,7 @@ interface Document {
   updatedAt: number;
 }
 
-/** The spellings of `shape` in `protocol/storage/crash.json`, shared with the native sweep. */
+/** The spellings of a workload's `shape`, shared with the native sweep. */
 export type Shape = "plain" | "vacuum" | "rearrange" | "cancel" | "refuse";
 
 export interface Workload {

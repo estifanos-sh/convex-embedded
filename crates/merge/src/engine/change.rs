@@ -1283,14 +1283,9 @@ fn production_actors(engine: &Engine) -> ChangeActors {
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
 
     use super::*;
-    use crate::change::{
-        BaselineOrigin, BaselineTag, OrdinaryKindTag, OrdinaryOrigin, OriginSource, RecoveryOrigin,
-        RecoveryTag, RefusalRemoveTag, RestoreOrigin, RestoreTag, VisibilityKindTag,
-        VisibilityOrigin,
-    };
+    use crate::change::{OrdinaryKindTag, OrdinaryOrigin, OriginSource};
     use crate::protocol::{Container, ContainerOwner, Group, Operation, TextMarkAffinity};
 
     const ACTOR: &str = "a11ce00000000000000000000000000a";
@@ -2445,80 +2440,6 @@ mod tests {
         let overflow = derive(&before, &large, ordinary(1));
         assert_eq!(overflow.len(), 1);
         assert!(matches!(overflow[0], ChangeItem::Reset(_)));
-    }
-
-    #[test]
-    fn every_registered_origin_variant_is_representable() {
-        #[derive(Deserialize)]
-        struct Fixture {
-            change: FixtureChange,
-        }
-        #[derive(Deserialize)]
-        struct FixtureChange {
-            actions: Vec<FixtureAction>,
-        }
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct FixtureAction {
-            source: String,
-            group_kind: Option<String>,
-        }
-        let fixture: Fixture = serde_json::from_str(include_str!(
-            "../../../../protocol/merge/binding/behavior.json"
-        ))
-        .expect("behavior fixture");
-        let registered = fixture
-            .change
-            .actions
-            .iter()
-            .map(|action| (action.source.as_str(), action.group_kind.as_deref()))
-            .collect::<BTreeSet<_>>();
-        assert!(registered.contains(&("authoring", Some("ordinary"))));
-        assert!(registered.contains(&("import", Some("ordinary"))));
-        assert!(registered.contains(&("authoring", Some("visibility"))));
-        assert!(registered.contains(&("import", Some("visibility"))));
-        assert!(registered.contains(&("recovery", None)));
-        assert!(registered.contains(&("restore", None)));
-        let origins = [
-            ChangeOrigin::Ordinary(OrdinaryOrigin {
-                source: OriginSource::Authoring,
-                group_kind: OrdinaryKindTag::Ordinary,
-                group_id: format!("{ACTOR}:1"),
-            }),
-            ChangeOrigin::Ordinary(OrdinaryOrigin {
-                source: OriginSource::Import,
-                group_kind: OrdinaryKindTag::Ordinary,
-                group_id: format!("{ACTOR}:1"),
-            }),
-            ChangeOrigin::Visibility(VisibilityOrigin {
-                source: OriginSource::Authoring,
-                group_kind: VisibilityKindTag::Visibility,
-                group_id: format!("{ACTOR}:1"),
-                target_group_id: format!("{OTHER}:1"),
-                visible: false,
-            }),
-            ChangeOrigin::Visibility(VisibilityOrigin {
-                source: OriginSource::Import,
-                group_kind: VisibilityKindTag::Visibility,
-                group_id: format!("{ACTOR}:1"),
-                target_group_id: format!("{OTHER}:1"),
-                visible: true,
-            }),
-            ChangeOrigin::Recovery(RecoveryOrigin {
-                tag: RecoveryTag::Recovery,
-                group_id: format!("{ACTOR}:1"),
-                action: RefusalRemoveTag::RefusalRemove,
-            }),
-            ChangeOrigin::Restore(RestoreOrigin {
-                tag: RestoreTag::Restore,
-                previous_epoch: "1".to_owned(),
-                epoch: "2".to_owned(),
-            }),
-            ChangeOrigin::Baseline(BaselineOrigin {
-                tag: BaselineTag::Baseline,
-            }),
-        ];
-        assert_eq!(origins.len(), 7);
     }
 
     fn type_name(item: &ChangeItem) -> &'static str {

@@ -5,8 +5,8 @@
 //! silently disagrees with every other implementation of the protocol. Spelling each string
 //! exactly once turns that class of mistake into a name that either resolves or does not compile.
 //!
-//! The strings themselves are normative: they are the ones `protocol/merge` registers, and
-//! changing one here changes the wire.
+//! The strings themselves are normative: changing one here changes the wire, and the wire
+//! contract's fingerprint of the drawn set rotates with it.
 
 use sha2::{Digest, Sha256};
 

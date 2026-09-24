@@ -32,9 +32,8 @@ export function refuse(code: string, meter?: ValueMeter): never {
 }
 
 /**
- * Why an append was refused: a law in the semantic corpus's vocabulary
- * (`protocol/merge/invalid/semantic`), a frame no decoder reads, or bytes the application did not
- * authorize. Every ingest path answers the same attempt with the same code, and a rejected
+ * Why an append was refused: an admission law, a frame no decoder reads, or bytes the application
+ * did not authorize. Every ingest path answers the same attempt with the same code, and a rejected
  * settlement carries it as its durable disposition.
  */
 export const ADMISSION_CODES = [

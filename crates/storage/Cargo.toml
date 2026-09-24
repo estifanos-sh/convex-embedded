@@ -45,7 +45,9 @@ getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 uuid = { version = "1", features = ["rng-getrandom"] }
 
 [dev-dependencies]
-# Test-only: the merge engine's work counters, for cost gates in this crate's own tests.
+hegeltest = "=0.47.0"
+# Test-only: the merge engine's work counters, for cost gates in this crate's own tests, and the
+# drawn histories its laws read.
 merge = { path = "../merge", features = ["testkit"] }
 testkit = { path = "../testkit" }
 # The crate's own tests take their store paths from its testkit.

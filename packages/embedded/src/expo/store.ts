@@ -27,7 +27,7 @@ import type { NativeStoreObject } from "./runtime";
 /**
  * The artifact table over the mobile bridge: every operation crosses as `invoke(path, args)`
  * where `path` is its receiver path in the table, and the native side dispatches on that same
- * path. `protocol/embedded.json` declares the paths; the generated Rust dispatch and
+ * path. `MOBILE_DECLARATION` declares the paths; the generated Rust dispatch and
  * {@link MobileOperation} hold both sides to that one list.
  */
 export class ExpoBinding implements NativeBinding {

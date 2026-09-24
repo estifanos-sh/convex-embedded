@@ -1,11 +1,9 @@
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use merge::engine::MaterializedTextScalar;
 use merge::protocol::{Container, ContainerKind, Group, Operation};
 use merge::Engine;
-use serde_json::Value;
 
 use super::{encode, runs, PageDigest, PageStore, TextRoot};
 use crate::field::MergeField;
@@ -77,47 +75,75 @@ fn agree(engine: &Engine, container: &str) {
     }
 }
 
-/// Every semantic case's text, rendered from its production frames on the device, reads the same
-/// through the projection as through the materialized engine: the equivalence harness is the
-/// oracle.
+/// Any drawn text or doc history, admitted on the device as authored, reads every text the
+/// same through its pages as through the materialized engine.
 #[test]
-fn every_protocol_text_reads_the_same_through_its_pages() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/merge/cases-frames.json");
-    let cases: Value = serde_json::from_slice(&std::fs::read(path).expect("frames")).expect("json");
-    let mut checked = 0;
-    for (name, case) in cases.as_object().expect("cases") {
-        let Some(frames) = case["groups"].as_array() else {
-            continue;
-        };
-        let kind: MergeFieldKind =
-            serde_json::from_value(case["field"].clone()).expect("field kind");
+fn every_drawn_text_reads_the_same_through_its_pages() {
+    use hegel::{generators as gs, tuples, Generator, TestCase};
+    use merge::testkit::{Edit, History, Step};
+    hegel::Hegel::new(|tc: TestCase| {
+        let (kind, root) = tc.draw(
+            gs::sampled_from(vec![
+                (MergeFieldKind::Text, ContainerKind::Text),
+                (MergeFieldKind::Doc, ContainerKind::Map),
+            ])
+            .print_as_debug(),
+        );
+        let steps: Vec<Step> = tc
+            .draw(
+                gs::vecs(tuples!(
+                    gs::integers::<u8>(),
+                    gs::integers::<u8>(),
+                    gs::vecs(tuples!(
+                        gs::integers::<u8>(),
+                        gs::integers::<u8>(),
+                        gs::integers::<u8>(),
+                        gs::integers::<u8>(),
+                        gs::integers::<u8>(),
+                    ))
+                    .min_size(1)
+                    .max_size(3),
+                ))
+                .min_size(1)
+                .max_size(12),
+            )
+            .into_iter()
+            .map(|(author, peer, edits)| {
+                Step(
+                    author,
+                    peer,
+                    edits
+                        .into_iter()
+                        .map(|(target, action, a, b, value)| Edit(target, action, a, b, value))
+                        .collect(),
+                )
+            })
+            .collect();
         let mut field = MergeField::default();
-        for frame in frames {
-            let bytes = merge::bytes::decode_hex(frame.as_str().expect("hex")).expect("hex");
-            let _refused = field.admit(kind, &bytes).is_err();
-        }
-        let texts = case["expected"]
-            .as_object()
-            .expect("expected")
-            .iter()
-            .filter(|(_, state)| state["kind"] == "text")
-            .map(|(container, _)| container.clone())
-            .collect::<Vec<_>>();
-        if texts.is_empty() {
-            continue;
+        for frame in History::new(root).author(&steps).into_iter().flatten() {
+            field
+                .admit(kind, &frame)
+                .expect("an authored frame is admitted");
         }
         field
             .with_materialized_engine(kind, |engine| {
-                for container in &texts {
-                    agree(engine, container);
+                let observed = engine.observe();
+                for (container, state) in observed.as_object().expect("observation") {
+                    if state["kind"] == "text" {
+                        agree(engine, container);
+                    }
                 }
                 Ok(())
             })
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
-        checked += texts.len();
-    }
-    assert!(checked > 30, "only {checked} texts checked");
+            .expect("the field materializes");
+    })
+    .settings(
+        hegel::Settings::new()
+            .test_cases(100)
+            .derandomize(true)
+            .database(None),
+    )
+    .run();
 }
 
 /// One text of `size` scalars written by `size / 64` insertions, each of 64.

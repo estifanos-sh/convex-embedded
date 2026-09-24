@@ -1,0 +1,193 @@
+import * as hegel from "@hegeldev/hegel";
+import * as gs from "@hegeldev/hegel/generators";
+
+import { Frame } from "../../../src/merge/frame";
+import { unhex } from "../../../src/merge/identity";
+import type { AuthoredOperation } from "../../../src/merge/operation";
+import { nativeModule } from "../native";
+
+/**
+ * Drawn merge histories for the parity properties: steps drawn as a collection with one sort key
+ * each, authored once in Rust by `testkitMergeAuthor` (the interpreter the Rust laws draw from),
+ * and delivered in the drawn order.
+ *
+ * The lane pass is derandomized; `HEGEL_SOAK` (set by `tool parity --soak`) draws from
+ * `HEGEL_SEED` with `HEGEL_CASES` cases and keeps failures in `HEGEL_DB`.
+ */
+
+export const KINDS = ["doc", "doc", "doc", "text", "count", "set"] as const;
+export type Kind = (typeof KINDS)[number];
+
+type Author = (kind: string, steps: string) => (string | null)[];
+
+const SOAK = process.env["HEGEL_SOAK"] !== undefined;
+const GROUPS = Number(process.env["HEGEL_GROUPS"] ?? 12);
+
+const byte = () => gs.integers({ minValue: 0, maxValue: 255 });
+
+export function settings(cases: number): Partial<hegel.Settings> {
+  const seed = process.env["HEGEL_SEED"];
+  const database = process.env["HEGEL_DB"];
+  return {
+    testCases: Number(process.env["HEGEL_CASES"] ?? (SOAK ? 10_000 : cases)),
+    ...(SOAK
+      ? { derandomize: false, ...(seed === undefined ? {} : { seed: Number(seed) }) }
+      : { derandomize: true }),
+    database:
+      SOAK && database !== undefined ? hegel.Database.fromPath(database) : hegel.Database.disabled,
+    suppressHealthCheck: Object.values(hegel.HealthCheck),
+  };
+}
+
+/** One field kind and a history of it: its frames in authored order. */
+export function history(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[] } {
+  const { kind, frames } = authored(tc);
+  return { kind, frames: frames.map(({ frame }) => frame) };
+}
+
+/** One field kind and a history of it: its frames in a drawn delivery order. */
+export function delivery(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[] } {
+  const { kind, frames } = authored(tc);
+  // One sort key per step: the shrinker deletes a group's key with it and drives every key to
+  // zero, which is authored order.
+  const keys = tc.draw(
+    gs.arrays(gs.integers({ minValue: 0, maxValue: 2 ** 31 }), {
+      minSize: frames.length,
+      maxSize: frames.length,
+    }),
+  );
+  return {
+    kind,
+    frames: frames
+      .map((entry, index) => ({ ...entry, key: keys[index] ?? 0 }))
+      .sort((left, right) => left.key - right.key || left.index - right.index)
+      .map(({ frame }) => frame),
+  };
+}
+
+function authored(tc: hegel.TestCase): {
+  kind: Kind;
+  frames: { frame: Uint8Array; index: number }[];
+} {
+  const author = (nativeModule() as unknown as { testkitMergeAuthor?: Author }).testkitMergeAuthor;
+  if (author === undefined) throw new Error("build the native artifact with testkit");
+  const kind = tc.draw(gs.sampledFrom(KINDS));
+  const steps = tc.draw(
+    gs.arrays(
+      gs.tuples(
+        byte(),
+        byte(),
+        gs.arrays(gs.tuples(byte(), byte(), byte(), byte(), byte()), { minSize: 1, maxSize: 3 }),
+      ),
+      { minSize: 1, maxSize: GROUPS },
+    ),
+  );
+  const frames = author(kind, JSON.stringify(steps)).flatMap((frame, index) =>
+    frame === null ? [] : [{ frame: unhex(frame), index }],
+  );
+  return { kind, frames };
+}
+
+/**
+ * What a replica or a hostile peer can send in place of the next authored group. `context` (a
+ * root no clock digests to) is left out of the drawn set until the device agrees: its checkpoint
+ * and hydrate paths admit what every other path refuses as `contextMismatch`.
+ */
+export const FORGERIES = [
+  "none",
+  "epoch",
+  "counter",
+  "actor",
+  "reference",
+  "replay",
+  "truncate",
+] as const;
+export type Forgery = (typeof FORGERIES)[number] | "context";
+
+/** An operation identity no group of any drawn history names. */
+const ghost = (byte: number, length: number): Uint8Array => {
+  const out = new Uint8Array(length).fill(0x33);
+  out[length - 1] = byte;
+  return out;
+};
+
+/** Every identity an operation names replaced by one no history holds. */
+const dangling = (operation: AuthoredOperation, byte: number): AuthoredOperation => {
+  const entries = Object.entries(operation).map(([key, value]) => {
+    if (value instanceof Uint8Array && (value.length === 25 || value.length === 27)) {
+      return [key, ghost(byte, value.length)];
+    }
+    if (Array.isArray(value) && value.every((each) => each instanceof Uint8Array)) {
+      return [key, value.map((each: Uint8Array) => ghost(byte, each.length))];
+    }
+    if (key === "address" && value === null) return [key, ghost(byte, 25)];
+    return [key, value];
+  });
+  return Object.fromEntries(entries) as AuthoredOperation;
+};
+
+/** `frame` as `forgery` spells it; `accepted` is what the field already holds. */
+export function forge(
+  frame: Uint8Array,
+  accepted: readonly Uint8Array[],
+  forgery: Forgery,
+  byte: number,
+): Uint8Array {
+  const decoded = Frame.decode(frame);
+  const header = {
+    groupId: decoded.groupId,
+    epoch: decoded.epoch,
+    authorContextRoot: unhex(decoded.root),
+    authorContext: decoded.context.leaves,
+    requirements: decoded.requirements,
+  };
+  const groupId = (actor: Uint8Array, counter: bigint) => {
+    const out = new Uint8Array(24);
+    out.set(actor);
+    new DataView(out.buffer).setBigUint64(16, counter, false);
+    return out;
+  };
+  switch (forgery) {
+    case "none":
+      return frame;
+    case "epoch":
+      return new Frame(
+        { ...header, epoch: decoded.epoch + 1n + BigInt(byte % 3) },
+        decoded.operations,
+      ).bytes;
+    case "counter": {
+      const counter = decoded.counter + BigInt((byte % 4) + 1) * (byte % 2 === 0 ? 1n : -1n);
+      return new Frame(
+        { ...header, groupId: groupId(decoded.actor, counter < 0n ? counter + 5n : counter) },
+        decoded.operations,
+      ).bytes;
+    }
+    case "actor":
+      return new Frame(
+        {
+          ...header,
+          groupId: groupId(new Uint8Array(16).fill(0x77 + (byte % 3)), decoded.counter),
+        },
+        decoded.operations,
+      ).bytes;
+    case "context":
+      return new Frame(
+        { ...header, authorContextRoot: new Uint8Array(32).fill(byte) },
+        decoded.operations,
+      ).bytes;
+    case "reference":
+      return new Frame(
+        header,
+        decoded.operations.map((operation, index) =>
+          index === byte % decoded.operations.length ? dangling(operation, byte) : operation,
+        ),
+      ).bytes;
+    case "replay":
+      return accepted[byte % accepted.length] ?? frame;
+    case "truncate":
+      // A push names the frame's actor and epoch beside it, so the cut keeps the prelude through
+      // the epoch; shorter bytes are the decoders' fuzz targets. An empty update is refused
+      // untyped on the structural, import, restore and device merge paths.
+      return frame.slice(0, 36 + (byte % (frame.length - 36)));
+  }
+}

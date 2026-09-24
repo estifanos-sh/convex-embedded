@@ -1,12 +1,7 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, test } from "vitest";
 
 import { Arena, Finding, type ArenaRecord } from "../../../src/component/merge/arena";
 import { sha256Text } from "../../../src/lib/sha";
-import { FieldEngine } from "../../../src/component/merge/engine";
-import { Frame } from "../../../src/merge/frame";
-import { unhex } from "../../../src/merge/identity";
 
 /** A deterministic stream of 32-bit values. */
 class Random {
@@ -110,74 +105,6 @@ describe("shadow arena", () => {
       }
       const load = async (digest: string) => pages.get(digest);
       await expect(Arena.records(base.groups, load), `round ${round}`).rejects.toThrow(Finding);
-    }
-  });
-});
-
-describe("shadow values index against State, across the cell and map protocol cases", () => {
-  const corpus: Record<string, { field?: string; groups?: string[] }> = JSON.parse(
-    readFileSync(
-      new URL("../../../../../protocol/merge/cases-frames.json", import.meta.url),
-      "utf8",
-    ),
-  );
-  const cases = Object.entries(corpus).filter(
-    ([name, entry]) => /^(cell|map)\//.test(name) && entry.groups !== undefined,
-  );
-
-  // Group visibility is not kept by this index yet: a case that hides a group has no index.
-  const hiding = [
-    "cell/hidden-winner-falls-back.json",
-    "map/retract-all-active.json",
-    "map/retraction-coverage-frozen.json",
-  ];
-
-  test("every cell and map case is indexed or names why not", async () => {
-    expect(cases).toHaveLength(9);
-    for (const [name, entry] of cases) {
-      const frames = (entry.groups ?? []).map((frame) => Frame.decode(unhex(frame)));
-      const indexed = await Arena.values(
-        "",
-        frames.map((frame) => ({ frame, height: Arena.record(frame).height })),
-        async () => undefined,
-      );
-      expect(indexed === undefined, name).toBe(hiding.includes(name));
-    }
-  });
-
-  test.each(cases.filter(([name]) => !hiding.includes(name)))("%s", async (_, entry) => {
-    const frames = (entry.groups ?? []).map((frame) => Frame.decode(unhex(frame)));
-    const engine = new FieldEngine(frames[0]?.epoch ?? 0n);
-    for (const frame of frames) engine.import(frame.bytes.slice().buffer);
-    const table = engine.materialized("doc").table;
-    const pages = new Map<string, ArrayBuffer>();
-    const load = async (digest: string) => pages.get(digest);
-    // Folded in every cut a fold could land on: the index after each prefix, then the rest.
-    for (let cut = 0; cut <= frames.length; cut += 1) {
-      let root = "";
-      pages.clear();
-      for (const part of [frames.slice(0, cut), frames.slice(cut)]) {
-        const next = await Arena.values(
-          root,
-          part.map((frame) => ({ frame, height: Arena.record(frame).height })),
-          load,
-        );
-        if (next === undefined) throw new Error("the index refused a cell or map case");
-        for (const page of next.pages) pages.set(page.digest, page.bytes);
-        root = next.root;
-      }
-      const observed = await Arena.observations(root, load);
-      const expected: Record<string, unknown> = {};
-      for (const [container, observation] of Object.entries(table)) {
-        if (observation.kind === "map" || observation.kind === "cell") {
-          expected[container] = observation;
-        }
-        if (observation.kind === "map" && observation.entries.length === 0) {
-          delete expected[container];
-        }
-        if (observation.kind === "cell" && !observation.assigned) delete expected[container];
-      }
-      expect(observed, `cut ${cut}`).toEqual(expected);
     }
   });
 });

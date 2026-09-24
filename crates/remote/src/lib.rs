@@ -16,6 +16,8 @@ mod protocol;
 pub mod pull;
 pub mod push;
 mod store;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod tick;
 pub mod transport;
 pub mod upload;

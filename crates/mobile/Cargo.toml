@@ -12,6 +12,10 @@ name = "convex_embedded_mobile"
 crate-type = ["rlib", "staticlib", "cdylib"]
 doctest = false
 
+[features]
+# The bridge envelope codec the cross-language property drives; enabled only by test builds.
+testkit = []
+
 [dependencies]
 anyhow = "1"
 base64 = "0.13"

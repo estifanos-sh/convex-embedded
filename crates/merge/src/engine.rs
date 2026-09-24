@@ -6,8 +6,9 @@
 //! cost into the square of its history.
 //!
 //! This module keeps the answer instead of the derivation. A delivered group is folded into
-//! per-container state once, and a read renders that state. The reference decides what the answer
-//! is; `tests/engine_differential.rs` is what holds the two together.
+//! per-container state once, and a read renders that state. `tests/hegel_convergence.rs` holds it
+//! to one answer under every delivery order of a drawn history, and the package's
+//! `tests/storage/hegel-parity.ts` to the TypeScript engine's answer.
 
 use std::{cmp::Ordering, collections::HashSet, fmt, sync::Arc};
 

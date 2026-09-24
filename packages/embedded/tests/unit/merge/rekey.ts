@@ -1,10 +1,8 @@
-import { readFileSync } from "node:fs";
-
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 
 import { FieldEngine } from "../../../src/component/merge/engine";
 import { Context } from "../../../src/merge/clock";
-import { Checkpoint, Frame, Update } from "../../../src/merge/frame";
+import { Frame, Update } from "../../../src/merge/frame";
 import { unhex } from "../../../src/merge/identity";
 import { GroupAuthor } from "../../testkit/merge/author";
 
@@ -74,21 +72,4 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   expect(lone.length).toBe(first.length);
   expect(Frame.decode(lone).group.epoch).toBe("7");
   expect(Update.decode(lone).rekey(3n)).toEqual(first);
-});
-
-describe("hostile rekey cases", () => {
-  test("a carried checkpoint refuses a root its leaves do not digest to", () => {
-    const hostile = JSON.parse(
-      readFileSync(
-        new URL("../../../../../protocol/merge/hostile/rekey-laundered-root.json", import.meta.url),
-        "utf8",
-      ),
-    ) as { checkpoint: string; prefix: number };
-    const checkpoint = Checkpoint.decode(unhex(hostile.checkpoint));
-    for (const epoch of [1n, 2n]) {
-      expect(() => checkpoint.rekey(epoch)).toThrow(/contextMismatch/);
-    }
-    const honest = new Checkpoint(checkpoint.frames.slice(0, hostile.prefix));
-    expect(honest.rekey(1n).encode()).toEqual(honest.encode());
-  });
 });

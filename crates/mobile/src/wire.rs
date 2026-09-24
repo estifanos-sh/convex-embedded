@@ -4,7 +4,7 @@ use crate::{BridgeError, BridgeResult};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(Serialize))]
+#[cfg_attr(any(test, feature = "testkit"), derive(Serialize))]
 pub(crate) struct Request {
     #[serde(rename = "bridgeContractId")]
     bridge_contract_id: String,
@@ -26,7 +26,7 @@ pub(crate) struct Response {
     bridge_contract_id: String,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 impl Request {
     pub(crate) fn new(operation: &str, json: &str, buffers: Vec<Vec<u8>>) -> Self {
         Self {
@@ -46,7 +46,12 @@ pub(crate) struct ResponseError {
 }
 
 impl Response {
-    fn new(ok: bool, json: String, buffers: Vec<Vec<u8>>, error: Option<ResponseError>) -> Self {
+    pub(crate) fn new(
+        ok: bool,
+        json: String,
+        buffers: Vec<Vec<u8>>,
+        error: Option<ResponseError>,
+    ) -> Self {
         Self {
             ok,
             json,
@@ -139,7 +144,7 @@ pub(crate) fn encode_response(response: &Response) -> Vec<u8> {
     serde_json::to_vec(response).unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 pub(crate) fn encode_request(request: &Request) -> Vec<u8> {
     serde_json::to_vec(request).expect("a request envelope serializes")
 }
@@ -201,50 +206,11 @@ fn inflate(value: &mut serde_json::Value, buffers: &[Vec<u8>]) -> BridgeResult<(
 mod tests {
     use serde::Deserialize;
 
-    use super::{
-        decode_request, encode_request, encode_response, payload, Request, Response, ResponseError,
-    };
+    use super::{decode_request, encode_request, payload, Request, Response};
 
     #[derive(Deserialize)]
     struct Binary {
         bytes: Vec<u8>,
-    }
-
-    #[derive(Deserialize)]
-    struct RequestVector {
-        buffers: Vec<Vec<u8>>,
-        text: String,
-        json: serde_json::Value,
-        operation: String,
-    }
-
-    #[derive(Deserialize)]
-    struct RejectionVector {
-        text: String,
-    }
-
-    #[derive(Deserialize)]
-    struct ResponseErrorVector {
-        code: String,
-        message: String,
-    }
-
-    #[derive(Deserialize)]
-    struct ResponseVector {
-        buffers: Vec<Vec<u8>>,
-        error: Option<ResponseErrorVector>,
-        text: String,
-        json: serde_json::Value,
-        ok: bool,
-    }
-
-    #[derive(Deserialize)]
-    struct Corpus {
-        #[serde(rename = "contractRejections")]
-        contract_rejections: Vec<RejectionVector>,
-        malformed: Vec<RejectionVector>,
-        requests: Vec<RequestVector>,
-        responses: Vec<ResponseVector>,
     }
 
     #[test]
@@ -298,51 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn request_corpus_decodes_current_typescript_frames() {
-        let corpus = request_corpus();
-        for vector in corpus.requests {
-            let request =
-                decode_request(vector.text.as_bytes()).expect("request vector should decode");
-            assert_eq!(request.operation, vector.operation);
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&request.json)
-                    .expect("request JSON should parse"),
-                vector.json
-            );
-            assert_eq!(request.buffers, vector.buffers);
-        }
-    }
-
-    #[test]
-    fn request_corpus_rejects_malformed_and_foreign_contract_frames() {
-        let corpus = request_corpus();
-        for vector in corpus
-            .malformed
-            .iter()
-            .chain(corpus.contract_rejections.iter())
-        {
-            assert!(decode_request(vector.text.as_bytes()).is_err());
-        }
-    }
-
-    #[test]
-    fn response_corpus_matches_current_rust_encoder() {
-        let corpus = request_corpus();
-        for vector in corpus.responses {
-            let response = Response::new(
-                vector.ok,
-                serde_json::to_string(&vector.json).expect("response JSON should encode"),
-                vector.buffers,
-                vector.error.map(|error| ResponseError {
-                    code: error.code,
-                    message: error.message,
-                }),
-            );
-            assert_eq!(encode_response(&response), vector.text.as_bytes());
-        }
-    }
-
-    #[test]
     fn response_constructors_keep_the_buffer_side_channel() {
         let bytes = Response::bytes(Some(vec![4, 5]));
         assert_eq!(bytes.json, r#"{"$buffer":0}"#);
@@ -355,11 +276,6 @@ mod tests {
             failure.error.expect("failure error").code,
             "EMBEDDED_STORAGE"
         );
-    }
-
-    fn request_corpus() -> Corpus {
-        serde_json::from_str(include_str!("../../../protocol/mobile/envelopes.json"))
-            .expect("mobile envelope corpus should parse")
     }
 
     fn request(operation: &str, json: &str, buffers: Vec<Vec<u8>>) -> Request {

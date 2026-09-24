@@ -28,8 +28,6 @@ def affected(workspace: Workspace, shell: Shell) -> str | None:
         # turso_core is excluded from the workspace, so nextest can only name what depends on it.
         if path.startswith("vendor/turso-core/"):
             crates.add("storage")
-        elif path.startswith("protocol/merge/"):
-            crates |= {"merge", "storage"}
         elif path in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml"}:
             return "all()"
     return " | ".join(f"rdeps({crate})" for crate in sorted(crates)) or None

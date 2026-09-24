@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, test } from "vitest";
 
 import { Admission } from "../../../src/component/merge/admission";
@@ -97,34 +95,6 @@ describe("a waiting group is judged again when its leaf arrives", () => {
   });
 });
 
-type Spec = {
-  name: string;
-  actor: string;
-  counter: number;
-  epoch?: number;
-  rootEpoch?: number;
-  context: { actor: string; counter: number; height: number }[];
-};
-type Step = {
-  deliver?: string;
-  restart?: boolean;
-  refused?: string;
-  states?: Record<string, "placed" | "unplaced">;
-};
-type Case = { name: string; groups: Spec[]; steps: Step[] };
-
-const corpus: { cases: Case[] } = JSON.parse(
-  readFileSync(
-    new URL("../../../../../protocol/merge/closure/cases.json", import.meta.url),
-    "utf8",
-  ),
-);
-
-const scopeOf = (spec: Spec) => ({
-  epoch: BigInt(spec.epoch ?? 0),
-  rootEpoch: BigInt(spec.rootEpoch ?? spec.epoch ?? 0),
-});
-
 const refusal = (run: () => void): string | undefined => {
   try {
     run();
@@ -133,127 +103,6 @@ const refusal = (run: () => void): string | undefined => {
     return error instanceof Error && "code" in error ? String(error.code) : String(error);
   }
 };
-
-describe("protocol/merge/closure", () => {
-  for (const { name, groups, steps } of corpus.cases) {
-    test(name, () => {
-      const frames = new Map(
-        groups.map((spec) => [
-          spec.name,
-          {
-            id: `${spec.actor}:${spec.counter}`,
-            bytes: frame(
-              spec.actor,
-              BigInt(spec.counter),
-              spec.context.map((leaf) => ({
-                actorId: leaf.actor,
-                counter: BigInt(leaf.counter),
-                height: BigInt(leaf.height),
-              })),
-              undefined,
-              scopeOf(spec),
-            ),
-          },
-        ]),
-      );
-      let engine = new FieldEngine(0n);
-      for (const step of steps) {
-        if (step.restart === true) {
-          const snapshot = engine.snapshot();
-          const clock = engine.exportClock();
-          engine = new FieldEngine(0n);
-          if (snapshot !== null) engine.importCheckpoint(snapshot.slice().buffer, clock);
-          continue;
-        }
-        const delivered = frames.get(step.deliver ?? "");
-        if (delivered === undefined) throw new Error(`${name}: unknown group`);
-        const refused = refusal(() => engine.import(delivered.bytes.slice().buffer, "doc"));
-        if (step.refused !== undefined)
-          expect(refused, `${name}: ${step.deliver}`).toBe(step.refused);
-        for (const [each, state] of Object.entries(step.states ?? {})) {
-          expect(placed(engine).includes(frames.get(each)?.id ?? ""), `${name}: ${each}`).toBe(
-            state === "placed",
-          );
-        }
-      }
-    });
-  }
-});
-
-/**
- * The same corpus through hosted quick-path admission: each group judged from the rows it names
- * and the head cuts it reads, placed by writing its rows. A deferred group is its author's to push
- * again, which this runner does after every placement. None may fall back to the fold.
- */
-describe("protocol/merge/closure through hosted rows", () => {
-  for (const { name, groups, steps } of corpus.cases) {
-    test(name, async () => {
-      const frames = new Map(
-        groups.map((spec) => [
-          spec.name,
-          Frame.decode(
-            frame(
-              spec.actor,
-              BigInt(spec.counter),
-              spec.context.map((leaf) => ({
-                actorId: leaf.actor,
-                counter: BigInt(leaf.counter),
-                height: BigInt(leaf.height),
-              })),
-              undefined,
-              scopeOf(spec),
-            ),
-          ),
-        ]),
-      );
-      const ctx = forged<MutationCtx>(commitContext(database({})));
-      const field = await new Fields<MutationCtx>(ctx).create(
-        { table: "documents", rowId: "documents:1", field: "body" },
-        "doc",
-        0,
-      );
-      const effects = new Effects<MutationCtx>(ctx);
-      const placed = new Set<string>();
-      const deferred = new Set<string>();
-      const push = async (delivered: Frame): Promise<string | undefined> => {
-        const rows = await Rows.open(ctx, field, [delivered]);
-        const judged = new Admission(rows, "map").judge([delivered], new Set());
-        if ("unknown" in judged) throw new Error(`${name}: the quick path folded`);
-        if ("deferred" in judged) {
-          deferred.add(delivered.group.id);
-          return undefined;
-        }
-        deferred.delete(delivered.group.id);
-        if ("refused" in judged) return judged.refused;
-        await effects.append(field, `effect:${delivered.group.id}`, judged.placed);
-        for (const each of judged.placed) placed.add(each.groupId);
-        return undefined;
-      };
-      const byId = new Map([...frames.values()].map((each) => [each.group.id, each]));
-      for (const step of steps) {
-        if (step.restart === true) continue;
-        const delivered = frames.get(step.deliver ?? "");
-        if (delivered === undefined) throw new Error(`${name}: unknown group`);
-        const refused = await push(delivered);
-        if (step.refused !== undefined)
-          expect(refused, `${name}: ${step.deliver}`).toBe(step.refused);
-        for (let retried = true; retried;) {
-          retried = false;
-          for (const id of [...deferred]) {
-            const waiting = byId.get(id);
-            if (waiting === undefined) continue;
-            await push(waiting);
-            if (!deferred.has(id)) retried = true;
-          }
-        }
-        for (const [each, state] of Object.entries(step.states ?? {})) {
-          const id = frames.get(each)?.group.id ?? "";
-          expect(placed.has(id), `${name}: ${each}`).toBe(state === "placed");
-        }
-      }
-    });
-  }
-});
 
 describe("a group row without a root", () => {
   test("is judged on the folded field, not refused", async () => {

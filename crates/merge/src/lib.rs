@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod author;
+mod author_history;
 mod author_order;
 mod author_sequence;
 mod author_text;
@@ -19,6 +20,8 @@ pub mod engine;
 pub mod hashing;
 mod identity;
 pub mod protocol;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 pub mod token;
 mod update;
 mod wire;
@@ -27,6 +30,7 @@ pub use author::{
     raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource, AuthoredGroup,
     GroupPosition, RawPosition, RawScalar, TextInsertion,
 };
+pub use author_history::AuthorHistory;
 pub use author_sequence::AuthorSequence;
 pub use author_text::AuthorText;
 pub use author_tree::AuthorTree;

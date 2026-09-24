@@ -406,411 +406,219 @@ impl TryFrom<&[u8]> for OperationId {
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
+    use hegel::{generators as gs, Hegel, Settings, TestCase};
 
     use super::*;
-    use crate::bytes::hex;
 
-    fn vector_corpus() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../protocol/merge/identity/vectors.json"
-        ))
-        .expect("identity vectors decode")
+    fn settings() -> Settings {
+        Settings::new()
+            .test_cases(300)
+            .derandomize(true)
+            .database(None)
     }
 
-    /// The fixture's spelling of a rejection.
-    fn code(error: &IdentityError) -> &'static str {
-        match error.code {
-            IdentityErrorCode::InvalidLength => "invalidLength",
-            IdentityErrorCode::InsertOrdinalOverflow => "insertOrdinalOverflow",
-            IdentityErrorCode::FieldTooLong => "fieldTooLong",
-            IdentityErrorCode::MutationIdTooLong => "mutationIdTooLong",
-            IdentityErrorCode::ScalarOffsetOverflow => "scalarOffsetOverflow",
-            IdentityErrorCode::TableTooLong => "tableTooLong",
-            IdentityErrorCode::TokenIdentifierTooLong => "tokenIdentifierTooLong",
-            IdentityErrorCode::ZeroActor => "zeroActor",
-        }
+    fn bytes(tc: &TestCase, length: usize) -> Vec<u8> {
+        tc.draw(
+            gs::vecs(gs::integers::<u8>())
+                .min_size(length)
+                .max_size(length),
+        )
     }
 
-    fn vector_hex(value: &str) -> Vec<u8> {
-        crate::bytes::decode_hex(value).expect("vector hex is canonical")
+    fn actor(tc: &TestCase) -> ActorId {
+        let mut raw = bytes(tc, ACTOR_BYTES);
+        raw[ACTOR_BYTES - 1] |= 1;
+        ActorId::decode(&raw).expect("a nonzero actor")
     }
 
-    fn vector_text(value: &serde_json::Value) -> String {
-        if let Some(value) = value.as_str() {
-            return value.to_owned();
-        }
-        let repeat = value["repeat"].as_str().expect("repeat is text");
-        let count = usize::try_from(value["count"].as_u64().expect("count is u64"))
-            .expect("count fits usize");
-        let mut output = repeat.repeat(count);
-        if let Some(suffix) = value["suffix"].as_str() {
-            output.push_str(suffix);
-        }
-        output
+    fn text(tc: &TestCase, most: usize) -> String {
+        tc.draw(gs::text().max_size(most))
     }
 
-    fn vector_identity_key(corpus: &serde_json::Value, raw_hex: &str) -> IdentityKey {
-        let vector = corpus["identityKeys"]
-            .as_array()
-            .expect("identity keys are an array")
-            .iter()
-            .find(|vector| vector["rawHex"] == raw_hex)
-            .expect("outer inputs reference a derived identity key");
-        derive_identity_key(&vector_text(&vector["tokenIdentifier"]))
-            .expect("identity key vector is valid")
-    }
-
+    /// Every fixed-width identity decodes exactly its own width, round-trips its bytes, and
+    /// refuses any other width as `invalidLength`; an actor refuses only the all-zero spelling.
     #[test]
-    fn identity_keys_consume_every_shared_vector() {
-        for vector in vector_corpus()["identityKeys"]
-            .as_array()
-            .expect("identity keys are an array")
-        {
-            let token_identifier = vector_text(&vector["tokenIdentifier"]);
-            assert_eq!(
-                token_identifier.len(),
-                usize::try_from(
-                    vector["tokenIdentifierUtf8Length"]
-                        .as_u64()
-                        .expect("UTF-8 length is u64")
-                )
-                .expect("UTF-8 length fits usize")
-            );
-            let actual = derive_identity_key(&token_identifier).expect("identity key is valid");
-            assert_eq!(
-                hex(actual.as_bytes()),
-                vector["rawHex"].as_str().expect("rawHex is text")
-            );
-        }
-    }
-
-    #[test]
-    fn operation_aliases_round_trip_without_cross_brand_construction() {
-        let actor = ActorId::decode(&[1; ACTOR_BYTES]).expect("actor is nonzero");
-        let operation = OperationId::from_parts(GroupId::from_parts(actor, 7), 3);
-        let container = ContainerId::from_operation(operation);
-        let element = ElementId::from_operation(operation);
-        let node = NodeId::from_operation(operation);
-        let position = PositionId::from_operation(operation);
-        assert_eq!(container.operation(), &operation);
-        assert_eq!(element.operation(), &operation);
-        assert_eq!(node.operation(), &operation);
-        assert_eq!(position.operation(), &operation);
-    }
-
-    #[test]
-    fn provisional_lineages_consume_every_shared_vector() {
-        let corpus = vector_corpus();
-        for vector in corpus["provisionalLineages"]
-            .as_array()
-            .expect("provisional lineages are an array")
-        {
-            let identity_key = vector_identity_key(
-                &corpus,
-                vector["identityKeyHex"]
-                    .as_str()
-                    .expect("identityKeyHex is text"),
-            );
-            let mutation_id = vector_text(&vector["mutationId"]);
-            let table = vector_text(&vector["table"]);
-            let field = vector_text(&vector["field"]);
-            assert_eq!(
-                mutation_id.len(),
-                usize::try_from(
-                    vector["utf8Lengths"]["mutationId"]
-                        .as_u64()
-                        .expect("mutationId length is u64")
-                )
-                .expect("mutationId length fits usize")
-            );
-            assert_eq!(
-                table.len(),
-                usize::try_from(
-                    vector["utf8Lengths"]["table"]
-                        .as_u64()
-                        .expect("table length is u64")
-                )
-                .expect("table length fits usize")
-            );
-            assert_eq!(
-                field.len(),
-                usize::try_from(
-                    vector["utf8Lengths"]["field"]
-                        .as_u64()
-                        .expect("field length is u64")
-                )
-                .expect("field length fits usize")
-            );
-            let actual = derive_provisional_field_lineage(
-                &identity_key,
-                &mutation_id,
-                vector["insertOrdinal"]
-                    .as_u64()
-                    .expect("insertOrdinal is u64"),
-                &table,
-                &field,
-            )
-            .expect("provisional lineage vector is valid");
-            assert_eq!(
-                format!("pf_{}", hex(&actual)),
-                vector["expected"].as_str().expect("expected is text")
-            );
-        }
-        assert_eq!(
-            corpus["provisionalLineages"][0]["expected"],
-            corpus["provisionalLineages"][1]["expected"]
-        );
-        assert_ne!(
-            corpus["provisionalLineages"][6]["expected"],
-            corpus["provisionalLineages"][7]["expected"]
-        );
-    }
-
-    #[test]
-    fn derivations_reject_every_shared_invalid_bound() {
-        for vector in vector_corpus()["invalidDerivations"]
-            .as_array()
-            .expect("invalid derivations are an array")
-        {
-            let error = match vector["kind"].as_str().expect("kind is text") {
-                "identityKey" => derive_identity_key(&vector_text(&vector["tokenIdentifier"]))
-                    .map(|_| ())
-                    .expect_err("identity key vector must fail"),
-                "outerOwner" => continue,
-                "provisionalLineage" => {
-                    let identity_key = vector_identity_key(
-                        &vector_corpus(),
-                        vector["identityKeyHex"]
-                            .as_str()
-                            .expect("identityKeyHex is text"),
-                    );
-                    derive_provisional_field_lineage(
-                        &identity_key,
-                        &vector_text(&vector["mutationId"]),
-                        vector["insertOrdinal"]
-                            .as_u64()
-                            .expect("insertOrdinal is u64"),
-                        &vector_text(&vector["table"]),
-                        &vector_text(&vector["field"]),
-                    )
-                    .map(|_| ())
-                    .expect_err("provisional lineage vector must fail")
+    fn fixed_width_identities_decode_exactly_their_width() {
+        Hegel::new(|tc: TestCase| {
+            let raw = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(32));
+            let width = |expected: usize, result: Result<Vec<u8>, IdentityError>| match result {
+                Ok(decoded) => {
+                    assert_eq!(raw.len(), expected);
+                    assert_eq!(decoded, raw);
                 }
-                kind => panic!("unknown derivation kind {kind}"),
+                Err(error) if raw.len() != expected => {
+                    assert_eq!(error.code, IdentityErrorCode::InvalidLength);
+                }
+                Err(error) if raw[..ACTOR_BYTES].iter().all(|byte| *byte == 0) => {
+                    assert_eq!(error.code, IdentityErrorCode::ZeroActor);
+                }
+                Err(error) => {
+                    assert_eq!(expected, SCALAR_BYTES);
+                    assert!(
+                        u16::from_be_bytes([raw[OPERATION_BYTES], raw[OPERATION_BYTES + 1]])
+                            > MAX_SCALAR_OFFSET
+                    );
+                    assert_eq!(error.code, IdentityErrorCode::ScalarOffsetOverflow);
+                }
             };
-            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
-        }
-    }
-
-    #[test]
-    fn actors_consume_every_shared_vector() {
-        let corpus = vector_corpus();
-        for vector in corpus["valid"]
-            .as_array()
-            .expect("valid identities are an array")
-        {
-            let actor = ActorId::decode(&vector_hex(
-                vector["actorHex"].as_str().expect("actorHex is text"),
-            ))
-            .expect("actor is valid");
-            assert_eq!(
-                hex(&actor.0),
-                vector["actorHex"].as_str().expect("actorHex is text")
+            width(
+                ACTOR_BYTES,
+                ActorId::decode(&raw).map(|actor| actor.0.to_vec()),
             );
-        }
-        for vector in corpus["invalidBytes"]
-            .as_array()
-            .expect("invalid bytes are an array")
-            .iter()
-            .filter(|vector| vector["kind"] == "actor")
-        {
-            let error = ActorId::decode(&vector_hex(
-                vector["inputHex"].as_str().expect("inputHex is text"),
-            ))
-            .expect_err("actor vector must fail");
-            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
-        }
-    }
-
-    #[test]
-    fn scalar_encoding_rejects_offsets_outside_limit() {
-        let actor = ActorId::decode(&[1; ACTOR_BYTES]).expect("actor is nonzero");
-        let scalar = ScalarId {
-            operation_id: OperationId::from_parts(GroupId::from_parts(actor, 0), 0),
-            scalar_offset: 32_768,
-        };
-        assert_eq!(
-            EncodedScalarId::from_scalar_id(&scalar)
-                .expect_err("offset is outside the limit")
-                .code,
-            IdentityErrorCode::ScalarOffsetOverflow
-        );
-    }
-
-    #[test]
-    fn scalar_identities_consume_every_shared_vector() {
-        for vector in vector_corpus()["valid"]
-            .as_array()
-            .expect("valid identities are an array")
-        {
-            let bytes = vector_hex(vector["scalarHex"].as_str().expect("scalarHex is text"));
-            let scalar = EncodedScalarId::decode(&bytes).expect("scalar identity is valid");
-            assert_eq!(scalar.as_bytes(), bytes.as_slice());
-            assert_eq!(
-                u64::from(scalar.scalar_id().scalar_offset),
-                vector["scalarOffset"].as_u64().expect("offset is u64")
+            width(
+                GROUP_BYTES,
+                GroupId::decode(&raw).map(|group| group.as_bytes().to_vec()),
             );
-        }
+            width(
+                OPERATION_BYTES,
+                OperationId::decode(&raw).map(|operation| operation.as_bytes().to_vec()),
+            );
+            width(
+                SCALAR_BYTES,
+                EncodedScalarId::decode(&raw).map(|scalar| scalar.as_bytes().to_vec()),
+            );
+        })
+        .settings(settings())
+        .run();
     }
 
+    /// Group order is actor then counter, operation order is group then unsigned ordinal, and
+    /// both are byte order, with every u64 counter exact.
     #[test]
-    fn scalar_decoder_rejects_every_shared_invalid_width() {
-        for vector in vector_corpus()["invalidBytes"]
-            .as_array()
-            .expect("invalid bytes are an array")
-            .iter()
-            .filter(|vector| vector["kind"] == "scalar")
-        {
-            let error = EncodedScalarId::decode(&vector_hex(
-                vector["inputHex"].as_str().expect("inputHex is text"),
-            ))
-            .expect_err("scalar vector must fail");
-            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
-        }
-    }
-
-    #[test]
-    fn fixed_width_group_and_operation_identities_consume_shared_vectors() {
-        for vector in vector_corpus()["valid"]
-            .as_array()
-            .expect("valid identities are an array")
-        {
-            let group_bytes = vector_hex(vector["groupHex"].as_str().expect("groupHex is text"));
-            let operation_bytes = vector_hex(vector["opHex"].as_str().expect("opHex is text"));
-            let group = GroupId::decode(&group_bytes).expect("group is valid");
-            let operation = OperationId::decode(&operation_bytes).expect("operation is valid");
+    fn identity_order_is_tuple_order_and_byte_order() {
+        Hegel::new(|tc: TestCase| {
+            let (left, right) = (actor(&tc), actor(&tc));
+            let counters = (
+                tc.draw(gs::integers::<u64>()),
+                tc.draw(gs::integers::<u64>()),
+            );
+            let ordinals = (tc.draw(gs::integers::<u8>()), tc.draw(gs::integers::<u8>()));
+            let groups = (
+                GroupId::from_parts(left, counters.0),
+                GroupId::from_parts(right, counters.1),
+            );
+            assert_eq!(groups.0.counter(), counters.0);
             assert_eq!(
-                group.counter().to_string(),
-                vector["counter"].as_str().expect("counter is text")
+                groups.0.cmp(&groups.1),
+                (left.0, counters.0).cmp(&(right.0, counters.1))
             );
             assert_eq!(
-                u64::from(operation.ordinal()),
-                vector["ordinal"].as_u64().expect("ordinal is u64")
+                groups.0.cmp(&groups.1),
+                groups.0.as_bytes().cmp(groups.1.as_bytes())
             );
-            assert_eq!(group.as_bytes(), group_bytes.as_slice());
-            assert_eq!(operation.as_bytes(), operation_bytes.as_slice());
-        }
+            let operations = (
+                OperationId::from_parts(groups.0, ordinals.0),
+                OperationId::from_parts(groups.1, ordinals.1),
+            );
+            assert_eq!(operations.0.ordinal(), ordinals.0);
+            assert_eq!(operations.0.group(), groups.0);
+            assert_eq!(
+                operations.0.cmp(&operations.1),
+                (groups.0, ordinals.0).cmp(&(groups.1, ordinals.1))
+            );
+            assert_eq!(
+                operations.0.cmp(&operations.1),
+                operations.0.as_bytes().cmp(operations.1.as_bytes())
+            );
+            let operation = operations.0;
+            assert_eq!(
+                ContainerId::from_operation(operation).operation(),
+                &operation
+            );
+            assert_eq!(ElementId::from_operation(operation).operation(), &operation);
+            assert_eq!(NodeId::from_operation(operation).operation(), &operation);
+            assert_eq!(
+                PositionId::from_operation(operation).operation(),
+                &operation
+            );
+        })
+        .settings(settings())
+        .run();
     }
 
+    /// A scalar identity encodes any offset up to its limit and round-trips it, and refuses one
+    /// past it.
     #[test]
-    fn group_and_operation_codecs_reject_shared_invalid_vectors() {
-        let corpus = vector_corpus();
-        for vector in corpus["invalidBytes"]
-            .as_array()
-            .expect("invalid bytes are an array")
-            .iter()
-            .filter(|vector| vector["kind"] == "group" || vector["kind"] == "op")
-        {
-            let bytes = vector_hex(vector["inputHex"].as_str().expect("inputHex is text"));
-            let error = match vector["kind"].as_str().expect("kind is text") {
-                "group" => GroupId::decode(&bytes)
-                    .map(|_| ())
-                    .expect_err("group vector must fail"),
-                "op" => OperationId::decode(&bytes)
-                    .map(|_| ())
-                    .expect_err("operation vector must fail"),
-                kind => panic!("unknown identity kind {kind}"),
+    fn scalar_identities_round_trip_every_offset_under_the_limit() {
+        Hegel::new(|tc: TestCase| {
+            let operation = OperationId::from_parts(
+                GroupId::from_parts(actor(&tc), tc.draw(gs::integers::<u64>())),
+                tc.draw(gs::integers::<u8>()),
+            );
+            let scalar_offset = tc.draw(gs::integers::<u16>());
+            let scalar = ScalarId {
+                operation_id: operation,
+                scalar_offset,
             };
-            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
-        }
+            match EncodedScalarId::from_scalar_id(&scalar) {
+                Ok(encoded) => {
+                    assert!(scalar_offset <= MAX_SCALAR_OFFSET);
+                    let decoded = EncodedScalarId::decode(encoded.as_bytes()).expect("decodes");
+                    assert_eq!(decoded.scalar_id(), scalar);
+                }
+                Err(error) => {
+                    assert!(scalar_offset > MAX_SCALAR_OFFSET);
+                    assert_eq!(error.code, IdentityErrorCode::ScalarOffsetOverflow);
+                }
+            }
+        })
+        .settings(settings())
+        .run();
     }
 
+    /// Each derivation refuses exactly the inputs past its bounds, with the bound's own code,
+    /// and separates inputs that differ in any part.
     #[test]
-    fn shared_group_order_and_u64_values_are_exact() {
-        let corpus = vector_corpus();
-        let mut values: Vec<_> = corpus["valid"]
-            .as_array()
-            .expect("valid identities are an array")
-            .iter()
-            .collect();
-        values.sort_by(|left, right| {
-            GroupId::decode(&vector_hex(
-                left["groupHex"].as_str().expect("groupHex is text"),
-            ))
-            .expect("left group is valid")
-            .cmp(
-                &GroupId::decode(&vector_hex(
-                    right["groupHex"].as_str().expect("groupHex is text"),
-                ))
-                .expect("right group is valid"),
-            )
-        });
-        assert_eq!(
-            values
-                .iter()
-                .map(|vector| vector["name"].as_str().expect("name is text"))
-                .collect::<Vec<_>>(),
-            corpus["ordering"]
-                .as_array()
-                .expect("ordering is an array")
-                .iter()
-                .map(|name| name.as_str().expect("ordering name is text"))
-                .collect::<Vec<_>>()
-        );
-        let exact = values
-            .iter()
-            .find(|vector| vector["name"] == "above-javascript-safe-integer")
-            .expect("exactness vector");
-        assert_eq!(
-            GroupId::decode(&vector_hex(
-                exact["groupHex"].as_str().expect("groupHex is text")
-            ))
-            .expect("exact group is valid")
-            .counter(),
-            9_007_199_254_740_993
-        );
-    }
-
-    #[test]
-    fn shared_operation_order_is_group_then_unsigned_ordinal() {
-        let corpus = vector_corpus();
-        let mut values: Vec<_> = corpus["operationOrdering"]["items"]
-            .as_array()
-            .expect("operation ordering items are an array")
-            .iter()
-            .collect();
-        values.sort_by(|left, right| {
-            OperationId::decode(&vector_hex(left["opHex"].as_str().expect("opHex is text")))
-                .expect("left operation is valid")
-                .cmp(
-                    &OperationId::decode(&vector_hex(
-                        right["opHex"].as_str().expect("opHex is text"),
-                    ))
-                    .expect("right operation is valid"),
-                )
-        });
-        assert_eq!(
-            values
-                .iter()
-                .map(|vector| vector["name"].as_str().expect("name is text"))
-                .collect::<Vec<_>>(),
-            corpus["operationOrdering"]["expected"]
-                .as_array()
-                .expect("operation ordering expected is an array")
-                .iter()
-                .map(|name| name.as_str().expect("expected name is text"))
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn byte_order_matches_tuple_order() {
-        assert_eq!(
-            GroupId::decode(&[1; GROUP_BYTES])
-                .expect("group is valid")
-                .cmp(&GroupId::decode(&[2; GROUP_BYTES]).expect("group is valid")),
-            Ordering::Less
-        );
+    fn derivations_refuse_exactly_their_bounds() {
+        Hegel::new(|tc: TestCase| {
+            let token = text(&tc, 1_100);
+            match derive_identity_key(&token) {
+                Ok(_) => assert!(token.len() <= TOKEN_IDENTIFIER_BYTES_MAX),
+                Err(error) => {
+                    assert!(token.len() > TOKEN_IDENTIFIER_BYTES_MAX);
+                    assert_eq!(error.code, IdentityErrorCode::TokenIdentifierTooLong);
+                }
+            }
+            let key = IdentityKey::from_bytes(
+                bytes(&tc, IDENTITY_KEY_BYTES)
+                    .try_into()
+                    .expect("thirty-two bytes"),
+            );
+            let (mutation, table, field) = (text(&tc, 140), text(&tc, 140), text(&tc, 1_100));
+            let ordinal = tc.draw(gs::integers::<u64>().max_value(u64::from(u32::MAX) + 2));
+            let derived =
+                derive_provisional_field_lineage(&key, &mutation, ordinal, &table, &field);
+            let expected = if u32::try_from(ordinal).is_err() {
+                Some(IdentityErrorCode::InsertOrdinalOverflow)
+            } else if mutation.len() > MUTATION_ID_BYTES_MAX {
+                Some(IdentityErrorCode::MutationIdTooLong)
+            } else if table.len() > TABLE_BYTES_MAX {
+                Some(IdentityErrorCode::TableTooLong)
+            } else if field.len() > FIELD_BYTES_MAX {
+                Some(IdentityErrorCode::FieldTooLong)
+            } else {
+                None
+            };
+            assert_eq!(derived.as_ref().err().map(|error| error.code), expected);
+            if let Ok(lineage) = derived {
+                let moved = format!("{table}x");
+                if moved.len() <= TABLE_BYTES_MAX {
+                    assert_ne!(
+                        derive_provisional_field_lineage(&key, &mutation, ordinal, &moved, &field),
+                        Ok(lineage)
+                    );
+                }
+                let shifted = format!("{mutation}{table}");
+                if shifted.len() <= MUTATION_ID_BYTES_MAX && !table.is_empty() {
+                    assert_ne!(
+                        derive_provisional_field_lineage(&key, &shifted, ordinal, "", &field),
+                        Ok(lineage),
+                        "a length-framed part cannot borrow its neighbour's bytes"
+                    );
+                }
+            }
+        })
+        .settings(settings())
+        .run();
     }
 }

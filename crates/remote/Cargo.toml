@@ -10,6 +10,10 @@ workspace = true
 [lib]
 doctest = false
 
+[features]
+# The wire boundary the cross-language envelope property drives; enabled only by test builds.
+testkit = []
+
 [dependencies]
 anyhow = "1"
 base64 = "0.13"
@@ -36,6 +40,7 @@ tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots",
 convex = { version = "=0.10.4", default-features = false, features = ["base-client"] }
 
 [dev-dependencies]
+hegeltest = "=0.47.0"
 storage = { path = "../storage", features = ["testkit"] }
 convex = { version = "=0.10.4", default-features = false, features = [
   "native-client",

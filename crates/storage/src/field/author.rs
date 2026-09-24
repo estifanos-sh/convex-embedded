@@ -2060,44 +2060,36 @@ mod tests {
         assert_eq!(refusal(forged).as_deref(), Some("unknownIdentity"));
     }
 
-    fn behavior() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../../protocol/merge/binding/behavior.json"
-        ))
-        .expect("binding behavior json")
-    }
-
-    fn fixed<const N: usize>(fixture: &serde_json::Value, key: &str) -> [u8; N] {
-        merge::bytes::decode_hex(fixture[key].as_str().expect(key))
-            .expect(key)
-            .try_into()
-            .expect(key)
-    }
-
-    fn epoch(fixture: &serde_json::Value, key: &str) -> u64 {
-        fixture[key].as_str().expect(key).parse().expect(key)
-    }
-
-    fn verdict(result: Result<impl Sized, String>) -> String {
-        result.map_or_else(|error| error, |_| "accepted".to_owned())
-    }
-
-    /// Every token expectation the binding corpus states is what the device answers.
+    /// A token answers the device by scope for any drawn lineage, epochs and identity: accepted
+    /// in its own scope and after a fresh read at a restored epoch, `scopeMismatch` from another
+    /// lineage, `staleEpoch` after a restore, `wrongIdentityKind` for another kind, and
+    /// `unknownIdentity` or `unknownGroup` when its key was forged.
     #[test]
-    fn identity_and_group_tokens_answer_the_corpus_expectations() {
-        let corpus = behavior();
-        for (name, group) in [("identityToken", false), ("groupToken", true)] {
-            let fixture = &corpus[name];
-            let lineage: [u8; 32] = fixed(fixture, "fieldLineageKeyHex");
-            let other: [u8; 32] = fixed(fixture, "otherLineageKeyHex");
-            let source = epoch(fixture, "sourceEpoch");
-            let restored = epoch(fixture, "restoredEpoch");
+    fn identity_and_group_tokens_answer_by_scope() {
+        use hegel::{generators as gs, TestCase};
+        hegel::Hegel::new(|tc: TestCase| {
+            let bytes = |count: usize| {
+                tc.draw(
+                    gs::vecs(gs::integers::<u8>())
+                        .min_size(count)
+                        .max_size(count),
+                )
+            };
+            let lineage: [u8; 32] = bytes(32).try_into().expect("32 bytes");
+            let other: [u8; 32] = bytes(32).try_into().expect("32 bytes");
+            let source = tc.draw(gs::integers::<u64>().max_value(u64::MAX - 1));
+            let restored = source + 1;
+            let mut raw: [u8; 25] = bytes(25).try_into().expect("25 bytes");
+            raw[0] |= 1;
+            let group = tc.draw(gs::booleans());
             let token = |lineage: [u8; 32], epoch: u64, kind: IdentityKind| -> MergeToken {
                 let bytes = if group {
+                    let mut raw_group = [0; 24];
+                    raw_group.copy_from_slice(&raw[..24]);
                     merge::token::GroupTokenValue {
                         field_lineage_key: lineage,
                         epoch,
-                        raw_group_id: fixed(fixture, "rawGroupIdHex"),
+                        raw_group_id: raw_group,
                     }
                     .encode()
                     .expect("group token")
@@ -2107,7 +2099,7 @@ mod tests {
                         kind,
                         field_lineage_key: lineage,
                         epoch,
-                        raw_identity: fixed(fixture, "rawIdentityHex"),
+                        raw_identity: raw,
                     }
                     .encode()
                     .expect("identity token")
@@ -2127,57 +2119,49 @@ mod tests {
                     lineage_key: lineage,
                     epoch,
                 };
-                if group {
-                    verdict(token.group(scope))
+                let verdict = if group {
+                    token.group(scope).map(|_| ())
                 } else {
-                    verdict(token.identity(scope, IdentityKind::Operation))
-                }
+                    token.identity(scope, IdentityKind::Operation).map(|_| ())
+                };
+                verdict.map_or_else(|error| error, |()| "accepted".to_owned())
             };
-            let mut forged = token(lineage, source, IdentityKind::Operation);
-            forged.key = token(lineage, restored, IdentityKind::Operation).key;
-            let mut cases = vec![
-                (
-                    "structuredClone",
-                    answer(&token(lineage, source, IdentityKind::Operation), source),
-                ),
-                (
-                    "crossScope",
-                    answer(&token(other, source, IdentityKind::Operation), source),
-                ),
-                ("forged", answer(&forged, source)),
-                (
-                    "staleAfterRestore",
-                    answer(&token(lineage, source, IdentityKind::Operation), restored),
-                ),
-                (
-                    "freshReadAfterRestore",
-                    answer(&token(lineage, restored, IdentityKind::Operation), restored),
-                ),
-            ];
-            if group {
-                cases.push((
-                    "reopen",
-                    answer(&token(lineage, source, IdentityKind::Operation), source),
-                ));
-            } else {
-                cases.push((
-                    "wrongKind",
-                    answer(&token(lineage, source, IdentityKind::Node), source),
-                ));
-            }
-            let expected = fixture["expected"].as_object().expect("expected");
-            assert_eq!(
-                cases.len(),
-                expected.len(),
-                "{name}: every expectation is read"
-            );
-            for (case, answer) in cases {
+            let own = token(lineage, source, IdentityKind::Operation);
+            assert_eq!(answer(&own, source), "accepted");
+            if other != lineage {
                 assert_eq!(
-                    Some(answer.as_str()),
-                    expected[case].as_str(),
-                    "{name}.{case}"
+                    answer(&token(other, source, IdentityKind::Operation), source),
+                    "scopeMismatch"
                 );
             }
-        }
+            let mut forged = token(lineage, source, IdentityKind::Operation);
+            forged.key = token(lineage, restored, IdentityKind::Operation).key;
+            assert_eq!(
+                answer(&forged, source),
+                if group {
+                    "unknownGroup"
+                } else {
+                    "unknownIdentity"
+                }
+            );
+            assert_eq!(answer(&own, restored), "staleEpoch");
+            assert_eq!(
+                answer(&token(lineage, restored, IdentityKind::Operation), restored),
+                "accepted"
+            );
+            if !group {
+                assert_eq!(
+                    answer(&token(lineage, source, IdentityKind::Node), source),
+                    "wrongIdentityKind"
+                );
+            }
+        })
+        .settings(
+            hegel::Settings::new()
+                .test_cases(200)
+                .derandomize(true)
+                .database(None),
+        )
+        .run();
     }
 }

@@ -25,3 +25,7 @@ testkit = { path = "../testkit" }
 proptest = "1.11"
 hegeltest = "=0.47.0"
 
+
+[[example]]
+name = "drawn"
+required-features = ["testkit"]

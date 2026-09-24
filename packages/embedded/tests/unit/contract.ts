@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { beforeAll, describe, expect, test } from "vitest";
 
@@ -12,6 +12,7 @@ import {
   WIRE_REPLAY_WINDOW_MS,
   WIRE_SURFACE,
 } from "../../src/contract/generated";
+import { MOBILE_DECLARATION, WIRE_DECLARATION } from "../../src/contract/declaration";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "../../src/expo/contract";
 import { defineEmbeddedSchema } from "../../src/schema";
 import { defineEmbedded } from "../../src/server";
@@ -20,12 +21,12 @@ import { component } from "../testkit/component";
 import { Scratch } from "../testkit/scratch";
 
 const root = resolve(import.meta.dirname, "../../../..");
-const declared = readFileSync(join(root, "protocol/embedded.json"), "utf8");
+const declared = JSON.stringify({ ...WIRE_DECLARATION, mobile: MOBILE_DECLARATION });
 
 type Contract = "wire" | "storage" | "mobile" | "browser";
 type Ids = Record<Contract, string>;
 
-interface Schema {
+interface Declaration {
   surface: { validators: Record<string, string> } & Record<string, unknown>;
   checkpoint: { chunkBytes: number; maxBytes: number };
   replay: { windowMs: number };
@@ -33,19 +34,20 @@ interface Schema {
 }
 
 const contracts: Contract[] = ["wire", "storage", "mobile", "browser"];
-const schema = (): Schema => JSON.parse(declared) as Schema;
+const declaration = (): Declaration => JSON.parse(declared) as Declaration;
 
 /**
- * Every variant's identities from one run of `tool contract --ids`: the compiler surfaces are read
- * once and each schema file is derived against them. A cold run documents three crates, so the
- * hook's timeout is sized for that on a loaded machine.
+ * Every variant's identities from one run of `tool contract --ids`: the compiler surfaces and the
+ * drawn set's frames are read once and each declaration, written as JSON, is derived against them.
+ * A cold run documents three crates and builds the drawn example, so the hook's timeout is sized
+ * for that on a loaded machine.
  */
 class Variants {
-  readonly #schemas: string[] = [];
+  readonly #declarations: string[] = [];
   #answered: Ids[] | undefined;
 
   of(text: string): () => Ids {
-    const at = this.#schemas.push(text) - 1;
+    const at = this.#declarations.push(text) - 1;
     return () => {
       const ids = this.#answered?.[at];
       if (ids === undefined) throw new Error("the contract variants have not run");
@@ -55,7 +57,7 @@ class Variants {
 
   run(): void {
     const directory = Scratch.directory("contract");
-    const paths = this.#schemas.map((text, index) => {
+    const paths = this.#declarations.map((text, index) => {
       const path = join(directory, `${index}.json`);
       writeFileSync(path, text);
       return path;
@@ -73,8 +75,8 @@ class Variants {
 const variants = new Variants();
 const baseline = variants.of(declared);
 
-const edited = (edit: (value: Schema) => void): string => {
-  const value = schema();
+const edited = (edit: (value: Declaration) => void): string => {
+  const value = declaration();
   edit(value);
   return JSON.stringify(value, null, 2);
 };
@@ -89,9 +91,9 @@ const reversed = (value: unknown): unknown => {
 };
 
 const inert = [
-  { name: "compact formatting", text: JSON.stringify(schema()) },
-  { name: "wide indentation", text: JSON.stringify(schema(), null, 8) },
-  { name: "reordered keys", text: JSON.stringify(reversed(schema()), null, 2) },
+  { name: "compact formatting", text: JSON.stringify(declaration()) },
+  { name: "wide indentation", text: JSON.stringify(declaration(), null, 8) },
+  { name: "reordered keys", text: JSON.stringify(reversed(declaration()), null, 2) },
 ].map(({ name, text }) => ({ name, ids: variants.of(text) }));
 
 const rotations = [
@@ -121,7 +123,7 @@ const rotations = [
 describe("contract identities", () => {
   beforeAll(() => variants.run(), 900_000);
 
-  test("the generated modules carry the identities the schema declares", () => {
+  test("the generated modules carry the identities the declaration yields", () => {
     expect(baseline()).toEqual({
       wire: CURRENT_WIRE_CONTRACT_ID,
       storage: CURRENT_STORAGE_BINDING_CONTRACT_ID,
@@ -145,7 +147,7 @@ describe("contract identities", () => {
 
 describe("the declared wire surface", () => {
   test("is what the generated module exports", () => {
-    const { surface, checkpoint, replay } = schema();
+    const { surface, checkpoint, replay } = declaration();
     expect(WIRE_SURFACE).toEqual(surface);
     expect(WIRE_BLOB_CHUNK_BYTES).toBe(checkpoint.chunkBytes);
     expect(WIRE_CHECKPOINT_MAX_BYTES).toBe(checkpoint.maxBytes);
@@ -153,7 +155,7 @@ describe("the declared wire surface", () => {
   });
 
   /**
-   * The pins declare the transport shape: a validator change fails here until the schema's pin is
+   * The pins declare the transport shape: a validator change fails here until the declaration's pin is
    * edited, and that edit rotates the wire contract. The identity is a literal inside the
    * validators and derives from these pins, so it hashes as a placeholder.
    */
@@ -185,6 +187,6 @@ describe("the declared wire surface", () => {
       pullReturns: exported(embedded.pull, "exportReturns"),
       pushReturns: exported(embedded.push, "exportReturns"),
       uploadReturns: exported(embedded.upload, "exportReturns"),
-    }).toEqual(schema().surface.validators);
+    }).toEqual(declaration().surface.validators);
   });
 });

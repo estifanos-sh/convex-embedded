@@ -1,6 +1,6 @@
-//! A semantic-corpus attempt through one device ingest path — pull admission, checkpoint import,
-//! or hydration — reported as the outcome the protocol equivalence harness judges alike on every
-//! path in both languages.
+//! An attempt after an admitted prefix through one device ingest path — pull admission,
+//! checkpoint import, or hydration — reported as the outcome the ingest verdict property judges
+//! alike on every path in both languages.
 
 use serde_json::{json, Value};
 

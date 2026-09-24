@@ -5,7 +5,6 @@ import { compareBytes, concat, unhex } from "../../../src/merge/identity";
 import type { AuthoredOperation } from "../../../src/merge/operation";
 import { Refusal } from "../../../src/merge/refusal";
 import type { Requirement } from "../../../src/merge/requirement";
-import { readMergeFixture } from "./fixture";
 
 export const ACTOR = unhex("aabbccddeeff00112233445566778899");
 export const OTHER = unhex("99887766554433221100ffeeddccbbaa");
@@ -64,24 +63,6 @@ export const refusal = (read: () => unknown): string | undefined => {
     return error instanceof Refusal ? error.code : String(error);
   }
 };
-
-export interface OracleCase {
-  readonly name: string;
-  readonly frameHex: string;
-  readonly expected:
-    | { readonly status: "valid"; readonly contributions: number }
-    | { readonly status: "invalid"; readonly error: string };
-}
-
-/** Every requirement codec case, one selector kind per corpus file. */
-export const oracle = (): readonly OracleCase[] =>
-  [
-    "requirement.json",
-    "requirement-set.json",
-    "requirement-tree.json",
-    "requirement-sequence.json",
-    "requirement-range.json",
-  ].flatMap((name) => readMergeFixture<{ cases: OracleCase[] }>(`production-codec/${name}`).cases);
 
 /** One group nesting `levels` maps below the doc root: the root is level 1, so it reaches `levels + 1`. */
 export const ladder = (levels: number, counter = 0n): Frame => {
