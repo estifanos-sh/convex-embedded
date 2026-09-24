@@ -55,7 +55,7 @@ impl PageStore for StoredPages<'_, '_> {
         if let Some(page) = self.fresh.and_then(|fresh| fresh.get(digest)) {
             return Some(page.clone());
         }
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         PAGE_READS.with(|reads| reads.set(reads.get() + 1));
         let mut params = self.key();
         params.push(Value::Blob(digest.to_vec()));
@@ -67,7 +67,7 @@ impl PageStore for StoredPages<'_, '_> {
             })
             .ok()
             .flatten();
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         PAGE_BYTES.with(|bytes| bytes.set(bytes.get() + page.as_ref().map_or(0, Vec::len)));
         page
     }
@@ -89,32 +89,28 @@ impl PageStore for StoredPages<'_, '_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "testkit")]
 thread_local! {
     /// Projection pages read from the table, so cost gates count pages rather than time.
-    pub(crate) static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Bytes of projection pages read from the table.
-    pub(crate) static PAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Projection pages built by writes.
-    pub(crate) static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Fields hydrated from their history.
-    pub(crate) static HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Reads served only by hydration, so a test can compare both paths.
-    pub(crate) static PAGED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static PAGED_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether a read may be answered from a paged projection.
 pub(super) fn paged_reads() -> bool {
-    #[cfg(test)]
+    #[cfg(feature = "testkit")]
     if PAGED_OFF.with(std::cell::Cell::get) {
         return false;
     }
     true
 }
-
-#[cfg(test)]
-#[path = "projection_tests.rs"]
-mod tests;
 
 type StoredRoot = (i64, i64, String, String);
 
@@ -208,7 +204,7 @@ impl Txn<'_> {
                 ),
             }
         })?;
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         PAGE_WRITES.with(|count| count.set(count.get() + pages.len()));
         let named = StoredPages {
             fresh: Some(&pages),

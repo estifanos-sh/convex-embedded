@@ -12,15 +12,16 @@
 //! `sqlite_autoindex_<table>_1` directly, with no schema change. These tests prepare the exact SQL
 //! and assert the plan seeks every constrained key column and never falls back to the wrong index.
 //!
-//! Run with: `cargo test -p storage --lib sql::tests -- --nocapture`
+//! Run with: `cargo test -p storage --test sql plans -- --nocapture`
 
 use std::sync::Arc;
 
 fn generation_sql(sql: &str) -> String {
-    crate::sql::bootstrap::generation_sql(sql, 1).into_owned()
+    sql::bootstrap::generation_sql(sql, 1).into_owned()
 }
 
-use crate::{
+use storage::testkit::sql;
+use storage::{
     Bound, ColValue, ColumnDef, CommitOptions, CountSpec, DocWrite, EmbeddedStore, IndexDef,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreSchema, TableDef, TablePlacement,
     WriteBatch,
@@ -53,7 +54,7 @@ fn schema() -> StoreSchema {
 }
 
 fn db_path(tag: &str) -> std::path::PathBuf {
-    crate::testkit::Scratch::path(&format!("explain_diag_{tag}.db"))
+    storage::testkit::Scratch::path(&format!("explain_diag_{tag}.db"))
 }
 
 fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {
@@ -176,7 +177,7 @@ fn point_read_seeks_by_id_index() {
         println!("  {}", r.join("  "));
     }
 
-    let read_sql = generation_sql(&crate::sql::documents::read_doc("vals"));
+    let read_sql = generation_sql(&sql::documents::read_doc("vals"));
     let point = plan(&io, &conn, &read_sql);
     println!("\npoint read plan:\n  {read_sql}\n  -> {point}");
 
@@ -246,11 +247,7 @@ fn count_plans_stay_index_backed() {
     ];
 
     for (label, spec, expected_index) in cases {
-        let sql = generation_sql(
-            &crate::sql::documents::compile_count(&spec, &table)
-                .unwrap()
-                .sql,
-        );
+        let sql = generation_sql(&sql::documents::compile_count(&spec, &table).unwrap().sql);
         let p = plan(&io, &conn, &sql);
         println!("\n{label}:\n  {sql}\n  -> {p}");
         let lower = p.to_lowercase();
@@ -288,14 +285,14 @@ fn internal_point_reads_seek_pk_autoindex() {
     let cases = [
         (
             "READ_PROJECTION",
-            generation_sql(crate::sql::projections::READ_PROJECTION),
+            generation_sql(sql::projections::READ_PROJECTION),
             generation_sql("__embedded_projections"),
             &["identity_key=?", "table_name=?", "document_id=?"],
             generation_sql("ix__embedded_projections__seen"),
         ),
         (
             "DELETE_PROJECTION_ROW",
-            generation_sql(crate::sql::projections::DELETE_PROJECTION_ROW),
+            generation_sql(sql::projections::DELETE_PROJECTION_ROW),
             generation_sql("__embedded_projections"),
             &["identity_key=?", "table_name=?", "document_id=?"],
             generation_sql("ix__embedded_projections__seen"),
@@ -341,25 +338,25 @@ fn page_adoption_statements_seek_their_row_index() {
     let cases = [
         (
             "READ_ID_MAPPING_BY_CONVEX_ID",
-            generation_sql(crate::sql::replication::READ_ID_MAPPING_BY_CONVEX_ID),
+            generation_sql(sql::replication::READ_ID_MAPPING_BY_CONVEX_ID),
             generation_sql("ux__embedded_id_mappings__convex"),
             "convex_id=?",
         ),
         (
             "READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW",
-            generation_sql(crate::sql::projections::READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW),
+            generation_sql(sql::projections::READ_MEMBERSHIP_SUBSCRIPTIONS_FOR_ROW),
             generation_sql("ix__embedded_memberships__row"),
             "server_document_id=?",
         ),
         (
             "READ_PROJECTION_HEAD_BY_SERVER",
-            generation_sql(crate::sql::projections::READ_PROJECTION_HEAD_BY_SERVER),
+            generation_sql(sql::projections::READ_PROJECTION_HEAD_BY_SERVER),
             generation_sql("ix__embedded_projections__server"),
             "server_document_id=?",
         ),
         (
             "DELETE_DOC",
-            generation_sql(&crate::sql::documents::delete_doc("vals")),
+            generation_sql(&sql::documents::delete_doc("vals")),
             generation_sql("ix__vals__by_id"),
             "id=?",
         ),
@@ -380,7 +377,7 @@ fn deleted_id_mapping_read_seeks_the_deleted_partial_index() {
     let path = db_path("deleted-mapping");
     let _store = seeded(&path, 100);
     let (io, _db, conn) = raw_conn(&path);
-    let read_sql = generation_sql(crate::sql::replication::READ_DELETED_ID_MAPPINGS_BY_CONVEX_ID);
+    let read_sql = generation_sql(sql::replication::READ_DELETED_ID_MAPPINGS_BY_CONVEX_ID);
     let point = plan(&io, &conn, &read_sql);
     println!("\ndeleted-mapping read plan:\n  {read_sql}\n  -> {point}");
     let lower = point.to_lowercase();
@@ -464,7 +461,7 @@ fn the_devtools_schedule_read_still_returns_every_row() {
     );
 
     let (io, _db, conn) = raw_conn(&path);
-    let sql = generation_sql(crate::sql::schedules::READ_SCHEDULES);
+    let sql = generation_sql(sql::schedules::READ_SCHEDULES);
     let read_plan = plan(&io, &conn, &sql);
     println!("\nREAD_SCHEDULES:\n  {sql}\n  -> {read_plan}");
     assert!(
@@ -503,7 +500,7 @@ fn expired_count_rows_read(queued: usize) -> (u64, String, String) {
             ),
         );
     }
-    let sql = generation_sql(crate::sql::merge_state::COUNT_EXPIRED);
+    let sql = generation_sql(sql::merge_state::COUNT_EXPIRED);
     let mut bound = String::new();
     let mut params = [
         "'k'",

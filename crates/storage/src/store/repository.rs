@@ -539,7 +539,7 @@ impl Txn<'_> {
         include_pending: bool,
         include_rejected: bool,
     ) -> Result<(MergeField, usize), StorageError> {
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         super::projection::HYDRATIONS.with(|count| count.set(count.get() + 1));
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
         let mut effects = self.merge_effects_for_manifest(manifest)?;

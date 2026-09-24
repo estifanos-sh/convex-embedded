@@ -17,6 +17,8 @@ mod identity;
 mod key;
 #[path = "store/migration.rs"]
 mod migration;
+#[path = "store/projection.rs"]
+mod projection;
 #[path = "store/read.rs"]
 mod read;
 #[path = "store/reset.rs"]
@@ -29,3 +31,5 @@ mod schedule;
 mod scratch;
 #[path = "store/upload.rs"]
 mod upload;
+#[path = "store/value.rs"]
+mod value;

@@ -5,13 +5,21 @@ mod support;
 
 #[path = "field/divergence.rs"]
 mod divergence;
+#[path = "field/fork.rs"]
+mod fork;
 #[path = "field/marks.rs"]
 mod marks;
+#[path = "field/pages.rs"]
+mod pages;
 #[path = "field/plan.rs"]
 mod plan;
 #[path = "field/recovery.rs"]
 mod recovery;
 #[path = "field/reference.rs"]
 mod reference;
+#[path = "field/rejection.rs"]
+mod rejection;
 #[path = "field/repository.rs"]
 mod repository;
+#[path = "field/token.rs"]
+mod token;

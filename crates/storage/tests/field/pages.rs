@@ -5,9 +5,8 @@ use merge::engine::MaterializedTextScalar;
 use merge::protocol::{Container, ContainerKind, Group, Operation};
 use merge::Engine;
 
-use super::{encode, runs, PageDigest, PageStore, TextRoot};
-use crate::field::MergeField;
-use crate::types::MergeFieldKind;
+use storage::testkit::field::{page_bytes, MergeField, PageDigest, PageStore, TextRoot};
+use storage::MergeFieldKind;
 
 /// Pages read and bytes returned since the counters were last taken.
 struct Counted<'a> {
@@ -38,7 +37,6 @@ fn project(engine: &Engine, container: &str, pages: &mut HashMap<PageDigest, Vec
                 .collect()
         },
         pages,
-        &mut super::Located::default(),
     )
     .expect("projection builds")
 }
@@ -64,9 +62,7 @@ fn agree(engine: &Engine, container: &str) {
             .expect("text is active")
             .collect::<Vec<_>>();
         assert_eq!(projected, read, "{container} from {start}");
-        let bytes = |scalars: Vec<MaterializedTextScalar>| {
-            encode(&runs(&scalars).expect("runs")).expect("encodes")
-        };
+        let bytes = |scalars: Vec<MaterializedTextScalar>| page_bytes(&scalars).expect("encodes");
         assert_eq!(
             bytes(projected),
             bytes(read),
@@ -217,7 +213,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
                 "TEXT_PAGES N={size} start={start} pages={} bytes={} root_children={}",
                 store.reads.get(),
                 store.bytes.get(),
-                root.interiors.len()
+                root.interiors()
             );
             rows.push((size, start, store.reads.get(), store.bytes.get()));
         }
@@ -228,7 +224,7 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
         // An interior page holds at most `MOST` chunk entries, so a longer text's page read
         // costs at most one full interior more than a short one's.
         assert!(
-            *bytes <= small + super::MOST * 160,
+            *bytes <= small + storage::testkit::field::INTERIOR_ENTRIES * 160,
             "N={size} start={start}: {bytes} bytes vs {small}"
         );
     }

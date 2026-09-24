@@ -29,5 +29,5 @@ fn values(unit: &str, count: usize) -> String {
         .join(", ")
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(feature = "testkit")]
+pub mod testkit;

@@ -1,0 +1,195 @@
+use serde_json::{json, Value};
+use storage::{
+    ColValue, CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent,
+    MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+};
+
+fn store() -> EmbeddedStore {
+    let path = storage::testkit::Scratch::path("convex_embedded_rejected_listing.db");
+    let store = EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
+    store
+        .setup(&StoreSchema {
+            hash: "1".repeat(64),
+            setup_hash: String::new(),
+            tables: vec![TableDef {
+                name: "issues".to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: vec![MergeFieldDef {
+                    field: "body".to_owned(),
+                    kind: MergeFieldKind::Doc,
+                    optional: false,
+                    projection: None,
+                    paged: false,
+                    member: None,
+                }],
+                local_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+            }],
+        })
+        .expect("setup");
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                doc_writes: vec![DocWrite {
+                    table: "issues".to_owned(),
+                    id: "row-1".to_owned(),
+                    data: r#"{"body":{}}"#.to_owned(),
+                    cols: Vec::<(String, ColValue)>::new(),
+                    creation_time: 1.0,
+                }],
+                fresh_ids: vec![RowKey {
+                    table: "issues".to_owned(),
+                    document_id: "row-1".to_owned(),
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("insert the row");
+    store
+        .id()
+        .write(&IdMapping {
+            table: "issues".to_owned(),
+            local_id: "row-1".to_owned(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-1".to_owned(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .expect("map the row");
+    store
+}
+
+/// Authors `title = value` and commits it as one local mutation, queueing its push envelope.
+fn title(store: &EmbeddedStore, mutation: &str, value: &str) -> (String, i64) {
+    let execution = store
+        .merge()
+        .author()
+        .execute(
+            MergeFieldAuthorRequest {
+                table: "issues".to_owned(),
+                row_id: "row-1".to_owned(),
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Doc,
+            },
+            MergeAuthorPlan::from_json(
+                &json!({
+                    "commands": [{
+                        "type": "mapAssign",
+                        "slot": 0,
+                        "target": { "type": "root" },
+                        "key": "title",
+                        "value": { "type": "string", "value": value },
+                    }],
+                    "result": { "type": "null" },
+                })
+                .to_string(),
+            )
+            .expect("plan"),
+        )
+        .expect("author");
+    let committed = store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "issues".to_owned(),
+                        document_id: "row-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge {
+                        update: execution.update,
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &CommitOptions::default(),
+        )
+        .expect("commit the group");
+    let op = committed.merge_ops.first().expect("one merge effect");
+    let envelope = json!({
+        "merge": [{
+            "table": op.table,
+            "rowId": op.row_id,
+            "field": op.field,
+            "effectId": op.effect_id,
+            "hash": op.hash,
+        }],
+    })
+    .to_string();
+    storage::testkit::envelope_write(store, mutation, committed.commit_seq, &envelope, 10)
+        .expect("queue the push envelope");
+    (execution.group_id.key, committed.commit_seq)
+}
+
+fn listing(store: &EmbeddedStore) -> Value {
+    let request = MergeMaterializedReadRequest::from_json(
+        &json!({
+            "address": { "kind": "map", "ref": null },
+            "method": "operation.list",
+            "args": { "key": "title", "paginationOpts": { "numItems": 64, "cursor": null } },
+        })
+        .to_string(),
+    )
+    .expect("request");
+    let answer = store
+        .merge()
+        .materialized()
+        .read(&FieldAt::new("issues", "row-1", "body"), request)
+        .expect("read")
+        .expect("field state");
+    serde_json::from_str(&answer.into_json()).expect("json")
+}
+
+fn groups(listing: &Value) -> Vec<String> {
+    listing["page"]
+        .as_array()
+        .expect("page")
+        .iter()
+        .map(|entry| {
+            entry["groupId"]["key"]
+                .as_str()
+                .expect("group key")
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_rejected_groups_contributions_leave_every_listing() {
+    let store = store();
+    let (kept, _) = title(&store, "kept", "kept");
+    let (refused, commit_seq) = title(&store, "refused", "refused");
+    let before = listing(&store);
+    assert_eq!(before["total"], "2");
+    assert_eq!(groups(&before), vec![refused, kept.clone()]);
+
+    store
+        .remote()
+        .settlement()
+        .write(&RemoteSettlementWrite {
+            mutation_id: "refused".to_owned(),
+            expected_commit_seq: commit_seq,
+            now_ms: 20,
+            outcome: RemoteSettlementOutcome::Rejected {
+                rejection: storage::Rejection::Rejected,
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+            },
+        })
+        .expect("settle the refused group rejected");
+
+    let after = listing(&store);
+    assert_eq!(after["total"], "1");
+    assert_eq!(groups(&after), vec![kept]);
+    assert_eq!(after["page"][0]["disposition"], "current");
+}

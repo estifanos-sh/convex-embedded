@@ -6,12 +6,10 @@ use std::time::Instant;
 
 use merge::AuthoredOperation;
 
-use super::MergeField;
-use crate::types::MergeFieldKind;
-use testkit::Heap;
+use storage::testkit::field::MergeField;
+use storage::MergeFieldKind;
 
-#[global_allocator]
-static HEAP: Heap = Heap::new();
+use crate::HEAP;
 
 const ACTOR: [u8; 16] = [1; 16];
 const EPOCH: u64 = 7;
@@ -74,7 +72,7 @@ fn scale(sizes: &[u64], bound: u64) {
         let started = Instant::now();
         let (cost, fork) = edit(&field);
         let elapsed = started.elapsed();
-        assert_eq!(fork.groups.len(), field.groups.len() + 1);
+        assert_eq!(fork.groups(), field.groups() + 1);
         assert_eq!(
             field.checkpoint_bytes(),
             held,
@@ -105,7 +103,7 @@ fn a_speculative_edit_costs_the_edit_not_the_committed_history() {
 }
 
 #[test]
-#[ignore = "release scale gate: cargo nextest run --release -p storage --lib --run-ignored only"]
+#[ignore = "release scale gate: cargo nextest run --release -p storage --test field --run-ignored only"]
 fn a_speculative_edit_stays_bounded_from_4k_to_100k_groups() {
     scale(&[4_000, 16_000, 100_000], 4);
 }

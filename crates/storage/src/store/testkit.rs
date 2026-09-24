@@ -6,9 +6,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use super::projection::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
+pub use crate::field::testkit as field;
+pub use crate::sql::testkit as sql;
+
 use super::{merge_hydrated_field_key, text_value, OriginKind, Value, REMOTE_PUSH_ENVELOPE_PREFIX};
 use crate::{
-    sql, ColumnDef, EmbeddedStore, IndexDef, MergeEffectRecord, MergeFieldManifest,
+    ColumnDef, EmbeddedStore, IndexDef, MergeEffectRecord, MergeFieldManifest,
     MergeRepositoryIntent, MergeRepositoryIntentKind, Page, StorageError, StoreSchema, TableDef,
     TablePlacement,
 };
@@ -131,7 +135,7 @@ pub fn envelope_write(
         txn.atomic(|| {
             txn.commit_seq_note(ordinal);
             txn.driver.execute(
-                sql::replication::WRITE_REMOTE_CURSOR,
+                crate::sql::replication::WRITE_REMOTE_CURSOR,
                 vec![
                     text_value(txn.identity_key),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
@@ -236,7 +240,7 @@ pub fn active_contract_rotate(store: &EmbeddedStore) -> Result<(), StorageError>
             let bytes = serde_json::to_vec(&contract).map_err(|error| {
                 StorageError::Unsatisfiable(format!("store contract does not encode: {error}"))
             })?;
-            txn.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &bytes)
+            txn.write_bootstrap(crate::sql::bootstrap::ACTIVE_CONTRACT_KEY, &bytes)
         })
     })
 }
@@ -294,5 +298,15 @@ impl EmbeddedStore {
     #[must_use]
     pub fn vm_steps(&self) -> u64 {
         self.driver.vm_steps()
+    }
+
+    /// Runs `sql` in a read transaction, so a test can tamper with what the store holds.
+    pub fn sql_execute(&self, sql: &str) -> Result<(), StorageError> {
+        self.read(|txn| txn.driver.execute(sql, Vec::new()))
+    }
+
+    /// The first column of `sql`'s first row as an integer, read in a read transaction.
+    pub fn sql_count(&self, sql: &str) -> Result<Option<i64>, StorageError> {
+        self.read(|txn| txn.driver.run_row(sql, Vec::new(), |row| row.int(0)))
     }
 }

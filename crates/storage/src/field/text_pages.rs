@@ -26,12 +26,19 @@ use crate::error::StorageError;
 const LEAF: u64 = 128;
 const LEAF_MOST: usize = 512;
 const FANOUT: u128 = 32;
-const MOST: usize = 128;
+pub(super) const MOST: usize = 128;
 
 pub(crate) type PageDigest = [u8; 32];
 
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
-pub(crate) trait PageStore {
+#[cfg_attr(
+    not(feature = "testkit"),
+    expect(
+        unreachable_pub,
+        reason = "reached from tests/ through the testkit feature"
+    )
+)]
+pub trait PageStore {
     fn read(&self, digest: &PageDigest) -> Option<Vec<u8>>;
 
     /// The label of the chunk holding offset `offset` of insertion `insert`, and the ordinal of
@@ -53,6 +60,13 @@ pub(crate) struct Located {
     pub(crate) starts: Vec<(String, String, u16, usize)>,
 }
 
+#[cfg_attr(
+    feature = "testkit",
+    expect(
+        clippy::implicit_hasher,
+        reason = "the trait is public only to tests/, over this one map"
+    )
+)]
 impl PageStore for HashMap<PageDigest, Vec<u8>> {
     fn read(&self, digest: &PageDigest) -> Option<Vec<u8>> {
         self.get(digest).cloned()
@@ -69,7 +83,7 @@ struct Mark {
 
 /// Scalars one insertion wrote at consecutive offsets under the same marks, stored once.
 #[derive(Serialize, Deserialize)]
-struct Run {
+pub(super) struct Run {
     insert: String,
     production: Option<String>,
     first: u16,
@@ -118,7 +132,7 @@ fn unhex(text: &str) -> Result<Vec<u8>, StorageError> {
     merge::bytes::decode_hex(text).map_err(|_| corrupt("a page names a malformed identity"))
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, StorageError> {
+pub(super) fn encode(value: &impl Serialize) -> Result<Vec<u8>, StorageError> {
     serde_json::to_vec(value)
         .map_err(|error| StorageError::Unsatisfiable(format!("page encoding: {error}")))
 }
@@ -374,6 +388,11 @@ impl TextRoot {
         self.length
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn interior_count(&self) -> usize {
+        self.interiors.len()
+    }
+
     /// The shown scalar `id` (`insert/offset`), found through the insertion index and the one
     /// chunk holding it, or `None` when the text shows no such scalar.
     pub(crate) fn scalar(
@@ -555,7 +574,7 @@ fn mark(mark: &MaterializedTextMark) -> Mark {
 
 /// A leaf's scalars as the runs they form: an insertion's consecutive offsets, under the same
 /// marks, share one run.
-fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, StorageError> {
+pub(super) fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, StorageError> {
     let mut runs: Vec<Run> = Vec::new();
     let mut last: Option<&MaterializedTextScalar> = None;
     for scalar in scalars {
@@ -651,7 +670,3 @@ fn expand(runs: Vec<Run>) -> Result<Vec<MaterializedTextScalar>, StorageError> {
     }
     Ok(scalars)
 }
-
-#[cfg(test)]
-#[path = "text_pages_tests.rs"]
-mod tests;

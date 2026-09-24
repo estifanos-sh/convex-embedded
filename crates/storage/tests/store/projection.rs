@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use serde_json::{json, Value as Json};
 
-use super::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
-use crate::{
+use storage::testkit::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
+use storage::{
     CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
     MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, RowKey, StoreSchema,
     TableDef, TablePlacement, WriteBatch,
@@ -166,7 +166,7 @@ fn written(path: &std::path::Path, size: usize) -> EmbeddedStore {
 fn a_fresh_open_pages_a_long_text_without_hydrating_it() {
     let mut rows = Vec::new();
     for size in [4_096, 102_400] {
-        let path = crate::testkit::Scratch::path(&format!("projection_open_{size}.db"));
+        let path = storage::testkit::Scratch::path(&format!("projection_open_{size}.db"));
         drop(written(&path, size));
         let store = open(&path);
         HYDRATIONS.with(|count| count.set(0));
@@ -204,7 +204,7 @@ fn a_fresh_open_pages_a_long_text_without_hydrating_it() {
 /// through the projection is the page hydration reads.
 #[test]
 fn every_edit_leaves_the_projection_equal_to_the_hydrated_read() {
-    let path = crate::testkit::Scratch::path("projection_edits.db");
+    let path = storage::testkit::Scratch::path("projection_edits.db");
     let store = open(&path);
     splice(&store, 0, 0, &"x".repeat(700), true);
     let edits: [(i64, i64, &str); 8] = [
@@ -247,14 +247,14 @@ fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
             "a corrupt page",
         ),
     ] {
-        let path = crate::testkit::Scratch::path(&format!("projection_hostile_{}.db", what.len()));
+        let path = storage::testkit::Scratch::path(&format!("projection_hostile_{}.db", what.len()));
         let store = open(&path);
         splice(&store, 0, 0, &"q".repeat(500), true);
         let expected = hydrated(&store);
         drop(store);
         let store = open(&path);
         store
-            .read(|txn| txn.driver.execute(sql, Vec::new()))
+            .sql_execute(sql)
             .expect("tamper");
         HYDRATIONS.with(|count| count.set(0));
         assert_eq!(pages(&store), expected, "{what}");
@@ -269,7 +269,7 @@ fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
 fn a_front_insert_rewrites_the_pages_it_touched() {
     let mut rows = Vec::new();
     for size in [4_096_usize, 102_400] {
-        let path = crate::testkit::Scratch::path(&format!("projection_front_{size}.db"));
+        let path = storage::testkit::Scratch::path(&format!("projection_front_{size}.db"));
         let store = open(&path);
         for at in (0..size).step_by(256) {
             let chunk: String = (0..256)
@@ -293,13 +293,7 @@ fn a_front_insert_rewrites_the_pages_it_touched() {
             written.push(PAGE_WRITES.with(Cell::get));
         }
         let stored = store
-            .read(|txn| {
-                txn.driver.run_row(
-                    "SELECT COUNT(*) FROM \"__embedded_merge_projection_pages\"",
-                    Vec::new(),
-                    |row| row.int(0),
-                )
-            })
+            .sql_count("SELECT COUNT(*) FROM \"__embedded_merge_projection_pages\"")
             .expect("count")
             .unwrap_or_default();
         // The rank rebuild this replaces rewrote every page from the edit's rank onward: for a
@@ -328,7 +322,7 @@ fn a_front_insert_rewrites_the_pages_it_touched() {
 fn past_the_page_cap_a_first_page_reads_a_constant() {
     let mut rows = Vec::new();
     for size in [1_048_576_usize, 4_194_304] {
-        let path = crate::testkit::Scratch::path(&format!("projection_cap_{size}.db"));
+        let path = storage::testkit::Scratch::path(&format!("projection_cap_{size}.db"));
         let store = open(&path);
         for at in (0..size).step_by(4_096) {
             let chunk: String = (0..4_096)
@@ -366,8 +360,8 @@ fn past_the_page_cap_a_first_page_reads_a_constant() {
     // chunk page and interior at least one leaf, so three pages per listed scalar is the ceiling,
     // and the bytes read are the pages' encodings of those scalars.
     let (reads, bytes) = rows[0];
-    assert!(reads <= 3 * crate::field::MAX_PAGE_BYTES_FOR_GATES / 64 + 8);
-    assert!(bytes <= 256 * crate::field::MAX_PAGE_BYTES_FOR_GATES);
+    assert!(reads <= 3 * storage::testkit::field::MAX_PAGE_BYTES / 64 + 8);
+    assert!(bytes <= 256 * storage::testkit::field::MAX_PAGE_BYTES);
 }
 
 /// Every scalar the text lists, as the identity a point read names it by.
@@ -376,7 +370,7 @@ fn ids(listed: &[Json]) -> Vec<Json> {
     for page in listed {
         for run in page["page"].as_array().expect("runs") {
             for span in run["scalars"].as_array().expect("spans") {
-                let token: crate::field::MergeToken =
+                let token: storage::MergeToken =
                     serde_json::from_value(span["operationId"].clone()).expect("token");
                 let first = span["scalarOffset"].as_u64().expect("offset");
                 for at in 0..span["count"].as_u64().expect("count") {
@@ -417,7 +411,7 @@ fn get(store: &EmbeddedStore, id: &Json) -> Json {
 /// every listed scalar, and for one an edit retracted.
 #[test]
 fn point_reads_by_identity_equal_the_hydrated_read() {
-    let path = crate::testkit::Scratch::path("projection_get.db");
+    let path = storage::testkit::Scratch::path("projection_get.db");
     let store = open(&path);
     splice(&store, 0, 0, &"g".repeat(300), true);
     splice(&store, 0, 0, "front", false);
@@ -446,7 +440,7 @@ fn point_reads_by_identity_equal_the_hydrated_read() {
 fn a_point_read_costs_one_chunk_not_the_text() {
     let mut rows = Vec::new();
     for size in [4_096_usize, 102_400] {
-        let path = crate::testkit::Scratch::path(&format!("projection_point_{size}.db"));
+        let path = storage::testkit::Scratch::path(&format!("projection_point_{size}.db"));
         let store = open(&path);
         for at in (0..size).step_by(256) {
             let chunk: String = (0..256)

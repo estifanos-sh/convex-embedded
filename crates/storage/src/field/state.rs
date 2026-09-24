@@ -113,6 +113,11 @@ impl MergeField {
         self.groups.is_empty()
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
     /// Whether this field already holds `frame`'s group with these exact bytes; a repeat of a
     /// held group is a delivery to skip, not a change.
     pub(crate) fn holds(&self, frame: &[u8]) -> Result<bool, StorageError> {
@@ -882,10 +887,6 @@ fn decode_hex16(text: &str) -> Option<[u8; 16]> {
     }
     Some(out)
 }
-
-#[cfg(test)]
-#[path = "fork_tests.rs"]
-mod fork_tests;
 
 #[cfg(test)]
 mod tests {
