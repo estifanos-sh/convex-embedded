@@ -1,9 +1,9 @@
 import argparse
 import json
-import os
 import re
 from pathlib import Path
 
+from tool.core.budget import Budget, Lease
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
@@ -21,8 +21,19 @@ def change(workspace: Workspace, shell: Shell) -> Path:
     return path
 
 
-def score(workspace: Workspace, shell: Shell, scope: list[str], extra: list[str]) -> None:
+def score(
+    workspace: Workspace, shell: Shell, scope: list[str], extra: list[str], whole: bool = False
+) -> None:
     """Scores `scope`, assuming its tests are green: `tool verify` runs them first."""
+    budget = Budget.open(shell.env)
+    with (
+        budget.acquire(shell, "mutants", whole=whole) as leased,
+        budget.jobserver.acquire(leased, "mutants") as built,
+    ):
+        _score(workspace, built, scope, extra)
+
+
+def _score(workspace: Workspace, shell: Shell, scope: list[str], extra: list[str]) -> None:
     mutants = shell.with_env(
         {
             "NEXTEST_PROFILE": "mutants",
@@ -37,9 +48,13 @@ def score(workspace: Workspace, shell: Shell, scope: list[str], extra: list[str]
         return
     # A tree copy builds merge and storage cold, about what six incremental mutant builds in the
     # warm checkout cost: a small change is scored in place, a larger one across copies of three
-    # cores each, so the test phase does not starve the builds.
-    copies = max(1, (os.cpu_count() or 1) // 3)
+    # of the lease's cores each, so the test phase does not starve the builds. Every copy's cargo
+    # draws its build jobs from the jobserver; the lease bounds the copies' test threads.
+    lease = Lease.decode(shell.env)
+    cores = lease.cores if lease else 1
+    copies = max(1, cores // 3)
     placement = ["--in-place"] if count <= copies else ["--jobs", str(copies)]
+    mutants = mutants.with_env({"NEXTEST_TEST_THREADS": str(max(1, cores // copies))})
     shell.say(f"{count} mutants, {'in place' if count <= copies else f'{copies} copies'}")
 
     def run(*judge: str) -> int:
@@ -91,7 +106,8 @@ def diff(workspace: Workspace, shell: Shell, extra: list[str] | None = None) -> 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
     if args.file:
-        score(workspace, shell, [arg for file in args.file for arg in ("-f", file)], args.args)
+        files = [arg for file in args.file for arg in ("-f", file)]
+        score(workspace, shell, files, args.args, whole=True)
     else:
         diff(workspace, shell, args.args)
 

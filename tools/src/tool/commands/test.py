@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 
 from tool import mobile
 from tool.commands import build
+from tool.core.budget import Budget, Lease
 from tool.core.command import Commands, command
 from tool.core.report import Outcome, Tally
 from tool.core.shell import Failure, Shell
@@ -40,9 +41,14 @@ def vitest(
     env: dict[str, str | None] | None = None,
 ) -> Tally | None:
     """One vitest project, run with a JSON report; the tally is `None` when it wrote none."""
-    with tempfile.TemporaryDirectory(prefix=f"embedded-{project}-") as scratch:
+    with (
+        Budget.open(shell.env).acquire(shell, f"vitest {project}") as leased,
+        tempfile.TemporaryDirectory(prefix=f"embedded-{project}-") as scratch,
+    ):
+        sized = any("maxWorkers" in arg for arg in extra)
+        lease = Lease.decode(leased.env)
         report = Path(scratch) / f"{project}.json"
-        shell.run(
+        leased.run(
             workspace.vp,
             "test",
             "run",
@@ -52,6 +58,7 @@ def vitest(
             "--reporter=default",
             "--reporter=json",
             f"--outputFile.json={report}",
+            *([] if sized or lease is None else [f"--maxWorkers={lease.cores}"]),
             *extra,
             cwd=workspace.package,
             env=env,
@@ -371,7 +378,11 @@ def run_lane(
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcome | None:
-    return run_lane(workspace, shell, args.lane, args.platform)
+    with (
+        Budget.open(shell.env).acquire(shell, f"test {args.lane}") as leased,
+        Budget.open(leased.env).jobserver.acquire(leased) as built,
+    ):
+        return run_lane(workspace, built, args.lane, args.platform)
 
 
 def register(commands: Commands) -> None:

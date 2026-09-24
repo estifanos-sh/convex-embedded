@@ -1,0 +1,188 @@
+"""The machine budget, which every `tool` process on this machine, from any lane, shares.
+
+Builds draw their jobs from its `Jobserver`. Work that does not speak the jobserver (nextest's test
+threads, vitest's workers, cargo-mutants' copies, fuzzing) takes a slot instead: a `Lock` on
+`slot-<n>.lock` sized `cores`, which the kernel drops when its holder exits, crashes or is killed.
+`gate.lock` keeps a step that needs every slot from being starved: it holds the gate exclusively
+while it collects the slots, and a one-slot step takes the gate shared only while it tries them.
+"""
+
+import contextlib
+import os
+import sys
+import time
+import tomllib
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from tool.core.jobserver import Jobserver
+from tool.core.lock import Lock
+from tool.core.shell import Shell
+
+# Set in the environment of whatever runs under a slot, child `tool` processes included, so a step
+# nested in a leased one runs inside that lease instead of waiting on the budget it holds.
+LEASE = "CONVEX_EMBEDDED_BUDGET_LEASE"
+COMMAND = "CONVEX_EMBEDDED_BUDGET_COMMAND"
+POLL = 0.25
+
+
+@dataclass(frozen=True)
+class Lease:
+    """The cores a step's slots grant it."""
+
+    cores: int
+
+    @classmethod
+    def decode(cls, env: Mapping[str, str]) -> Lease | None:
+        value = env.get(LEASE, "")
+        return cls(int(value)) if value.isdigit() and int(value) > 0 else None
+
+
+@dataclass(frozen=True)
+class Holder:
+    slot: int
+    pid: int
+    lane: str
+    command: str
+    since: float
+
+    @classmethod
+    def decode(cls, slot: int, fields: Mapping[str, object]) -> Holder:
+        pid, since = fields.get("pid"), fields.get("since")
+        return cls(
+            slot,
+            pid if isinstance(pid, int) else 0,
+            str(fields.get("lane", "?")),
+            str(fields.get("command", "?")),
+            float(since) if isinstance(since, int | float) else 0.0,
+        )
+
+
+@dataclass(frozen=True)
+class Budget:
+    directory: Path
+    slots: int
+    cores: int
+    jobserver: Jobserver
+
+    @classmethod
+    def open(cls, env: Mapping[str, str]) -> Budget:
+        """The budget `CONVEX_EMBEDDED_BUDGET_{DIR,SLOTS,CORES,TOKENS}` or its `config.toml` sets."""
+        cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        directory = Path(env.get("CONVEX_EMBEDDED_BUDGET_DIR") or cache / "convex-embedded/budget")
+        directory.mkdir(parents=True, exist_ok=True)
+        config: dict[str, object] = {}
+        with contextlib.suppress(OSError, tomllib.TOMLDecodeError):
+            config = tomllib.loads((directory / "config.toml").read_text())
+
+        def setting(name: str, default: int) -> int:
+            value = env.get(f"CONVEX_EMBEDDED_BUDGET_{name.upper()}") or config.get(name)
+            try:
+                number = int(str(value))
+            except ValueError:
+                return default
+            return number if number > 0 else default
+
+        machine = os.cpu_count() or 1
+        slots = setting("slots", 3)
+        return cls(
+            directory,
+            slots,
+            setting("cores", max(1, machine // slots)),
+            Jobserver.open(directory, setting("tokens", machine)),
+        )
+
+    def _path(self, slot: int) -> Path:
+        return self.directory / f"slot-{slot}.lock"
+
+    def _waiting(self, shell: Shell, what: str) -> Callable[[], None]:
+        """Says, the first time it is called, what `what` is waiting for."""
+        said: list[bool] = []
+
+        def wait() -> None:
+            if said:
+                return
+            said.append(True)
+            held = "; ".join(
+                f"slot {h.slot}: {h.lane} `{h.command}` (pid {h.pid})" for h in self.holders()
+            )
+            shell.say(f"budget: {what} waits for {held or 'a step taking every slot'}")
+
+        return wait
+
+    @contextlib.contextmanager
+    def _gate(self, shared: bool, wait: Callable[[], None]) -> Iterator[None]:
+        gate = self.directory / "gate.lock"
+        lock = Lock.open(gate, shared, block=False)
+        if lock is None:
+            wait()
+            lock = Lock.open(gate, shared)
+        try:
+            yield
+        finally:
+            if lock is not None:
+                lock.close()
+
+    def _one(self, wait: Callable[[], None]) -> dict[int, Lock]:
+        while True:
+            with self._gate(True, wait):
+                for slot in range(self.slots):
+                    lock = Lock.open(self._path(slot), block=False)
+                    if lock is not None:
+                        return {slot: lock}
+            wait()
+            time.sleep(POLL)
+
+    def _every(self, wait: Callable[[], None]) -> dict[int, Lock]:
+        locks: dict[int, Lock] = {}
+        try:
+            with self._gate(False, wait):
+                for slot in range(self.slots):
+                    lock = Lock.open(self._path(slot), block=False)
+                    if lock is None:
+                        wait()
+                        lock = Lock.open(self._path(slot))
+                    if lock is None:
+                        raise AssertionError("a blocking flock returned without the lock")
+                    locks[slot] = lock
+        except BaseException:
+            for lock in locks.values():
+                lock.close()
+            raise
+        return locks
+
+    @contextlib.contextmanager
+    def acquire(
+        self, shell: Shell, what: str = "this step", whole: bool = False
+    ) -> Iterator[Shell]:
+        """One slot, or with `whole` every slot; the shell it yields sizes nextest to them."""
+        if Lease.decode(shell.env) is not None:
+            yield shell
+            return
+        wait = self._waiting(shell, what)
+        locks = self._every(wait) if whole else self._one(wait)
+        try:
+            for slot, lock in locks.items():
+                lock.write(
+                    {
+                        "slot": slot,
+                        "pid": os.getpid(),
+                        "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
+                        "command": shell.env.get(COMMAND) or " ".join(sys.argv[1:]),
+                        "since": time.time(),
+                    }
+                )
+            cores = str(self.cores * len(locks))
+            yield shell.with_env({LEASE: cores, "NEXTEST_TEST_THREADS": cores})
+        finally:
+            for lock in locks.values():
+                lock.close()
+
+    def holders(self) -> list[Holder]:
+        """The slots held right now, read from the slots whose lock is taken."""
+        return [
+            Holder.decode(slot, fields)
+            for slot in range(self.slots)
+            if (fields := Lock.holder(self._path(slot))) is not None
+        ]

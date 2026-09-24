@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tool.commands import bindings, build, check, mutants, rust, test
+from tool.core.budget import Budget
 from tool.core.command import Commands, command
 from tool.core.report import Outcome, Report, Tally
 from tool.core.shell import Failure, Shell
@@ -31,6 +32,14 @@ def _native(workspace: Workspace, shell: Shell) -> None:
 
 
 def _rust(workspace: Workspace, shell: Shell, *selection: str) -> Outcome:
+    with (
+        Budget.open(shell.env).acquire(shell, "nextest") as leased,
+        Budget.open(leased.env).jobserver.acquire(leased) as built,
+    ):
+        return _nextest(workspace, built, *selection)
+
+
+def _nextest(workspace: Workspace, shell: Shell, *selection: str) -> Outcome:
     metadata = json.loads(shell.read("cargo", "metadata", "--format-version", "1", "--no-deps"))
     junit = Path(metadata["target_directory"]) / "nextest/ci/junit.xml"
     junit.unlink(missing_ok=True)
@@ -101,16 +110,20 @@ VERIFY: dict[str, Body] = {
 
 
 def validate(
-    workspace: Workspace, name: str, directory: Path, steps: list[str], bodies: dict[str, Body]
+    workspace: Workspace,
+    shell: Shell,
+    name: str,
+    directory: Path,
+    *,
+    steps: list[str],
+    bodies: dict[str, Body],
 ) -> Report:
     directory.mkdir(parents=True, exist_ok=True)
     report = Report(name, directory)
     for step in steps:
         body = bodies[step]
         print(f"== {step} {time.strftime('%H:%M:%S')}", file=sys.stderr, flush=True)
-        done = report.step(
-            step, lambda log, body=body: body(workspace, Shell(workspace.root).logged(log))
-        )
+        done = report.step(step, lambda log, body=body: body(workspace, shell.logged(log)))
         print(done.line(), file=sys.stderr, flush=True)
     return report
 
@@ -123,7 +136,10 @@ def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcom
     steps = [step for step in (args.only or STEPS) if step not in skipped]
     name = args.name or time.strftime("%Y%m%d-%H%M%S")
     directory = args.out or Path(tempfile.gettempdir()) / "convex-embedded-validate" / name
-    report = validate(workspace, f"validate {name}", directory, steps, STEPS)
+    with Budget.open(shell.env).acquire(shell, "validate", whole=True) as leased:
+        report = validate(
+            workspace, leased, f"validate {name}", directory, steps=steps, bodies=STEPS
+        )
     print(report.summary(), end="")
     print(f"report: {directory / 'report.json'}")
     return Outcome(
@@ -134,7 +150,9 @@ def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcom
 def _verify(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcome:
     name = args.name or time.strftime("%Y%m%d-%H%M%S")
     directory = args.out or Path(tempfile.gettempdir()) / "convex-embedded-verify" / name
-    report = validate(workspace, f"verify {name}", directory, list(VERIFY), VERIFY)
+    report = validate(
+        workspace, shell, f"verify {name}", directory, steps=list(VERIFY), bodies=VERIFY
+    )
     print(report.summary(), end="")
     print(f"report: {directory / 'report.json'}")
     return Outcome(

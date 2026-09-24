@@ -31,6 +31,8 @@ class Shell:
     cwd: Path
     env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
     log: Path | None = None
+    # Descriptors every command inherits, such as the budget's build lock.
+    keep: tuple[int, ...] = ()
 
     def at(self, cwd: Path) -> Shell:
         return replace(self, cwd=cwd)
@@ -40,6 +42,9 @@ class Shell:
 
     def logged(self, log: Path | None) -> Shell:
         return replace(self, log=log)
+
+    def holding(self, descriptor: int) -> Shell:
+        return replace(self, keep=(*self.keep, descriptor))
 
     def say(self, message: str) -> None:
         if self.log is None:
@@ -56,7 +61,9 @@ class Shell:
         self.say(f"$ {shlex.join(command)}  ({where})")
         environment = _environment(self.env, env or {})
         if self.log is None:
-            code = subprocess.run(command, cwd=where, env=environment, check=False).returncode
+            code = subprocess.run(
+                command, cwd=where, env=environment, pass_fds=self.keep, check=False
+            ).returncode
         else:
             with self.log.open("a") as out:
                 code = subprocess.run(
@@ -65,6 +72,7 @@ class Shell:
                     env=environment,
                     stdout=out,
                     stderr=subprocess.STDOUT,
+                    pass_fds=self.keep,
                     check=False,
                 ).returncode
         if check and code != 0:
@@ -81,6 +89,7 @@ class Shell:
             env=_environment(self.env, env or {}),
             capture_output=True,
             text=True,
+            pass_fds=self.keep,
             check=False,
         )
         if check and result.returncode != 0:

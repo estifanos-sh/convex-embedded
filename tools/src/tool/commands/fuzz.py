@@ -4,6 +4,7 @@ import json
 import re
 import struct
 
+from tool.core.budget import Budget
 from tool.core.command import Commands, command
 from tool.core.shell import Shell
 from tool.core.workspace import Workspace
@@ -68,6 +69,14 @@ def corpora(workspace: Workspace) -> dict[str, list[bytes]]:
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
+    with (
+        Budget.open(shell.env).acquire(shell, "fuzz") as leased,
+        Budget.open(leased.env).jobserver.acquire(leased, "fuzz") as built,
+    ):
+        _fuzz(args, workspace, built)
+
+
+def _fuzz(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
     targets = TARGETS if args.target == "all" else (args.target,)
     seeds = corpora(workspace)
     fuzz = workspace.root / "fuzz"

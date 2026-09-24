@@ -1,5 +1,6 @@
 import argparse
 
+from tool.core.budget import Budget
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
@@ -28,18 +29,19 @@ def dead(workspace: Workspace, shell: Shell) -> None:
 
 
 def clippy(workspace: Workspace, shell: Shell) -> None:
-    for features in (("--all-features",), ()):
-        shell.run(
-            "cargo",
-            "clippy",
-            "--workspace",
-            "--all-targets",
-            *features,
-            "--locked",
-            "--",
-            "-D",
-            "warnings",
-        )
+    with Budget.open(shell.env).jobserver.acquire(shell, "clippy") as built:
+        for features in (("--all-features",), ()):
+            built.run(
+                "cargo",
+                "clippy",
+                "--workspace",
+                "--all-targets",
+                *features,
+                "--locked",
+                "--",
+                "-D",
+                "warnings",
+            )
 
 
 def fmt(workspace: Workspace, shell: Shell) -> None:

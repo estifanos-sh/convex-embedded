@@ -16,11 +16,14 @@ from tool.commands import (
     test,
     validate,
 )
+from tool.commands.budget import Status
+from tool.core.budget import COMMAND
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
 
 COMMANDS = (
     setup,
+    Status,
     bindings,
     build,
     check,
@@ -50,7 +53,9 @@ def main(argv: list[str] | None = None) -> None:
     args.args = extra
     workspace = Workspace.open()
     try:
-        outcome = args.run(args, workspace, Shell(workspace.root))
+        label = " ".join(["tool", *(sys.argv[1:] if argv is None else argv)])
+        shell = Shell(workspace.root).with_env({COMMAND: label})
+        outcome = args.run(args, workspace, shell)
         if outcome is not None:
             outcome.raise_problems()
     except Failure as failure:

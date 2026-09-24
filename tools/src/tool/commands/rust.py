@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 from tool.commands import mutants
+from tool.core.budget import Budget
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
@@ -66,8 +67,15 @@ def hygiene(workspace: Workspace, shell: Shell, selection: list[str]) -> None:
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
-    extra: list[str] = args.args
-    match args.scope:
+    with (
+        Budget.open(shell.env).acquire(shell, f"rust {args.scope}") as leased,
+        Budget.open(leased.env).jobserver.acquire(leased) as built,
+    ):
+        _scope(args.scope, args.args, workspace, built)
+
+
+def _scope(scope: str, extra: list[str], workspace: Workspace, shell: Shell) -> None:
+    match scope:
         case "all":
             code = nextest(workspace, shell, *extra)
         case "affected":

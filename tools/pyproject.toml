@@ -9,7 +9,7 @@ dependencies = ["brotli>=1.2.0"]
 tool = "tool.cli:main"
 
 [dependency-groups]
-dev = ["ruff", "ty"]
+dev = ["pytest", "ruff", "ty"]
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]
@@ -22,6 +22,9 @@ target-version = "py314"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PL", "PTH", "C4", "RET", "ANN"]
 ignore = ["E501", "PLR0913", "PLR2004", "PLR0911", "PLR0912", "PLR0915"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ty.environment]
 python-version = "3.14"

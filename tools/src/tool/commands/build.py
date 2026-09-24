@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from tool import mobile, prepare
+from tool.core.budget import Budget
 from tool.core.command import Commands, command
 from tool.core.shell import Failure, Shell
 from tool.core.workspace import Workspace
@@ -47,16 +48,17 @@ def native(workspace: Workspace, shell: Shell, features: str | None = None) -> P
     # never does. The contract leaves testkit sources out, so both speak the same binding.
     features = features or workspace.value("CONVEX_EMBEDDED_NATIVE_FEATURES")
     target_dir = workspace.target_dir
-    shell.run(
-        "cargo",
-        "build",
-        "-p",
-        "node",
-        "--release",
-        "--locked",
-        *(["--features", features] if features else []),
-        env={"CARGO_TARGET_DIR": str(target_dir)},
-    )
+    with Budget.open(shell.env).jobserver.acquire(shell, "native build") as built:
+        built.run(
+            "cargo",
+            "build",
+            "-p",
+            "node",
+            "--release",
+            "--locked",
+            *(["--features", features] if features else []),
+            env={"CARGO_TARGET_DIR": str(target_dir)},
+        )
     library = {"darwin": "libnode.dylib", "win32": "node.dll"}.get(sys.platform, "libnode.so")
     source = target_dir / "release" / library
     if not source.exists():
@@ -93,28 +95,29 @@ def wasm(workspace: Workspace, shell: Shell, testkit: bool = False) -> Path:
     if shutil.which(napi) is None:
         raise Failure("missing @napi-rs/cli; run `vp install` before building WASM")
     rustc = shell.read("rustup", "which", "rustc").strip()
-    shell.run(
-        napi,
-        "build",
-        "--profile",
-        "release-wasm",
-        "--target",
-        "wasm32-wasip1-threads",
-        "--no-js",
-        "--manifest-path",
-        workspace.root / "crates/node/Cargo.toml",
-        "--output-dir",
-        output,
-        *(["--features", "testkit"] if testkit else []),
-        env={
-            "CARGO_TARGET_DIR": str(workspace.target_dir),
-            "RUSTC": rustc,
-            # Rebuilds std size-optimized (collapses ~50 monomorphized sort instantiations);
-            # panic_abort must be listed or the build fails with a duplicate lang item.
-            "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
-            "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
-        },
-    )
+    with Budget.open(shell.env).jobserver.acquire(shell, "wasm build") as built:
+        built.run(
+            napi,
+            "build",
+            "--profile",
+            "release-wasm",
+            "--target",
+            "wasm32-wasip1-threads",
+            "--no-js",
+            "--manifest-path",
+            workspace.root / "crates/node/Cargo.toml",
+            "--output-dir",
+            output,
+            *(["--features", "testkit"] if testkit else []),
+            env={
+                "CARGO_TARGET_DIR": str(workspace.target_dir),
+                "RUSTC": rustc,
+                # Rebuilds std size-optimized (collapses ~50 monomorphized sort instantiations);
+                # panic_abort must be listed or the build fails with a duplicate lang item.
+                "CARGO_UNSTABLE_BUILD_STD": "std,panic_abort",
+                "CARGO_UNSTABLE_BUILD_STD_FEATURES": "optimize_for_size",
+            },
+        )
     if not artifact.exists():
         raise Failure(f"WASM build did not produce {artifact}")
     wasm_opt = shutil.which(workspace.bin("wasm-opt"))
@@ -217,6 +220,11 @@ def package(workspace: Workspace, shell: Shell) -> None:
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
+    with Budget.open(shell.env).jobserver.acquire(shell, f"build {args.artifact}") as built:
+        _artifact(args, workspace, built)
+
+
+def _artifact(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> None:
     match args.artifact:
         case "native":
             native(workspace, shell, args.features)
