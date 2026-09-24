@@ -743,7 +743,6 @@ pub trait Wal: Debug + Send + Sync {
     ) -> Result<Option<Completion>>;
     fn publish_backfill(&self, max_frame: u64);
     fn sync(&self, sync_type: FileSyncType) -> Result<Completion>;
-    fn is_syncing(&self) -> bool;
     /// Whether the WAL file is dirty: frames were appended that no successful
     /// WAL fsync has covered yet. A dirty WAL owes an fsync before a commit
     /// may be reported durable, even when the committer itself has no dirty
@@ -2678,7 +2677,6 @@ pub struct WalFile {
     buffer_pool: Arc<BufferPool>,
     coordination: Arc<dyn WalCoordination>,
 
-    syncing: Arc<AtomicBool>,
     write_lock_held: AtomicBool,
 
     ongoing_checkpoint: RwLock<OngoingCheckpoint>,
@@ -2716,7 +2714,6 @@ pub struct WalFile {
 impl fmt::Debug for WalFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WalFile")
-            .field("syncing", &self.syncing.load(Ordering::Relaxed))
             .field("page_size", &self.page_size())
             .field("ongoing_checkpoint", &*self.ongoing_checkpoint.read())
             .field("checkpoint_threshold", &self.checkpoint_threshold)
@@ -3941,7 +3938,6 @@ impl Wal for WalFile {
     #[instrument(err, skip_all, level = Level::DEBUG)]
     fn sync(&self, sync_type: FileSyncType) -> Result<Completion> {
         tracing::debug!("wal_sync");
-        let syncing = self.syncing.clone();
         let dirty = self.dirty.clone();
         let completion = Completion::new_sync(move |result| {
             tracing::debug!("wal_sync finish");
@@ -3950,19 +3946,9 @@ impl Wal for WalFile {
             } else {
                 dirty.store(false, Ordering::Release);
             }
-            syncing.store(false, Ordering::Release);
         });
         let file = self.coordination.wal_file()?;
-        self.syncing.store(true, Ordering::Release);
-        let c = file.sync(completion, sync_type).inspect_err(|_| {
-            self.syncing.store(false, Ordering::Release);
-        })?;
-        Ok(c)
-    }
-
-    // Currently used for assertion purposes
-    fn is_syncing(&self) -> bool {
-        self.syncing.load(Ordering::Acquire)
+        file.sync(completion, sync_type)
     }
 
     fn is_dirty(&self) -> bool {
@@ -4006,7 +3992,6 @@ impl Wal for WalFile {
     #[instrument(skip_all, level = Level::DEBUG)]
 
     fn rollback(&self, rollback_to: Option<RollbackTo>) {
-        let is_savepoint = rollback_to.is_some();
         let snapshot = self.load_coordination_snapshot();
         if let Some(r) = &rollback_to {
             // Savepoint WAL positions are captured under the write lock
@@ -4050,15 +4035,11 @@ impl Wal for WalFile {
         self.coordination.rollback_cache(max_frame);
         *self.last_checksum.write() = last_checksum;
         self.max_frame.store(max_frame, Ordering::Release);
-        if !is_savepoint {
-            self.reset_internal_states();
-        }
     }
 
     fn abort_checkpoint(&self) {
         let _ = self.checkpoint_guard.write().take();
         self.ongoing_checkpoint.write().reset();
-        self.reset_internal_states();
     }
 
     fn checkpoint_barrier(
@@ -4691,7 +4672,6 @@ impl WalFile {
             checkpoint_threshold: 1000,
             buffer_pool,
             checkpoint_seq: AtomicU32::new(0),
-            syncing: Arc::new(AtomicBool::new(false)),
             write_lock_held: AtomicBool::new(false),
             vacuum_lock_guard: RwLock::new(None),
             min_frame: AtomicU64::new(0),
@@ -4748,11 +4728,6 @@ impl WalFile {
         *self.last_checksum.write() = checksums;
         self.max_frame.store(frame_id, Ordering::Release);
         self.coordination.cache_frame(page_id, frame_id);
-    }
-
-    /// Reset connection-private WAL state.
-    fn reset_internal_states(&self) {
-        self.syncing.store(false, Ordering::Release);
     }
 
     /// the WAL file has been truncated and we are writing the first

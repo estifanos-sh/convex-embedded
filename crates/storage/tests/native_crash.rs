@@ -180,6 +180,9 @@ struct Workload {
     /// Checkpoints run as the store runs them, `PRAGMA wal_checkpoint`, and each is first
     /// abandoned by a statement reset after its first step and then run again.
     cancel: bool,
+    /// A table and index older than `t` and `c` are dropped before the first VACUUM, so VACUUM
+    /// moves the surviving roots and rewrites their schema rows.
+    rearrange: bool,
 }
 
 impl Workload {
@@ -195,7 +198,8 @@ impl Workload {
             .env("CRASH_COMMITS", self.commits.to_string())
             .env("CRASH_EVERY", self.every.to_string())
             .env("CRASH_VACUUM", if self.vacuum { "1" } else { "0" })
-            .env("CRASH_CANCEL", if self.cancel { "1" } else { "0" });
+            .env("CRASH_CANCEL", if self.cancel { "1" } else { "0" })
+            .env("CRASH_REARRANGE", if self.rearrange { "1" } else { "0" });
     }
 
     fn from_env() -> Self {
@@ -209,6 +213,7 @@ impl Workload {
             every: var("CRASH_EVERY").parse().unwrap(),
             vacuum: var("CRASH_VACUUM") == "1",
             cancel: var("CRASH_CANCEL") == "1",
+            rearrange: var("CRASH_REARRANGE") == "1",
         }
     }
 }
@@ -272,6 +277,20 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
     if workload.durability == Durability::Full {
         connection.execute("PRAGMA synchronous = FULL").unwrap();
     }
+    if workload.rearrange && scalar(&connection, "SELECT COUNT(*) FROM sqlite_master") == 0 {
+        connection
+            .execute("CREATE TABLE s (k INTEGER PRIMARY KEY, pad TEXT)")
+            .unwrap();
+        connection.execute("CREATE INDEX s_pad ON s (pad)").unwrap();
+        for key in 0..40 {
+            connection
+                .execute(format!(
+                    "INSERT INTO s VALUES ({key}, '{}')",
+                    "s".repeat(900)
+                ))
+                .unwrap();
+        }
+    }
     schema(&connection);
     connection.wal_sync().unwrap();
     let mut acks = OpenOptions::new()
@@ -317,6 +336,12 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
                 connection.checkpoint(mode).unwrap();
             }
             if workload.vacuum && checkpoints % 3 == 0 {
+                if workload.rearrange {
+                    connection.execute("DROP TABLE IF EXISTS s").unwrap();
+                    connection
+                        .execute("CREATE INDEX IF NOT EXISTS t_pad ON t (pad)")
+                        .unwrap();
+                }
                 connection.execute("VACUUM").unwrap();
             }
         }
@@ -476,6 +501,7 @@ fn a_fenced_store_survives_a_kill_at_every_file_operation() {
             every: 3,
             vacuum: false,
             cancel: false,
+            rearrange: false,
         },
         "fence",
     );
@@ -492,6 +518,7 @@ fn a_full_store_survives_a_kill_at_every_file_operation() {
             every: 3,
             vacuum: false,
             cancel: false,
+            rearrange: false,
         },
         "full",
     );
@@ -508,6 +535,7 @@ fn a_vacuumed_store_survives_a_kill_at_every_file_operation() {
             every: 2,
             vacuum: true,
             cancel: false,
+            rearrange: false,
         },
         "vacuum",
     );
@@ -524,10 +552,28 @@ fn a_store_whose_checkpoints_are_cancelled_survives_a_kill_at_every_file_operati
             every: 2,
             vacuum: false,
             cancel: true,
+            rearrange: false,
         },
         "cancel",
     );
     eprintln!("cancel: {killed} kills over {total} file operations");
+    assert!(killed > 0);
+}
+
+#[test]
+fn a_store_whose_vacuum_moves_its_roots_survives_a_kill_at_every_file_operation() {
+    let (total, killed) = sweep(
+        Workload {
+            durability: Durability::Fence,
+            commits: 12,
+            every: 2,
+            vacuum: true,
+            cancel: false,
+            rearrange: true,
+        },
+        "rearrange",
+    );
+    eprintln!("rearrange: {killed} kills over {total} file operations");
     assert!(killed > 0);
 }
 
@@ -540,6 +586,7 @@ fn a_store_survives_asynchronous_kills() {
         every: 7,
         vacuum: false,
         cancel: false,
+        rearrange: false,
     };
     let rounds: u64 = std::env::var("CRASH_ROUNDS")
         .ok()
@@ -569,6 +616,7 @@ fn crash_certify_dir() {
         every: 1,
         vacuum: false,
         cancel: false,
+        rearrange: false,
     };
     eprintln!("recovered {}", certify(Path::new(&dir), workload, "probe"));
 }

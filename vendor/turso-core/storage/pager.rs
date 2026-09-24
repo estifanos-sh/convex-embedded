@@ -5833,6 +5833,8 @@ impl Pager {
 
     fn reset_internal_states(&self) {
         self.pending_reads.write().clear();
+        // Only a checkpoint's SyncDbFile phase sets this, under the WAL checkpoint guard, which a
+        // pending sync's barrier retains; clearing it here can never issue or skip a sync.
         self.syncing.store(false, Ordering::SeqCst);
         self.commit_info.write().reset();
         *self.allocate_page_state.write() = AllocatePageState::Start;

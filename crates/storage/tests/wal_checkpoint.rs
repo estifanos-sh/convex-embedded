@@ -2482,3 +2482,53 @@ fn a_failing_sibling_statement_cannot_release_a_pending_pragma_checkpoint() {
         assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [4, 1]);
     }
 }
+
+#[test]
+fn a_sibling_writer_rollback_leaves_a_pending_passive_checkpoint_and_its_sync_intact() {
+    for wal in [true, false] {
+        for explicit in [false, true] {
+            let fixture = Fixture::new("NORMAL");
+            let mut checkpoint = fixture.pending_checkpoint(wal, "PRAGMA wal_checkpoint(PASSIVE)");
+            let syncs = fixture.io.record.lock().unwrap().wal_syncs;
+            if explicit {
+                fixture.connection.execute("BEGIN").unwrap();
+                fixture.connection.execute("UPDATE a SET value=7").unwrap();
+                fixture.connection.execute("ROLLBACK").unwrap();
+            } else {
+                assert!(fixture
+                    .connection
+                    .execute("INSERT INTO a VALUES (json('x'))")
+                    .is_err());
+            }
+            assert!(fixture.connection.get_pager().is_checkpointing());
+            assert!(fixture.io.record.lock().unwrap().pending.is_some());
+            let other = fixture.db.connect().unwrap();
+            other.wal_auto_actions_disable();
+            assert!(matches!(
+                other.checkpoint(PARTIAL),
+                Err(turso_core::LimboError::Busy)
+            ));
+            loop {
+                match checkpoint.step().unwrap() {
+                    StepResult::IO => fixture.io.step().unwrap(),
+                    StepResult::Row => {}
+                    _ => break,
+                }
+            }
+            drop(checkpoint);
+            {
+                let record = fixture.io.record.lock().unwrap();
+                assert!(record.pending.is_none());
+                assert_eq!(record.wal_syncs, syncs);
+                assert_eq!(record.durable().values(), [1, 1]);
+            }
+            assert_eq!(values(&fixture.connection), [1, 1]);
+            fixture.io.record.lock().unwrap().defer_wal = false;
+            fixture.io.record.lock().unwrap().defer_db = false;
+            other.execute("PRAGMA synchronous=FULL").unwrap();
+            other.execute("UPDATE a SET value=4").unwrap();
+            other.checkpoint(TRUNCATE).unwrap();
+            assert_eq!(fixture.io.record.lock().unwrap().durable().values(), [4, 1]);
+        }
+    }
+}
