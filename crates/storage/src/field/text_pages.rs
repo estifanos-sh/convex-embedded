@@ -33,6 +33,24 @@ pub(crate) type PageDigest = [u8; 32];
 /// Where a projection's pages live. A durable store answers by digest; a missing page is `None`.
 pub(crate) trait PageStore {
     fn read(&self, digest: &PageDigest) -> Option<Vec<u8>>;
+
+    /// The label of the chunk holding offset `offset` of insertion `insert`, and the ordinal of
+    /// its leaf in that chunk, from the index the projection keeps beside its pages; `None` where
+    /// it holds none.
+    fn locate(&self, insert: &str, offset: u16) -> Option<(String, usize)> {
+        let _ = (insert, offset);
+        None
+    }
+}
+
+/// What a build changed in the insertion index: the chunks rebuilt or dropped, whose index rows
+/// go, and where each run of an insertion starts in a rebuilt chunk.
+#[derive(Default)]
+pub(crate) struct Located {
+    pub(crate) rebuilt: Vec<String>,
+    pub(crate) dropped: Vec<String>,
+    /// Chunk label, insertion, first offset and leaf ordinal of every run start and leaf start.
+    pub(crate) starts: Vec<(String, String, u16, usize)>,
 }
 
 impl PageStore for HashMap<PageDigest, Vec<u8>> {
@@ -49,11 +67,13 @@ struct Mark {
     value: CanonicalValue,
 }
 
+/// Scalars one insertion wrote at consecutive offsets under the same marks, stored once.
 #[derive(Serialize, Deserialize)]
-struct Scalar {
-    id: String,
-    production: Option<(String, u16)>,
-    value: char,
+struct Run {
+    insert: String,
+    production: Option<String>,
+    first: u16,
+    text: String,
     marks: Vec<Mark>,
 }
 
@@ -62,6 +82,10 @@ struct Scalar {
 struct Child {
     count: usize,
     digest: String,
+    /// On an interior's child in the root: the label of its first chunk, so a point read finds
+    /// the interior holding a chunk without reading the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
 }
 
 /// One order chunk's scalars: its label, its visible count, and the chunk page listing the
@@ -69,6 +93,8 @@ struct Child {
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     label: String,
+    /// The chunk's first scalar, which draws where its interior page ends.
+    first: String,
     count: usize,
     digest: String,
 }
@@ -101,11 +127,15 @@ fn corrupt(reason: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("text projection refused: {reason}"))
 }
 
-/// Whether an interior page ends after the chunk `label`: drawn from the label alone, so where
-/// one chunk is inserted or rewritten no other group moves.
-fn boundary(label: u128) -> bool {
-    let mixed = label ^ (label >> 64) ^ (label >> 32);
-    mixed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 120 < 256 / FANOUT
+/// Whether an interior page ends after the chunk that starts at scalar `first`: drawn from the
+/// chunk's content, not its order label, so neither an edit elsewhere nor a relabel moves any
+/// other group.
+fn boundary(first: &str) -> bool {
+    let hash = Sha256::new()
+        .chain_update(b"text-projection/interior")
+        .chain_update(first.as_bytes())
+        .finalize();
+    u128::from(hash[0]) < 256 / FANOUT
 }
 
 /// Whether a leaf ends after the scalar `id`: drawn from the identity alone, so an insertion
@@ -135,6 +165,7 @@ impl TextRoot {
         chunks: &[(u128, usize)],
         scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut HashMap<PageDigest, Vec<u8>>,
+        located: &mut Located,
     ) -> Result<Self, StorageError> {
         let chunks = chunks
             .iter()
@@ -146,6 +177,7 @@ impl TextRoot {
             &HashMap::<PageDigest, Vec<u8>>::new(),
             scalars,
             &mut Pages { written: pages },
+            located,
         )
     }
 
@@ -158,6 +190,7 @@ impl TextRoot {
         chunks: &[(u128, usize, bool)],
         scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut HashMap<PageDigest, Vec<u8>>,
+        located: &mut Located,
     ) -> Result<Self, StorageError> {
         let mut held = HashMap::new();
         for interior in &previous.interiors {
@@ -165,7 +198,21 @@ impl TextRoot {
                 held.insert(entry.label.clone(), entry);
             }
         }
-        let root = Self::assemble(chunks, &held, store, scalars, &mut Pages { written: pages })?;
+        let root = Self::assemble(
+            chunks,
+            &held,
+            store,
+            scalars,
+            &mut Pages { written: pages },
+            located,
+        )?;
+        let current = chunks
+            .iter()
+            .map(|(label, _, _)| format!("{label:032x}"))
+            .collect::<std::collections::HashSet<_>>();
+        located
+            .dropped
+            .extend(held.into_keys().filter(|label| !current.contains(label)));
         // An interior page grouping only unchanged chunks is the one already stored.
         for interior in &previous.interiors {
             pages.remove(&named(&interior.digest)?);
@@ -179,6 +226,7 @@ impl TextRoot {
         store: &dyn PageStore,
         scalars: impl Fn(usize, usize) -> Vec<MaterializedTextScalar>,
         pages: &mut Pages<'_>,
+        located: &mut Located,
     ) -> Result<Self, StorageError> {
         let mut entries = Vec::with_capacity(chunks.len());
         let mut start = 0;
@@ -188,25 +236,56 @@ impl TextRoot {
                 Some(entry) if !written && entry.count == *count => entry.clone(),
                 previous => {
                     let mut leaves = Vec::new();
-                    let mut leaf: Vec<Scalar> = Vec::new();
-                    let mut flush = |leaf: &mut Vec<Scalar>| -> Result<(), StorageError> {
+                    let mut first = String::new();
+                    let mut leaf: Vec<MaterializedTextScalar> = Vec::new();
+                    let mut flush = |leaf: &mut Vec<MaterializedTextScalar>,
+                                     leaves: &mut Vec<Child>|
+                     -> Result<(), StorageError> {
                         if !leaf.is_empty() {
                             let count = leaf.len();
                             leaves.push(Child {
                                 count,
-                                digest: pages.put(encode(&std::mem::take(leaf))?),
+                                digest: pages.put(encode(&runs(&std::mem::take(leaf))?)?),
+                                label: None,
                             });
                         }
                         Ok(())
                     };
+                    located.rebuilt.push(name.clone());
+                    let mut previous_scalar: Option<(String, u16)> = None;
                     for scalar in scalars(start, *count) {
+                        if first.is_empty() {
+                            first.clone_from(&scalar.scalar_id);
+                        }
+                        if let Some((insert, offset)) =
+                            scalar
+                                .scalar_id
+                                .rsplit_once('/')
+                                .and_then(|(insert, offset)| {
+                                    Some((insert, offset.parse::<u16>().ok()?))
+                                })
+                        {
+                            let continues = !leaf.is_empty()
+                                && previous_scalar.as_ref().is_some_and(|(held, at)| {
+                                    held == insert && at.checked_add(1) == Some(offset)
+                                });
+                            if !continues {
+                                located.starts.push((
+                                    name.clone(),
+                                    insert.to_owned(),
+                                    offset,
+                                    leaves.len(),
+                                ));
+                            }
+                            previous_scalar = Some((insert.to_owned(), offset));
+                        }
                         let ends = leaf_boundary(&scalar.scalar_id);
-                        leaf.push(Scalar::from(scalar));
+                        leaf.push(scalar);
                         if ends || leaf.len() == LEAF_MOST {
-                            flush(&mut leaf)?;
+                            flush(&mut leaf, &mut leaves)?;
                         }
                     }
-                    flush(&mut leaf)?;
+                    flush(&mut leaf, &mut leaves)?;
                     let digest = pages.put(encode(&leaves)?);
                     // A leaf, or a chunk page, this chunk already held is stored; only the pages
                     // it did not are new.
@@ -228,12 +307,13 @@ impl TextRoot {
                     Entry {
                         digest,
                         label: name,
+                        first,
                         count: *count,
                     }
                 }
             };
             start += count;
-            entries.push((*label, entry));
+            entries.push(entry);
         }
         let mut interiors = Vec::new();
         let mut group: Vec<Entry> = Vec::new();
@@ -243,13 +323,15 @@ impl TextRoot {
             }
             interiors.push(Child {
                 count: group.iter().map(|entry| entry.count).sum(),
+                label: group.first().map(|entry| entry.label.clone()),
                 digest: pages.put(encode(&std::mem::take(group))?),
             });
             Ok(())
         };
-        for (label, entry) in entries {
+        for entry in entries {
+            let ends = boundary(&entry.first);
             group.push(entry);
-            if boundary(label) || group.len() == MOST {
+            if ends || group.len() == MOST {
                 flush(&mut group, &mut interiors, pages)?;
             }
         }
@@ -262,6 +344,45 @@ impl TextRoot {
 
     pub(crate) fn length(&self) -> usize {
         self.length
+    }
+
+    /// The shown scalar `id` (`insert/offset`), found through the insertion index and the one
+    /// chunk holding it, or `None` when the text shows no such scalar.
+    pub(crate) fn scalar(
+        &self,
+        store: &dyn PageStore,
+        id: &str,
+    ) -> Result<Option<MaterializedTextScalar>, StorageError> {
+        let Some((insert, offset)) = id
+            .rsplit_once('/')
+            .and_then(|(insert, offset)| Some((insert, offset.parse::<u16>().ok()?)))
+        else {
+            return Ok(None);
+        };
+        let Some((label, leaf)) = store.locate(insert, offset) else {
+            return Ok(None);
+        };
+        let at = self.interiors.partition_point(|interior| {
+            interior.label.as_ref().is_some_and(|first| *first <= label)
+        });
+        let Some(interior) = at.checked_sub(1).and_then(|at| self.interiors.get(at)) else {
+            return Ok(None);
+        };
+        let Some(entry) = fetch::<Vec<Entry>>(store, &interior.digest)?
+            .into_iter()
+            .find(|entry| entry.label == label)
+        else {
+            return Ok(None);
+        };
+        let Some(leaf) = fetch::<Vec<Child>>(store, &entry.digest)?
+            .into_iter()
+            .nth(leaf)
+        else {
+            return Ok(None);
+        };
+        Ok(expand(fetch(store, &leaf.digest)?)?
+            .into_iter()
+            .find(|scalar| scalar.scalar_id == id))
     }
 
     /// Every page this root names, as digests.
@@ -329,7 +450,7 @@ pub(crate) struct TextPageReader<'a> {
     store: &'a dyn PageStore,
     entries: std::vec::IntoIter<Entry>,
     leaves: std::vec::IntoIter<Child>,
-    leaf: std::vec::IntoIter<Scalar>,
+    leaf: std::vec::IntoIter<MaterializedTextScalar>,
     next_interior: usize,
     skip: usize,
     failed: bool,
@@ -343,7 +464,7 @@ impl TextPageReader<'_> {
                     self.skip -= child.count;
                     continue;
                 }
-                let mut scalars: Vec<Scalar> = fetch(self.store, &child.digest)?;
+                let mut scalars = expand(fetch(self.store, &child.digest)?)?;
                 scalars.drain(..self.skip);
                 self.skip = 0;
                 self.leaf = scalars.into_iter();
@@ -379,9 +500,7 @@ impl Iterator for TextPageReader<'_> {
         }
         loop {
             if let Some(scalar) = self.leaf.next() {
-                let decoded = scalar.decode();
-                self.failed = decoded.is_err();
-                return Some(decoded);
+                return Some(Ok(scalar));
             }
             match self.advance() {
                 Ok(true) => {}
@@ -395,69 +514,114 @@ impl Iterator for TextPageReader<'_> {
     }
 }
 
-impl From<MaterializedTextScalar> for Scalar {
-    fn from(scalar: MaterializedTextScalar) -> Self {
-        Self {
-            id: scalar.scalar_id,
-            production: scalar.production_scalar_id.map(|id| {
-                (
-                    merge::bytes::hex(id.operation_id.as_bytes()),
-                    id.scalar_offset,
-                )
-            }),
-            value: scalar.value,
-            marks: scalar
-                .marks
-                .into_iter()
-                .map(|mark| Mark {
-                    key: mark.key,
-                    operation: mark.operation_id,
-                    production: mark
-                        .production_operation_id
-                        .map(|id| merge::bytes::hex(id.as_bytes())),
-                    value: mark.value,
-                })
-                .collect(),
-        }
+fn mark(mark: &MaterializedTextMark) -> Mark {
+    Mark {
+        key: mark.key.clone(),
+        operation: mark.operation_id.clone(),
+        production: mark
+            .production_operation_id
+            .map(|id| merge::bytes::hex(id.as_bytes())),
+        value: mark.value.clone(),
     }
 }
 
-impl Scalar {
-    fn decode(self) -> Result<MaterializedTextScalar, StorageError> {
-        let operation = |text: &str| -> Result<OperationId, StorageError> {
-            OperationId::try_from(unhex(text)?.as_slice())
-                .map_err(|_| corrupt("a page names a malformed operation"))
-        };
-        Ok(MaterializedTextScalar {
-            scalar_id: self.id,
-            production_scalar_id: self
-                .production
-                .map(|(id, offset)| {
-                    Ok::<_, StorageError>(ScalarId {
-                        operation_id: operation(&id)?,
-                        scalar_offset: offset,
-                    })
-                })
-                .transpose()?,
-            value: self.value,
-            marks: self
-                .marks
-                .into_iter()
-                .map(|mark| {
-                    Ok(MaterializedTextMark {
-                        key: mark.key,
-                        operation_id: mark.operation,
-                        production_operation_id: mark
-                            .production
-                            .as_deref()
-                            .map(operation)
-                            .transpose()?,
-                        value: mark.value,
-                    })
-                })
-                .collect::<Result<_, StorageError>>()?,
-        })
+/// A leaf's scalars as the runs they form: an insertion's consecutive offsets, under the same
+/// marks, share one run.
+fn runs(scalars: &[MaterializedTextScalar]) -> Result<Vec<Run>, StorageError> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut last: Option<&MaterializedTextScalar> = None;
+    for scalar in scalars {
+        let (insert, offset) = scalar
+            .scalar_id
+            .rsplit_once('/')
+            .and_then(|(insert, offset)| Some((insert, offset.parse::<u16>().ok()?)))
+            .ok_or_else(|| corrupt("a scalar identity has no offset"))?;
+        let continues = last.is_some_and(|previous| {
+            previous.marks == scalar.marks
+                && previous.scalar_id.rsplit_once('/').is_some_and(
+                    |(previous_insert, previous_offset)| {
+                        previous_insert == insert
+                            && previous_offset.parse::<u16>().ok().map(|offset| offset + 1)
+                                == Some(offset)
+                    },
+                )
+                && match (previous.production_scalar_id, scalar.production_scalar_id) {
+                    (Some(previous), Some(current)) => {
+                        previous.operation_id == current.operation_id
+                            && previous.scalar_offset + 1 == current.scalar_offset
+                            && current.scalar_offset == offset
+                    }
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        match runs.last_mut() {
+            Some(run) if continues => run.text.push(scalar.value),
+            _ => {
+                if scalar
+                    .production_scalar_id
+                    .is_some_and(|id| id.scalar_offset != offset)
+                {
+                    return Err(corrupt("a scalar's production offset is not its offset"));
+                }
+                runs.push(Run {
+                    insert: insert.to_owned(),
+                    production: scalar
+                        .production_scalar_id
+                        .map(|id| merge::bytes::hex(id.operation_id.as_bytes())),
+                    first: offset,
+                    text: scalar.value.to_string(),
+                    marks: scalar.marks.iter().map(mark).collect(),
+                });
+            }
+        }
+        last = Some(scalar);
     }
+    Ok(runs)
+}
+
+/// The scalars a leaf's runs hold.
+fn expand(runs: Vec<Run>) -> Result<Vec<MaterializedTextScalar>, StorageError> {
+    let operation = |text: &str| -> Result<OperationId, StorageError> {
+        OperationId::try_from(unhex(text)?.as_slice())
+            .map_err(|_| corrupt("a page names a malformed operation"))
+    };
+    let mut scalars = Vec::new();
+    for run in runs {
+        let production = run.production.as_deref().map(operation).transpose()?;
+        let marks = run
+            .marks
+            .into_iter()
+            .map(|mark| {
+                Ok(MaterializedTextMark {
+                    key: mark.key,
+                    operation_id: mark.operation,
+                    production_operation_id: mark
+                        .production
+                        .as_deref()
+                        .map(operation)
+                        .transpose()?,
+                    value: mark.value,
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        for (at, value) in run.text.chars().enumerate() {
+            let offset = u16::try_from(at)
+                .ok()
+                .and_then(|at| run.first.checked_add(at))
+                .ok_or_else(|| corrupt("a run outgrows its insertion"))?;
+            scalars.push(MaterializedTextScalar {
+                scalar_id: format!("{}/{offset}", run.insert),
+                production_scalar_id: production.map(|operation_id| ScalarId {
+                    operation_id,
+                    scalar_offset: offset,
+                }),
+                value,
+                marks: marks.clone(),
+            });
+        }
+    }
+    Ok(scalars)
 }
 
 #[cfg(test)]

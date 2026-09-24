@@ -15,7 +15,7 @@ use merge::{
 use serde::{Deserialize, Serialize};
 
 const MAX_PAGE_ITEMS: usize = 64;
-const MAX_PAGE_BYTES: usize = 262_144;
+pub(crate) const MAX_PAGE_BYTES: usize = 262_144;
 const MAX_VALUE_BYTES: usize = 196_608;
 const MAX_CURSOR_BYTES: usize = 256;
 const CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/materialized-read-cursor\0";
@@ -288,15 +288,17 @@ struct TextMarkListArgs {
 pub struct MergeMaterializedReadResult(String);
 
 impl MergeMaterializedReadRequest {
-    /// Whether a paged text projection answers this request: a root text listed from its start.
+    /// Whether a paged text projection answers this request: a root text listed from its start,
+    /// or one of its scalars read by identity.
     pub(crate) fn projectable(&self) -> bool {
         self.address.kind == ContainerKind::Text
             && self.address.reference.is_none()
-            && self.method == "list"
-            && self
-                .args
-                .get("position")
-                .is_none_or(serde_json::Value::is_null)
+            && (self.method == "get"
+                || self.method == "list"
+                    && self
+                        .args
+                        .get("position")
+                        .is_none_or(serde_json::Value::is_null))
     }
 
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
@@ -1171,15 +1173,21 @@ impl<'a> MergeMaterializedReader<'a> {
         id: &MergeReadScalarId,
     ) -> Result<Option<MergeReadTextScalar>, StorageError> {
         let id = self.checked_scalar_id(id)?;
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            engine
-                .materialized()
-                .text_scalar(container, &scalar_name(&id)?)
-                .ok_or_else(|| read_error("text is not active"))?
-                .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
-                .transpose()
-        })
+        let scalar = match (self.pages, address) {
+            (Some((root, store)), MergeReadContainer::Root { .. }) => {
+                root.scalar(store, &scalar_name(&id)?)?
+            }
+            _ => self.with_engine(|engine| {
+                let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+                engine
+                    .materialized()
+                    .text_scalar(container, &scalar_name(&id)?)
+                    .ok_or_else(|| read_error("text is not active"))
+            })?,
+        };
+        scalar
+            .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
+            .transpose()
     }
 
     pub(crate) fn text_list(

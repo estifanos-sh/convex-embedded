@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use serde_json::{json, Value as Json};
 
-use super::{HYDRATIONS, PAGED_OFF, PAGE_READS, PAGE_WRITES};
+use super::{HYDRATIONS, PAGED_OFF, PAGE_BYTES, PAGE_READS, PAGE_WRITES};
 use crate::{
     CommitOptions, DocWrite, EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef,
     MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation, RowKey, StoreSchema,
@@ -325,4 +325,165 @@ fn a_front_insert_rewrites_the_pages_it_touched() {
             "an edit wrote {large} pages at 100k vs {small} at 4k"
         );
     }
+}
+
+/// Past the page byte bound a text list page is the same page whatever the text's length, so a
+/// fresh open and its first page read the same pages and bytes at 1M scalars as at 4M, and no
+/// more than the bound allows.
+#[test]
+#[ignore = "release past-cap gate: builds 1M and 4M scalar texts"]
+fn past_the_page_cap_a_first_page_reads_a_constant() {
+    let mut rows = Vec::new();
+    for size in [1_048_576_usize, 4_194_304] {
+        let path = tmp_path(&format!("projection_cap_{size}.db"));
+        let store = open(&path);
+        for at in (0..size).step_by(4_096) {
+            let chunk: String = (0..4_096)
+                .map(|offset| char::from(b'a' + u8::try_from((at + offset) % 26).expect("letter")))
+                .collect();
+            splice(
+                &store,
+                i64::try_from(at).expect("index"),
+                0,
+                &chunk,
+                at == 0,
+            );
+        }
+        drop(store);
+        let store = open(&path);
+        HYDRATIONS.with(|count| count.set(0));
+        PAGE_READS.with(|count| count.set(0));
+        PAGE_BYTES.with(|count| count.set(0));
+        let first = page(&store, None);
+        let reads = PAGE_READS.with(Cell::get);
+        let bytes = PAGE_BYTES.with(Cell::get);
+        eprintln!("PROJECTION_CAP N={size} page_reads={reads} page_bytes={bytes}");
+        assert_eq!(HYDRATIONS.with(Cell::get), 0, "N={size} hydrated");
+        assert_eq!(first["isDone"], false);
+        rows.push((reads, bytes));
+    }
+    // The page lists the same scalars at both lengths; where the order happened to split the
+    // chunks holding them may differ by a few leaves, never with the text's length.
+    let within = |small: usize, large: usize| large.abs_diff(small) * 20 <= small;
+    assert!(
+        within(rows[0].0, rows[1].0) && within(rows[0].1, rows[1].1),
+        "the first page read differs between 1M and 4M: {rows:?}"
+    );
+    // A page lists at most MAX_PAGE_BYTES of text; each leaf holds at least one scalar and each
+    // chunk page and interior at least one leaf, so three pages per listed scalar is the ceiling,
+    // and the bytes read are the pages' encodings of those scalars.
+    let (reads, bytes) = rows[0];
+    assert!(reads <= 3 * crate::field::MAX_PAGE_BYTES_FOR_GATES / 64 + 8);
+    assert!(bytes <= 256 * crate::field::MAX_PAGE_BYTES_FOR_GATES);
+}
+
+/// Every scalar the text lists, as the identity a point read names it by.
+fn ids(listed: &[Json]) -> Vec<Json> {
+    let mut out = Vec::new();
+    for page in listed {
+        for run in page["page"].as_array().expect("runs") {
+            for span in run["scalars"].as_array().expect("spans") {
+                let token: crate::field::MergeToken =
+                    serde_json::from_value(span["operationId"].clone()).expect("token");
+                let first = span["scalarOffset"].as_u64().expect("offset");
+                for at in 0..span["count"].as_u64().expect("count") {
+                    let offset = u16::try_from(first + at).expect("offset");
+                    out.push(json!({
+                        "bytes": base64::encode(
+                            merge::token::IdentityTokenValue::scalar(&token.bytes, offset).expect("scalar")
+                        ),
+                        "key": merge::token::IdentityTokenValue::scalar_key(&token.bytes, offset).expect("key"),
+                        "operationId": span["operationId"],
+                        "scalarOffset": offset,
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn get(store: &EmbeddedStore, id: &Json) -> Json {
+    let result = store
+        .merge()
+        .materialized()
+        .read(
+            &AT,
+            MergeMaterializedReadRequest::from_json(
+                &json!({"address": {"kind": "text"}, "method": "get", "args": {"id": id}})
+                    .to_string(),
+            )
+            .expect("request"),
+        )
+        .expect("read")
+        .expect("field");
+    serde_json::from_str(&result.into_json()).expect("json")
+}
+
+/// A point read by identity answers from the projection exactly what hydration answers, for
+/// every listed scalar, and for one an edit retracted.
+#[test]
+fn point_reads_by_identity_equal_the_hydrated_read() {
+    let path = tmp_path("projection_get.db");
+    let store = open(&path);
+    splice(&store, 0, 0, &"g".repeat(300), true);
+    splice(&store, 0, 0, "front", false);
+    splice(&store, 150, 0, "middle", false);
+    let before = ids(&pages(&store));
+    splice(&store, 100, 20, "", false);
+    for id in before.iter().step_by(3) {
+        HYDRATIONS.with(|count| count.set(0));
+        let paged = get(&store, id);
+        assert_eq!(HYDRATIONS.with(Cell::get), 0, "a point read hydrated");
+        PAGED_OFF.with(|off| off.set(true));
+        let hydrated = get(&store, id);
+        PAGED_OFF.with(|off| off.set(false));
+        assert_eq!(paged, hydrated, "{id}");
+    }
+    assert!(
+        before.iter().any(|id| get(&store, id).is_null()),
+        "a retracted scalar reads as absent"
+    );
+}
+
+/// A point read by identity reads the root, one interior, one chunk page and the leaves of one
+/// chunk, never hydrating: the same at 100k scalars as at 4k, where hydration reads the history.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release cost gate")]
+fn a_point_read_costs_one_chunk_not_the_text() {
+    let mut rows = Vec::new();
+    for size in [4_096_usize, 102_400] {
+        let path = tmp_path(&format!("projection_point_{size}.db"));
+        let store = open(&path);
+        for at in (0..size).step_by(256) {
+            let chunk: String = (0..256)
+                .map(|offset| char::from(b'a' + u8::try_from((at + offset) % 26).expect("letter")))
+                .collect();
+            splice(
+                &store,
+                i64::try_from(at).expect("index"),
+                0,
+                &chunk,
+                at == 0,
+            );
+        }
+        let listed = ids(&pages(&store));
+        let id = &listed[listed.len() / 2];
+        drop(store);
+        let store = open(&path);
+        HYDRATIONS.with(|count| count.set(0));
+        PAGE_READS.with(|count| count.set(0));
+        let paged = get(&store, id);
+        let (reads, hydrations) = (PAGE_READS.with(Cell::get), HYDRATIONS.with(Cell::get));
+        PAGED_OFF.with(|off| off.set(true));
+        assert_eq!(get(&store, id), paged);
+        PAGED_OFF.with(|off| off.set(false));
+        eprintln!("PROJECTION_GET N={size} page_reads={reads} hydrations={hydrations}");
+        assert_eq!(hydrations, 0);
+        rows.push(reads);
+    }
+    assert!(
+        rows[1] <= rows[0] + 2,
+        "a point read grew with the text: {rows:?}"
+    );
 }

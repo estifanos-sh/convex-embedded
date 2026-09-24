@@ -226,3 +226,27 @@ SELECT \"bytes\" FROM \"__embedded_merge_projection_pages\" WHERE \"identity_key
 pub(crate) const DELETE_PROJECTION_PAGE: &str = "\
 DELETE FROM \"__embedded_merge_projection_pages\" WHERE \"identity_key\" = ? AND \
 \"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"digest\" = ?";
+pub(crate) const CREATE_PROJECTION_INDEX: &str = "\
+CREATE TABLE IF NOT EXISTS \"__embedded_merge_projection_index\" ( \"identity_key\" TEXT NOT \
+NULL, \"table_name\" TEXT NOT NULL, \"document_id\" TEXT NOT NULL, \"field\" TEXT NOT NULL, \
+\"insert_id\" TEXT NOT NULL, \"start\" INTEGER NOT NULL, \"label\" TEXT NOT NULL, \"leaf\" \
+INTEGER NOT NULL, PRIMARY KEY \
+(\"identity_key\", \"table_name\", \"document_id\", \"field\", \"insert_id\", \"start\") ) STRICT";
+pub(crate) const CREATE_PROJECTION_INDEX_LABEL: &str = "\
+CREATE INDEX IF NOT EXISTS \"ix__embedded_merge_projection_index__label\" ON \
+\"__embedded_merge_projection_index\" (\"identity_key\", \"table_name\", \"document_id\", \
+\"field\", \"label\")";
+pub(crate) const WRITE_PROJECTION_INDEX: &str = "\
+REPLACE INTO \"__embedded_merge_projection_index\" (\"identity_key\", \"table_name\", \
+\"document_id\", \"field\", \"insert_id\", \"start\", \"label\", \"leaf\") VALUES (?, ?, ?, ?, ?, ?, ?, \
+?)";
+pub(crate) const DELETE_PROJECTION_INDEX_LABEL: &str = "\
+DELETE FROM \"__embedded_merge_projection_index\" WHERE \"identity_key\" = ? AND \
+\"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"label\" = ?";
+pub(crate) const READ_PROJECTION_INDEX: &str = "\
+SELECT \"label\", \"leaf\" FROM \"__embedded_merge_projection_index\" WHERE \"identity_key\" = ? AND \
+\"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ? AND \"insert_id\" = ? AND \
+\"start\" <= ? ORDER BY \"start\" DESC LIMIT 1";
+pub(crate) const DELETE_PROJECTION_INDEX_FIELD: &str = "\
+DELETE FROM \"__embedded_merge_projection_index\" WHERE \"identity_key\" = ? AND \
+\"table_name\" = ? AND \"document_id\" = ? AND \"field\" = ?";

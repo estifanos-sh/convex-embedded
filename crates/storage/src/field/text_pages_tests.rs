@@ -7,7 +7,7 @@ use merge::protocol::{Container, ContainerKind, Group, Operation};
 use merge::Engine;
 use serde_json::Value;
 
-use super::{encode, PageDigest, PageStore, Scalar, TextRoot};
+use super::{encode, runs, PageDigest, PageStore, TextRoot};
 use crate::field::MergeField;
 use crate::types::MergeFieldKind;
 
@@ -40,6 +40,7 @@ fn project(engine: &Engine, container: &str, pages: &mut HashMap<PageDigest, Vec
                 .collect()
         },
         pages,
+        &mut super::Located::default(),
     )
     .expect("projection builds")
 }
@@ -66,7 +67,7 @@ fn agree(engine: &Engine, container: &str) {
             .collect::<Vec<_>>();
         assert_eq!(projected, read, "{container} from {start}");
         let bytes = |scalars: Vec<MaterializedTextScalar>| {
-            encode(&scalars.into_iter().map(Scalar::from).collect::<Vec<_>>()).expect("encodes")
+            encode(&runs(&scalars).expect("runs")).expect("encodes")
         };
         assert_eq!(
             bytes(projected),
@@ -198,8 +199,10 @@ fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
     for (size, start, reads, bytes) in &rows {
         assert!(*reads <= 4, "N={size} start={start}: {reads} pages");
         let (_, _, _, small) = rows[usize::from(*start != 0)];
+        // An interior page holds at most `MOST` chunk entries, so a longer text's page read
+        // costs at most one full interior more than a short one's.
         assert!(
-            *bytes <= 2 * small,
+            *bytes <= small + super::MOST * 160,
             "N={size} start={start}: {bytes} bytes vs {small}"
         );
     }
@@ -217,7 +220,7 @@ fn a_corrupt_page_is_refused_not_served() {
         .find(|(_, bytes)| {
             bytes.first() == Some(&b'[')
                 && bytes.get(1) == Some(&b'{')
-                && bytes.windows(4).any(|window| window == b"\"id\"")
+                && bytes.windows(8).any(|window| window == b"\"insert\"")
         })
         .map(|(digest, _)| *digest)
         .expect("a leaf page");

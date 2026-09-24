@@ -10,7 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{text_value, StorageError, Txn, Value};
-use crate::field::{MergeField, PageStore, TextRoot};
+use crate::field::{Located, MergeField, PageStore, TextRoot};
 use crate::sql;
 use crate::types::{MergeFieldKind, MergeFieldManifest};
 
@@ -59,10 +59,30 @@ impl PageStore for StoredPages<'_, '_> {
         PAGE_READS.with(|reads| reads.set(reads.get() + 1));
         let mut params = self.key();
         params.push(Value::Blob(digest.to_vec()));
-        self.txn
+        let page = self
+            .txn
             .driver
             .run_row(sql::merge_state::READ_PROJECTION_PAGE, params, |row| {
                 Ok(row.blob(0)?.to_vec())
+            })
+            .ok()
+            .flatten();
+        #[cfg(test)]
+        PAGE_BYTES.with(|bytes| bytes.set(bytes.get() + page.as_ref().map_or(0, Vec::len)));
+        page
+    }
+
+    fn locate(&self, insert: &str, offset: u16) -> Option<(String, usize)> {
+        let mut params = self.key();
+        params.push(text_value(insert));
+        params.push(Value::from_i64(i64::from(offset)));
+        self.txn
+            .driver
+            .run_row(sql::merge_state::READ_PROJECTION_INDEX, params, |row| {
+                Ok((
+                    row.text(0)?,
+                    usize::try_from(row.int(1)?).unwrap_or(usize::MAX),
+                ))
             })
             .ok()
             .flatten()
@@ -73,6 +93,8 @@ impl PageStore for StoredPages<'_, '_> {
 thread_local! {
     /// Projection pages read from the table, so cost gates count pages rather than time.
     pub(crate) static PAGE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes of projection pages read from the table.
+    pub(crate) static PAGE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Projection pages built by writes.
     pub(crate) static PAGE_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Fields hydrated from their history.
@@ -158,6 +180,8 @@ impl Txn<'_> {
             });
         let store = StoredPages::new(self, manifest);
         let mut pages = HashMap::new();
+        let mut located = Located::default();
+        let mut full = true;
         let root = doc.with_materialized_engine(MergeFieldKind::Text, |engine| {
             let materialized = engine.materialized();
             let scalars = |start: usize, count: usize| {
@@ -173,12 +197,14 @@ impl Txn<'_> {
                 materialized.text_written_chunks(ROOT).flatten(),
             ) {
                 (Some(previous), Some(chunks)) => {
-                    TextRoot::update(previous, &store, &chunks, scalars, &mut pages)
+                    full = false;
+                    TextRoot::update(previous, &store, &chunks, scalars, &mut pages, &mut located)
                 }
                 _ => TextRoot::build(
                     &materialized.text_chunks(ROOT).unwrap_or_default(),
                     scalars,
                     &mut pages,
+                    &mut located,
                 ),
             }
         })?;
@@ -200,6 +226,28 @@ impl Txn<'_> {
             params.push(Value::Blob(digest.to_vec()));
             self.driver
                 .execute(sql::merge_state::DELETE_PROJECTION_PAGE, params)?;
+        }
+        // The insertion index follows the chunks: a full build replaces all of it, an update the
+        // rows of the chunks it rebuilt or dropped.
+        if full {
+            self.driver
+                .execute(sql::merge_state::DELETE_PROJECTION_INDEX_FIELD, store.key())?;
+        } else {
+            for label in located.rebuilt.iter().chain(&located.dropped) {
+                let mut params = store.key();
+                params.push(text_value(label));
+                self.driver
+                    .execute(sql::merge_state::DELETE_PROJECTION_INDEX_LABEL, params)?;
+            }
+        }
+        for (label, insert, start, leaf) in &located.starts {
+            let mut params = store.key();
+            params.push(text_value(insert));
+            params.push(Value::from_i64(i64::from(*start)));
+            params.push(text_value(label));
+            params.push(Value::from_i64(i64::try_from(*leaf).unwrap_or(i64::MAX)));
+            self.driver
+                .execute(sql::merge_state::WRITE_PROJECTION_INDEX, params)?;
         }
         for (digest, bytes) in pages {
             let mut params = store.key();
