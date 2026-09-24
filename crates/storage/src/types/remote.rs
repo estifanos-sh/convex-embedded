@@ -290,6 +290,9 @@ pub enum Rejection {
     Rejected,
     Divergence,
     Inadmissible,
+    /// The deployment had already settled and reclaimed it, so its outcome is not known here:
+    /// the next pull carries the authoritative rows.
+    Reclaimed,
 }
 
 impl Rejection {
@@ -300,6 +303,7 @@ impl Rejection {
             Self::Rejected => "EMBEDDED_REJECTED",
             Self::Divergence => "EMBEDDED_DIVERGENCE",
             Self::Inadmissible => "EMBEDDED_INADMISSIBLE",
+            Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
         }
     }
 }

@@ -531,6 +531,9 @@ pub enum RejectionCode {
     Rejected,
     Divergence,
     Inadmissible(storage::Refusal),
+    /// Not a hosted verdict: the deployment refused a replay it had already settled and
+    /// reclaimed, and the replica settles it without knowing the outcome.
+    Reclaimed,
 }
 
 impl RejectionCode {
@@ -540,6 +543,7 @@ impl RejectionCode {
             Self::Rejected => "EMBEDDED_REJECTED",
             Self::Divergence => "EMBEDDED_DIVERGENCE",
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
+            Self::Reclaimed => "EMBEDDED_REPLAY_RECLAIMED",
         }
     }
 
@@ -550,6 +554,7 @@ impl RejectionCode {
             Self::Rejected => storage::Rejection::Rejected,
             Self::Divergence => storage::Rejection::Divergence,
             Self::Inadmissible(_) => storage::Rejection::Inadmissible,
+            Self::Reclaimed => storage::Rejection::Reclaimed,
         }
     }
 }

@@ -3082,32 +3082,32 @@ describe("runtime", () => {
     expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
   });
 
-  test("a same-id retry of a rejected mutation answers the rejection, never the local result", async () => {
-    const store = new FakeStorage();
-    const r = new LocalRunner({ messages }, store, runtimeSchema);
-    const id = text(
-      await r.mutation("messages:send", {
-        channel: "rejected-replay",
-        body: "before",
-      }),
-    );
-    store.precommitMutation(
-      {
-        args: Value.encode({ id, body: "after" }),
-        mutationId: "mutation:rejected",
-        name: "messages:rename",
-      },
-      { error: "EMBEDDED_REJECTED", status: "rejected" },
-    );
+  test.each(["EMBEDDED_REJECTED", "EMBEDDED_REPLAY_RECLAIMED"] as const)(
+    "a same-id retry of a mutation settled %s answers the rejection, never the local result",
+    async (code) => {
+      const store = new FakeStorage();
+      const r = new LocalRunner({ messages }, store, runtimeSchema);
+      const id = text(
+        await r.mutation("messages:send", {
+          channel: "rejected-replay",
+          body: "before",
+        }),
+      );
+      store.precommitMutation(
+        {
+          args: Value.encode({ id, body: "after" }),
+          mutationId: "mutation:rejected",
+          name: "messages:rename",
+        },
+        { error: code, status: "rejected" },
+      );
 
-    await expect(
-      r.mutation("messages:rename", { id, body: "after" }, { mutationId: "mutation:rejected" }),
-    ).rejects.toMatchObject({
-      code: "EMBEDDED_REJECTED",
-      name: "ConvexEmbeddedMutationRejectedError",
-    });
-    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
-  });
+      await expect(
+        r.mutation("messages:rename", { id, body: "after" }, { mutationId: "mutation:rejected" }),
+      ).rejects.toMatchObject({ code, name: "ConvexEmbeddedMutationRejectedError" });
+      expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
+    },
+  );
 
   test("runner loads lazy modules on demand and caches successful imports", async () => {
     let loads = 0;

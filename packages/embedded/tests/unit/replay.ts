@@ -443,7 +443,7 @@ describe("replay identity across reclamation, TTL, and restart", () => {
 
     for (const request of [first, await envelope("reclaimed", "request:reclaimed-again")]) {
       await expect(handler(commit)(ctx, { request })).rejects.toMatchObject({
-        data: { code: "EMBEDDED_REPLAY_RECLAIMED" },
+        data: { code: "EMBEDDED_REPLAY_RECLAIMED", consumedSeq: 1n },
       });
     }
     expect(settled(state)).toEqual([["later", 2n]]);

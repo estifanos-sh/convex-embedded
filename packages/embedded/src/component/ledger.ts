@@ -130,6 +130,7 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
       throw new ConvexError({
         code: "EMBEDDED_REPLAY_RECLAIMED",
         message: "Mutation was already settled and reclaimed; its replay cannot run again.",
+        consumedSeq: replica.consumedSeq,
       });
     }
     const nextSeen = max(replica?.seenSeq, seenSeq ?? 0n);

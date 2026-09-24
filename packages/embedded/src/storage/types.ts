@@ -598,7 +598,7 @@ export type RemoteMutationSettlement =
       mutationId: string;
       functionName: string;
       outcome: "rejected";
-      code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+      code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE" | "EMBEDDED_REPLAY_RECLAIMED";
       cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */

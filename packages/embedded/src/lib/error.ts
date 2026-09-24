@@ -170,6 +170,7 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
 export type MutationRejection =
   | "EMBEDDED_CONFLICT"
   | "EMBEDDED_DIVERGENCE"
+  | "EMBEDDED_REPLAY_RECLAIMED"
   | "EMBEDDED_INADMISSIBLE"
   | "EMBEDDED_REJECTED";
 
@@ -181,6 +182,7 @@ export class MutationRejectedError extends Error {
     const rejection: MutationRejection =
       code === "EMBEDDED_CONFLICT" ||
       code === "EMBEDDED_DIVERGENCE" ||
+      code === "EMBEDDED_REPLAY_RECLAIMED" ||
       code === "EMBEDDED_INADMISSIBLE"
         ? code
         : "EMBEDDED_REJECTED";

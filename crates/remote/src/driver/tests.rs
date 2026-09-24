@@ -3392,6 +3392,86 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     assert_eq!(envelope.replay_id, rotated_front.replay_id);
 }
 
+fn replay_reclaimed_result(consumed_seq: i64) -> FunctionResult {
+    FunctionResult::ConvexError(ConvexError {
+        message: "Mutation was already settled and reclaimed; its replay cannot run again."
+            .to_owned(),
+        data: Value::Object(BTreeMap::from([
+            (
+                "code".to_owned(),
+                Value::String("EMBEDDED_REPLAY_RECLAIMED".to_owned()),
+            ),
+            ("consumedSeq".to_owned(), Value::Int64(consumed_seq)),
+        ])),
+    })
+}
+
+/// A replica restored from an older copy of its store replays what the deployment already
+/// settled and reclaimed. It settles those envelopes as reclaimed, takes a fresh replica id, and
+/// pushes the rest under it; it never retries into the refusal.
+#[tokio::test]
+async fn a_reclaimed_replay_rotates_the_replica_and_settles_what_the_deployment_consumed() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = test_store("remote-replay-reclaimed.db");
+    for (mutation_id, commit_seq) in [("old-1", 1), ("old-2", 2), ("new", 5)] {
+        storage::testkit::envelope_write(
+            &store,
+            mutation_id,
+            commit_seq,
+            &replay_envelope_json(mutation_id, commit_seq),
+            1,
+        )
+        .unwrap();
+    }
+    let restored = store.replica().id().unwrap();
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    let (send, result) = oneshot::channel();
+    driver.pushes.inflight.push_back(InflightPush {
+        request_id: 0,
+        envelope: Box::new(PushEnvelope::decode(&replay_envelope_json("old-1", 1)).unwrap()),
+        direct: false,
+        result,
+        sent_at: 0,
+        consumed_seq: 0,
+    });
+
+    send.send(replay_reclaimed_result(2)).unwrap();
+    let tick = driver.settle().unwrap();
+
+    assert_ne!(store.replica().id().unwrap(), restored);
+    let durable = store.remote().envelope().list(10).unwrap();
+    assert_eq!(durable.len(), 1);
+    assert_eq!(
+        PushEnvelope::decode(&durable[0]).unwrap().mutation_id,
+        "new"
+    );
+    assert_eq!(
+        tick.settlements
+            .iter()
+            .map(|settlement| (settlement.mutation_id.as_str(), settlement.outcome))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "old-1",
+                crate::RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Reclaimed)
+            ),
+            (
+                "old-2",
+                crate::RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Reclaimed)
+            ),
+        ],
+    );
+
+    driver.session.connected = true;
+    driver.dispatch().await.unwrap();
+    assert_eq!(driver.pushes.inflight.len(), 1);
+    assert_eq!(driver.pushes.inflight[0].envelope.mutation_id, "new");
+    assert_eq!(sent_mutation_frames(&trace), 1);
+}
+
 #[test]
 fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));

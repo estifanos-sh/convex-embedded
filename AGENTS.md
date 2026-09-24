@@ -146,7 +146,23 @@ Public causal identities and container references are opaque, copy-owned, field-
 values. They are checked at runtime as well as by their TypeScript brands. A value from another
 field, epoch, container, or kind rejects. `bigint` carries exact counts and ordered indexes;
 bounded offsets and page sizes are safe integers. A dynamic container is created and published
-exactly once in its creating group, and only within its owning field.
+exactly once in its creating group, and only within its owning field. Its lifecycle laws are
+these:
+
+- Ownership: a container created but not published, published twice, or published under
+  another kind is refused at authoring, and on ingest as `ownerNotUnique` or
+  `referenceKindMismatch`.
+- Retirement: when a container's publishing slot is replaced or retracted, the container goes
+  dormant. An edit its author saw replaced is refused. A concurrent one is held inert as
+  `targetNotLive`, and it renders again if its owner is republished.
+- Dangling: an operation whose target was retracted is inert (`structuralIdentityNotLive`,
+  `unknownReference`). A retracted element still anchors its neighbours.
+- Identity: `move` keeps an element's or node's identity. Concurrent moves converge on one
+  winner, and a cycle is broken by `treeCycle`.
+- Epoch: a restore re-keys content into a new epoch. A token or group from another epoch rejects.
+- Field scope: a token from another field rejects at authoring. A group's bytes carry its epoch
+  but not its field, so nothing yet refuses a foreign group in a local commit (an open
+  violation).
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
 terminal for the handle; a store's close fences every deferred commit and runs its shutdown
@@ -181,6 +197,11 @@ monotonic `seenSeq` and `consumedSeq`; a mutation's `consumedSeq` is strictly be
 deduplication is keyed by its token hash and validates its fingerprint before reuse; past the
 token's TTL a replay is recognized by its `replayId` and logical fingerprint, and a push at or
 below the replica's `consumedSeq` is refused as `EMBEDDED_REPLAY_RECLAIMED`, never run again.
+The refusal names that `consumedSeq`. Only a replica restored from an older copy of its store
+receives it. That replica settles every queued envelope at or below it as rejected
+`EMBEDDED_REPLAY_RECLAIMED`, keeping its local after-images as revisions for the next pull to
+re-root. It then takes a fresh `replicaId` and pushes the rest of its queue under that id. It
+never retries into the refusal.
 
 Do not add compatibility aliases, numeric identity forms, hand-maintained protocol versions, or
 translation paths for retired layouts. The current contract digest and physical layout identity

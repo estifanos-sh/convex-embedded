@@ -9,10 +9,12 @@ import { compareBytes, unhex } from "../../src/merge/identity";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { Host, type Address, type Cost, type MergeEffect } from "../testkit/hosted";
 
-const heights = (process.env.EMBEDDED_HOSTED_COST_HEIGHTS ?? "")
+const configured = (process.env.EMBEDDED_HOSTED_COST_HEIGHTS ?? "")
   .split(",")
   .filter((entry: string) => entry.length > 0)
   .map(Number);
+/** Heights the cost table is taken at; the lane measures one, a profiling run names its own. */
+const heights = configured.length > 0 ? configured : [128];
 const report: Array<{ name: string; height: number; ms: number } & Cost> = [];
 vi.setConfig({ testTimeout: 1_800_000 });
 
@@ -174,7 +176,7 @@ async function grow(host: Host, typist: Typist, count: number) {
   }
 }
 
-test.skipIf(heights.length === 0)("hosted cost by retained history", async () => {
+test("hosted cost by retained history", async () => {
   const at: Address = { table: "documents", rowId: "documents:cost", field: "body" };
   for (const height of heights) {
     const host = new Host();

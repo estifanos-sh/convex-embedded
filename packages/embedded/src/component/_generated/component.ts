@@ -135,7 +135,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:80535c6b8ac6e2371185ec4d8a2287f55ece2d0572848a405d0baa27a5448f29";
+                  contractId: "sha256:1fd1163fdc82ba6356d4da576c638e3ac5a156b8146ed5f75f9dee892d772a8e";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -210,7 +210,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:80535c6b8ac6e2371185ec4d8a2287f55ece2d0572848a405d0baa27a5448f29";
+                  contractId: "sha256:1fd1163fdc82ba6356d4da576c638e3ac5a156b8146ed5f75f9dee892d772a8e";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -501,7 +501,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:80535c6b8ac6e2371185ec4d8a2287f55ece2d0572848a405d0baa27a5448f29";
+            contractId: "sha256:1fd1163fdc82ba6356d4da576c638e3ac5a156b8146ed5f75f9dee892d772a8e";
             moduleGraphHash: string;
             schemaHash: string;
           };

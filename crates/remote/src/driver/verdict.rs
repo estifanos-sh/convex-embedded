@@ -204,6 +204,63 @@ impl PushLane {
         Ok((tick, PushOutcome::Rebase))
     }
 
+    /// Settle what a deployment refused as already settled and reclaimed: every queued envelope at
+    /// or below its `consumed_seq` is settled rejected as `Reclaimed`, its local after-images
+    /// retained, and the replica takes a fresh id so the rest of the queue, and every later
+    /// commit, is pushed under sequences the deployment has never consumed. Retrying under the
+    /// old id could only be refused again.
+    pub(super) fn reclaim(
+        session: &Session,
+        consumed_seq: i64,
+        hosted_ms: u64,
+    ) -> RemoteResult<RemoteTick> {
+        let now_ms = session.clock.now_ms()?;
+        let settled = session.store.write(move |store| {
+            let mut settled = Vec::new();
+            while let Some(queued) =
+                queued_envelope(store)?.filter(|queued| queued.commit_seq <= consumed_seq)
+            {
+                let settlement = storage::RemoteSettlementWrite {
+                    mutation_id: queued.mutation_id.clone(),
+                    expected_commit_seq: queued.commit_seq,
+                    now_ms,
+                    outcome: storage::RemoteSettlementOutcome::Rejected {
+                        rejection: storage::Rejection::Reclaimed,
+                        targets: rejected_write_targets(&queued)
+                            .into_iter()
+                            .map(|(table, local_document_id)| storage::RemoteRowTarget {
+                                table: table.to_owned(),
+                                local_document_id: local_document_id.to_owned(),
+                                server_rev_id: None,
+                                retain: true,
+                            })
+                            .collect(),
+                        schedules: queued.local_schedule_ids.clone(),
+                        projections: Vec::new(),
+                    },
+                };
+                let written = store.remote().settlement().write(&settlement)?;
+                settled.push((queued.mutation_id, queued.function, written));
+            }
+            store.replica().rotate()?;
+            Ok(settled)
+        })?;
+        let mut tick = RemoteTick::default();
+        for (mutation_id, function, written) in settled {
+            let retained_revisions = absorb_settlement(&mut tick, written);
+            tick.push_failed += 1;
+            tick.settlements.push(RemoteMutationSettlement {
+                mutation_id,
+                function,
+                outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Reclaimed),
+                cause: None,
+                retained_revisions,
+                hosted_ms,
+            });
+        }
+        Ok(tick)
+    }
+
     /// Reject one durable replay whose target function produced a terminal Convex application
     /// error instead of the Embedded settlement envelope. The durable after-image is retained as a
     /// revision so app code can recover it.
