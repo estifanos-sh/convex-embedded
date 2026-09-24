@@ -23,4 +23,5 @@ sha2 = "0.10"
 [dev-dependencies]
 testkit = { path = "../testkit" }
 proptest = "1.11"
+hegeltest = "=0.47.0"
 

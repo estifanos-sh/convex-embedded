@@ -249,6 +249,7 @@
     "@convex-dev/migrations": "catalog:",
     "@emnapi/core": "catalog:",
     "@emnapi/runtime": "catalog:",
+    "@hegeldev/hegel": "catalog:",
     "@napi-rs/cli": "catalog:",
     "@types/node": "catalog:",
     "@types/ws": "catalog:",

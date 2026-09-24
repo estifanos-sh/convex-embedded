@@ -54,6 +54,7 @@ catalog:
   prosemirror-state: ^1.4.4
   oxc-parser: 0.146.0
   "@ast-grep/cli": ^0.45.3
+  '@hegeldev/hegel': 0.4.7
 overrides:
   prosemirror-model: 1.25.9
   vite: "catalog:"
@@ -76,5 +77,8 @@ allowBuilds:
   # esbuild is a transitive dep of `convex` (its CLI bundler); we build with tsdown and never run
   # esbuild, so don't build its native binary.
   esbuild: false
+  # koffi (Hegel's FFI) ships prebuilt binaries for every platform we run, so its build script never runs.
+  koffi: false
 minimumReleaseAgeExclude:
   - convex@1.45.0
+  - '@hegeldev/hegel@0.4.7'

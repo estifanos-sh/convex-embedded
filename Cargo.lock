@@ -806,6 +806,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "hegeltest"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "266404780e22db5f5db6a7c3b93ac227842f2138f1fa832bed1236b871198c88"
+dependencies = [
+ "hegeltest-macros",
+ "parking_lot",
+]
+
+[[package]]
+name = "hegeltest-macros"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a97ba24d75316dddec09584af5b190a7f715238138196651fede84d4178913ee"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.118",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1301,6 +1322,7 @@ name = "merge"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "hegeltest",
  "imbl",
  "num-bigint",
  "proptest",
