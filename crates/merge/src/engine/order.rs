@@ -416,7 +416,10 @@ impl<E: Item> Order<E> {
             .or_else(|| Self::depth_boundary(root.right.as_ref(), after, depth, visited))
     }
 
-    fn chunk(label: u128, entries: Vec<E>) -> Arc<Chunk<E>> {
+    fn chunk(label: u128, mut entries: Vec<E>) -> Arc<Chunk<E>> {
+        // A chunk is written once and shared by every later version of the order, so the slack an
+        // edit's splice or split left in its vector would be held for the life of the field.
+        entries.shrink_to_fit();
         Arc::new(Chunk {
             label,
             total: entries.iter().map(Item::weight).sum(),

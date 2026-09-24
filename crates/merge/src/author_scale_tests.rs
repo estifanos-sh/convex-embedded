@@ -156,13 +156,15 @@ fn gate(sizes: &[usize], bound: usize) {
 
 #[test]
 fn text_authoring_visits_the_edit_not_the_document() {
-    gate(&[4_000, 16_000], 2);
+    // The order holds stretches, one per insert here, and a chunk holds up to `CHUNK_MAX` of
+    // them; both sizes fill chunks, so a lookup's scan of one chunk is at its bound in each.
+    gate(&[64_000, 256_000], 2);
 }
 
 #[test]
 #[ignore = "release scale gate: cargo nextest run --release -p merge --lib --run-ignored only"]
-fn text_authoring_visits_stay_bounded_from_4k_to_100k_scalars() {
-    gate(&[4_000, 16_000, 100_000], 4);
+fn text_authoring_visits_stay_bounded_from_64k_to_1m_scalars() {
+    gate(&[64_000, 256_000, 1_000_000], 4);
 }
 
 struct Placed {
@@ -258,9 +260,9 @@ fn sequence_and_tree_moves_visit_the_edit_not_the_document() {
     }
 }
 
-/// Appending one 16 KiB insert, as a paged field grows, visits the chunks that insert writes and
-/// no more: the last chunk splits at a fixed step past its label, so appends never relabel the
-/// order they extend.
+/// Appending one 16 KiB insert, as a paged field grows, visits the chunk that insert writes and
+/// no more: the insert is one stretch, and the last chunk splits at a fixed step past its label,
+/// so appends never relabel the order they extend.
 fn append_visits(chunks: usize) -> usize {
     const CHUNK: usize = 16 * 1024;
     let mut text = AuthorText::default();
@@ -278,8 +280,8 @@ fn append_visits(chunks: usize) -> usize {
 
 #[test]
 fn appending_a_paged_chunk_visits_the_chunk_not_the_text() {
-    let (small, large) = (append_visits(16), append_visits(64));
-    println!("append visits at 16 chunks {small}, at 64 chunks {large}");
+    let (small, large) = (append_visits(64), append_visits(256));
+    println!("append visits at 64 chunks {small}, at 256 chunks {large}");
     assert!(
         large <= small + small / 4,
         "an append grew with the text: {small} vs {large}"

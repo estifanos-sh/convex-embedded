@@ -18,12 +18,14 @@ use support::{terminal_options, tmp_path};
 thread_local! {
     static LIVE: Cell<usize> = const { Cell::new(0) };
     static PEAK: Cell<usize> = const { Cell::new(0) };
+    static COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 struct Tracking;
 
 unsafe impl GlobalAlloc for Tracking {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        COUNT.with(|count| count.set(count.get() + 1));
         LIVE.with(|live| {
             let now = live.get().wrapping_add(layout.size());
             live.set(now);
@@ -299,4 +301,122 @@ fn a_follower_reads_the_forwarded_field_exactly() {
     }
     assert_eq!(text_bytes(&leader, &text), 16 * CHUNK);
     assert_eq!(text_bytes(&follower, &text), 16 * CHUNK);
+}
+
+/// What a paged field keeps per character once its groups are committed: the field's history,
+/// its engine, and the order an author reads. Measured on the committing thread across 1 MiB of
+/// 16 KiB groups. The author order held one 27-byte identity per character, in chunks that kept
+/// their splice slack, which came to about 72 bytes; it now holds one stretch per insert.
+#[test]
+fn a_paged_field_retains_its_text_not_a_copy_per_character() {
+    const RETAINED_PER_CHARACTER: usize = 16;
+    let store = store();
+    let created = store
+        .merge()
+        .author()
+        .execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create text");
+    let text = created.result.clone();
+    commit(&store, created.update, "create");
+    let chunk = "x".repeat(CHUNK);
+    let (retained, _, ()) = measure(|| {
+        for group in 0..GROUPS {
+            let executed = store
+                .merge()
+                .author()
+                .execute(
+                    request(),
+                    plan(json!({"commands": [{
+                        "type": "textInsert",
+                        "slot": 0,
+                        "target": {"type": "external", "token": text},
+                        "anchor": {"type": "end"},
+                        "text": chunk,
+                    }]})),
+                )
+                .expect("insert");
+            commit(&store, executed.update, &format!("group-{group}"));
+        }
+    });
+    let per_character = retained.max(0).cast_unsigned() / (GROUPS * CHUNK);
+    eprintln!(
+        "PAGED retained {} KiB, {per_character} bytes per character",
+        retained / 1024
+    );
+    assert!(
+        per_character <= RETAINED_PER_CHARACTER,
+        "a paged field retains {per_character} bytes per character"
+    );
+}
+
+/// Allocations one keystroke's author and commit make, after `groups` single-character groups.
+fn keystroke_allocations(groups: usize) -> (usize, usize) {
+    let store = store();
+    let created = store
+        .merge()
+        .author()
+        .execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create text");
+    let text = created.result.clone();
+    commit(&store, created.update, "create");
+    let keystroke = |store: &EmbeddedStore| {
+        store
+            .merge()
+            .author()
+            .execute(
+                request(),
+                plan(json!({"commands": [{
+                    "type": "textInsert",
+                    "slot": 0,
+                    "target": {"type": "external", "token": text},
+                    "anchor": {"type": "end"},
+                    "text": "y",
+                }]})),
+            )
+            .expect("keystroke")
+            .update
+    };
+    for group in 0..groups {
+        commit(&store, keystroke(&store), &format!("fill-{group}"));
+    }
+    let mut authored = Vec::new();
+    let mut committed = Vec::new();
+    for step in 0..8 {
+        let before = COUNT.with(Cell::get);
+        let update = keystroke(&store);
+        let between = COUNT.with(Cell::get);
+        commit(&store, update, &format!("key-{step}"));
+        authored.push(between - before);
+        committed.push(COUNT.with(Cell::get) - between);
+    }
+    authored.sort_unstable();
+    committed.sort_unstable();
+    (authored[4], committed[4])
+}
+
+/// A keystroke is a run of one scalar. Its author and commit allocate for the keystroke, not for
+/// the thousands of single-scalar runs before it.
+#[test]
+fn a_keystroke_allocates_the_same_after_thirty_times_the_groups() {
+    let small = keystroke_allocations(100);
+    let large = keystroke_allocations(3_000);
+    eprintln!("PAGED keystroke allocations at 100 groups {small:?}, at 3000 {large:?}");
+    assert!(
+        large.0 <= small.0 + small.0 / 10 && large.1 <= small.1 + small.1 / 4,
+        "a keystroke's allocations grew with the groups: {small:?} vs {large:?}"
+    );
 }
