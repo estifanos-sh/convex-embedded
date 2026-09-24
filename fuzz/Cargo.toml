@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 merge = { path = "../crates/merge" }
+storage = { path = "../crates/storage", features = ["testkit"] }
 
 [workspace]
 
@@ -47,3 +48,13 @@ path = "fuzz_targets/cross_index.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "device_restore"
+path = "fuzz_targets/device_restore.rs"
+test = false
+doc = false
+bench = false
+
+[patch.crates-io]
+turso_core = { path = "../vendor/turso-core" }

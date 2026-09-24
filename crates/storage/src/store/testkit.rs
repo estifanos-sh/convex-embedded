@@ -181,3 +181,32 @@ pub fn intent_write(
     })?;
     Ok(effect.payload)
 }
+
+/// A device restore of `bytes`, named by `hash`, into `epoch`, exactly as a mutation's restore
+/// performs it before it writes: the carried checkpoint's hash, the field's frontier, and the
+/// value it reads as. A refusal is the restore's own error.
+pub fn merge_restore_field(
+    kind: crate::MergeFieldKind,
+    bytes: Vec<u8>,
+    hash: String,
+    epoch: i64,
+) -> Result<(String, Vec<u8>, serde_json::Value), StorageError> {
+    let restore = crate::types::MergeRestore {
+        row: crate::types::RowKey {
+            table: "t".to_owned(),
+            document_id: "t:1".to_owned(),
+        },
+        field: "f".to_owned(),
+        kind,
+        clear: false,
+        bytes: Some(bytes),
+        hash: Some(hash),
+    };
+    let (_, hash, field) = super::documents::restore_field(&restore, epoch)?;
+    let value = if field.frame_bytes() == 0 {
+        serde_json::Value::Null
+    } else {
+        field.observation(kind)?
+    };
+    Ok((hash, field.frontier(), value))
+}

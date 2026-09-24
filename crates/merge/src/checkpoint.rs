@@ -93,7 +93,22 @@ impl<'a> Checkpoint<'a> {
         for frame in &self.frames {
             let group = crate::wire::decode_group(frame)
                 .map_err(|_| CheckpointError("checkpoint frame is not a canonical group"))?;
-            let root = context_digest(&scope, &actor_clock_root(&group.context)?);
+            let clock = actor_clock_root(&group.context)?;
+            // Carrying rewrites the root from the leaves, so a root they do not digest to would be
+            // laundered into one that resolves; such a frame is refused, not carried.
+            let declared = CausalScope {
+                lineage_key: [0u8; 32],
+                epoch: group
+                    .epoch
+                    .parse()
+                    .map_err(|_| CheckpointError("checkpoint frame epoch is invalid"))?,
+            };
+            if frame.get(ROOT_END - 32..ROOT_END) != Some(&context_digest(&declared, &clock)[..]) {
+                return Err(CheckpointError(
+                    "checkpoint frame context root does not digest its leaves",
+                ));
+            }
+            let root = context_digest(&scope, &clock);
             let mut carried = frame.to_vec();
             carried[EPOCH_AT..ROOT_END]
                 .copy_from_slice(&[&epoch.to_be_bytes()[..], &root].concat());

@@ -265,6 +265,19 @@ fn restore_carried(bytes: &[u8], epoch: i64) -> Result<Vec<u8>, StorageError> {
         })
 }
 
+/// The field a restore reinstates in `epoch`: its checkpoint proven by the hash it names, carried
+/// into the epoch, and admitted; with the carried bytes and their hash.
+pub(super) fn restore_field(
+    restore: &crate::types::MergeRestore,
+    epoch: i64,
+) -> Result<(Vec<u8>, String, MergeField), StorageError> {
+    let bytes = restore_carried(restore_checkpoint(restore)?, epoch)?;
+    let hash = hex(&Sha256::digest(&bytes));
+    let mut doc = MergeField::default();
+    doc.admit_checkpoint(restore.kind, &bytes)?;
+    Ok((bytes, hash, doc))
+}
+
 // The epoch a restore lands on: the lineage's when one advanced, else the next after the
 // existing manifest's, else `first` for a field that never had one.
 fn restore_epoch(
@@ -687,7 +700,6 @@ impl Txn<'_> {
         if restore.clear {
             return self.merge_restore_clear(restore);
         }
-        let bytes = restore_checkpoint(restore)?;
         let existing = self.merge_manifest_read(&restore.at())?;
         let before = existing
             .as_ref()
@@ -704,10 +716,7 @@ impl Txn<'_> {
                 StorageError::Unsatisfiable("merge restore manifest version overflow".to_owned())
             })
         })?;
-        let bytes = restore_carried(bytes, epoch)?;
-        let hash = hex(&Sha256::digest(&bytes));
-        let mut doc = MergeField::default();
-        doc.admit_checkpoint(restore.kind, &bytes)?;
+        let (bytes, hash, doc) = restore_field(restore, epoch)?;
         let checkpoint = crate::types::MergeCheckpoint {
             table: restore.row.table.clone(),
             row_id: restore.row.document_id.clone(),

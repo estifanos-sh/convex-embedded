@@ -744,6 +744,123 @@ fn the_inert_fixtures_carry_the_frames_their_groups_encode_to() {
     assert_eq!(recorded, expected);
 }
 
+/// Every semantic case's groups as production frames, keyed `kind/file`, in the case's group
+/// order after the wrapper a nested root needs, so replay harnesses and fuzz seeds share the bytes
+/// `State` is judged on.
+fn cases() -> Value {
+    let mut paths: Vec<PathBuf> = fs::read_dir(protocol().join("cases"))
+        .expect("case kinds")
+        .flat_map(|kind| fs::read_dir(kind.expect("kind").path()).expect("cases"))
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect();
+    paths.sort();
+    let mut all = serde_json::Map::new();
+    for path in paths {
+        let case: Value = serde_json::from_slice(&fs::read(&path).expect("case")).expect("json");
+        let name = path
+            .strip_prefix(protocol().join("cases"))
+            .expect("case path")
+            .to_string_lossy()
+            .into_owned();
+        let frames = production(&case, &["groups"]);
+        let refused = refusals(&frames);
+        all.insert(
+            name,
+            if refused.is_empty() {
+                frames
+            } else {
+                json!({ "unrepresentable": format!("the wire refuses {}", refused.join(", ")) })
+            },
+        );
+    }
+    Value::Object(all)
+}
+
+/// The groups of one encoded history the engine refuses when it is delivered in case order: a
+/// semantic case whose same-actor groups do not chain is not a history the wire can carry.
+fn refusals(frames: &Value) -> Vec<String> {
+    let groups: Vec<Group> = frames["groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|frame| {
+            let bytes = merge::bytes::decode_hex(frame.as_str().expect("hex")).expect("hex");
+            merge::decode_group(&bytes).expect("an encoded frame decodes")
+        })
+        .collect();
+    let Some(first) = groups.first() else {
+        return Vec::new();
+    };
+    let root = [merge::protocol::Container {
+        id: String::new(),
+        kind: match frames["field"].as_str() {
+            Some("text") => ContainerKind::Text,
+            Some("count") => ContainerKind::Count,
+            Some("set") => ContainerKind::Set,
+            _ => ContainerKind::Map,
+        },
+    }];
+    let mut engine = merge::Engine::new(&first.epoch, &root).expect("engine");
+    groups
+        .iter()
+        .filter_map(|group| {
+            engine.deliver(group).expect("delivers");
+            engine
+                .refusal(&group.id)
+                .map(|refusal| format!("{} ({refusal:?})", group.id))
+        })
+        .collect()
+}
+
+#[test]
+fn the_semantic_cases_carry_the_frames_their_groups_encode_to() {
+    let path = protocol().join("cases-frames.json");
+    let expected = cases();
+    if std::env::var_os("MERGE_CORPUS_WRITE").is_some() {
+        let mut text = serde_json::to_string_pretty(&expected).expect("json");
+        text.push('\n');
+        fs::write(&path, text).expect("write frames");
+        return;
+    }
+    let recorded: Value =
+        serde_json::from_slice(&fs::read(&path).expect("cases-frames.json")).expect("json");
+    assert_eq!(recorded, expected);
+}
+
+#[test]
+fn only_same_actor_forks_are_unrepresentable() {
+    let all = cases();
+    let unrepresentable: Vec<&String> = all
+        .as_object()
+        .expect("frames")
+        .iter()
+        .filter(|(_, frames)| frames.get("unrepresentable").is_some())
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        unrepresentable,
+        [
+            "text/marks-generated-06.json",
+            "text/marks-generated-10.json",
+            "text/marks-generated-11.json",
+            "text/marks-generated-12.json",
+            "text/marks-generated-13.json",
+            "text/marks-generated-15.json",
+            "text/marks-generated-16.json",
+            "text/marks-hidden-anchor.json",
+        ]
+    );
+    for frames in all.as_object().expect("frames").values() {
+        if let Some(reason) = frames["unrepresentable"].as_str() {
+            assert!(reason.contains("ActorChain"), "{reason}");
+        }
+    }
+}
+
 #[test]
 fn every_accepted_production_frame_decodes() {
     for (name, frames) in encoded().as_object().expect("frames") {

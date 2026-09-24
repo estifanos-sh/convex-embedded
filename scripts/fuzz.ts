@@ -3,7 +3,14 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const TARGETS = ["decode_group", "update_decode", "admission", "checkpoint_page", "cross_index"];
+const TARGETS = [
+  "decode_group",
+  "update_decode",
+  "admission",
+  "checkpoint_page",
+  "cross_index",
+  "device_restore",
+];
 const [only, seconds = "60"] = process.argv.slice(2);
 const targets = only === undefined || only === "all" ? TARGETS : [only];
 
@@ -25,29 +32,33 @@ const fixtures = [
     (name) => `protocol/merge/production-codec/${name}`,
   ),
   "protocol/merge/invalid/semantic/production.json",
-  "protocol/merge/inert-frames.json",
 ];
-// A fixture's frames in the order it spells them are one history; its checkpoint seeds the targets
-// that read pages and publications.
-const histories: Buffer[] = [];
-for (const path of fixtures) {
-  const before = seeds.length;
-  collect(JSON.parse(readFileSync(path, "utf8")));
-  const frames = seeds.slice(before);
-  if (frames.length === 0) continue;
-  histories.push(
-    Buffer.concat(
-      frames.flatMap((frame) => {
-        const length = Buffer.alloc(4);
-        length.writeUInt32BE(frame.length);
-        return [length, frame];
-      }),
-    ),
+for (const path of fixtures) collect(JSON.parse(readFileSync(path, "utf8")));
+
+const checkpoint = (frames: readonly Buffer[]): Buffer =>
+  Buffer.concat(
+    frames.flatMap((frame) => {
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(frame.length);
+      return [length, frame];
+    }),
   );
+// Each semantic case and inert fixture, as the frames its groups encode to, is one admissible
+// history; its checkpoint seeds the targets that read pages and publications.
+const histories: Buffer[] = [];
+for (const path of ["protocol/merge/cases-frames.json", "protocol/merge/inert-frames.json"]) {
+  const entries: Record<string, { groups?: string[] }> = JSON.parse(readFileSync(path, "utf8"));
+  for (const { groups } of Object.values(entries)) {
+    if (groups === undefined || groups.length === 0) continue;
+    const frames = groups.map((frame) => Buffer.from(frame, "hex"));
+    seeds.push(...frames);
+    histories.push(checkpoint(frames));
+  }
 }
 const corpora: Record<string, Buffer[]> = {
   checkpoint_page: [...seeds, ...histories],
   cross_index: histories.map((history) => Buffer.concat([Buffer.from([0, 0, 0]), history])),
+  device_restore: histories.map((history) => Buffer.concat([Buffer.from([0, 0, 0]), history])),
 };
 
 for (const target of targets) {
