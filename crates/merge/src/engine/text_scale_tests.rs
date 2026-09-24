@@ -363,3 +363,104 @@ fn hidden_bulk_resurrects_between_affinity_marked_ends_exactly() {
     assert_eq!(agree(replayed.state()), whole);
     assert_eq!(replayed.engine.observe(), doc.engine.observe());
 }
+
+fn group(id: &str, dependencies: &[&str], operations: Vec<Operation>) -> Group {
+    let (actor, counter) = id.split_once(':').expect("group id");
+    Group {
+        id: id.to_owned(),
+        actor_id: actor.to_owned(),
+        counter: counter.to_owned(),
+        epoch: "1".to_owned(),
+        dependency_group_ids: dependencies.iter().map(|id| (*id).to_owned()).collect(),
+        context_root: None,
+        context: Vec::new(),
+        operations,
+    }
+}
+
+/// Scalars laid out rebuilding authors' documents for `marks` marks in one concurrent group over
+/// `size` scalars, in a history with a visibility control so the author's view is rebuilt.
+fn rebuilt_marks(size: usize, marks: usize) -> (usize, Engine) {
+    let mut engine = Doc::new().engine;
+    engine
+        .deliver(&group(
+            "a:1",
+            &[],
+            vec![Operation::TextInsert {
+                id: "a:1:0".to_owned(),
+                container_id: "text".to_owned(),
+                after_scalar_id: None,
+                text: "x".repeat(size),
+            }],
+        ))
+        .expect("text delivers");
+    engine
+        .deliver(&group(
+            "d:1",
+            &["a:1"],
+            vec![Operation::TextInsert {
+                id: "d:1:0".to_owned(),
+                container_id: "text".to_owned(),
+                after_scalar_id: Some("a:1:0/0".to_owned()),
+                text: "z".to_owned(),
+            }],
+        ))
+        .expect("concurrent insert delivers");
+    engine
+        .deliver(&group(
+            "c:1",
+            &["d:1"],
+            vec![Operation::GroupVisibilityAssign {
+                id: "c:1:0".to_owned(),
+                group_id: "d:1".to_owned(),
+                visible: false,
+            }],
+        ))
+        .expect("control delivers");
+    let operations = (0..marks)
+        .map(|mark| Operation::TextMarkAssign {
+            id: format!("b:1:{mark}"),
+            container_id: "text".to_owned(),
+            scalar_ids: vec![
+                format!("a:1:0/{}", 2 * mark + 1),
+                format!("a:1:0/{}", 2 * mark + 2),
+            ],
+            key: "k".to_owned(),
+            value: CanonicalValue::Boolean { value: true },
+            affinity: Some(TextMarkAffinity {
+                start: MarkBoundaryAffinity::Expand,
+                end: MarkBoundaryAffinity::Expand,
+            }),
+        })
+        .collect();
+    engine
+        .cut_scalars
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    engine
+        .deliver(&group("b:1", &["a:1"], operations))
+        .expect("marks deliver");
+    let spent = engine
+        .cut_scalars
+        .load(std::sync::atomic::Ordering::Relaxed);
+    (spent, engine)
+}
+
+#[test]
+fn a_group_of_marks_rebuilds_its_authors_document_once() {
+    for (size, marks) in [(256, 1), (256, 64), (4_096, 64)] {
+        let (spent, engine) = rebuilt_marks(size, marks);
+        eprintln!("REBUILT_MARKS N={size} M={marks} scalars={spent}");
+        assert!(
+            spent <= size + 1,
+            "N={size} M={marks}: laid out {spent} scalars"
+        );
+        let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
+            panic!("text state");
+        };
+        let marked = state
+            .marked(0)
+            .filter(|scalar| !scalar.marks.is_empty())
+            .count();
+        assert_eq!(marked, 2 * marks);
+    }
+}

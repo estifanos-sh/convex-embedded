@@ -411,6 +411,9 @@ pub struct Engine {
     windows: PersistentMap<String, Arc<MarkWindow>>,
     /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
     skipped: PersistentMap<String, OpRef>,
+    /// Scalars laid out while rebuilding authors' documents, so cost gates count work.
+    #[cfg(test)]
+    cut_scalars: Arc<std::sync::atomic::AtomicUsize>,
     slots: PersistentMap<String, Slot>,
     creates: PersistentMap<String, CreateRecord>,
     op_container: PersistentMap<String, String>,
@@ -456,6 +459,8 @@ impl Engine {
             coverage: PersistentMap::new(),
             windows: PersistentMap::new(),
             skipped: PersistentMap::new(),
+            #[cfg(test)]
+            cut_scalars: Arc::default(),
             slots: PersistentMap::new(),
             creates: PersistentMap::new(),
             op_container: PersistentMap::new(),

@@ -127,6 +127,7 @@ impl Engine {
         }
         let mut structural = false;
         let mut created = false;
+        let mut cut = None;
         for ordinal in 0..record.operations.len() {
             let op = OpRef {
                 group: Arc::clone(&record),
@@ -154,7 +155,7 @@ impl Engine {
                 self.sync_activity();
             }
             created |= matches!(op.operation(), Operation::ContainerCreate { .. });
-            self.fold(&op, frozen, visible);
+            self.fold(&op, frozen, visible, &mut cut);
         }
         // Text operations own no container, so a group of them alone moves no activation.
         if structural || !changed_visibility.is_empty() {
@@ -327,7 +328,13 @@ impl Engine {
     }
 
     /// One operation, in the order its author wrote it.
-    fn fold(&mut self, op: &OpRef, frozen: Frozen, visible: bool) {
+    fn fold(
+        &mut self,
+        op: &OpRef,
+        frozen: Frozen,
+        visible: bool,
+        cut: &mut Option<view::AuthorCut>,
+    ) {
         let operation = op.operation();
         if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
             return;
@@ -340,14 +347,14 @@ impl Engine {
                 state.insert(op);
             }
         }
-        self.freeze(op, frozen);
+        self.freeze(op, frozen, cut);
         if visible {
             self.bind(op);
         }
     }
 
     /// Compute the parts of an operation that are fixed at authoring time and never move again.
-    fn freeze(&mut self, op: &OpRef, frozen: Frozen) {
+    fn freeze(&mut self, op: &OpRef, frozen: Frozen, cut: &mut Option<view::AuthorCut>) {
         match op.operation() {
             Operation::SetRetract {
                 id,
@@ -398,7 +405,13 @@ impl Engine {
                     return;
                 };
                 let window = match frozen {
-                    Frozen::Rebuilt => view::mark_window(self, op, scalar_ids, bounds, affinity),
+                    Frozen::Rebuilt => {
+                        let cut = match cut {
+                            Some(cut) if cut.serves(op) => cut,
+                            _ => cut.insert(view::AuthorCut::new(self, op)),
+                        };
+                        view::mark_window(cut, scalar_ids, bounds, affinity)
+                    }
                     known => {
                         self.frozen_window(container_id, scalar_ids, bounds, affinity, known.of(op))
                     }

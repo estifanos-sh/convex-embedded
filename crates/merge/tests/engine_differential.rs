@@ -9,7 +9,7 @@
 #[path = "support/protocol.rs"]
 mod protocol;
 
-use std::{fs, path::PathBuf};
+use std::{collections::HashMap, fs, path::PathBuf};
 
 use crate::protocol::{
     fixtures, CanonicalValue, Container, ContainerKind, Group, Operation, Scenario,
@@ -351,27 +351,91 @@ fn the_engine_converges_under_every_delivery_order() {
 #[test]
 fn the_engine_converges_on_partial_deliveries() {
     for (path, scenario) in cases() {
-        let mut ids: Vec<_> = scenario
-            .groups
-            .iter()
-            .map(|group| group.id.clone())
-            .collect();
-        let mut orders = Vec::new();
-        permutations(&mut ids, 0, &mut orders);
-        for order in orders {
-            for length in 0..order.len() {
-                let delivery = &order[..length];
-                let mut sorted = delivery.to_vec();
-                sorted.sort();
-                let engine = protocol::evaluate(&scenario, delivery)
-                    .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
-                assert_eq!(
-                    engine,
-                    protocol::evaluate(&scenario, &sorted)
-                        .unwrap_or_else(|error| panic!("case {path} refused: {error}")),
-                    "case {path} did not converge on partial delivery {delivery:?}"
-                );
-            }
+        let empty = merge::Engine::new(&scenario.epoch, &scenario.containers)
+            .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
+        let walk = Prefixes {
+            path: &path,
+            scenario: &scenario,
+        };
+        walk.check(&empty, &[], &mut HashMap::new());
+        if scenario.groups.len() < 2 {
+            continue;
         }
+        // Each first delivery roots an independent subtree of orders.
+        std::thread::scope(|scope| {
+            for first in 0..scenario.groups.len() {
+                let (walk, empty) = (&walk, empty.clone());
+                scope.spawn(move || {
+                    let engine = walk.deliver(&empty, first);
+                    walk.walk(&engine, &mut vec![first], &mut HashMap::new());
+                });
+            }
+        });
+    }
+}
+
+/// Every proper prefix of every delivery order of one case, walked as the tree of orders so each
+/// prefix is delivered once, onto its parent prefix's engine: each must expose what the same
+/// groups delivered in sorted order do.
+struct Prefixes<'a> {
+    path: &'a str,
+    scenario: &'a Scenario,
+}
+
+impl Prefixes<'_> {
+    fn deliver(&self, engine: &merge::Engine, group: usize) -> merge::Engine {
+        let mut next = engine.clone();
+        next.deliver(&self.scenario.groups[group])
+            .unwrap_or_else(|error| panic!("case {} refused: {error}", self.path));
+        next
+    }
+
+    fn walk(
+        &self,
+        engine: &merge::Engine,
+        delivery: &mut Vec<usize>,
+        sorted: &mut HashMap<u32, serde_json::Value>,
+    ) {
+        self.check(engine, delivery, sorted);
+        if delivery.len() + 1 >= self.scenario.groups.len() {
+            return;
+        }
+        for group in 0..self.scenario.groups.len() {
+            if delivery.contains(&group) {
+                continue;
+            }
+            let next = self.deliver(engine, group);
+            delivery.push(group);
+            self.walk(&next, delivery, sorted);
+            delivery.pop();
+        }
+    }
+
+    fn check(
+        &self,
+        engine: &merge::Engine,
+        delivery: &[usize],
+        sorted: &mut HashMap<u32, serde_json::Value>,
+    ) {
+        let set = delivery.iter().fold(0_u32, |set, group| set | 1 << group);
+        let expected = sorted.entry(set).or_insert_with(|| {
+            let mut ids = delivery
+                .iter()
+                .map(|group| self.scenario.groups[*group].id.clone())
+                .collect::<Vec<_>>();
+            ids.sort();
+            protocol::evaluate(self.scenario, &ids)
+                .unwrap_or_else(|error| panic!("case {} refused: {error}", self.path))
+        });
+        assert_eq!(
+            engine.observe(),
+            *expected,
+            "case {} did not converge on partial delivery {:?}",
+            self.path,
+            delivery
+                .iter()
+                .map(|group| self.scenario.groups[*group].id.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 }

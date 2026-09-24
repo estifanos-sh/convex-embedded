@@ -254,15 +254,13 @@ pub(super) fn map_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
 /// so a mark's window never depends on which path froze it. A named end the author never held
 /// bounds nothing, and the mark covers only what it names.
 pub(super) fn mark_window(
-    engine: &Engine,
-    source: &OpRef,
+    cut: &AuthorCut,
     scalar_ids: &[String],
     (first, last): (&str, &str),
     affinity: TextMarkAffinity,
 ) -> Option<MarkWindow> {
-    let order = author_scalars(&author_known(engine, source), &author_view(engine, source));
-    let named = |id: &str| order.iter().position(|(scalar, _)| scalar == id);
-    let (Some(first_at), Some(last_at)) = (named(first), named(last)) else {
+    let order = &cut.order;
+    let (Some(&first_at), Some(&last_at)) = (cut.at.get(first), cut.at.get(last)) else {
         return Some(MarkWindow {
             targets: scalar_ids.iter().cloned().collect(),
             start: StartBound::At(first.to_owned()),
@@ -291,6 +289,55 @@ pub(super) fn mark_window(
         affinity,
         (before, after),
     ))
+}
+
+/// One author's document at the cut it wrote against: every scalar it knew, in order, with
+/// whether it held each. It depends only on the author's group and the text operations the group
+/// wrote before the mark, so every mark of a group frozen against the same cut shares one build.
+pub(super) struct AuthorCut {
+    group: Arc<str>,
+    own: usize,
+    order: Vec<(String, bool)>,
+    at: HashMap<String, usize>,
+}
+
+impl AuthorCut {
+    pub(super) fn new(engine: &Engine, source: &OpRef) -> Self {
+        let order = author_scalars(&author_known(engine, source), &author_view(engine, source));
+        #[cfg(test)]
+        engine
+            .cut_scalars
+            .fetch_add(order.len(), std::sync::atomic::Ordering::Relaxed);
+        let at = order
+            .iter()
+            .enumerate()
+            .map(|(index, (id, _))| (id.clone(), index))
+            .collect();
+        Self {
+            group: Arc::clone(&source.group.id),
+            own: Self::own(source),
+            order,
+            at,
+        }
+    }
+
+    /// Whether this is the cut `source`'s author wrote against.
+    pub(super) fn serves(&self, source: &OpRef) -> bool {
+        self.group == source.group.id && self.own == Self::own(source)
+    }
+
+    /// The text operations `source`'s group wrote before it, which its author's document holds.
+    fn own(source: &OpRef) -> usize {
+        source.group.operations[..source.ordinal]
+            .iter()
+            .filter(|operation| {
+                matches!(
+                    operation,
+                    Operation::TextInsert { .. } | Operation::TextRetract { .. }
+                )
+            })
+            .count()
+    }
 }
 
 /// Every operation of every group the author had merged, hidden ones included, plus its own
@@ -362,7 +409,10 @@ fn author_scalars(known: &[OpRef], view: &[OpRef]) -> Vec<(String, bool)> {
         .unwrap_or_default();
     while let Some(index) = pending.pop() {
         let scalar = &scalars[index];
-        output.push((scalar.0.clone(), scalar.3 && !removed.contains(scalar.0.as_str())));
+        output.push((
+            scalar.0.clone(),
+            scalar.3 && !removed.contains(scalar.0.as_str()),
+        ));
         if let Some(next) = children.get(&Some(scalar.0.clone())) {
             pending.extend(next.iter().rev().copied());
         }
