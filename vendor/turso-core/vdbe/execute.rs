@@ -600,6 +600,7 @@ pub fn op_checkpoint(
         insn
     );
     let checkpoint_mode = &operation.mode();
+    use crate::storage::wal::CheckpointOperation;
     if !program.connection.auto_commit.load(Ordering::SeqCst) {
         // TODO: sqlite returns "Runtime error: database table is locked (6)" when a table is in use
         // when a checkpoint is attempted. We don't have table locks, so return TableLocked for any
@@ -692,16 +693,25 @@ pub fn op_checkpoint(
         Ok(IOResult::Done(CheckpointResult {
             wal_max_frame,
             wal_total_backfilled,
+            wal_checkpoint_backfilled,
             ..
         })) => {
             state.checkpoint = None;
             // https://sqlite.org/pragma.html#pragma_wal_checkpoint
             // 1st col: 1 (checkpoint SQLITE_BUSY) or 0 (not busy).
             state.registers[*dest].set_int(0);
-            // 2nd col: # modified pages written to wal file
-            state.registers[*dest + 1].set_int(wal_max_frame as i64);
-            // 3rd col: # pages moved to db after checkpoint
-            state.registers[*dest + 2].set_int(wal_total_backfilled as i64);
+            if let CheckpointOperation::Step { .. } = operation {
+                // Embedded divergence (see UPSTREAM.md): a step reports the frames still to
+                // backfill and the frames it backfilled itself, which is all a drain needs.
+                state.registers[*dest + 1]
+                    .set_int(wal_max_frame.saturating_sub(wal_total_backfilled) as i64);
+                state.registers[*dest + 2].set_int(wal_checkpoint_backfilled as i64);
+            } else {
+                // 2nd col: # modified pages written to wal file
+                state.registers[*dest + 1].set_int(wal_max_frame as i64);
+                // 3rd col: # pages moved to db after checkpoint
+                state.registers[*dest + 2].set_int(wal_total_backfilled as i64);
+            }
 
             state.pc += 1;
             Ok(InsnFunctionStepResult::Step)

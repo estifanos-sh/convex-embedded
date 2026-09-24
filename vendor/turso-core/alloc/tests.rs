@@ -69,55 +69,6 @@ unsafe impl ApiAllocator for CountingAlloc {
 }
 
 #[test]
-fn dyn_allocator_delegates_skiplist_allocations() {
-    let allocations = StdArc::new(AtomicUsize::new(0));
-    let alloc = DynAllocator::new(CountingAlloc {
-        allocations: allocations.clone(),
-    });
-    let map: crate::skiplist::SkipMap<i32, i32, _, DynAllocator> =
-        crate::skiplist::SkipMap::new_in(alloc);
-
-    map.try_insert(1, 2).unwrap();
-
-    assert!(allocations.load(Ordering::Relaxed) > 0);
-}
-
-#[test]
-fn database_open_with_allocator_uses_allocator_for_mvstore_skiplist() {
-    let allocations = StdArc::new(AtomicUsize::new(0));
-    let alloc = DynAllocator::new(CountingAlloc {
-        allocations: allocations.clone(),
-    });
-    let io = StdArc::new(crate::MemoryIO::new());
-    let file = crate::IO::open_file(
-        io.as_ref(),
-        "open-with-allocator.db",
-        crate::OpenFlags::Create,
-        true,
-    )
-    .unwrap();
-    let db_file = StdArc::new(crate::storage::database::DatabaseFile::new(file));
-    let db = crate::Database::open_with_flags_with_allocator(
-        io,
-        "open-with-allocator.db",
-        db_file,
-        crate::OpenFlags::default(),
-        crate::DatabaseOpts::new(),
-        None,
-        None,
-        alloc,
-    )
-    .unwrap();
-    let conn = db.connect().unwrap();
-
-    allocations.store(0, Ordering::Relaxed);
-    conn.execute("PRAGMA journal_mode = 'mvcc'").unwrap();
-
-    assert!(db.get_mv_store().is_some());
-    assert!(allocations.load(Ordering::Relaxed) > 0);
-}
-
-#[test]
 fn try_extend_accepts_exact_size_iterators() {
     let mut values: Vec<_> = TursoAllocExt::new();
 

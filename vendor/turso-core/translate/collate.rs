@@ -558,6 +558,23 @@ mod tests {
 
     use super::*;
 
+    /// Embedded divergence (see UPSTREAM.md): without `collate-locale` a locale collation is
+    /// refused when the statement is prepared, in an ordering and in a comparison, rather than
+    /// run as a byte sort.
+    #[cfg(not(feature = "collate-locale"))]
+    #[test]
+    fn a_locale_collation_fails_at_prepare_without_the_feature() {
+        let io = Arc::new(crate::MemoryIO::new());
+        let db = crate::Database::open_file(io, ":memory:collate-locale-refused").unwrap();
+        let conn = db.connect().unwrap();
+        conn.execute("CREATE TABLE t(v TEXT)").unwrap();
+        assert!(conn.prepare("SELECT v FROM t ORDER BY v COLLATE \"fr-FR\"").is_err());
+        assert!(conn
+            .prepare("SELECT v FROM t WHERE v = 'a' COLLATE \"fr-FR\"")
+            .is_err());
+        assert!(conn.prepare("SELECT v FROM t ORDER BY v COLLATE NOCASE").is_ok());
+    }
+
     #[cfg(feature = "collate-locale")]
     #[test]
     fn test_locale_collation_names() {

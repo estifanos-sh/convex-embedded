@@ -29,9 +29,9 @@ impl Wal<'_> {
 
     fn truncated(txn: &crate::store::txn::Txn<'_>) -> Result<(), StorageError> {
         txn.driver.checkpoint(Checkpoint::Truncate)?;
-        let store = txn.store();
-        store.wal_backfilled.store(0, Ordering::Release);
-        store.wal_checkpoint_due.store(false, Ordering::Release);
+        txn.store()
+            .wal_checkpoint_due
+            .store(false, Ordering::Release);
         Ok(())
     }
 
@@ -43,13 +43,11 @@ impl Wal<'_> {
     /// runs these steps as separate jobs so queued work interleaves between them.
     pub fn write_bounded(&self, frames: u64) -> Result<WalWrite, StorageError> {
         self.store.read(|txn| {
-            let (max_frame, total) = txn.driver.checkpoint(Checkpoint::Step { frames })?;
-            let written =
-                total.saturating_sub(txn.store().wal_backfilled.swap(total, Ordering::AcqRel));
-            if total < max_frame {
+            let (remaining, written) = txn.driver.checkpoint(Checkpoint::Step { frames })?;
+            if remaining > 0 {
                 return Ok(WalWrite {
                     frames: written,
-                    remaining: max_frame - total,
+                    remaining,
                 });
             }
             Self::truncated(txn)?;

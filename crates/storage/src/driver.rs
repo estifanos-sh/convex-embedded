@@ -108,8 +108,8 @@ impl Driver {
     }
 
     /// Runs one checkpoint operation as a `PRAGMA wal_checkpoint` statement, so its guards,
-    /// leased IO, and failed-IO drain are owned by the statement: `(frames in the log, frames
-    /// backfilled in total)`.
+    /// leased IO, and failed-IO drain are owned by the statement. A step answers `(frames still
+    /// to backfill, frames it backfilled)`; a truncate `(frames in the log, frames backfilled)`.
     pub(crate) fn checkpoint(&self, checkpoint: Checkpoint) -> Result<(u64, u64), StorageError> {
         let step;
         let sql = match checkpoint {

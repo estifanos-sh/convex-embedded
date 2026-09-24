@@ -3107,7 +3107,7 @@ impl Pager {
                         Err(err) => {
                             tracing::debug!("auto-checkpoint failed: {err}");
                             complete_commit();
-                            self.cleanup_after_auto_checkpoint_failure();
+                            self.cleanup_after_checkpoint_failure();
                         }
                     }
                     self.clear_savepoints()?;
@@ -4553,30 +4553,18 @@ impl Pager {
         )
     }
 
-    fn reset_checkpoint_state(&self) {
-        self.clear_checkpoint_state();
-        self.commit_info.write().state = CommitState::PrepareWal;
-    }
-
-    /// Reset checkpoint state machine to initial state.
-    /// Use this to clean up after a failed explicit checkpoint (PRAGMA wal_checkpoint).
-    pub fn clear_checkpoint_state(&self) {
-        let mut state = self.checkpoint_state.write();
-        state.phase = CheckpointPhase::NotCheckpointing;
-        state.result = None;
-        state.operation = None;
-        state.failed_io = None;
-        state.leased_io = None;
-    }
-
-    /// Clean up after a auto-checkpoint failure.
-    /// Auto-checkpoint executed outside of the main transaction - so WAL transaction was already finalized
-    pub fn cleanup_after_auto_checkpoint_failure(&self) {
-        self.cleanup_after_checkpoint_failure();
-    }
-
+    /// Returns the checkpoint state machine to idle after a failed checkpoint, explicit or
+    /// automatic, and releases the WAL's checkpoint guard.
     pub fn cleanup_after_checkpoint_failure(&self) {
-        self.reset_checkpoint_state();
+        {
+            let mut state = self.checkpoint_state.write();
+            state.phase = CheckpointPhase::NotCheckpointing;
+            state.result = None;
+            state.operation = None;
+            state.failed_io = None;
+            state.leased_io = None;
+        }
+        self.commit_info.write().state = CommitState::PrepareWal;
         if let Some(wal) = self.wal.as_ref() {
             wal.abort_checkpoint();
         }

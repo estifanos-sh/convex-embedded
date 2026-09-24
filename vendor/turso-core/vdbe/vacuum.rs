@@ -2929,9 +2929,11 @@ mod tests {
         conn.execute("COMMIT")?;
 
         let before = io.counts();
+        // Embedded divergence (see UPSTREAM.md): allocating page 1 syncs the new database file
+        // once, whatever the synchronous mode; nothing else syncs it before finalization.
         assert_eq!(
-            before.db, 0,
-            "target build with synchronous=OFF must not sync the destination db file before finalization"
+            before.db, 1,
+            "target build with synchronous=OFF syncs the destination db file only for page 1"
         );
 
         finalize_vacuum_into_output(&VacuumTargetBuildContext::new(conn))?;
@@ -2942,10 +2944,12 @@ mod tests {
             1,
             "VACUUM INTO finalization must do exactly one destination DB fsync"
         );
+        // Embedded divergence (see UPSTREAM.md): VACUUM's checkpoint always runs with FULL sync,
+        // and a FULL checkpoint syncs the WAL before it backfills any page.
         assert_eq!(
             after.wal - before.wal,
-            1,
-            "VACUUM INTO finalization must do exactly one WAL fsync after truncation"
+            2,
+            "VACUUM INTO finalization does one WAL fsync before backfill and one after truncation"
         );
 
         Ok(())
@@ -3053,9 +3057,11 @@ mod tests {
         conn.execute("INSERT INTO t VALUES (2, 'y')")?;
 
         let before = io.counts();
+        // Embedded divergence (see UPSTREAM.md): allocating page 1 syncs the new database file
+        // once, whatever the synchronous mode; the writes themselves never do.
         assert_eq!(
-            before.db, 0,
-            "synchronous=OFF writes should not sync the source db file before VACUUM"
+            before.db, 1,
+            "synchronous=OFF writes sync the source db file only for page 1"
         );
 
         conn.execute("VACUUM")?;
@@ -3066,10 +3072,12 @@ mod tests {
             1,
             "in-place VACUUM must do exactly one source DB fsync before truncating WAL"
         );
+        // Embedded divergence (see UPSTREAM.md): VACUUM's checkpoint always runs with FULL sync,
+        // and a FULL checkpoint syncs the WAL before it backfills any page.
         assert_eq!(
             after.wal - before.wal,
-            1,
-            "in-place VACUUM with synchronous=OFF must do exactly one WAL fsync after truncation"
+            2,
+            "in-place VACUUM with synchronous=OFF does one WAL fsync before backfill and one after truncation"
         );
 
         Ok(())
@@ -3103,10 +3111,12 @@ mod tests {
             1,
             "in-place VACUUM must still do exactly one source DB fsync under synchronous=FULL"
         );
+        // Embedded divergence (see UPSTREAM.md): the checkpoint syncs the WAL before it backfills
+        // any page, so a partial backfill never splits a transaction the WAL has not made durable.
         assert_eq!(
             after.wal - before.wal,
-            2,
-            "in-place VACUUM with synchronous=FULL must do one WAL fsync before publish and one after truncation"
+            3,
+            "in-place VACUUM with synchronous=FULL does one WAL fsync before publish, one before backfill, and one after truncation"
         );
 
         Ok(())

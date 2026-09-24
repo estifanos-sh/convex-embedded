@@ -87,7 +87,6 @@ impl EmbeddedStore {
             change_baseline_active: Guarded::new(FxHashMap::default()),
             candidate_seed_source: Guarded::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),
-            wal_backfilled: std::sync::atomic::AtomicU64::new(0),
         };
         store.lock().validate_layout()?;
         let meta_table =
