@@ -6,6 +6,18 @@ import type { Worker } from "./runtime";
 export const RECOVERY_IDLE_MS = 20_000;
 export const RECOVERY_POLL_MS = 1_000;
 export const WAL_WRITE_IDLE_MS = 30_000;
+/**
+ * The most WAL frames one checkpoint store job backfills. A checkpoint of a log past its bound
+ * runs as a sequence of these jobs, so author work queued behind it waits for one step, not the
+ * whole log: on OPFS each backfilled frame is a synchronous page write.
+ */
+export const WAL_WRITE_STEP_FRAMES = 256;
+/**
+ * How long a draining checkpoint waits for the next local commit before its next step. A step
+ * runs after each commit or after this quiet period, so an author's store jobs queue behind at
+ * most the one step already running, while a quiet store still drains at once.
+ */
+export const WAL_WRITE_STEP_QUIET_MS = 16;
 
 export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
@@ -75,6 +87,8 @@ export class Recovery {
   private readonly walWritePollMs: number;
   private walTicker: Interval | undefined;
   private walWriteInFlight = false;
+  /** Releases a draining checkpoint's wait for its next step; a local commit calls it. */
+  private stepTurn: (() => void) | undefined;
   private remoteBusy = false;
   private activityGeneration = 0;
   private lastActivityAt: number;
@@ -167,6 +181,7 @@ export class Recovery {
   changed(walCheckpointDue = false): void {
     this.lastActivityAt = getTimerTime();
     this.activityGeneration += 1;
+    this.stepTurn?.();
     this.armWalTicker();
     if (walCheckpointDue) void this.checkpoint(true);
   }
@@ -175,6 +190,7 @@ export class Recovery {
     if (this.state.kind === "closed") return;
     if (this.state.kind !== "idle") clearInterval(this.state.poll);
     this.state = { kind: "closed" };
+    this.stepTurn?.();
     for (const lane of LANES) this.lanes[lane] = undefined;
     this.stopWalTicker();
     this.unwatch();
@@ -247,7 +263,7 @@ export class Recovery {
     const disarm = this.arm("wal-write");
     let succeeded = false;
     try {
-      await this.worker.store.wal.write();
+      await this.drain();
       succeeded = true;
     } catch {
     } finally {
@@ -256,6 +272,35 @@ export class Recovery {
       if (succeeded && activityGeneration === this.activityGeneration) this.stopWalTicker();
       else this.armWalTicker();
     }
+  }
+
+  /** Checkpoints the whole log in bounded steps, each its own store job and `store.checkpoint` span. */
+  private async drain(): Promise<void> {
+    const { store, trace } = this.worker;
+    let remaining = 1;
+    while (remaining > 0 && this.state.kind !== "closed") {
+      const step = await trace.span("store.checkpoint", {}, async (live) => {
+        const written = await store.wal.bounded.write(WAL_WRITE_STEP_FRAMES);
+        live.set({ frames: written.frames, remaining: written.remaining });
+        return written;
+      });
+      this.progress("wal-write");
+      remaining = step.remaining;
+      if (remaining > 0) await this.turn();
+    }
+  }
+
+  /** The next step's turn: the next local commit, or a quiet period without one. */
+  private turn(): Promise<void> {
+    return new Promise((resolve) => {
+      const release = () => {
+        clearTimeout(quiet);
+        this.stepTurn = undefined;
+        resolve();
+      };
+      const quiet = setTimeout(release, WAL_WRITE_STEP_QUIET_MS);
+      this.stepTurn = release;
+    });
   }
 
   private armWalTicker(): void {

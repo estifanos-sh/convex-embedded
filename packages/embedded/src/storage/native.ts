@@ -48,6 +48,7 @@ import type {
   ScheduledJob,
   StoreSchema,
   WriteBatch,
+  WalWrite,
 } from "./types";
 
 /*
@@ -231,6 +232,7 @@ export interface NativeLedger {
 export interface NativeWal {
   fenceWrite(): Promise<void> | void;
   write(): Promise<void> | void;
+  writeBounded(frames: number): Promise<WalWrite> | WalWrite;
   checkpointDue(): boolean;
 }
 
@@ -370,6 +372,7 @@ export class NativeStore implements StoreBinding {
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
       write: async () => wal.write(),
+      bounded: { write: async (frames) => wal.writeBounded(frames) },
       checkpointDue: () => wal.checkpointDue(),
     };
     this.merge = {

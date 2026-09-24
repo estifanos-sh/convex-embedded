@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { commands } from "vitest/browser";
 
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
-import type { Span } from "../../src/runtime/trace";
+import { Trace, type Span } from "../../src/runtime/trace";
 import type { BootResult, WriteFaultResult } from "./boot";
 import type {
   FaultResult,
@@ -582,6 +582,72 @@ describe("browser runtime", () => {
       "[convex-embedded:EMBEDDED_REPLICATION] remote actor exited: Convex protocol error: remote push settlement mutation ID does not match its queued envelope";
     expect(ended).toEqual({ pullError: typed, runError: typed });
   }, 30_000);
+
+  // Periodic author stalls were a checkpoint of the whole WAL run as one store job the moment a
+  // commit left the log past its bound: every author call queued behind it waited for every
+  // frame to be written back. The gate is counted work on the `store.checkpoint` spans, never
+  // wall time: no step backfills more than its bound, and authors land between steps.
+  test("bounds the checkpoint work an author call can wait behind", async () => {
+    useIsolatedBrowserStorage("checkpoint-steps");
+    const { ConvexEmbeddedClient } = await withTimeout(
+      import("@estifanos-sh/convex-embedded/browser"),
+      "browser package import",
+    );
+    const client = await openClient(new ConvexEmbeddedClient());
+    const steps: Array<{ frames: number; remaining: number }> = [];
+    const order: string[] = [];
+    const stop = client.trace.subscribe((span) => {
+      if (span.end === undefined) return;
+      if (span.name === "store.checkpoint") {
+        const { frames, remaining } = span.attributes;
+        if (typeof frames !== "number" || typeof remaining !== "number") return;
+        steps.push({ frames, remaining });
+        order.push(remaining > 0 ? "step" : "done");
+      } else if (Trace.commit(span)?.source === "local") {
+        order.push("commit");
+      }
+    });
+    try {
+      const body = "x".repeat(32 * 1024);
+      const latencies: number[] = [];
+      for (let index = 0; index < 600 && !order.includes("done"); index += 1) {
+        const started = performance.now();
+        await client.mutation(createDocument, {
+          slug: `checkpoint-${index}`,
+          title: `${index} ${body}`,
+          updatedAt: index,
+        });
+        latencies.push(Math.round(performance.now() - started));
+      }
+      await waitForWithin(() => expect(order).toContain("done"), 30_000);
+      const sorted = [...latencies].sort((left, right) => left - right);
+      console.info(
+        "checkpoint steps",
+        JSON.stringify({
+          authors: latencies.length,
+          p50: sorted[Math.floor(sorted.length / 2)],
+          p99: sorted[Math.floor(sorted.length * 0.99)],
+          max: sorted.at(-1),
+          steps,
+        }),
+      );
+      const backfilled = steps.reduce((sum, step) => sum + step.frames, 0);
+      expect(backfilled, "the checkpoint drained the log past its bound").toBeGreaterThanOrEqual(
+        2_048,
+      );
+      expect(
+        Math.max(...steps.map((step) => step.frames)),
+        "the most frames one checkpoint job backfilled",
+      ).toBeLessThanOrEqual(256);
+      const first = order.indexOf("step");
+      expect(
+        order.slice(first, order.indexOf("done")),
+        "author commits land between the steps of one checkpoint",
+      ).toContain("commit");
+    } finally {
+      stop();
+    }
+  }, 120_000);
 
   test("truncates the OPFS write-ahead log on wal.write", async () => {
     const storageId = `wal-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;

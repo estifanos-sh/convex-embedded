@@ -113,6 +113,20 @@ impl Driver {
         Ok(())
     }
 
+    /// Backfills the WAL's committed frames numbered at most `through` into the database file,
+    /// without restarting the log: `(frames this call backfilled, frames backfilled in total,
+    /// frames in the log)`.
+    pub(crate) fn wal_backfill(&self, through: u64) -> Result<(u64, u64, u64), StorageError> {
+        let result = self.conn.checkpoint(turso_core::CheckpointMode::Passive {
+            upper_bound_inclusive: Some(through),
+        })?;
+        Ok((
+            result.wal_checkpoint_backfilled,
+            result.wal_total_backfilled,
+            result.wal_max_frame,
+        ))
+    }
+
     pub(crate) fn wal_fence_write(&self) -> Result<(), StorageError> {
         if self.transaction_active() {
             return Err(StorageError::Unsatisfiable(

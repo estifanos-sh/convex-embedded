@@ -67,6 +67,7 @@ pub(crate) fn operation(path: &str) -> Option<Operation> {
         "upload.list" => Some(super::upload_list),
         "wal.fenceWrite" => Some(super::wal_fence_write),
         "wal.write" => Some(super::wal_write),
+        "wal.writeBounded" => Some(super::wal_write_bounded),
         _ => None,
     }
 }

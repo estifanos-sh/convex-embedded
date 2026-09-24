@@ -147,6 +147,7 @@ export class ExpoBinding implements NativeBinding {
     return {
       fenceWrite: () => this.invoke("wal.fenceWrite", []),
       write: () => this.invoke("wal.write", []),
+      writeBounded: (frames) => this.invoke("wal.writeBounded", [frames]),
       checkpointDue: () => false,
     };
   }
