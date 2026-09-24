@@ -861,7 +861,8 @@ function typescriptDeclarations(entries: DeclarationRoot[]): ContractDeclaration
     },
   });
   try {
-    const project = api.updateSnapshot({ openProjects: [config] }).getProject(config);
+    using snapshot = api.updateSnapshot({ openProjects: [config] });
+    const project = snapshot.getProject(config);
     if (!project) throw new Error("contract declaration program did not open");
     const { checker, program } = project;
     /**

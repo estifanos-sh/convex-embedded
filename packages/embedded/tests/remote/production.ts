@@ -98,11 +98,7 @@ describe("production pull contract", () => {
   test("preserves normal authorization through the retained app query", async () => {
     const anonymous = new ConvexHttpClient(remoteUrl);
     const authenticated = new ConvexHttpClient(remoteUrl);
-    (
-      authenticated as unknown as {
-        setAdminAuth(token: string, identity: { issuer: string; subject: string }): void;
-      }
-    ).setAdminAuth(fixtureAdminKey(), {
+    authenticated.setAdminAuth(fixtureAdminKey(), {
       issuer: "https://cut2.embedded.test",
       subject: `cut2-${crypto.randomUUID()}`,
     });

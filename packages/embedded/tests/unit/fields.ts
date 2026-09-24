@@ -301,14 +301,14 @@ describe("merge maintenance", () => {
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" }],
     });
     const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
-    const calls: Array<{ deleted: number; isDone: boolean }> = [];
+    const calls: unknown[] = [];
     for (let call = 0; call < 8; call += 1) {
       const result = await fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 1 });
       calls.push(result);
-      if (result.isDone) break;
+      if (at(result, "isDone") === true) break;
     }
-    expect(calls.at(-1)?.isDone).toBe(true);
-    for (const later of calls.slice(1)) expect(later.deleted).toBeLessThanOrEqual(1);
+    expect(at(calls.at(-1), "isDone")).toBe(true);
+    for (const later of calls.slice(1)) expect(at(later, "deleted")).toBeLessThanOrEqual(1);
     expect(store.table("snapshots")).toEqual([]);
     expect(store.table("chunks")).toEqual([]);
   });

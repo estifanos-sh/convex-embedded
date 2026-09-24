@@ -43,7 +43,6 @@ test("a refused requirement publishes nothing and every device converges without
       if (event.name === "settled") outcomes.push(event.attributes ?? {});
   });
   const rejections = () => outcomes.filter((outcome) => outcome.outcome === "rejected");
-  let id: Id<"documents"> | undefined;
   const watches = [left, right].map((client) =>
     client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined),
   );

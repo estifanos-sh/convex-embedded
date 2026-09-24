@@ -11,7 +11,7 @@ import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
 import type { ContainerRef, PointObservation } from "../../src/merge/binding";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { Update } from "../../src/merge/frame";
+import { Update, operationText } from "../../src/merge/frame";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
