@@ -560,7 +560,15 @@ function rustImplementations(directories: string[]): Array<{ file: string; sourc
         !file.includes("/contract/"),
     )
     .sort(compareStrings)
-    .map((file) => ({ file, source: normalizeRust(sourceText(file)) }));
+    .flatMap((file) => {
+      const source = sourceText(file);
+      // A testkit module compiles only under the `testkit` feature, which no release enables. It
+      // is still read, so a test mutation aimed at it is seen reaching the digest and changing
+      // nothing rather than vacuously never applied.
+      return /(?:^|\/)testkit(?:\.rs|\/)/.test(file)
+        ? []
+        : [{ file, source: normalizeRust(source) }];
+    });
 }
 
 function normalizeRust(source: string): string {
@@ -616,7 +624,15 @@ function normalizeRust(source: string): string {
   return output.trim();
 }
 
+/**
+ * What ships: every item, field, and statement gated on `cfg(test)` or on the `testkit` feature is
+ * dropped, since a release build compiles neither. An attribute's item runs to its terminator at
+ * its own depth — `;` or `,`, the close of the block an item such as `fn` or `mod` opens, or the
+ * close of the enclosing block for a trailing field — so a gated line cannot reach past itself.
+ */
 function stripRustTestItems(source: string): string {
+  const testGate =
+    /#\[\s*cfg\s*\(\s*(?:test|feature\s*=\s*"testkit"|any\s*\(\s*(?:test\s*,\s*feature\s*=\s*"testkit"|feature\s*=\s*"testkit"\s*,\s*test)\s*\))\s*\)\s*\]/y;
   let output = "";
   let index = 0;
   while (index < source.length) {
@@ -626,15 +642,11 @@ function stripRustTestItems(source: string): string {
       index = literalEnd;
       continue;
     }
-    if (source.startsWith("#[cfg(test)]", index)) {
-      const after = index + "#[cfg(test)]".length;
-      const module = /^\s*mod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/.exec(source.slice(after));
-      // Unknown cfg-gated syntax stays hashed; guessing its extent can erase production code.
-      if (module) {
-        const open = after + module[0].length - 1;
-        const close = rustBlockEnd(source, open);
-        if (close < 0) throw new Error("unterminated Rust test module");
-        index = close + 1;
+    if (source[index] === "#") {
+      testGate.lastIndex = index;
+      const gate = testGate.exec(source);
+      if (gate) {
+        index = rustItemEnd(source, index + gate[0].length);
         continue;
       }
     }
@@ -644,7 +656,47 @@ function stripRustTestItems(source: string): string {
   return output;
 }
 
-function rustBlockEnd(source: string, open: number): number {
+/** The index just past the item an attribute at `start` gates. */
+function rustItemEnd(source: string, start: number): number {
+  let index = start;
+  for (;;) {
+    while (index < source.length && /\s/.test(source[index] ?? "")) index += 1;
+    const literalEnd =
+      source.startsWith("//", index) || source.startsWith("/*", index)
+        ? rustLiteralEnd(source, index)
+        : undefined;
+    if (literalEnd !== undefined) {
+      index = literalEnd;
+      continue;
+    }
+    if (!source.startsWith("#[", index)) break;
+    index = rustBracketEnd(source, index + 1) + 1;
+  }
+  const block =
+    /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern(?:\s+"[^"]*")?)\s+)*(?:fn|mod|impl|struct|enum|trait|union|macro_rules!)\b|^\{/.test(
+      source.slice(index),
+    );
+  let depth = 0;
+  while (index < source.length) {
+    const literalEnd = rustLiteralEnd(source, index);
+    if (literalEnd !== undefined) {
+      index = literalEnd;
+      continue;
+    }
+    const current = source[index];
+    if (current === "(" || current === "[" || current === "{") depth += 1;
+    if (current === ")" || current === "]" || current === "}") {
+      depth -= 1;
+      if (depth < 0) return index;
+      if (depth === 0 && current === "}" && block) return index + 1;
+    }
+    if (depth === 0 && (current === ";" || current === ",")) return index + 1;
+    index += 1;
+  }
+  throw new Error("unterminated Rust test item");
+}
+
+function rustBracketEnd(source: string, open: number): number {
   let depth = 0;
   let index = open;
   while (index < source.length) {
@@ -653,11 +705,11 @@ function rustBlockEnd(source: string, open: number): number {
       index = literalEnd;
       continue;
     }
-    if (source[index] === "{") depth += 1;
-    if (source[index] === "}" && --depth === 0) return index;
+    if (source[index] === "[") depth += 1;
+    if (source[index] === "]" && --depth === 0) return index;
     index += 1;
   }
-  return -1;
+  throw new Error("unterminated Rust attribute");
 }
 
 function rustLiteralEnd(source: string, start: number): number | undefined {

@@ -7,6 +7,7 @@ import { webkitProject } from "./config/webkit.js";
 import { pagedFieldBrowserProject, pagedFieldWebkitProject } from "./config/paged-field.js";
 import {
   causalProject,
+  costProject,
   defaultProjects,
   demoProject,
   gauntletProject,
@@ -22,6 +23,7 @@ export default defineConfig({
       ...defaultProjects,
       benchProject,
       causalProject,
+      costProject,
       walFenceProject,
       remoteProject,
       demoProject,

@@ -124,6 +124,24 @@ impl TreeRead {`,
     before: '(Some("bigint"), CanonicalValue::Integer { .. })',
     after: '(Some("bigint"), /* control */ CanonicalValue::Integer   { .. })',
   },
+  {
+    name: "a testkit function",
+    file: "crates/storage/src/store/testkit.rs",
+    before: 'contract.bootstrap_layout_hash = "0".repeat(64);',
+    after: 'contract.bootstrap_layout_hash = "1".repeat(64);',
+  },
+  {
+    name: "a testkit re-export",
+    file: "crates/storage/src/lib.rs",
+    before: "pub use store::testkit;",
+    after: "pub use store::testkit as kit;",
+  },
+  {
+    name: "a test-only work counter in a production function",
+    file: "crates/merge/src/engine/tree_read.rs",
+    before: ".fetch_add(1, std::sync::atomic::Ordering::Relaxed);",
+    after: ".fetch_add(2, std::sync::atomic::Ordering::Relaxed);",
+  },
 ].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
 
 const NATIVE_CLOCK = "export interface NativeClock {\n  read(): number;";
@@ -237,6 +255,13 @@ const hostedInert = [
 ].map((mutation) => ({ name: mutation.name, ids: contracts.of(mutation) }));
 
 const storageRotations = [
+  {
+    name: "the production caller of a testkit function",
+    file: "crates/storage/src/store/core.rs",
+    before:
+      '"the active contract does not match the current exact physical layout; the store was preserved"',
+    after: '"the active contract does not match the current layout; the store was preserved"',
+  },
   {
     name: "the device member schema",
     file: "crates/storage/src/field/member.rs",
