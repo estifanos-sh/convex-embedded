@@ -1,6 +1,5 @@
 import { record, text } from "../lib/record";
 import { Pointer } from "../lib/pointer";
-import { jsonToConvex } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { capability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
@@ -64,7 +63,7 @@ export class Retained {
   }
 
   static skeleton(bytes: Uint8Array): unknown {
-    return jsonToConvex(Value.parse(new TextDecoder().decode(bytes)));
+    return Value.convex(Value.parse(new TextDecoder().decode(bytes)));
   }
 
   /** The hosted result with every referenced row and id translated to its local counterpart. */

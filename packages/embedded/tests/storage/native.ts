@@ -2614,20 +2614,6 @@ type CaseFrames = {
  * state. The Rust engine is held to the same cases, and to every delivery order and prefix, by
  * `engine_differential`.
  */
-/**
- * Findings the harness pins until they are fixed; each must leave its list, never join it quietly.
- * The translation list is `TRANSLATION_DIVERGES` in `crates/merge/tests/semantic_corpus.rs`: those
- * cases render differently from their production frames than from their symbolic groups, on the
- * hosted component and the Rust engine alike. The device list is a projection the device's row
- * read loses an own `__proto__` key from, where the component keeps it.
- */
-const TRANSLATION_DIVERGES = new Set([
-  "cases/text/marks-container-scope.json",
-  "cases/text/marks-generated-03.json",
-  "cases/text/marks-generated-10.json",
-  "cases/text/marks-hidden-anchor.json",
-]);
-const DEVICE_ROW_DIVERGES = new Set(["cases/cell/projection-values.json"]);
 
 describe("protocol equivalence", () => {
   const frames = readMergeFixture<Record<string, CaseFrames>>("cases-frames.json");
@@ -2650,7 +2636,11 @@ describe("protocol equivalence", () => {
         `prefix ${prefix.delivery.join(",")}`,
       ).toEqual(prefix.expected);
     }
-    const production = at(frames, path.slice("cases/".length)) as CaseFrames;
+    const production = at(frames, path.slice("cases/".length)) as
+      | CaseFrames
+      | { readonly inadmissible: string };
+    // A symbolic-only regression pin: no replica can receive its groups.
+    if ("inadmissible" in production) return;
     const name = path.replace(/[^a-z0-9]+/gi, "_");
     const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
       production.field,
@@ -2660,25 +2650,67 @@ describe("protocol equivalence", () => {
     );
     expect(refused.device, "the device refuses what the component refuses").toEqual(refused.hosted);
     const row = (await store.doc.read("roots", rowId)) as Record<string, unknown> | undefined;
-    const projected = hosted.materialize(production.field);
-    if (DEVICE_ROW_DIVERGES.has(path)) {
-      expect(row?.[production.field], "device").not.toEqual(projected);
-    } else {
-      expect(row?.[production.field], "device").toEqual(projected);
-    }
+    expect(row?.[production.field], "device").toEqual(hosted.materialize(production.field));
     const table = hosted.materialized(production.field).table as Record<string, unknown>;
-    const agrees = Object.entries(production.expected).every(([container, state]) => {
-      try {
-        expect(table[container]).toEqual(state);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    expect(agrees, "the hosted component renders the case's expected state").toBe(
-      !TRANSLATION_DIVERGES.has(path),
-    );
+    for (const [container, state] of Object.entries(production.expected)) {
+      expect(table[container], `hosted ${container}`).toEqual(state);
+    }
     await handle.close();
+    await store.close();
+  });
+});
+
+describe("object keys are data", () => {
+  // `cell/projection-values` assigns an object whose keys are `__proto__`, `constructor` and
+  // `prototype`, and one nesting an object under `__proto__`. Every path must hold them as own
+  // data, and no prototype anywhere may change.
+  test("prototype-named keys round-trip as own data on the device and the component", async () => {
+    const production = at(
+      readMergeFixture<Record<string, CaseFrames>>("cases-frames.json"),
+      "cell/projection-values.json",
+    ) as CaseFrames;
+    const { store, handle, hosted, rowId } = await deliverEverywhere(
+      production.field,
+      production.groups,
+      "own_keys",
+      1n,
+    );
+    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
+    for (const value of [row[production.field], hosted.materialize(production.field)]) {
+      const root = (value as { root: Record<string, unknown> }).root;
+      expect(Object.getPrototypeOf(root)).toBe(Object.prototype);
+      for (const key of ["__proto__", "constructor", "prototype"]) {
+        expect(Object.hasOwn(root, key), key).toBe(true);
+      }
+      expect(Object.getOwnPropertyDescriptor(root, "__proto__")?.value).toBe("data");
+      const nested = root.nested as Record<string, unknown>;
+      expect(Object.getPrototypeOf(nested)).toBe(Object.prototype);
+      expect(Object.getOwnPropertyDescriptor(nested, "__proto__")?.value).toEqual({
+        polluted: true,
+      });
+    }
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(Object.prototype).not.toHaveProperty("polluted");
+    await handle.close();
+    await store.close();
+  });
+
+  test("a stored document keeps prototype-named keys through write, cache and read", async () => {
+    const store = await open(tmp("native_own_keys_doc.db"));
+    await store.setup(cacheSchema);
+    const data = JSON.parse(
+      '{"title":"t","status":"s","__proto__":{"polluted":true},"constructor":"c","prototype":"p"}',
+    ) as Record<string, unknown>;
+    await store.commit({
+      docWrites: [{ table: "issues", id: "own", data, cols: {}, creationTime: 1 }],
+      deletes: [],
+    });
+    const read = (await store.doc.read("issues", "own")) as Record<string, unknown>;
+    expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(read, "__proto__")?.value).toEqual({ polluted: true });
+    expect(read.constructor).toBe("c");
+    expect(read.prototype).toBe("p");
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
     await store.close();
   });
 });

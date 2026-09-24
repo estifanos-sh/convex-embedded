@@ -773,6 +773,10 @@ fn cases() -> Value {
             .expect("under cases")
             .to_string_lossy()
             .into_owned();
+        if SYMBOLIC_ONLY.contains(&name.as_str()) {
+            all.insert(name, json!({ "inadmissible": "actorChain" }));
+            continue;
+        }
         let mut frames = production(&case, &["groups"]);
         if frames.get("unrepresentable").is_none() {
             let mut rewritten = case.clone();
@@ -829,17 +833,11 @@ fn the_semantic_cases_carry_the_frames_their_groups_encode_to() {
     assert_eq!(recorded, expected);
 }
 
-/// Cases whose production frames do not render as the symbolic case does. Each is a finding, not a
-/// tolerance: the list must shrink to empty. `marks-hidden-anchor` holds groups that skip their
-/// actor's previous one, which admission refuses (`actorChain`). The three marks cases render
-/// fewer marks from their frames than from their symbolic groups, on both the Rust engine and the
-/// hosted component, so the wire translation changes what a mark's author saw.
-const TRANSLATION_DIVERGES: [&str; 4] = [
-    "text/marks-container-scope.json",
-    "text/marks-generated-03.json",
-    "text/marks-generated-10.json",
-    "text/marks-hidden-anchor.json",
-];
+/// Cases no replica can receive, held only by the symbolic engines. `marks-hidden-anchor` is the
+/// seed-136 history whose hidden anchor once split the frozen mark paths; its groups skip their
+/// actors' previous ones, which admission refuses (`actorChain`), and an admissible rebuild no
+/// longer reaches the split. It stays a symbolic regression pin, not an admissible history.
+const SYMBOLIC_ONLY: [&str; 1] = ["text/marks-hidden-anchor.json"];
 
 /// The Rust engine renders each semantic case from its production frames as the case expects:
 /// the translation to the wire changes no meaning.
@@ -847,6 +845,9 @@ const TRANSLATION_DIVERGES: [&str; 4] = [
 fn the_semantic_cases_render_alike_from_their_production_frames() {
     let mut mismatched = Vec::new();
     for (name, frames) in cases().as_object().expect("frames") {
+        if frames.get("inadmissible").is_some() {
+            continue;
+        }
         let root = match frames["field"].as_str().expect("field") {
             "text" => ContainerKind::Text,
             "count" => ContainerKind::Count,
@@ -884,7 +885,7 @@ fn the_semantic_cases_render_alike_from_their_production_frames() {
             mismatched.push(name.clone());
         }
     }
-    assert_eq!(mismatched, TRANSLATION_DIVERGES);
+    assert!(mismatched.is_empty(), "{mismatched:#?}");
 }
 
 #[test]

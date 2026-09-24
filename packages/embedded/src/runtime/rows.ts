@@ -50,7 +50,7 @@ export class Rows {
       if (typed === null) throw new Error(`replace: id does not belong to table ${table}`);
       const doc: Record<string, ConvexValue> = {};
       for (const [key, value] of Object.entries(Value.object(fields))) {
-        if (value !== undefined) doc[key] = value;
+        if (value !== undefined) Value.put(doc, key, value);
       }
       await writer.replace(table, typed, doc);
     });

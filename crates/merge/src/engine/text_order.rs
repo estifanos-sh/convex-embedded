@@ -145,6 +145,19 @@ impl TextOrder {
         }
     }
 
+    /// Where `key` stands in document order, hidden or shown: its chunk's label, its segment's
+    /// index in the chunk, and its offset.
+    pub(super) fn place(&self, key: &ScalarKey) -> Option<(u128, usize, u16)> {
+        let label = Self::label(&self.locations, key)?;
+        let at = self
+            .order
+            .find(label)?
+            .entries
+            .iter()
+            .position(|entry| entry.segment.contains(key))?;
+        Some((label, at, key.offset))
+    }
+
     pub(super) fn subtree_last(&self, key: &ScalarKey) -> Option<ScalarKey> {
         let label = Self::label(&self.locations, key)?;
         let chunk = self.order.find(label)?;

@@ -498,6 +498,24 @@ impl TextState {
         }
     }
 
+    /// The named scalars earliest and latest in the text's order, hidden ones included, or `None`
+    /// when the text holds none of them.
+    pub(super) fn ends<'a>(&self, scalar_ids: &'a [String]) -> Option<(&'a str, &'a str)> {
+        let placed = scalar_ids
+            .iter()
+            .filter_map(|id| Some((self.order.place(&self.key(id)?)?, id.as_str())));
+        let (mut first, mut last) = (None, None);
+        for (place, id) in placed {
+            if first.as_ref().is_none_or(|(at, _)| place < *at) {
+                first = Some((place, id));
+            }
+            if last.as_ref().is_none_or(|(at, _)| place > *at) {
+                last = Some((place, id));
+            }
+        }
+        Some((first?.1, last?.1))
+    }
+
     /// Whether a mark's named run, walked from its first named scalar to its last, passes a scalar
     /// its author held without naming it. Such a mark is admitted and applies nothing.
     pub(super) fn skips(
@@ -510,20 +528,18 @@ impl TextState {
         let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
             return false;
         };
-        let walk = |from: &ScalarKey, to: &ScalarKey| -> Option<bool> {
-            let mut at = from.clone();
-            let mut skipped = false;
-            while at != *to {
-                at = self.successor(&at)?;
-                if at != *to && self.held(&at, author) && !named.contains(at.encode().as_str()) {
-                    skipped = true;
-                }
+        let mut at = from;
+        let mut skipped = false;
+        while at != to {
+            let Some(next) = self.successor(&at) else {
+                return false;
+            };
+            at = next;
+            if at != to && self.held(&at, author) && !named.contains(at.encode().as_str()) {
+                skipped = true;
             }
-            Some(skipped)
-        };
-        walk(&from, &to)
-            .or_else(|| walk(&to, &from))
-            .unwrap_or(false)
+        }
+        skipped
     }
 
     pub(super) fn neighbours(

@@ -1,5 +1,5 @@
 import { Value as RuntimeValue } from "./value";
-import { convexToJson, type Value } from "convex/values";
+import type { Value } from "convex/values";
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import type { StorageBackend } from "../storage/binding";
 import type {
@@ -1315,7 +1315,7 @@ function stamp(setup: LocalSetupAction): LocalSetup {
 
 function debugValue(value: unknown): unknown {
   try {
-    return JSON.parse(JSON.stringify(convexToJson(RuntimeValue.check(value))));
+    return JSON.parse(JSON.stringify(RuntimeValue.convexJson(RuntimeValue.check(value))));
   } catch {
     return String(value);
   }
