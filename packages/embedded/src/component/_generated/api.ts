@@ -15,6 +15,7 @@ import type * as ledger from "../ledger.js";
 import type * as local from "../local.js";
 import type * as materialize from "../materialize.js";
 import type * as merge_admission from "../merge/admission.js";
+import type * as merge_arena from "../merge/arena.js";
 import type * as merge_depth from "../merge/depth.js";
 import type * as merge_effect from "../merge/effect.js";
 import type * as merge_engine from "../merge/engine.js";
@@ -47,6 +48,7 @@ const fullApi: ApiFromModules<{
   local: typeof local;
   materialize: typeof materialize;
   "merge/admission": typeof merge_admission;
+  "merge/arena": typeof merge_arena;
   "merge/depth": typeof merge_depth;
   "merge/effect": typeof merge_effect;
   "merge/engine": typeof merge_engine;

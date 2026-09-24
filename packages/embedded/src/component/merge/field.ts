@@ -5,6 +5,7 @@ import { hex, Lineage as lineage, unhex } from "../../merge/identity";
 import { bytesHash } from "../../lib/hash";
 import { Sha256 } from "../../lib/sha";
 import { Blobs } from "../blob";
+import { Arena, type ArenaFold } from "./arena";
 import {
   MAX_MERGE_FIELDS_PER_ROW,
   MAX_SOURCE_BYTES,
@@ -142,7 +143,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
     const last = tail.findLast((effect) => typeof effect.appendCursor === "bigint");
     if (tail.length < MIN_FOLD_TAIL_EFFECTS || last === undefined) return null;
-    const frames = await this.#appended(field, after, tail);
+    const { frames, heights } = await this.#appended(field, after, tail);
     const appended = new Frames(frames).encode();
     const bytes = (checkpoint?.bytes ?? 0) + appended.length;
     if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
@@ -183,7 +184,28 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const rest = new Uint8Array((chunk?.bytes.byteLength ?? 0) + appended.length);
     if (chunk) rest.set(new Uint8Array(chunk.bytes));
     rest.set(appended, rest.length - appended.length);
+    const arena = await new Arena(this.ctx).fold(
+      field,
+      checkpoint,
+      frames,
+      heights,
+      clock,
+      async () =>
+        checkpoint === undefined
+          ? []
+          : Frames.decode(
+              new Uint8Array(
+                Blobs.join(
+                  (await new Blobs(this.ctx).chunks(
+                    checkpoint.blobId,
+                    MAX_SOURCE_CHECKPOINT_CHUNKS,
+                  )) ?? [],
+                ),
+              ),
+            ).frames,
+    );
     return {
+      arena,
       base: blob && state ? { blobId: blob._id, from, state } : null,
       rest: rest.buffer,
       clock,
@@ -222,7 +244,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     if (tail.length > MAX_SOURCE_EFFECTS) {
       throw new Error("merge field tail exceeds its bounded source.");
     }
-    const appended = new Frames(await this.#appended(field, after, tail)).encode();
+    const appended = new Frames((await this.#appended(field, after, tail)).frames).encode();
     const base = new Uint8Array(Blobs.join(chunks));
     if (checkpoint !== undefined && (await bytesHash(base)) !== checkpoint.hash) {
       throw new Error("merge checkpoint blob does not match its digest.");
@@ -246,6 +268,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     tail: readonly { effectId: string; bytes: ArrayBuffer }[],
   ) {
     const placed = new Map<string, string>();
+    const heights = new Map<string, bigint>();
     for await (const group of this.ctx.db
       .query("groups")
       .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
@@ -253,8 +276,10 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         return after === undefined
           ? range.gte("appendCursor", 0n)
           : range.gt("appendCursor", after);
-      }))
+      })) {
       placed.set(group.groupId, group.effectId);
+      heights.set(group.groupId, group.height);
+    }
     const joined = new Set<string>();
     const again: string[] = [];
     const frames = tail.flatMap((effect) =>
@@ -284,7 +309,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         throw new Error("merge field log carries a group its index does not place.");
       }
     }
-    return frames;
+    return { frames, heights };
   }
 
   /** Write the folded checkpoint over the one it read, unless another fold moved the field first. */
@@ -300,6 +325,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       hash: string;
       state: ArrayBuffer;
       clock: ArrayBuffer;
+      arena: ArenaFold;
     },
   ): Promise<void> {
     const field = await this.ctx.db.get("fields", args.fieldId);
@@ -312,7 +338,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       args,
     );
     if (blobId === null) return;
-    await this.checkpointWrite(field, {
+    const checkpointId = await this.checkpointWrite(field, {
       throughCursor: args.throughCursor,
       blobId,
       bytes:
@@ -321,6 +347,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       hash: args.hash,
       clock: args.clock,
     });
+    await new Arena(this.ctx).write(field, checkpointId, current?._id, args.arena);
     // A superseded checkpoint someone still reads stays for collection to take once released.
     const retention = new Retention(this.ctx);
     if (current && !(await retention.protects(current))) {

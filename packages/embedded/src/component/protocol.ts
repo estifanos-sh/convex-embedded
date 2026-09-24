@@ -45,6 +45,16 @@ const effectPage = {
   isDone: v.boolean(),
 };
 const foldArgs = { fieldId: v.id("fields"), epoch: v.number() };
+const arenaFold = v.union(
+  v.object({
+    groups: v.string(),
+    causal: v.string(),
+    count: v.number(),
+    pages: v.array(v.object({ digest: v.string(), bytes: v.bytes() })),
+    replaced: v.array(v.string()),
+  }),
+  v.object({ finding: v.string() }),
+);
 
 export const commit = mutation({
   args: { request: commitRequestValidator },
@@ -184,6 +194,7 @@ export const fold = internalAction({
       from: folded.base?.from ?? 0,
       ...(await Blobs.append(folded.base?.from ?? 0, folded.base?.state, folded.rest)),
       clock: folded.clock,
+      arena: folded.arena,
     });
     return null;
   },
@@ -194,6 +205,7 @@ export const foldRead = internalQuery({
   returns: v.union(
     v.null(),
     v.object({
+      arena: arenaFold,
       base: v.union(
         v.null(),
         v.object({ blobId: v.id("blobs"), from: v.number(), state: v.bytes() }),
@@ -217,6 +229,7 @@ export const foldWrite = internalMutation({
     hash: v.string(),
     state: v.bytes(),
     clock: v.bytes(),
+    arena: arenaFold,
   },
   returns: v.null(),
   handler: async (ctx, args) => {

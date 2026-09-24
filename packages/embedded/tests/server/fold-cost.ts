@@ -8,6 +8,7 @@ import { unhex } from "../../src/merge/identity";
 import { Host, type Address, type MergeEffect } from "../testkit/hosted";
 import { bytesHash } from "../../src/lib/hash";
 import { sha256Bytes } from "../../src/lib/sha";
+import { Arena } from "../../src/component/merge/arena";
 import { FieldEngine } from "../../src/component/merge/engine";
 
 const FOLD_EVERY_HEIGHT = 32;
@@ -89,7 +90,7 @@ test.each(sizes)(
     let folds = 0;
     let bytesRead = 0;
     let decoded = 0;
-    let widest = { bytesRead: 0, decoded: 0 };
+    let widest = { bytesRead: 0, decoded: 0, pages: 0, pageBytes: 0 };
     for (let placed = 0; placed < groups; placed += 16) {
       const effects = [];
       for (let index = 0; index < 16; index += 1) effects.push(await author.next());
@@ -103,17 +104,30 @@ test.each(sizes)(
       folds += 1;
       bytesRead += read.cost.bytesRead;
       decoded += decode.mock.calls.length;
+      const arena = read.result?.arena;
+      if (arena !== undefined && "finding" in arena) throw new Error(arena.finding);
+      const pages = arena?.pages ?? [];
       widest = {
         bytesRead: Math.max(widest.bytesRead, read.cost.bytesRead),
         decoded: Math.max(widest.decoded, decode.mock.calls.length),
+        pages: Math.max(widest.pages, pages.length),
+        pageBytes: Math.max(
+          widest.pageBytes,
+          pages.reduce((total, page) => total + page.bytes.byteLength, 0),
+        ),
       };
       await host.folds();
     }
     console.log(JSON.stringify({ groups, folds, bytesRead, decoded, widest }));
     expect(widest.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
+    // The shadow arena rewrites the root, one page per level and one leaf per touched key, and the
+    // causal page: a fold's arena work is bounded by its tail, not by the history.
+    expect(widest.pages).toBeLessThanOrEqual(4 * 2 * FOLD_EVERY_HEIGHT + 2);
+    expect(widest.pageBytes).toBeLessThanOrEqual(96 * 1024);
     expect(decoded).toBeLessThanOrEqual(2 * groups);
-    expect(widest.bytesRead).toBeLessThanOrEqual(WIRE_BLOB_CHUNK_BYTES + 64 * 1024);
-    expect(bytesRead).toBeLessThanOrEqual(folds * (WIRE_BLOB_CHUNK_BYTES + 64 * 1024));
+    // One blob chunk, the tail, and the shadow arena's pages on the tail's paths.
+    expect(widest.bytesRead).toBeLessThanOrEqual(WIRE_BLOB_CHUNK_BYTES + 128 * 1024);
+    expect(bytesRead).toBeLessThanOrEqual(folds * (WIRE_BLOB_CHUNK_BYTES + 128 * 1024));
   },
 );
 
@@ -152,7 +166,31 @@ async function stored(host: Host, at: Address) {
       .collect();
     const canonical = new FieldEngine(0n);
     for (const effect of effects) canonical.replay(effect.bytes);
+    const root = await ctx.db
+      .query("arenaRoots")
+      .withIndex("by_checkpointid", (q) => q.eq("checkpointId", checkpoint._id))
+      .unique();
+    const load = async (digest: string) =>
+      (
+        await ctx.db
+          .query("arenaPages")
+          .withIndex("by_fieldid_and_digest", (q) => q.eq("fieldId", fieldId).eq("digest", digest))
+          .first()
+      )?.bytes;
+    const held = new Set(
+      (await ctx.db.query("arenaPages").collect())
+        .filter((page) => page.fieldId === fieldId)
+        .map((page) => page.digest),
+    );
+    const records = root?.groups === undefined ? undefined : await Arena.records(root.groups, load);
     return {
+      arena: {
+        root,
+        records: records
+          ?.map((record) => ({ ...record, height: record.height.toString() }))
+          .toSorted((left, right) => (left.id < right.id ? -1 : 1)),
+        pages: held.size,
+      },
       checkpoint,
       blob,
       chunks: chunks.length,
@@ -237,6 +275,21 @@ test.each([1, 2, 3])(
     expect(sha256Bytes(new Uint8Array(folded.bytes))).toBe(folded.checkpoint.hash);
     expect(folded.blob?.hash).toBe(folded.checkpoint.hash);
     expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
+    // The shadow arena: published beside the checkpoint with no finding, holding exactly the
+    // canonical history's groups, at the root the group set alone determines.
+    const expected = authors
+      .flatMap((author) => author.frames)
+      .map(Arena.record)
+      .toSorted((left, right) => (left.id < right.id ? -1 : 1));
+    expect(folded.arena.root?.finding).toBeUndefined();
+    expect(folded.arena.root?.count).toBe(expected.length);
+    expect(folded.arena.records).toEqual(
+      expected.map((record) => ({ ...record, height: record.height.toString() })),
+    );
+    const scratch = await Arena.insert("", expected, async () => undefined);
+    expect(folded.arena.root?.groups).toBe(scratch.groups);
+    // Retired pages go with the fold that replaced them: what is held is the one live tree.
+    expect(folded.arena.pages).toBe(new Set(scratch.pages.map((page) => page.digest)).size + 1);
     // Every fold after the first rewrote one blob in place.
     expect(blobs.size).toBeLessThanOrEqual(3);
   },
@@ -517,4 +570,76 @@ test("a blob stored without its digest state has it derived once by the fold tha
   expect(sha256Bytes(new Uint8Array(folded.bytes))).toBe(folded.checkpoint.hash);
   expect(folded.blob?.state).toBeInstanceOf(ArrayBuffer);
   expect(folded.pages).toBe(true);
+});
+
+test("the shadow arena rebuilds where it is missing, and a corrupt page is a finding the next fold repairs", async () => {
+  const at: Address = { table: "documents", rowId: "documents:arena", field: "body" };
+  const host = new Host();
+  const authors = [
+    new Author(at, "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"),
+    new Author(at, "1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"),
+  ];
+  const grow = async (count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      const author = authors[index % 2];
+      if (author === undefined) throw new Error("author missing");
+      expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+    }
+  };
+  const fold = async () =>
+    await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+  const canonical = async () => {
+    const expected = authors
+      .flatMap((author) => author.frames)
+      .map(Arena.record)
+      .toSorted((left, right) => (left.id < right.id ? -1 : 1));
+    return {
+      count: expected.length,
+      groups: (await Arena.insert("", expected, async () => undefined)).groups,
+    };
+  };
+  await grow(96);
+  await fold();
+  let folded = await stored(host, at);
+  expect(folded.arena.root?.groups).toBe((await canonical()).groups);
+
+  // A checkpoint published without an arena (before this lane, or by a restore) gets one rebuilt
+  // from its own frames by the next fold.
+  await host.convex.run(async (ctx) => {
+    if (folded.arena.root) await ctx.db.delete("arenaRoots", folded.arena.root._id);
+  });
+  await grow(8);
+  await fold();
+  folded = await stored(host, at);
+  expect(folded.arena.root?.finding).toBeUndefined();
+  expect(folded.arena.root?.groups).toBe((await canonical()).groups);
+  expect(folded.arena.root?.count).toBe((await canonical()).count);
+
+  // A corrupt page on the next fold's path is a finding: recorded, never trusted, and the fold's
+  // history checkpoint is unaffected.
+  await host.convex.run(async (ctx) => {
+    const root = folded.arena.root?.groups ?? "";
+    const page = await ctx.db
+      .query("arenaPages")
+      .withIndex("by_fieldid_and_digest", (q) =>
+        q.eq("fieldId", folded.checkpoint.fieldId).eq("digest", root),
+      )
+      .first();
+    if (page === null) throw new Error("root page missing");
+    const bytes = new Uint8Array(page.bytes.slice(0));
+    bytes[3] = (bytes[3] ?? 0) ^ 1;
+    await ctx.db.patch("arenaPages", page._id, { bytes: bytes.buffer });
+  });
+  await grow(8);
+  await fold();
+  folded = await stored(host, at);
+  expect(folded.arena.root?.finding).toMatch(/corrupt/);
+  expect(new Uint8Array(folded.bytes)).toEqual(
+    new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
+  );
+  await grow(8);
+  await fold();
+  folded = await stored(host, at);
+  expect(folded.arena.root?.finding).toBeUndefined();
+  expect(folded.arena.root?.groups).toBe((await canonical()).groups);
 });

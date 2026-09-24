@@ -237,6 +237,27 @@ export default defineSchema({
     "fieldId",
   ]),
 
+  /**
+   * The shadow C2 arena published beside each checkpoint: derived from the history it names and
+   * never read to serve. A root that disagreed with that history holds the finding instead.
+   */
+  arenaRoots: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    checkpointId: v.id("checkpoints"),
+    groups: v.optional(v.string()),
+    causal: v.optional(v.string()),
+    count: v.number(),
+    finding: v.optional(v.string()),
+  }).index("by_checkpointid", ["checkpointId"]),
+
+  /** An arena's content-addressed pages, per field so a fold retires the ones it replaced. */
+  arenaPages: defineTable({
+    fieldId: v.id("fields"),
+    digest: v.string(),
+    bytes: v.bytes(),
+  }).index("by_fieldid_and_digest", ["fieldId", "digest"]),
+
   blobs: defineTable({
     hash: v.string(),
     bytes: v.number(),

@@ -1,6 +1,6 @@
 {
   "bindingContractId": "sha256:eb10fb3184ddd291fa66c4fd704ec20eb4853a28cce9d033da0fb59e6c197c20",
-  "wireContractId": "sha256:656f0735b8eeb3a556120cec78746d088720e1e3a0b7a3d889c9c79c2b304aec",
+  "wireContractId": "sha256:df5c8d34614f9e486d6c771e945fa3849232ea30ae70dab92403d6db0cbacf6b",
   "schema": {
     "hash": "storage-parity",
     "tables": [
