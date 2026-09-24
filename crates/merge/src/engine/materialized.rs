@@ -51,6 +51,41 @@ pub struct MaterializedDiscard {
     pub reason: Discard,
 }
 
+/// How one contribution to a cell or map key stands, decided by that contribution alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Disposition {
+    /// The default projection renders it.
+    Current,
+    /// No live contribution's author saw it, and the projection prefers another.
+    Concurrent,
+    /// A live contribution's author saw it.
+    Replaced,
+    /// A retraction covers it.
+    Retracted,
+}
+
+impl Disposition {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::Concurrent => "concurrent",
+            Self::Replaced => "replaced",
+            Self::Retracted => "retracted",
+        }
+    }
+}
+
+/// One retained assignment to a cell or map key, with its group and disposition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterializedContribution {
+    pub operation_id: String,
+    pub production_operation_id: Option<OperationId>,
+    pub key: Option<String>,
+    pub value: CanonicalValue,
+    pub disposition: Disposition,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterializedMapEntry {
     pub key: String,
@@ -336,9 +371,9 @@ impl<'a> Materialized<'a> {
                 .values()
                 .filter(|op| self.engine.registered.contains(op.group.id.as_ref()))
                 .filter(|op| {
-                    op.operation()
-                        .container_id()
-                        .is_some_and(|container| self.slot(container, ContainerKind::Text).is_some())
+                    op.operation().container_id().is_some_and(|container| {
+                        self.slot(container, ContainerKind::Text).is_some()
+                    })
                 })
                 .map(|op| MaterializedDiscard {
                     operation_id: op.id().to_owned(),
@@ -537,6 +572,95 @@ impl<'a> Materialized<'a> {
             token.affinity,
             anchor,
         )
+    }
+
+    /// The contributions to a cell (`key` is `None`) or to one map key, or only the maximal ones:
+    /// how many the listing holds, and the `limit` from `offset`. `None` when the container is not
+    /// an active cell or map; an unassigned key lists nothing.
+    #[must_use]
+    pub fn contributions(
+        self,
+        container_id: &str,
+        key: Option<&str>,
+        maximal: bool,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(usize, Vec<MaterializedContribution>)> {
+        let (length, page) = match (key, &self.slot_any(container_id)?.out) {
+            (None, KindState::Cell(state)) => state.contributions().page(maximal, offset, limit),
+            (Some(key), KindState::Map(state)) => state
+                .contributions(key)
+                .map_or((0, Vec::new()), |held| held.page(maximal, offset, limit)),
+            _ => return None,
+        };
+        let page = page
+            .iter()
+            .filter_map(|op| self.contribution_of(container_id, op))
+            .collect();
+        Some((length, page))
+    }
+
+    /// One operation of the field by its production bytes, when it is a contribution an active
+    /// cell or map holds now.
+    #[must_use]
+    pub fn contribution(self, operation: &OperationId) -> Option<MaterializedContribution> {
+        let op = self.op(operation)?;
+        let container = op.operation().container_id()?.to_owned();
+        self.contribution_of(&container, &op)
+    }
+
+    /// Whether `operation` names an applied operation that assigns a cell or map key.
+    #[must_use]
+    pub fn assignment(self, operation: &OperationId) -> Option<bool> {
+        let op = self.op(operation)?;
+        Some(matches!(
+            op.operation(),
+            super::Operation::CellAssign { .. } | super::Operation::MapAssign { .. }
+        ))
+    }
+
+    fn op(self, operation: &OperationId) -> Option<super::OpRef> {
+        let bytes = operation.as_bytes();
+        self.engine.names().operation(bytes)?;
+        let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
+        let group = self
+            .engine
+            .reachable
+            .get(&format!("{}:{counter}", crate::bytes::hex(&bytes[..16])))?;
+        Some(super::OpRef {
+            group: group.clone(),
+            ordinal: usize::from(bytes[24]),
+        })
+    }
+
+    fn contribution_of(
+        self,
+        container_id: &str,
+        op: &super::OpRef,
+    ) -> Option<MaterializedContribution> {
+        let (disposition, key, value) = match (&self.slot_any(container_id)?.out, op.operation()) {
+            (KindState::Cell(state), super::Operation::CellAssign { value, .. }) => {
+                (state.disposition(op)?, None, value)
+            }
+            (KindState::Map(state), super::Operation::MapAssign { key, value, .. }) => {
+                (state.disposition(op)?, Some(key.clone()), value)
+            }
+            _ => return None,
+        };
+        Some(MaterializedContribution {
+            operation_id: op.id().to_owned(),
+            production_operation_id: op.production_id(),
+            key,
+            value: value.clone(),
+            disposition,
+        })
+    }
+
+    fn slot_any(self, container_id: &str) -> Option<&'a Slot> {
+        let container = self.engine.container(container_id);
+        (container.activity() == Some(super::ContainerActivity::Active))
+            .then(|| self.engine.slots.get(container_id))
+            .flatten()
     }
 
     fn slot(self, container_id: &str, kind: ContainerKind) -> Option<&'a Slot> {

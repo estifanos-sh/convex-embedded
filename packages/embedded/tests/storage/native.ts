@@ -2701,3 +2701,96 @@ describe("inert operations", () => {
     await store.close();
   });
 });
+
+describe("operation provenance", () => {
+  const field = async (name: string, rowId: string) => {
+    const store = await open(tmp(`native_operation_${name}.db`));
+    await store.setup(rootSchema);
+    await commitRoot(store, rowId, `roots:${name}`);
+    const handle = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const title = (value: string) =>
+      handle.author((group) => {
+        group.map.assign({ target: group.root, key: "title", value });
+        return null;
+      });
+    return { store, handle, title };
+  };
+
+  test("a slot's contributions page with provenance, independent dispositions and one basis", async () => {
+    const { store, handle, title } = await field(
+      "provenance",
+      "roots|000000000000400080000000000000c1",
+    );
+    const earlier = await title("first");
+    const later = await title("second");
+    const listing = (cursor: string | null) =>
+      handle.root.operation.list({ key: "title", paginationOpts: { numItems: 1, cursor } });
+    const head = await listing(null);
+    expect(head).toMatchObject({ isDone: false, total: 2n });
+    expect(first(head.page)).toMatchObject({
+      key: "title",
+      value: "second",
+      disposition: "current",
+    });
+    expect(first(head.page).groupId.key).toBe(later.id.key);
+    const tail = await listing(head.continueCursor);
+    expect(tail).toMatchObject({ isDone: true, total: 2n, basis: head.basis });
+    expect(first(tail.page)).toMatchObject({ value: "first", disposition: "replaced" });
+    expect(first(tail.page).groupId.key).toBe(earlier.id.key);
+    for (const entry of [...head.page, ...tail.page]) {
+      await expect(handle.operation.get({ id: entry.operationId })).resolves.toMatchObject({
+        disposition: entry.disposition,
+        value: entry.value,
+      });
+    }
+    const conflict = await handle.root.operation.list({
+      key: "title",
+      maximal: true,
+      paginationOpts: { numItems: 64, cursor: null },
+    });
+    expect(conflict).toMatchObject({ isDone: true, total: 1n });
+    expect(conflict.basis).not.toBe(head.basis);
+    await expect(
+      handle.root.operation.list({
+        key: "title",
+        paginationOpts: { numItems: 65, cursor: null },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      handle.root.operation.list({
+        key: "title",
+        maximal: true,
+        paginationOpts: { numItems: 1, cursor: head.continueCursor },
+      }),
+    ).rejects.toThrow();
+    await handle.close();
+    await store.close();
+  });
+
+  test("an operation token of another field rejects", async () => {
+    const one = await field("provenance_one", "roots|000000000000400080000000000000c2");
+    const two = await field("provenance_two", "roots|000000000000400080000000000000c3");
+    await one.title("one");
+    await two.title("two");
+    const listed = await two.handle.root.operation.list({
+      key: "title",
+      paginationOpts: { numItems: 1, cursor: null },
+    });
+    await expect(
+      one.handle.operation.get({ id: first(listed.page).operationId }),
+    ).rejects.toThrow();
+    for (const { handle, store } of [one, two]) {
+      await handle.close();
+      await store.close();
+    }
+  });
+});

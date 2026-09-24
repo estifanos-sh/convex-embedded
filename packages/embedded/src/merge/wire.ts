@@ -33,7 +33,10 @@ type TextRun<S> = binding.TextRun<S>;
 type Value<S> = binding.FieldValue<S>;
 
 interface Kinds<S> {
-  cell: { get: Read<Empty, binding.CellEntry<S, Value<S>> | null> };
+  cell: {
+    get: Read<Empty, binding.CellEntry<S, Value<S>> | null>;
+    "operation.list": Read<binding.ContributionListArgs, binding.ContributionPage<S, Value<S>>>;
+  };
   count: { get: Read<Empty, bigint> };
   set: {
     get: Read<{ value: Value<S> }, binding.SetEntry<S, Value<S>> | null>;
@@ -43,6 +46,10 @@ interface Kinds<S> {
   map: {
     get: Read<{ key: string }, binding.MapEntry<S, Value<S>> | null>;
     list: Read<Paged, binding.Page<binding.MapEntry<S, Value<S>>>>;
+    "operation.list": Read<
+      binding.ContributionListArgs & { key: string },
+      binding.ContributionPage<S, Value<S>>
+    >;
   };
   sequence: {
     get: Read<{ id: binding.ElementId<S> }, binding.SequenceEntry<S, Value<S>> | null>;
@@ -72,6 +79,7 @@ interface Kinds<S> {
 interface Common<S> {
   activity: Read<Empty, Activity>;
   "inert.list": Read<Paged, binding.Page<binding.InertEntry<S>>>;
+  "operation.get": Read<{ id: binding.OperationId<S> }, binding.Contribution<S, Value<S>> | null>;
 }
 type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
@@ -530,11 +538,45 @@ const inertEntry = <S>(input: unknown): binding.InertEntry<S> => {
   });
 };
 
+const DISPOSITION_LIST: readonly binding.Disposition[] = [
+  "current",
+  "concurrent",
+  "replaced",
+  "retracted",
+];
+const DISPOSITIONS: ReadonlyMap<string, binding.Disposition> = new Map(
+  DISPOSITION_LIST.map((disposition) => [disposition, disposition]),
+);
+const contribution = <S>(input: unknown): binding.Contribution<S, Value<S>> => {
+  const object = fields(input, "contribution");
+  return Object.freeze({
+    operationId: Identity.decode<S, "operation">(object.operationId),
+    groupId: Identity.decode<S, "group">(object.groupId),
+    key: nullable((key) => string(key, "contribution key"))(object.key),
+    value: FieldValue.decode<S>(object.value),
+    disposition:
+      DISPOSITIONS.get(string(object.disposition, "disposition")) ?? invalid("disposition"),
+  });
+};
+const contributions = <S>(input: unknown): binding.ContributionPage<S, Value<S>> => {
+  const object = fields(input, "contribution page");
+  const total = integer(object.total, "contribution total");
+  return Object.freeze({
+    ...page(contribution<S>)(input),
+    basis: string(object.basis, "contribution basis"),
+    total: total >= 0n ? total : invalid("contribution total"),
+  });
+};
+
 const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
-  const shared = { activity, "inert.list": page(inertEntry<S>) };
+  const shared = {
+    activity,
+    "inert.list": page(inertEntry<S>),
+    "operation.get": nullable(contribution<S>),
+  };
   const position = { "position.capture": Identity.decode<S, never> };
   return {
-    cell: { get: nullable(cellEntry<S>), ...shared },
+    cell: { get: nullable(cellEntry<S>), "operation.list": contributions<S>, ...shared },
     count: { get: (input) => integer(input, "count"), ...shared },
     set: {
       get: nullable(cellEntry<S>),
@@ -542,7 +584,12 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       list: page(FieldValue.decode<S>),
       ...shared,
     },
-    map: { get: nullable(mapEntry<S>), list: page(mapEntry<S>), ...shared },
+    map: {
+      get: nullable(mapEntry<S>),
+      list: page(mapEntry<S>),
+      "operation.list": contributions<S>,
+      ...shared,
+    },
     sequence: {
       get: nullable(sequenceEntry<S>),
       list: page(sequenceEntry<S>),
@@ -579,6 +626,8 @@ const argument = (name: string, value: unknown): Json => {
       return FieldValue.encode(value);
     case "key":
       return string(value, "key");
+    case "maximal":
+      return boolean(value, "maximal");
     case "index":
       if (typeof value !== "bigint" || value < 0n || value > 0xffff_ffff_ffff_ffffn)
         throw new Error("Position requires a bigint gap and explicit affinity");

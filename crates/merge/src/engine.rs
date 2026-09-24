@@ -34,14 +34,16 @@ mod change;
 pub use change::{touched_containers, ChangeBaseline, Changes};
 mod container;
 mod context;
+mod contributions;
 pub use context::empty_context_root;
 mod fold;
 mod group;
 mod materialized;
 pub use materialized::{
-    Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
-    MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
-    MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan, MaterializedTreeEntry,
+    Discard, Disposition, Materialized, MaterializedCellEntry, MaterializedContribution,
+    MaterializedDiscard, MaterializedMapEntry, MaterializedPositionAnchor,
+    MaterializedSequenceEntry, MaterializedSetEntry, MaterializedTextMark, MaterializedTextScalar,
+    MaterializedTextSpan, MaterializedTreeEntry,
 };
 pub use text_scalars::MarkedScalars;
 mod names;

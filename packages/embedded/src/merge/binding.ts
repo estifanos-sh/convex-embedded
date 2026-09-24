@@ -139,6 +139,38 @@ export interface InertEntry<S> {
   readonly reason: InertReason;
 }
 /**
+ * How one contribution to a cell or map key stands, decided by that contribution alone: `current`
+ * renders, `concurrent` is maximal but not preferred by the default projection, `replaced` was seen
+ * by a live contribution's author, and `retracted` is covered by a retraction.
+ */
+export type Disposition = "current" | "concurrent" | "replaced" | "retracted";
+/**
+ * One retained assignment to a cell or map key, with the group that authored it.
+ *
+ * @typeParam S The field scope.
+ * @typeParam V The materialized value type.
+ */
+export interface Contribution<S, V> {
+  readonly operationId: OperationId<S>;
+  readonly groupId: GroupId<S>;
+  readonly key: string | null;
+  readonly value: V;
+  readonly disposition: Disposition;
+}
+/**
+ * A page of a slot's contributions. `basis` seals the snapshot and the whole listing, the same on
+ * every page of it; `total` counts the listing, so a page is complete only when it holds `total`.
+ */
+export interface ContributionPage<S, V> extends Page<Contribution<S, V>> {
+  readonly basis: string;
+  readonly total: bigint;
+}
+/** Args for a slot's contributions; `maximal` lists only the conflict. */
+export interface ContributionListArgs {
+  paginationOpts: PaginationOpts;
+  maximal?: boolean;
+}
+/**
  * Materialized value and winning operation for one cell.
  *
  * @typeParam S The field scope.
@@ -289,6 +321,9 @@ export interface SequenceEntry<S, V> {
 export interface CellHandle<S, V> {
   /** Reads the current winning value, or `null` when no assignment survives. */
   get(): Promise<CellEntry<S, V> | null>;
+  readonly operation: {
+    list(args: ContributionListArgs): Promise<ContributionPage<S, V>>;
+  };
 }
 /** Read surface for a set container. @typeParam V The member type the set admits. */
 export interface SetHandle<_S, V> {
@@ -399,6 +434,9 @@ interface PositionHandle<S, K extends "sequence" | "text" | "tree"> {
 export interface MapHandle<S, V extends FieldValue<S>> {
   get(args: { key: string }): Promise<MapEntry<S, V> | null>;
   list(args: { paginationOpts: PaginationOpts }): Promise<Page<MapEntry<S, V>>>;
+  readonly operation: {
+    list(args: ContributionListArgs & { key: string }): Promise<ContributionPage<S, V>>;
+  };
 }
 /** Read surface for marks attached to text scalars. @typeParam S The field scope. */
 export interface TextMarkHandle<S> {

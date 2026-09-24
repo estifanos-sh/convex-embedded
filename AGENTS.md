@@ -129,6 +129,19 @@ authorization view of one update, decoded from the same bytes that are forwarded
 pages the operations the field holds but cannot render, each with its typed `InertReason`,
 including tree placements the cycle law discarded (`treeCycle`), whose node renders at its next
 candidate.
+A `contribution` is one retained assignment to a slot: a cell, or one map key. A slot keeps every
+contribution, and `operation.list` pages them in the default projection's priority order, each
+with its own `disposition`, decided per contribution and never by the page it lands on: `current`
+(the projection renders it), `concurrent` (maximal: no live contribution's author saw it, and the
+projection prefers another), `replaced` (a live contribution's author saw it), or `retracted` (a
+retraction covers it). `operation.list({ maximal: true })` pages only the `current` and
+`concurrent` ones: the slot's conflict. `field.operation.get` answers one operation token of the
+field. Every page carries a sealed `basis` that names the snapshot and the whole listed set's
+size, never the page, and `total` counts that set, so a page is complete only when it holds
+`total` entries. A resolution is an ordinary later group whose author saw each contribution its
+basis names; a contribution its author never saw stays maximal. A resolution never republishes an
+existing dynamic container: a nested value is created again in the resolving group. The default
+projection's total priority is a separate decision, and conflict facts never change it.
 A `Transaction` is the atomic boundary across several fields and rows:
 `transaction.stage(field, plan)` authors one group per field without applying it, and
 `transaction.commit(mutation, args)` runs one application mutation that forwards every staged

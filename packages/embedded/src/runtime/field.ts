@@ -16,12 +16,14 @@ import type { Commit } from "./change";
 import type {
   ContainerHandle,
   ContainerRef,
+  Contribution,
   FieldStatus,
   FieldValue,
   GroupId,
   InertEntry,
   Identity,
   MaterializedChange,
+  OperationId,
   Page,
   PaginationOpts,
   SetHandle as SetRootHandle,
@@ -434,6 +436,19 @@ export class Field<
       }),
   });
 
+  /**
+   * One operation of this field with its provenance, when it is a contribution a cell or map key
+   * holds now; a handle's `operation.list` pages a slot's contributions and its conflict.
+   */
+  readonly operation = Object.freeze({
+    get: (args: { id: OperationId<S> }): Promise<Contribution<S, FieldValue<S>> | null> =>
+      this.read({
+        address: { kind: ROOT_KINDS[this.address.kind], ref: null },
+        method: "operation.get",
+        args,
+      }),
+  });
+
   readonly change = Object.freeze({
     // The journal opens on a baseline of everything the field holds; a reader that already
     // reads the field whole wants only what changes from here on, and this is where that starts.
@@ -664,10 +679,17 @@ export class Field<
     const handles: {
       [Kind in ContainerKind]: (read: Reader<S, Kind>) => ContainerHandle<S, Kind>;
     } = {
-      cell: (read) => ({ get: () => read("get", {}) }),
+      cell: (read) => ({
+        get: () => read("get", {}),
+        operation: { list: (args) => read("operation.list", args) },
+      }),
       count: (read) => ({ get: () => read("get", {}) }),
       set: (read) => ({ has: (args) => read("has", args), list: (args) => read("list", args) }),
-      map: (read) => ({ get: (args) => read("get", args), list: (args) => read("list", args) }),
+      map: (read) => ({
+        get: (args) => read("get", args),
+        list: (args) => read("list", args),
+        operation: { list: (args) => read("operation.list", args) },
+      }),
       sequence: (read) => ({
         get: (args) => read("get", args),
         list: (args) => read("list", args),
