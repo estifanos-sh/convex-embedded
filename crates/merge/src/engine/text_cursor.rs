@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use super::{
-    text::ScalarKey, text_order::TextOrderPosition, text_scalars::MarkedScalars,
-    MaterializedTextScalar, MaterializedTextSpan, TextSegment, TextState,
+    text_order::TextOrderPosition, text_scalars::MarkedScalars, MaterializedTextScalar,
+    MaterializedTextSpan, TextSegment, TextState,
 };
 
 pub struct TextCursor<'a> {
@@ -13,11 +13,10 @@ pub struct TextCursor<'a> {
 pub(super) enum TextCursorSource<'a> {
     Runs {
         position: TextOrderPosition<'a>,
-        current: Option<TextSegment>,
-        offset: u16,
+        pending: Option<&'a TextSegment>,
     },
     Marked {
-        scalars: MarkedScalars<'a>,
+        scalars: Box<MarkedScalars<'a>>,
         pending: Option<MaterializedTextScalar>,
     },
 }
@@ -55,70 +54,24 @@ impl Iterator for TextCursor<'_> {
                     marks: first.marks,
                 })
             }
-            TextCursorSource::Runs {
-                position,
-                current,
-                offset,
-            } => loop {
-                let Some(segment) = current else {
-                    let segment = self.state.order_next(position)?.clone();
-                    *offset = segment.first;
-                    *current = Some(segment);
-                    continue;
+            TextCursorSource::Runs { position, pending } => {
+                let segment = match pending.take() {
+                    Some(segment) => segment,
+                    None => self.state.order_next(position)?,
                 };
-                if *offset > segment.last {
-                    *current = None;
-                    continue;
-                }
-                if !self.state.insert_visible(&segment.insert) {
-                    *current = None;
-                    continue;
-                }
-                if self.state.retractions_empty() {
-                    let count = usize::from(segment.last - *offset) + 1;
-                    if position.skip >= count {
-                        position.skip -= count;
-                        *current = None;
-                        continue;
+                let first =
+                    segment.first + u16::try_from(std::mem::take(&mut position.skip)).ok()?;
+                let mut last = segment.last;
+                while let Some(next) = self.state.order_next(position) {
+                    if next.insert != segment.insert || u32::from(last) + 1 != u32::from(next.first)
+                    {
+                        *pending = Some(next);
+                        break;
                     }
-                    let first =
-                        *offset + u16::try_from(position.skip).expect("skip fits scalar offset");
-                    let insert = Arc::clone(&segment.insert);
-                    let last = segment.last;
-                    position.skip = 0;
-                    *current = None;
-                    return Some(self.state.materialized_span(&insert, first, last));
+                    last = next.last;
                 }
-                while *offset <= segment.last {
-                    let key = ScalarKey {
-                        insert: Arc::clone(&segment.insert),
-                        offset: *offset,
-                    };
-                    *offset += 1;
-                    if !self.state.shown(&key) {
-                        continue;
-                    }
-                    if position.skip > 0 {
-                        position.skip -= 1;
-                        continue;
-                    }
-                    let first = key.offset;
-                    let mut last = first;
-                    while *offset <= segment.last {
-                        let next = ScalarKey {
-                            insert: Arc::clone(&segment.insert),
-                            offset: *offset,
-                        };
-                        if !self.state.shown(&next) {
-                            break;
-                        }
-                        last = *offset;
-                        *offset += 1;
-                    }
-                    return Some(self.state.materialized_span(&segment.insert, first, last));
-                }
-                *current = None;
-            },
+                Some(self.state.materialized_span(&segment.insert, first, last))
+            }
         }
     }
 }

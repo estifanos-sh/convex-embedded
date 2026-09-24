@@ -38,22 +38,25 @@ pub use context::empty_context_root;
 mod fold;
 mod group;
 mod materialized;
-pub use text_scalars::MarkedScalars;
 pub use materialized::{
     Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
     MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
     MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan, MaterializedTreeEntry,
 };
+pub use text_scalars::MarkedScalars;
 mod names;
 mod order;
 mod sequence;
 mod state;
 mod text;
-mod text_keys;
-mod text_marks;
 mod text_cursor;
+mod text_keys;
+mod text_mark_index;
+mod text_marks;
 mod text_order;
 mod text_scalars;
+#[cfg(test)]
+mod text_work;
 pub use text_cursor::TextCursor;
 mod transaction;
 pub use transaction::EngineTxn;
