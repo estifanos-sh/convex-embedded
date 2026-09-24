@@ -362,7 +362,10 @@ fn author_scalars(known: &[OpRef], view: &[OpRef]) -> Vec<(String, bool)> {
         .unwrap_or_default();
     while let Some(index) = pending.pop() {
         let scalar = &scalars[index];
-        output.push((scalar.0.clone(), scalar.3 && !removed.contains(scalar.0.as_str())));
+        output.push((
+            scalar.0.clone(),
+            scalar.3 && !removed.contains(scalar.0.as_str()),
+        ));
         if let Some(next) = children.get(&Some(scalar.0.clone())) {
             pending.extend(next.iter().rev().copied());
         }

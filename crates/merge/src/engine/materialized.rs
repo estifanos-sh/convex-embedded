@@ -336,9 +336,9 @@ impl<'a> Materialized<'a> {
                 .values()
                 .filter(|op| self.engine.registered.contains(op.group.id.as_ref()))
                 .filter(|op| {
-                    op.operation()
-                        .container_id()
-                        .is_some_and(|container| self.slot(container, ContainerKind::Text).is_some())
+                    op.operation().container_id().is_some_and(|container| {
+                        self.slot(container, ContainerKind::Text).is_some()
+                    })
                 })
                 .map(|op| MaterializedDiscard {
                     operation_id: op.id().to_owned(),

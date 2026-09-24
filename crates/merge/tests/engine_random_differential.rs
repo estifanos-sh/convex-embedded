@@ -787,7 +787,8 @@ fn a_mark_bounded_by_a_hidden_scalar_is_a_shared_case() {
         .map(|group| group.id.clone())
         .collect();
     let split = [
-        "carol:1", "alice:2", "carol:4", "bob:1", "carol:2", "bob:2", "alice:1", "carol:3", "alice:3",
+        "carol:1", "alice:2", "carol:4", "bob:1", "carol:2", "bob:2", "alice:1", "carol:3",
+        "alice:3",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -952,7 +953,6 @@ fn marked_text_pages_and_points_agree_with_the_whole_render() {
     }
     assert!(pages > 5_000, "only {pages} pages compared");
 }
-
 
 /// Every delivery order of every six- and seven-group generated history reaches one value, and so
 /// does every order of seed 136, whose hidden anchor split the frozen mark paths: the sweep above

@@ -156,7 +156,9 @@ fn marked_page_latency_by_size() {
                 read(&text);
                 started.elapsed()
             };
-            let mut samples = (0..9).map(|_| edited(&|text| page(text, size / 2))).collect::<Vec<_>>();
+            let mut samples = (0..9)
+                .map(|_| edited(&|text| page(text, size / 2)))
+                .collect::<Vec<_>>();
             samples.sort();
             let mut rendered = (0..9).map(|_| edited(&render)).collect::<Vec<_>>();
             rendered.sort();

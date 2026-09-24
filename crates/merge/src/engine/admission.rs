@@ -763,4 +763,3 @@ fn owners(operations: &[Operation]) -> Result<(), Refusal> {
     }
     Ok(())
 }
-
