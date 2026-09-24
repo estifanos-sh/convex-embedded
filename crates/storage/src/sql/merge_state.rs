@@ -117,6 +117,16 @@ document_id = ? AND field = ? AND epoch = ? AND status = 'pending'";
 pub(crate) const COUNT_EFFECTS: &str = "\
 SELECT COUNT(*) FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
 document_id = ? AND field = ? AND epoch = ? AND status = ?";
+pub(crate) const COUNT_STRANDED: &str = "\
+SELECT COUNT(*) FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
+document_id = ? AND field = ? AND epoch <> ?";
+pub(crate) const READ_STRANDED: &str = "\
+SELECT epoch, effect_id, status, append_cursor, sha256, bytes FROM __embedded_merge_effects \
+WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch <> ? \
+ORDER BY epoch, created_time_ms, effect_id LIMIT ?";
+pub(crate) const READ_PENDING_IDS: &str = "\
+SELECT effect_id FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
+document_id = ? AND field = ? AND epoch = ? AND status = 'pending'";
 pub(crate) const HAS_PENDING: &str = "\
 SELECT 1 FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND \
 document_id = ? AND field = ? AND epoch = ? AND status = 'pending' LIMIT 1";

@@ -270,6 +270,36 @@ fn validate_pull_merge_change(
             "remote pull accepted cursor does not cover its causal page".to_owned(),
         ));
     }
+    pull_groups_in_epoch(change)
+}
+
+/// Every group a pulled checkpoint or tail carries names the change's epoch; one naming another
+/// would stand on a generation this manifest is not.
+fn pull_groups_in_epoch(change: &crate::types::RemoteMergeChange) -> Result<(), StorageError> {
+    let epoch = change.epoch.to_string();
+    let malformed =
+        || StorageError::Unsatisfiable("remote pull carries a malformed group".to_owned());
+    let checkpoint = change
+        .checkpoint
+        .as_ref()
+        .map(|checkpoint| merge::checkpoint::Checkpoint::decode(&checkpoint.bytes))
+        .transpose()
+        .map_err(|_| malformed())?;
+    let effects = change
+        .effects
+        .iter()
+        .map(|effect| merge::Update::decode(&effect.payload))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| malformed())?;
+    let frames = checkpoint
+        .iter()
+        .flat_map(|checkpoint| checkpoint.frames().iter().copied())
+        .chain(effects.iter().flat_map(merge::Update::frames));
+    for frame in frames {
+        if merge::decode_group(frame).map_err(|_| malformed())?.epoch != epoch {
+            return Err(StorageError::Inadmissible(merge::Refusal::ForeignEpoch));
+        }
+    }
     Ok(())
 }
 

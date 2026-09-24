@@ -142,7 +142,9 @@ fn page(
             document_id: SERVER_ID.into(),
             field: "body".into(),
             kind: MergeFieldKind::Text,
-            epoch: 1,
+            // The source authored its history at epoch 0, and pulled groups stand on the epoch
+            // they name.
+            epoch: 0,
             checkpoint,
             effects,
             accepted_cursor: None,

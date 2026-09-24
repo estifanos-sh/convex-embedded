@@ -1,6 +1,7 @@
 //! Durable remote subscription membership and atomic snapshot reconciliation.
 
 mod support;
+use sha2::Digest;
 use storage::FieldAt;
 use storage::*;
 use support::*;
@@ -557,9 +558,15 @@ fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
         .into_iter()
         .find(|value| value.field == "body")
         .expect("the source row holds the body field");
+    // The pulls below install it at epoch 1, and a checkpoint stands only on the epoch its groups
+    // name, so it is carried into that epoch as a deployment's fold at epoch 1 would be.
+    let bytes = merge::checkpoint::Checkpoint::decode(&materialized.bytes)
+        .unwrap()
+        .rekey(1)
+        .unwrap();
     RemoteMergeCheckpoint {
-        bytes: materialized.bytes,
-        hash: materialized.hash,
+        hash: merge::bytes::hex(&sha2::Sha256::digest(&bytes)),
+        bytes,
         through_cursor: None,
     }
 }

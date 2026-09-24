@@ -20,8 +20,14 @@ pub struct GroupCounts {
 pub enum FieldDisposition {
     /// A manifest disclosed without its history; nothing here can be exported.
     Unheld,
-    /// It holds groups the deployment refused; they stay until a terminal policy removes them.
+    /// It holds groups the deployment refused: terminal, retained, never replayed.
     Rejected,
+    /// It holds groups authored at an epoch that has since ended: terminal, retained, never
+    /// pushed.
+    Stranded,
+    /// It holds pending groups whose push outlived the deployment's replay window: the next push
+    /// sends them as a fresh request.
+    Expired,
     /// It holds groups the deployment has not yet applied.
     Pending,
     /// Every group it holds is applied.
@@ -29,11 +35,15 @@ pub enum FieldDisposition {
 }
 
 impl FieldDisposition {
-    fn of(held: bool, groups: GroupCounts) -> Self {
+    fn of(held: bool, groups: GroupCounts, stranded: u64, expired: u64) -> Self {
         if !held {
             Self::Unheld
         } else if groups.rejected > 0 {
             Self::Rejected
+        } else if stranded > 0 {
+            Self::Stranded
+        } else if expired > 0 {
+            Self::Expired
         } else if groups.pending > 0 || groups.accepted > 0 {
             Self::Pending
         } else {
@@ -53,6 +63,10 @@ pub struct FieldInventory {
     pub version: i64,
     pub held: bool,
     pub groups: GroupCounts,
+    /// Groups held at an epoch other than the field's.
+    pub stranded: u64,
+    /// Pending groups whose push outlived the replay window.
+    pub expired: u64,
     /// Operations the field holds but cannot render.
     pub inert: u64,
     pub disposition: FieldDisposition,
@@ -62,6 +76,8 @@ impl FieldInventory {
     pub(crate) fn new(
         manifest: &super::MergeFieldManifest,
         groups: GroupCounts,
+        stranded: u64,
+        expired: u64,
         inert: u64,
     ) -> Self {
         Self {
@@ -73,8 +89,10 @@ impl FieldInventory {
             version: manifest.version,
             held: manifest.held,
             groups,
+            stranded,
+            expired,
             inert,
-            disposition: FieldDisposition::of(manifest.held, groups),
+            disposition: FieldDisposition::of(manifest.held, groups, stranded, expired),
         }
     }
 }
@@ -99,6 +117,7 @@ pub struct InventoryPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutGroup {
+    pub epoch: i64,
     pub effect_id: String,
     pub status: String,
     pub append_cursor: Option<String>,
@@ -138,6 +157,8 @@ pub struct FieldCut {
     pub checkpoint: Option<CutCheckpoint>,
     pub tail: Vec<CutGroup>,
     pub drafts: Vec<CutGroup>,
+    /// Groups held at an epoch that has ended; never restored.
+    pub stranded: Vec<CutGroup>,
     #[serde(with = "hex_bytes")]
     pub state: Vec<u8>,
     pub digest: String,
@@ -190,7 +211,6 @@ impl FieldCut {
         if cut.epoch < 0 || cut.version < 1 {
             return Err(refused("epoch or version is out of range"));
         }
-        let epoch = cut.epoch.to_string();
         let canonical = |group: &CutGroup| {
             matches!(
                 MergeEffectStatus::decode(&group.status),
@@ -206,46 +226,30 @@ impl FieldCut {
         if !cut.tail.iter().all(canonical) || !cut.drafts.iter().all(draft) {
             return Err(refused("a group sits on the wrong side of its settlement"));
         }
-        let frames = cut
-            .checkpoint
-            .iter()
-            .map(|checkpoint| {
-                if merge::bytes::hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
-                    return Err(refused("checkpoint hash does not match its bytes"));
-                }
-                merge::checkpoint::Checkpoint::decode(&checkpoint.bytes)
-                    .map(|decoded| {
-                        decoded
-                            .frames()
-                            .iter()
-                            .map(|frame| frame.to_vec())
-                            .collect()
-                    })
-                    .map_err(|_| refused("checkpoint is not framed"))
-            })
-            .collect::<Result<Vec<Vec<Vec<u8>>>, StorageError>>()?
-            .into_iter()
-            .flatten()
-            .chain(
-                cut.tail
-                    .iter()
-                    .chain(&cut.drafts)
-                    .map(|group| group.payload.clone()),
-            );
-        for frame in frames {
-            let group =
-                merge::decode_group(&frame).map_err(|_| refused("a group is not canonical"))?;
-            if group.epoch != epoch {
-                return Err(refused("a group belongs to another epoch"));
-            }
-        }
-        if !cut
+        if cut
             .tail
             .iter()
             .chain(&cut.drafts)
-            .all(|group| merge::bytes::hex(&Sha256::digest(&group.payload)) == group.hash)
+            .any(|group| group.epoch != cut.epoch)
+            || cut.stranded.iter().any(|group| group.epoch == cut.epoch)
         {
-            return Err(refused("a group hash does not match its payload"));
+            return Err(refused("a group belongs to another epoch"));
+        }
+        if let Some(checkpoint) = &cut.checkpoint {
+            if merge::bytes::hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
+                return Err(refused("checkpoint hash does not match its bytes"));
+            }
+            let frames = merge::checkpoint::Checkpoint::decode(&checkpoint.bytes)
+                .map_err(|_| refused("checkpoint is not framed"))?;
+            for frame in frames.frames() {
+                named(frame, cut.epoch)?;
+            }
+        }
+        for group in cut.tail.iter().chain(&cut.drafts).chain(&cut.stranded) {
+            if merge::bytes::hex(&Sha256::digest(&group.payload)) != group.hash {
+                return Err(refused("a group hash does not match its payload"));
+            }
+            named(&group.payload, group.epoch)?;
         }
         if Self::fold(cut.kind, cut.checkpoint.as_ref(), &cut.tail)? != cut.state {
             return Err(refused("state is not the fold of its history"));
@@ -268,6 +272,15 @@ impl FieldCut {
             bytes: Some(self.state.clone()),
         }
     }
+}
+
+/// A canonical group that names `epoch`.
+fn named(frame: &[u8], epoch: i64) -> Result<(), StorageError> {
+    let group = merge::decode_group(frame).map_err(|_| refused("a group is not canonical"))?;
+    if group.epoch != epoch.to_string() {
+        return Err(refused("a group belongs to another epoch"));
+    }
+    Ok(())
 }
 
 fn cut_error(error: impl std::fmt::Display) -> StorageError {

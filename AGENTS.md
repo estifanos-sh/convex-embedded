@@ -154,7 +154,9 @@ error; it is separate from connection status. A rejected group is a `settled` ev
 `outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
 decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
-and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. Semantic
+and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A pulled
+checkpoint and tail are admitted only if every group names the change's epoch; any other is
+refused `foreignEpoch` before anything lands. Semantic
 applicability is not a settlement: an admitted operation that cannot render is inert with a
 typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.
@@ -164,12 +166,21 @@ committed local transition and cannot change it by throwing.
 
 Inventory and cut never mutate. `store.recovery().inventory().list` pages every merge field,
 at most 64 per page after an `InventoryCursor`, as its epoch, version, held flag, group counts
-by settlement (`pending`, `accepted`, `applied`, `rejected`), inert count, and one
-`FieldDisposition` — `unheld`, `rejected`, `pending`, or `settled`, the first that applies.
+by settlement (`pending`, `accepted`, `applied`, `rejected`), `stranded` and `expired` counts,
+inert count, and one `FieldDisposition` — `unheld`, `rejected`, `stranded`, `expired`,
+`pending`, or `settled`, the first that applies. Each draft class has one policy, in every
+fresh process alike: `rejected` (the deployment refused the group) is terminal — retained,
+never hydrated or pushed again; `stranded` (a group held at an epoch other than its field's,
+left behind when the field's epoch moved on) is terminal the same way; `expired` (a pending group
+whose push was queued longer than the deployment's replay window, `REPLAY_TTL_MS`) continues —
+the next push carries it as a fresh request, and its group identity makes a second delivery one
+contribution; `unheld` holds no history and exports nothing. A store whose active contract names
+another physical layout is `incompatible`: open refuses it with `IncompatibleStore` and leaves
+its files byte for byte, which are its export for the build whose layout it names.
 `store.recovery().cut().read(at)` takes one `FieldCut` of a held field inside one read
 transaction: the stored checkpoint, the acknowledged tail after it, the pending and rejected
 drafts beside them, the accepted clock, the `state` checkpoint the history folds to, and a
-`digest` over the rest. `FieldCut::decode` refuses a cut whose digest, hashes, settlements, group
+`digest` over the rest; groups at an ended epoch travel beside it as `stranded`. `FieldCut::decode` refuses a cut whose digest, hashes, settlements, group
 epochs, or state disagree with the history it carries. `store.recovery().cut().restore(at, cut)`
 reinstates only the cut's own field, only while that field is absent or still at the cut's epoch,
 through the ordinary `MergeRestore` commit and its checks; drafts are carried, never restored.

@@ -61,49 +61,7 @@ fn splice(field: &str, row: &str, index: i64, insert: &str) -> MergeOp {
 /// A row the deployment projected, so a restore has the durable provenance it requires; with a
 /// checkpoint, its body arrives as canonical history.
 fn pulled(store: &EmbeddedStore, row: &str, checkpoint: Option<&RemoteMergeCheckpoint>) -> String {
-    store
-        .remote()
-        .page()
-        .write(&RemotePageWrite {
-            subscription: format!(r#"issues:merge:{{"row":"{row}"}}"#),
-            members: vec![RemoteMember {
-                table: "issues".into(),
-                server_document_id: format!("server-{row}"),
-            }],
-            projections: vec![AuthoritativeRow {
-                table: "issues".into(),
-                local_document_id: None,
-                server_document_id: format!("server-{row}"),
-                plain_hash: format!("plain:{row}"),
-                projection_hash: format!("projection:{row}"),
-                current_root_id: None,
-                current_node_id: None,
-                row: Some(format!(
-                    r#"{{"_id":"server-{row}","_creationTime":1,"body":"","notes":""}}"#
-                )),
-                logical_clock: Some(1.0),
-                received_time: 10,
-            }],
-            merge: checkpoint
-                .map(|checkpoint| RemoteMergeChange {
-                    table: "issues".into(),
-                    document_id: format!("server-{row}"),
-                    field: "body".into(),
-                    kind: MergeFieldKind::Text,
-                    epoch: 1,
-                    checkpoint: Some(checkpoint.clone()),
-                    effects: Vec::new(),
-                    accepted_cursor: None,
-                    lazy: false,
-                })
-                .into_iter()
-                .collect(),
-            blobs: Vec::new(),
-            cursor: Some(format!("cursor:{row}")),
-            received_time: 10,
-            result: None,
-        })
-        .unwrap();
+    pull(store, row, checkpoint, &[]).unwrap();
     let page = store
         .doc()
         .page()
@@ -115,11 +73,63 @@ fn pulled(store: &EmbeddedStore, row: &str, checkpoint: Option<&RemoteMergeCheck
     parse_docs(&page)[0]["_id"].as_str().unwrap().to_owned()
 }
 
+fn pull(
+    store: &EmbeddedStore,
+    row: &str,
+    checkpoint: Option<&RemoteMergeCheckpoint>,
+    effects: &[RemoteMergeEffect],
+) -> Result<RemotePageWriteResult, StorageError> {
+    store.remote().page().write(&RemotePageWrite {
+        subscription: format!(r#"issues:merge:{{"row":"{row}"}}"#),
+        members: vec![RemoteMember {
+            table: "issues".into(),
+            server_document_id: format!("server-{row}"),
+        }],
+        projections: vec![AuthoritativeRow {
+            table: "issues".into(),
+            local_document_id: None,
+            server_document_id: format!("server-{row}"),
+            plain_hash: format!("plain:{row}"),
+            projection_hash: format!("projection:{row}"),
+            current_root_id: None,
+            current_node_id: None,
+            row: Some(format!(
+                r#"{{"_id":"server-{row}","_creationTime":1,"body":"","notes":""}}"#
+            )),
+            logical_clock: Some(1.0),
+            received_time: 10,
+        }],
+        merge: checkpoint
+            .map(|checkpoint| RemoteMergeChange {
+                table: "issues".into(),
+                document_id: format!("server-{row}"),
+                field: "body".into(),
+                kind: MergeFieldKind::Text,
+                epoch: 1,
+                checkpoint: Some(checkpoint.clone()),
+                effects: effects.to_vec(),
+                accepted_cursor: None,
+                lazy: false,
+            })
+            .into_iter()
+            .collect(),
+        blobs: Vec::new(),
+        cursor: Some(format!("cursor:{row}")),
+        received_time: 10,
+        result: None,
+    })
+}
+
 /// What a deployment would fold a body of `text` to at epoch 1: another store's materialization
 /// of it, carried into that epoch.
-fn folded(text: &str) -> RemoteMergeCheckpoint {
+fn store_named_origin() -> EmbeddedStore {
     let origin = store("recovery_origin.db");
     create(&origin, "o");
+    origin
+}
+
+fn folded(text: &str) -> RemoteMergeCheckpoint {
+    let origin = store_named_origin();
     write(&origin, vec![splice("body", "o", 0, text)]);
     let body = origin
         .merge()
@@ -374,4 +384,301 @@ fn the_inventory_pages_every_field_with_its_settlements_and_mutates_nothing() {
         again.entries, seen,
         "listing twice reports the same unchanged fields"
     );
+}
+
+/// A pulled checkpoint and tail stand on the manifest's epoch: a group naming another one is
+/// refused before anything lands, however well its hash matches its bytes.
+#[test]
+fn a_pull_refuses_a_checkpoint_or_tail_whose_groups_name_another_epoch() {
+    let store = store("recovery_foreign_epoch.db");
+    let origin = store_named_origin();
+    write(&origin, vec![splice("body", "o", 0, "epoch zero")]);
+    let body = origin
+        .merge()
+        .materialization()
+        .read("issues", "o", &[])
+        .unwrap()
+        .into_iter()
+        .find(|value| value.field == "body")
+        .unwrap();
+    let foreign = RemoteMergeCheckpoint {
+        hash: body.hash.clone(),
+        bytes: body.bytes.clone(),
+        through_cursor: None,
+    };
+    let refused = pull(&store, "a", Some(&foreign), &[]).unwrap_err();
+    assert!(refused.to_string().contains("foreignEpoch"), "{refused}");
+    assert!(store
+        .recovery()
+        .inventory()
+        .list(None, 64)
+        .unwrap()
+        .entries
+        .is_empty());
+
+    let frame = merge::checkpoint::Checkpoint::decode(&body.bytes)
+        .unwrap()
+        .frames()[0]
+        .to_vec();
+    let effect = RemoteMergeEffect {
+        effect_id: "foreign".into(),
+        cursor: "cursor:1".into(),
+        hash: merge::bytes::hex(&Sha256::digest(&frame)),
+        payload: frame,
+    };
+    let refused = pull(&store, "a", Some(&folded("x")), &[effect]).unwrap_err();
+    assert!(refused.to_string().contains("foreignEpoch"), "{refused}");
+    assert!(store
+        .recovery()
+        .inventory()
+        .list(None, 64)
+        .unwrap()
+        .entries
+        .is_empty());
+}
+
+fn reopen(path: &std::path::Path) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    store
+}
+
+fn only(store: &EmbeddedStore) -> FieldInventory {
+    let mut page = store.recovery().inventory().list(None, 64).unwrap();
+    page.entries.retain(|entry| entry.field == "body");
+    assert_eq!(page.entries.len(), 1, "{:?}", page.entries);
+    page.entries.remove(0)
+}
+
+/// A draft class holds across a fresh process: the inventory reports it and an export carries it,
+/// and neither changes anything the next inventory would see.
+fn survives(path: &std::path::Path, class: FieldDisposition) -> (FieldInventory, Option<FieldCut>) {
+    let store = reopen(path);
+    let entry = only(&store);
+    assert_eq!(entry.disposition, class, "{entry:?}");
+    let at = FieldAt::new("issues", &entry.row_id, "body");
+    let cut = store
+        .recovery()
+        .cut()
+        .read(&at)
+        .ok()
+        .map(|cut| FieldCut::decode(&cut.encode()).unwrap());
+    assert_eq!(
+        only(&store),
+        entry,
+        "inventory and export leave the store as they found it"
+    );
+    (entry, cut)
+}
+
+fn pushed(store: &EmbeddedStore, row: &str, mutation: &str, now_ms: i64) -> CommitResult {
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![splice("body", row, 1, "!")],
+                ..WriteBatch::default()
+            },
+            &terminal_options(
+                MutationCall {
+                    args: "{}".into(),
+                    mutation_id: mutation.into(),
+                    name: "issues:edit".into(),
+                },
+                "null",
+                false,
+                Some((
+                    format!(r#"{{"mutationId":"{mutation}","commitSeq":0,"merge":[]}}"#),
+                    now_ms,
+                )),
+            ),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_rejected_draft_survives_reopen_and_exports_as_a_terminal_draft() {
+    let path = tmp_path("recovery_rejected.db");
+    {
+        let store = reopen(&path);
+        let row = pulled(&store, "a", Some(&folded("x")));
+        let committed = pushed(&store, &row, "m-rejected", wall());
+        store
+            .remote()
+            .settlement()
+            .write(&RemoteSettlementWrite {
+                mutation_id: "m-rejected".into(),
+                expected_commit_seq: committed.commit_seq,
+                now_ms: wall(),
+                outcome: RemoteSettlementOutcome::Rejected {
+                    schedules: Vec::new(),
+                    targets: Vec::new(),
+                    projections: Vec::new(),
+                },
+            })
+            .unwrap();
+    }
+    let (entry, cut) = survives(&path, FieldDisposition::Rejected);
+    assert_eq!(entry.groups.rejected, 1);
+    let cut = cut.expect("a rejected draft is exportable");
+    assert!(cut.drafts.iter().any(|group| group.status == "rejected"));
+}
+
+#[test]
+fn an_expired_draft_survives_reopen_and_exports_as_a_pending_draft() {
+    let path = tmp_path("recovery_expired.db");
+    {
+        let store = reopen(&path);
+        let row = pulled(&store, "a", Some(&folded("x")));
+        pushed(&store, &row, "m-expired", wall() - 3_600_000);
+    }
+    let (entry, cut) = survives(&path, FieldDisposition::Expired);
+    assert_eq!((entry.expired, entry.groups.pending), (1, 1));
+    assert!(cut
+        .expect("an expired draft is exportable")
+        .drafts
+        .iter()
+        .any(|group| group.status == "pending"));
+
+    let fresh = tmp_path("recovery_unexpired.db");
+    {
+        let store = reopen(&fresh);
+        let row = pulled(&store, "a", Some(&folded("x")));
+        pushed(&store, &row, "m-fresh", wall());
+    }
+    survives(&fresh, FieldDisposition::Pending);
+}
+
+#[test]
+fn a_stranded_draft_survives_reopen_and_exports_beside_its_ended_epoch() {
+    let path = tmp_path("recovery_stranded.db");
+    {
+        let store = reopen(&path);
+        let row = pulled(&store, "a", Some(&folded("hello")));
+        write(&store, vec![splice("body", &row, 5, " world")]);
+        let at = FieldAt::new("issues", &row, "body");
+        let cut = store.recovery().cut().read(&at).unwrap();
+        store.recovery().cut().restore(&at, &cut).unwrap();
+    }
+    let (entry, cut) = survives(&path, FieldDisposition::Stranded);
+    assert_eq!(entry.stranded, 1);
+    let cut = cut.expect("a stranded draft is exportable");
+    assert_eq!(cut.stranded.len(), 1);
+    assert!(cut.stranded[0].epoch < cut.epoch);
+}
+
+#[test]
+fn an_unheld_field_survives_reopen_inventoried_and_refuses_an_export_it_cannot_make() {
+    let path = tmp_path("recovery_unheld.db");
+    {
+        let store = reopen(&path);
+        let mut lazy = RemotePageWrite {
+            subscription: "issues:list:{}".into(),
+            members: Vec::new(),
+            projections: Vec::new(),
+            merge: Vec::new(),
+            blobs: Vec::new(),
+            cursor: None,
+            received_time: 10,
+            result: None,
+        };
+        pull(&store, "a", None, &[]).unwrap();
+        lazy.merge = vec![RemoteMergeChange {
+            table: "issues".into(),
+            document_id: "server-a".into(),
+            field: "body".into(),
+            kind: MergeFieldKind::Text,
+            epoch: 1,
+            checkpoint: None,
+            effects: Vec::new(),
+            accepted_cursor: None,
+            lazy: true,
+        }];
+        lazy.members = vec![RemoteMember {
+            table: "issues".into(),
+            server_document_id: "server-a".into(),
+        }];
+        lazy.cursor = Some("cursor:lazy".into());
+        store.remote().page().write(&lazy).unwrap();
+    }
+    let (entry, cut) = survives(&path, FieldDisposition::Unheld);
+    assert!(!entry.held);
+    assert!(
+        cut.is_none(),
+        "a field whose history is not held has nothing to export"
+    );
+}
+
+/// A store written under another physical layout is refused at open, byte for byte as it was, in
+/// every fresh process: its files are its export, for the build whose layout it names.
+#[test]
+fn a_store_under_a_rotated_layout_contract_is_refused_and_preserved_across_reopens() {
+    let path = tmp_path("recovery_layout.db");
+    {
+        let store = reopen(&path);
+        let row = pulled(&store, "a", Some(&folded("x")));
+        write(&store, vec![splice("body", &row, 1, "!")]);
+    }
+    {
+        let io: Arc<dyn turso_core::IO> = Arc::new(turso_core::PlatformIO::new().unwrap());
+        let db = turso_core::Database::open_file_with_flags(
+            io,
+            path.to_str().unwrap(),
+            turso_core::OpenFlags::Create,
+            turso_core::DatabaseOpts::new(),
+            None,
+        )
+        .unwrap();
+        let connection = db.connect().unwrap();
+        let mut statement = connection
+            .query("SELECT value FROM __embedded_bootstrap WHERE key = 'active_contract'")
+            .unwrap()
+            .unwrap();
+        let rows = statement.run_collect_rows().unwrap();
+        let turso_core::Value::Blob(bytes) = &rows[0][0] else {
+            panic!("the active contract is a blob");
+        };
+        let mut contract: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        contract["bootstrapLayoutHash"] = serde_json::json!("0".repeat(64));
+        let rotated = merge::bytes::hex(&serde_json::to_vec(&contract).unwrap());
+        connection
+            .execute(format!(
+                "UPDATE __embedded_bootstrap SET value = X'{rotated}' WHERE key = 'active_contract'"
+            ))
+            .unwrap();
+        connection
+            .checkpoint(turso_core::CheckpointMode::Truncate {
+                upper_bound_inclusive: None,
+            })
+            .unwrap();
+    }
+    let files = || {
+        ["", "-wal"]
+            .map(|suffix| std::fs::read(format!("{}{suffix}", path.display())).unwrap_or_default())
+    };
+    let before = files();
+    for _ in 0..2 {
+        let refused = EmbeddedStore::open(path.to_str().unwrap(), "", "")
+            .err()
+            .expect("a store under another layout is refused");
+        assert!(
+            matches!(refused, StorageError::IncompatibleStore(_)),
+            "{refused}"
+        );
+        assert!(refused.to_string().contains("preserved"), "{refused}");
+        assert_eq!(
+            files(),
+            before,
+            "the refused store is preserved byte for byte"
+        );
+    }
+}
+
+fn wall() -> i64 {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a wall time in ms fits an i64"
+    )]
+    let ms = wall_ms().unwrap() as i64;
+    ms
 }

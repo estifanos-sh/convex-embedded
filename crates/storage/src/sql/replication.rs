@@ -72,6 +72,9 @@ pub(crate) const READ_REMOTE_PUSH_ENVELOPES: &str = "\
 SELECT \"watermark\", \"cursor\", \"commit_seq\" FROM \"__embedded_remote\" WHERE \
 \"identity_key\" = ? AND \"watermark\" >= ? AND \"watermark\" < ? AND \"cursor\" IS NOT NULL \
 ORDER BY \"commit_seq\" ASC, \"watermark\" ASC";
+pub(crate) const READ_REMOTE_PUSH_ENVELOPE_TIMES: &str = "\
+SELECT \"cursor\", \"updated_time_ms\" FROM \"__embedded_remote\" WHERE \"identity_key\" = ? \
+AND \"watermark\" >= ? AND \"watermark\" < ? AND \"cursor\" IS NOT NULL";
 pub(crate) const READ_REMOTE_PENDING: &str = "\
 SELECT COUNT(*) FROM \"__embedded_remote\" WHERE \"identity_key\" = ? AND \"watermark\" >= ? \
 AND \"watermark\" < ? AND \"cursor\" IS NOT NULL";
