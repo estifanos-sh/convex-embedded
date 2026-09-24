@@ -28,6 +28,14 @@ import { ACTOR, OTHER, frame, holds, ladder, operationId } from "../testkit/merg
 import { mergeFixtures, readMergeFixture } from "../testkit/merge/fixture";
 import type { Scenario } from "../../src/merge/model";
 import { State } from "../../src/merge/state";
+import { emptyMergeValue } from "../../src/schema/field";
+import { Value as RuntimeValue } from "../../src/runtime/value";
+import {
+  applicationJson,
+  treeScenario,
+  treeSummary,
+  type ProjectionCase,
+} from "../testkit/merge/projection";
 import { at, bytes, fields, first, forged, last } from "../testkit/value";
 
 const schema: StoreSchema = {
@@ -2605,7 +2613,16 @@ type CaseFrames = {
   readonly field: FieldKind;
   readonly groups: readonly string[];
   readonly expected: Record<string, unknown>;
+  /** Each symbolic container's production key; the field's root is `""`. */
+  readonly containers: Record<string, string>;
 };
+
+/**
+ * The path from a field's projected value to one of its containers: the root is the value itself,
+ * and a fixture root that had to live inside a document is published at the document's `root` key.
+ */
+const containerValue = (projected: unknown, production: string): unknown =>
+  production === "" ? projected : (projected as Record<string, unknown>).root;
 
 /**
  * One harness over every engine path. Each semantic case is rendered by the TypeScript `State` from
@@ -2660,6 +2677,109 @@ describe("protocol equivalence", () => {
   });
 });
 
+describe("projection and observation", () => {
+  const frames = readMergeFixture<Record<string, CaseFrames>>("cases-frames.json");
+  const projections = mergeFixtures("projection").flatMap(
+    (path) => readMergeFixture<{ cases: ProjectionCase[] }>(path).cases,
+  );
+
+  test.each(projections.map((projection) => [projection.name, projection] as const))(
+    "projection: %s",
+    async (_, projection) => {
+      if (projection.type === "generatedTree") {
+        const scenario = treeScenario(projection.depth, projection.operationsPerGroup);
+        const materialized = new State(scenario).materialize(scenario.deliveries[0]!);
+        const { renderedDepth, ...leaf } = projection.expected;
+        expect(treeSummary(materialized.project("generated"))).toEqual({
+          depth: renderedDepth,
+          ...leaf,
+        });
+        return;
+      }
+      const scenario = readMergeFixture<Scenario & { readonly deliveries: readonly string[][] }>(
+        projection.scenario,
+      );
+      expect(scenario.containers.map(({ id }) => id)).toEqual([projection.containerId]);
+      const encoded = (value: unknown) =>
+        projection.encoding === "convexJson" ? applicationJson(value) : value;
+      const owned = (value: unknown, where: string) => {
+        for (const key of projection.ownKeys ?? []) {
+          expect(Object.getPrototypeOf(value), where).toBe(Object.prototype);
+          expect(Object.hasOwn(value as object, key), `${where} ${key}`).toBe(true);
+        }
+      };
+      for (const delivery of scenario.deliveries) {
+        const projected = new State(scenario).materialize(delivery).project(projection.containerId);
+        owned(projected, "symbolic");
+        expect(encoded(projected), `symbolic ${delivery.join(",")}`).toEqual(projection.expected);
+      }
+      const production = at(frames, projection.scenario.slice("cases/".length)) as CaseFrames;
+      const container = at(production.containers, projection.containerId) as string;
+      const { store, handle, hosted, rowId } = await deliverEverywhere(
+        production.field,
+        production.groups,
+        `projection_${projection.containerId}`,
+        BigInt(scenario.epoch),
+      );
+      const component = containerValue(hosted.materialize(production.field), container);
+      const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
+      const device = containerValue(row[production.field], container);
+      owned(component, "hosted");
+      owned(device, "device");
+      // Tree identities travel as production identities: the actor's name as sixteen bytes and
+      // its counters numbered from zero. Spelled back, the value is the symbolic one.
+      const symbolic = (actor: string, counter: string, ordinal: string): string => {
+        const name = Buffer.from(actor, "hex").toString("latin1").replace(/\0+$/, "");
+        const counters = [
+          ...new Set(
+            scenario.groups
+              .filter((group) => group.actorId === name)
+              .map((group) => BigInt(group.counter)),
+          ),
+        ].sort((left, right) => (left < right ? -1 : 1));
+        return `${name}:${counters[Number(counter)]}:${ordinal}`;
+      };
+      const identities = (value: unknown): unknown =>
+        JSON.parse(
+          JSON.stringify(value).replaceAll(
+            /"([0-9a-f]{32}):(\d+):(\d+)"/g,
+            (_, actor: string, counter: string, ordinal: string) =>
+              `"${symbolic(actor, counter, ordinal)}"`,
+          ),
+        );
+      expect(identities(encoded(component)), "hosted").toEqual(projection.expected);
+      expect(RuntimeValue.convexJson(device), "device").toEqual(RuntimeValue.convexJson(component));
+      await handle.close();
+      await store.close();
+    },
+  );
+
+  // The observation vectors' frame is the one production encoding of a semantic group (held to it
+  // by `tests/unit/merge/observation.ts`); the component and the device must render it alike.
+  test.each(
+    readMergeFixture<{ cases: { name: string; kind: "doc"; expectedGroupHex: string }[] }>(
+      "observation/cases.json",
+    ).cases.map((vector) => [vector.name, vector] as const),
+  )("observation: %s", async (_, vector) => {
+    const { store, handle, hosted, rowId, refused } = await deliverEverywhere(
+      vector.kind,
+      [vector.expectedGroupHex],
+      "observation",
+    );
+    // The vector's group is counter 1 with no counter 0 before it, so admission refuses it
+    // (`actorChain`); the Rust engine renders it unadmitted in `crates/merge/tests/observation.rs`.
+    expect(refused.device).toEqual(refused.hosted);
+    const row = (await store.doc.read("roots", rowId)) as Record<string, unknown>;
+    // Nothing was admitted, so the device row still holds no field state: this raw row was
+    // written without the empty value an insert through the runtime fills in.
+    expect(row[vector.kind] ?? emptyMergeValue(vector.kind), "device").toEqual(
+      hosted.materialize(vector.kind),
+    );
+    await handle.close();
+    await store.close();
+  });
+});
+
 describe("object keys are data", () => {
   // `cell/projection-values` assigns an object whose keys are `__proto__`, `constructor` and
   // `prototype`, and one nesting an object under `__proto__`. Every path must hold them as own
@@ -2695,16 +2815,21 @@ describe("object keys are data", () => {
     await store.close();
   });
 
-  test("a stored document keeps prototype-named keys through write, cache and read", async () => {
-    const store = await open(tmp("native_own_keys_doc.db"));
-    await store.setup(cacheSchema);
+  test("a stored document keeps prototype-named keys through write, reopen and read", async () => {
+    const path = tmp("native_own_keys_doc.db");
+    const writer = await open(path);
+    await writer.setup(cacheSchema);
     const data = JSON.parse(
       '{"title":"t","status":"s","__proto__":{"polluted":true},"constructor":"c","prototype":"p"}',
     ) as Record<string, unknown>;
-    await store.commit({
+    await writer.commit({
       docWrites: [{ table: "issues", id: "own", data, cols: {}, creationTime: 1 }],
       deletes: [],
     });
+    await writer.close();
+    // A fresh store has no write cache: the read decodes the bytes storage kept.
+    const store = await open(path);
+    await store.setup(cacheSchema);
     const read = (await store.doc.read("issues", "own")) as Record<string, unknown>;
     expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
     expect(Object.getOwnPropertyDescriptor(read, "__proto__")?.value).toEqual({ polluted: true });

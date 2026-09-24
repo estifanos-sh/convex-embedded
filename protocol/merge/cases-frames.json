@@ -1,5 +1,8 @@
 {
   "cell/all-canonical.json": {
+    "containers": {
+      "value": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "assigned": true,
@@ -76,6 +79,9 @@
     ]
   },
   "cell/concurrent.json": {
+    "containers": {
+      "status": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "assigned": true,
@@ -94,6 +100,9 @@
     ]
   },
   "cell/height-dominates.json": {
+    "containers": {
+      "status": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "assigned": true,
@@ -113,6 +122,9 @@
     ]
   },
   "cell/hidden-winner-falls-back.json": {
+    "containers": {
+      "status": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "assigned": true,
@@ -132,6 +144,9 @@
     ]
   },
   "cell/projection-values.json": {
+    "containers": {
+      "value": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "assigned": true,
@@ -230,6 +245,10 @@
     ]
   },
   "container/composition.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "616c6963650000000000000000000000:0:0": {
         "kind": "text",
@@ -277,6 +296,11 @@
     ]
   },
   "container/editor-observation.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "alice:1:2": "616c6963650000000000000000000000:0:2",
+      "root": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -373,6 +397,11 @@
     ]
   },
   "container/nested-lifecycle.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "alice:2:0": "616c6963650000000000000000000000:1:0",
+      "page": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "616c6963650000000000000000000000:0:0": {
         "entries": [
@@ -431,6 +460,10 @@
     ]
   },
   "container/replacement.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "page": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -464,6 +497,10 @@
     ]
   },
   "container/retracted-owner-lifecycle.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "page": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -496,6 +533,9 @@
     ]
   },
   "count/exact.json": {
+    "containers": {
+      "count": ""
+    },
     "expected": {
       "": {
         "kind": "count",
@@ -509,6 +549,9 @@
     ]
   },
   "group/actor-scoped-visibility.json": {
+    "containers": {
+      "count": ""
+    },
     "expected": {
       "": {
         "kind": "count",
@@ -523,6 +566,11 @@
     ]
   },
   "group/atomic.json": {
+    "containers": {
+      "field": "",
+      "setup:1:0": "73657475700000000000000000000000:0:0",
+      "setup:1:2": "73657475700000000000000000000000:0:2"
+    },
     "expected": {
       "": {
         "entries": [
@@ -565,6 +613,9 @@
     ]
   },
   "group/counter-chain.json": {
+    "containers": {
+      "count": ""
+    },
     "expected": {
       "": {
         "kind": "count",
@@ -578,6 +629,9 @@
     ]
   },
   "group/dependency-withheld.json": {
+    "containers": {
+      "page": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -606,6 +660,9 @@
     ]
   },
   "group/foreign-epoch-withheld.json": {
+    "containers": {
+      "notes": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -621,6 +678,9 @@
     ]
   },
   "group/hidden-add-retraction.json": {
+    "containers": {
+      "set": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -641,6 +701,11 @@
     ]
   },
   "group/implicit-retraction-order.json": {
+    "containers": {
+      "field": "",
+      "setup:1:0": "73657475700000000000000000000000:0:0",
+      "setup:1:2": "73657475700000000000000000000000:0:2"
+    },
     "expected": {
       "": {
         "entries": [
@@ -687,6 +752,9 @@
     ]
   },
   "group/retraction-coverage-frozen.json": {
+    "containers": {
+      "set": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -707,6 +775,9 @@
     ]
   },
   "group/retraction-visibility-toggle.json": {
+    "containers": {
+      "set": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -722,6 +793,9 @@
     ]
   },
   "group/selective-visibility.json": {
+    "containers": {
+      "blocks": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "elements": [
@@ -746,6 +820,9 @@
     ]
   },
   "map/add-wins.json": {
+    "containers": {
+      "properties": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -768,6 +845,9 @@
     ]
   },
   "map/retract-all-active.json": {
+    "containers": {
+      "map": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -790,6 +870,9 @@
     ]
   },
   "map/retraction-coverage-frozen.json": {
+    "containers": {
+      "page": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -813,6 +896,9 @@
     ]
   },
   "map/retraction-selects-key.json": {
+    "containers": {
+      "properties": ""
+    },
     "expected": {
       "": {
         "entries": [
@@ -834,6 +920,9 @@
     ]
   },
   "sequence/concurrent-move-winner.json": {
+    "containers": {
+      "items": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "elements": [
@@ -879,6 +968,9 @@
     ]
   },
   "sequence/concurrent-siblings.json": {
+    "containers": {
+      "items": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "elements": [
@@ -930,6 +1022,9 @@
     ]
   },
   "sequence/move-retract.json": {
+    "containers": {
+      "blocks": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "elements": [
@@ -954,6 +1049,9 @@
     ]
   },
   "sequence/occupied-gap.json": {
+    "containers": {
+      "items": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "elements": [
@@ -991,6 +1089,11 @@
     ]
   },
   "sequence/retract-container-anchor.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "alice:3:0": "616c6963650000000000000000000000:2:0",
+      "list": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "616c6963650000000000000000000000:0:0": {
         "entries": [],
@@ -1032,6 +1135,9 @@
     ]
   },
   "set/add-wins.json": {
+    "containers": {
+      "tags": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -1051,6 +1157,9 @@
     ]
   },
   "set/concurrent-retractors.json": {
+    "containers": {
+      "tags": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -1066,6 +1175,9 @@
     ]
   },
   "set/escaped-member-identity.json": {
+    "containers": {
+      "tags": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -1092,6 +1204,9 @@
     ]
   },
   "set/retraction-selects-value.json": {
+    "containers": {
+      "tags": ""
+    },
     "expected": {
       "": {
         "kind": "set",
@@ -1110,6 +1225,11 @@
     ]
   },
   "set/transitive-retraction.json": {
+    "containers": {
+      "field": "",
+      "setup:1:0": "73657475700000000000000000000000:0:0",
+      "setup:1:2": "73657475700000000000000000000000:0:2"
+    },
     "expected": {
       "": {
         "entries": [
@@ -1150,6 +1270,9 @@
     ]
   },
   "text/marks-affinity.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1388,6 +1511,9 @@
     ]
   },
   "text/marks-author-retraction.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1426,6 +1552,9 @@
     ]
   },
   "text/marks-concurrent-visibility.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1478,6 +1607,11 @@
     ]
   },
   "text/marks-container-scope.json": {
+    "containers": {
+      "root": "",
+      "seed:1:0": "73656564000000000000000000000000:0:0",
+      "seed:1:2": "73656564000000000000000000000000:0:2"
+    },
     "expected": {
       "": {
         "entries": [
@@ -1574,6 +1708,9 @@
     ]
   },
   "text/marks-document-start.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1619,6 +1756,9 @@
     ]
   },
   "text/marks-generated-01.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1743,6 +1883,9 @@
     ]
   },
   "text/marks-generated-02.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1775,6 +1918,9 @@
     ]
   },
   "text/marks-generated-03.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1847,6 +1993,9 @@
     ]
   },
   "text/marks-generated-04.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1928,6 +2077,9 @@
     ]
   },
   "text/marks-generated-05.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -1962,6 +2114,9 @@
     ]
   },
   "text/marks-generated-06.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2000,6 +2155,9 @@
     ]
   },
   "text/marks-generated-07.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2057,6 +2215,9 @@
     ]
   },
   "text/marks-generated-08.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2088,6 +2249,9 @@
     ]
   },
   "text/marks-generated-09.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2160,6 +2324,9 @@
     ]
   },
   "text/marks-generated-10.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2251,6 +2418,9 @@
     ]
   },
   "text/marks-generated-11.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2337,6 +2507,9 @@
     ]
   },
   "text/marks-generated-12.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2454,6 +2627,9 @@
     ]
   },
   "text/marks-generated-13.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2555,6 +2731,9 @@
     ]
   },
   "text/marks-generated-14.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2590,6 +2769,9 @@
     ]
   },
   "text/marks-generated-15.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2657,6 +2839,9 @@
     ]
   },
   "text/marks-generated-16.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2691,6 +2876,9 @@
     "inadmissible": "actorChain"
   },
   "text/marks.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2715,6 +2903,9 @@
     ]
   },
   "text/occupied-gap.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2734,6 +2925,9 @@
     ]
   },
   "text/seek-generated-01.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2773,6 +2967,9 @@
     ]
   },
   "text/seek-generated-02.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2810,6 +3007,9 @@
     ]
   },
   "text/seek-generated-03.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2843,6 +3043,9 @@
     ]
   },
   "text/seek-generated-04.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2888,6 +3091,9 @@
     ]
   },
   "text/seek-generated-05.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2940,6 +3146,9 @@
     ]
   },
   "text/seek-generated-06.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -2979,6 +3188,9 @@
     ]
   },
   "text/seek-generated-07.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3033,6 +3245,9 @@
     ]
   },
   "text/seek-generated-08.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3084,6 +3299,9 @@
     ]
   },
   "text/seek-generated-09.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3127,6 +3345,9 @@
     ]
   },
   "text/seek-generated-10.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3166,6 +3387,9 @@
     ]
   },
   "text/seek-generated-11.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3203,6 +3427,9 @@
     ]
   },
   "text/seek-generated-12.json": {
+    "containers": {
+      "tx": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3240,6 +3467,9 @@
     ]
   },
   "text/unicode.json": {
+    "containers": {
+      "body": ""
+    },
     "expected": {
       "": {
         "kind": "text",
@@ -3258,6 +3488,9 @@
     ]
   },
   "tree/atomic-rotation.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3290,6 +3523,9 @@
     ]
   },
   "tree/concurrent-move-winner.json": {
+    "containers": {
+      "tree": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3341,6 +3577,9 @@
     ]
   },
   "tree/concurrent-siblings.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3398,6 +3637,9 @@
     ]
   },
   "tree/cycle-hidden-move.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3432,6 +3674,9 @@
     ]
   },
   "tree/cycle.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3465,6 +3710,9 @@
     ]
   },
   "tree/losing-anchor.json": {
+    "containers": {
+      "tree": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3507,6 +3755,9 @@
     ]
   },
   "tree/move-retract.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3539,6 +3790,9 @@
     ]
   },
   "tree/occupied-gap.json": {
+    "containers": {
+      "tree": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3588,6 +3842,11 @@
     ]
   },
   "tree/retract-container-anchor.json": {
+    "containers": {
+      "alice:1:0": "616c6963650000000000000000000000:0:0",
+      "alice:3:0": "616c6963650000000000000000000000:2:0",
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "616c6963650000000000000000000000:0:0": {
         "entries": [],
@@ -3631,6 +3890,9 @@
     ]
   },
   "tree/retract-descendant.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3663,6 +3925,9 @@
     ]
   },
   "tree/three-cycle-suppressed-anchor.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",
@@ -3716,6 +3981,9 @@
     ]
   },
   "tree/two-disjoint-cycles.json": {
+    "containers": {
+      "outline": "66697874757265000000000000000000:0:0"
+    },
     "expected": {
       "66697874757265000000000000000000:0:0": {
         "kind": "tree",

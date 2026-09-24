@@ -800,9 +800,11 @@ fn cases() -> Value {
                 .expect("expected table")
                 .clone();
             let state = expected.remove(&fixture_root).expect("root state");
-            expected.insert(held, state);
+            expected.insert(held.clone(), state);
             let names = actors(&case);
             let numbered = counters(&case);
+            let symbolic = case["expected"].as_object().expect("expected table");
+            let mut containers = serde_json::Map::new();
             let expected = expected
                 .into_iter()
                 .map(|(container, state)| {
@@ -810,8 +812,19 @@ fn cases() -> Value {
                     rewrite(&mut key, &names, &numbered);
                     (key.as_str().expect("key").to_owned(), state)
                 })
-                .collect();
+                .collect::<serde_json::Map<_, _>>();
+            for id in symbolic.keys() {
+                let production = if *id == fixture_root {
+                    held.clone()
+                } else {
+                    let mut key = Value::String(id.clone());
+                    rewrite(&mut key, &names, &numbered);
+                    key.as_str().expect("key").to_owned()
+                };
+                containers.insert(id.clone(), Value::String(production));
+            }
             frames["expected"] = Value::Object(expected);
+            frames["containers"] = Value::Object(containers);
         }
         all.insert(name, frames);
     }
