@@ -168,7 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 replayId: string;
                 replicaId: string;
                 runtime: {
-                  contractId: "sha256:b5f9512c9719518b99369be81fcd758fae04d164f92c9d151a79ed3e97cb4035";
+                  contractId: "sha256:54eaeb1412911271213645bb017a09b4344cec10e55a82d4e512acfe485d67b4";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -243,7 +243,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   | { content: "deleted"; rowId: string; table: string }
                 >;
                 runtime: {
-                  contractId: "sha256:b5f9512c9719518b99369be81fcd758fae04d164f92c9d151a79ed3e97cb4035";
+                  contractId: "sha256:54eaeb1412911271213645bb017a09b4344cec10e55a82d4e512acfe485d67b4";
                   moduleGraphHash: string;
                   schemaHash: string;
                 };
@@ -527,6 +527,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{ rowId: string; table: string; values: any }>,
         Name
       >;
+      orphans: FunctionReference<
+        "mutation",
+        "internal",
+        { cursor: string | null; limit: number },
+        { cursor: string | null; deleted: number; isDone: boolean },
+        Name
+      >;
       progress: FunctionReference<
         "mutation",
         "internal",
@@ -547,7 +554,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             table: string;
           }>;
           runtime: {
-            contractId: "sha256:b5f9512c9719518b99369be81fcd758fae04d164f92c9d151a79ed3e97cb4035";
+            contractId: "sha256:54eaeb1412911271213645bb017a09b4344cec10e55a82d4e512acfe485d67b4";
             moduleGraphHash: string;
             schemaHash: string;
           };
@@ -596,6 +603,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { holdId: string },
+        null,
+        Name
+      >;
+      schedule: FunctionReference<
+        "mutation",
+        "internal",
+        { fieldId: string; limit: number },
         null,
         Name
       >;

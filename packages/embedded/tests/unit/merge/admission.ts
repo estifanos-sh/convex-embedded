@@ -277,7 +277,7 @@ const paths: readonly Path[] = [
           .transaction(() =>
             fn.invoke(
               revisionRestore,
-              { db: store.db },
+              { db: store.db, scheduler: { runAfter: async () => undefined } },
               { table: "documents", rowId: "documents:1", revId: text(at(revision, "revId")) },
             ),
           )

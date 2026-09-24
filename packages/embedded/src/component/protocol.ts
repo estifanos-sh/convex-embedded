@@ -20,6 +20,7 @@ import {
   rowInputValidator,
   runtimeValidator,
   settlementValidator,
+  sweptValidator,
 } from "./model";
 import { Pull } from "./pull";
 import { Retention } from "./retention";
@@ -83,6 +84,30 @@ export const collect = mutation({
   args: { fieldId: v.id("fields"), limit: v.number() },
   returns: collectedValidator,
   handler: (ctx, args) => new Retention(ctx).collect(args.fieldId, args.limit),
+});
+
+export const schedule = mutation({
+  args: { fieldId: v.id("fields"), limit: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Retention(ctx).schedule(args.fieldId, args.limit);
+    return null;
+  },
+});
+
+export const collectPass = internalMutation({
+  args: { fieldId: v.id("fields") },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await new Retention(ctx).pass(args.fieldId);
+    return null;
+  },
+});
+
+export const orphans = mutation({
+  args: { cursor: v.union(v.string(), v.null()), limit: v.number() },
+  returns: sweptValidator,
+  handler: (ctx, args) => new Retention(ctx).orphans(args.cursor, args.limit),
 });
 
 export const pull = query({

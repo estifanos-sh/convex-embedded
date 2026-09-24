@@ -134,7 +134,7 @@ class Host {
       .transaction(() =>
         fn.invoke(
           revisionRestore,
-          { db: this.store.db },
+          { db: this.store.db, scheduler: { runAfter: async () => undefined } },
           { table: "documents", rowId: "documents:1", revId },
         ),
       )

@@ -127,6 +127,9 @@ import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 
+/** Restores schedule their field's collection; these tests run no scheduled work. */
+const scheduler = { runAfter: async () => undefined };
+
 type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
 function blobRow(blob: string | Blob): Row {
   const value = typeof blob === "string" ? { _id: blob } : blob;
@@ -256,7 +259,7 @@ describe("merge maintenance", () => {
     expect(store.table("chunks")).toHaveLength(1);
 
     await expect(fn.invoke(revisionGet, { db: store.db }, target)).resolves.toBeNull();
-    await expect(fn.invoke(revisionRestore, { db: store.db }, target)).rejects.toThrow(
+    await expect(fn.invoke(revisionRestore, { db: store.db, scheduler }, target)).rejects.toThrow(
       "Revision not found.",
     );
 
@@ -362,7 +365,7 @@ describe("merge maintenance", () => {
     // revision's own parent rather than recording an edge that could close a cycle.
     const restored = await fn.invoke(
       revisionRestore,
-      { db },
+      { db, scheduler },
       { table: "documents", rowId: "documents:1", revId: "revision:1" },
     );
     // One read for the revision itself plus at most MAX_LINEAGE ancestors.
@@ -458,7 +461,7 @@ describe("merge maintenance", () => {
     await expect(
       fn.invoke(
         revisionRestore,
-        { db: store.db },
+        { db: store.db, scheduler },
         { table: "documents", rowId: "documents:1", revId: "revision:1" },
       ),
     ).resolves.toMatchObject({ revId: "revision:1", status: "active" });
@@ -483,6 +486,8 @@ describe("merge maintenance", () => {
           finalKey: expect.any(String),
         },
       },
+      // The epoch this restore closed is scheduled for collection, which removes nothing now.
+      { table: "passes", value: { fieldId: "field:1", limit: 256 } },
       // The restored frames are carried into the new epoch, so the checkpoint is a new blob.
       { table: "blobs", value: expect.objectContaining({ hash: carriedHash }) },
       {

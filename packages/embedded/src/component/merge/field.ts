@@ -193,9 +193,12 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       clock: args.clock,
     });
     // A superseded checkpoint someone still reads stays for collection to take once released.
-    if (current && !(await new Retention(this.ctx).protects(current))) {
+    const retention = new Retention(this.ctx);
+    if (current && !(await retention.protects(current))) {
       const superseded = await this.ctx.db.get("blobs", current.blobId);
       await this.checkpointRemove(current, (superseded?.chunks ?? 0) + 2);
+    } else if (current) {
+      await retention.schedule(field._id);
     }
   }
 

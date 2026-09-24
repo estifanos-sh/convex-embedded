@@ -1,14 +1,19 @@
 import type { Infer } from "convex/values";
 
+import { internal } from "./_generated/api";
 import { Effects } from "./merge/effect";
 import { Fields } from "./merge/field";
-import type { collectedValidator, retentionReasonValidator } from "./model";
+import type { collectedValidator, retentionReasonValidator, sweptValidator } from "./model";
 import type { Doc, Id, MutationCtx } from "./server";
 import { read as readTime } from "./time";
 
 type Reason = Infer<typeof retentionReasonValidator>;
 type Collected = Infer<typeof collectedValidator>;
 type Hold = Doc<"holds">;
+type Swept = Infer<typeof sweptValidator>;
+
+/** Rows one scheduled collection pass deletes before it reschedules itself. */
+export const COLLECT_SLICE = 256;
 
 /**
  * The retention floor of hosted merge history. A field's current epoch and its latest checkpoint
@@ -37,8 +42,112 @@ export class Retention {
     return await this.ctx.db.insert("holds", { ...held, expiresAt: readTime() + ttlMs });
   }
 
+  /** Release a hold; what it kept back becomes collectable, so its field's pass is scheduled. */
   async release(holdId: Id<"holds">): Promise<void> {
-    if (await this.ctx.db.get("holds", holdId)) await this.ctx.db.delete("holds", holdId);
+    const hold = await this.ctx.db.get("holds", holdId);
+    if (hold === null) return;
+    await this.ctx.db.delete("holds", holdId);
+    await this.schedule(hold.fieldId);
+  }
+
+  /**
+   * Schedule one field's collection pass unless one is already in flight. The marker is read and
+   * written in this transaction, so two schedules racing on one field serialize and one of them
+   * finds the other's marker.
+   */
+  async schedule(fieldId: Id<"fields">, limit = COLLECT_SLICE): Promise<void> {
+    const running = await this.ctx.db
+      .query("passes")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
+      .first();
+    if (running !== null) return;
+    await this.ctx.db.insert("passes", { fieldId, limit });
+    await this.ctx.scheduler.runAfter(0, internal.protocol.collectPass, { fieldId });
+  }
+
+  /** One bounded step of a field's scheduled pass: reschedule until nothing is left to collect. */
+  async pass(fieldId: Id<"fields">): Promise<void> {
+    const marker = await this.ctx.db
+      .query("passes")
+      .withIndex("by_fieldid", (q) => q.eq("fieldId", fieldId))
+      .first();
+    if (marker === null) return;
+    const collected = await this.collect(fieldId, marker.limit);
+    if (!collected.isDone && collected.deleted > 0) {
+      await this.ctx.scheduler.runAfter(0, internal.protocol.collectPass, { fieldId });
+      return;
+    }
+    await this.ctx.db.delete("passes", marker._id);
+  }
+
+  /**
+   * Delete blobs no checkpoint or snapshot names, then chunks whose blob row is gone, at most
+   * `limit` rows a call. A blob a hold protects is named by the checkpoint the hold names, so it is
+   * never an orphan. The cursor names the phase and the creation time swept through; a blob whose
+   * chunks outlast one call is revisited, since its row goes first and its chunks are then found by
+   * the chunk phase.
+   */
+  async orphans(cursor: string | null, limit: number): Promise<Swept> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 4096) {
+      throw new Error("An orphan sweep limit must be an integer from 1 to 4096.");
+    }
+    const [phase, after] = Retention.#cursor(cursor);
+    let budget = limit;
+    if (phase === "blobs") {
+      const page = await this.ctx.db
+        .query("blobs")
+        .withIndex("by_creation_time", (q) => q.gt("_creationTime", after))
+        .take(limit);
+      let through = after;
+      for (const blob of page) {
+        if (budget <= 0)
+          return { deleted: limit - budget, isDone: false, cursor: `blobs:${through}` };
+        const [checkpoint, snapshot] = await Promise.all([
+          this.ctx.db
+            .query("checkpoints")
+            .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
+            .first(),
+          this.ctx.db
+            .query("snapshots")
+            .withIndex("by_blobid", (q) => q.eq("blobId", blob._id))
+            .first(),
+        ]);
+        if (checkpoint === null && snapshot === null) {
+          await this.ctx.db.delete("blobs", blob._id);
+          budget -= 1;
+        }
+        through = blob._creationTime;
+      }
+      if (page.length === limit) {
+        return { deleted: limit - budget, isDone: false, cursor: `blobs:${through}` };
+      }
+      return { deleted: limit - budget, isDone: false, cursor: "chunks:0" };
+    }
+    const page = await this.ctx.db
+      .query("chunks")
+      .withIndex("by_creation_time", (q) => q.gt("_creationTime", after))
+      .take(budget);
+    let through = after;
+    for (const chunk of page) {
+      if ((await this.ctx.db.get("blobs", chunk.blobId)) === null) {
+        await this.ctx.db.delete("chunks", chunk._id);
+        budget -= 1;
+      }
+      through = chunk._creationTime;
+    }
+    return page.length < limit
+      ? { deleted: limit - budget, isDone: true, cursor: null }
+      : { deleted: limit - budget, isDone: false, cursor: `chunks:${through}` };
+  }
+
+  static #cursor(cursor: string | null): ["blobs" | "chunks", number] {
+    if (cursor === null) return ["blobs", 0];
+    const [phase, at] = cursor.split(":");
+    const after = Number(at);
+    if ((phase !== "blobs" && phase !== "chunks") || !Number.isFinite(after)) {
+      throw new Error("An orphan sweep cursor is invalid.");
+    }
+    return [phase, after];
   }
 
   /** The unexpired holds on one field epoch, whole-epoch holds and checkpoint holds alike. */

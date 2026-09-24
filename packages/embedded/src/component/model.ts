@@ -157,6 +157,13 @@ export const collectedValidator = v.object({
   ),
 });
 
+/** What one orphan sweep deleted, and where the next call resumes; `null` starts a sweep. */
+export const sweptValidator = v.object({
+  deleted: v.number(),
+  isDone: v.boolean(),
+  cursor: v.union(v.string(), v.null()),
+});
+
 export const runtimeValidator = v.object({
   schemaHash: v.string(),
   moduleGraphHash: v.string(),

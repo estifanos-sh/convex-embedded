@@ -212,7 +212,16 @@ again from the latest checkpoint; that answer is the same on every read. An epoc
 through a restore, which republishes the field at a new epoch: the old epoch's groups can no
 longer be admitted (`foreignEpoch`), a device behind installs the new epoch's checkpoint, and its
 witness at the old epoch settles as `EMBEDDED_REBASE`. Blobs and chunks go with the last
-checkpoint or snapshot that holds them.
+checkpoint or snapshot that holds them. Collection is scheduled, never left to a caller: a fold that
+kept a held checkpoint, a restore that closed an epoch, and the release of a hold each schedule
+their field's pass, which collects `COLLECT_SLICE` rows a step and reschedules itself until nothing
+is left. A field has at most one pass in flight; its `passes` marker is read and written in the
+scheduling transaction, so racing schedules serialize and the loser starts nothing. Holds exist for work that spans transactions, such as an export paging a field; a restore or
+fold runs in one serializable Convex transaction, so what it reads cannot be collected under it and
+it takes no hold. `protocol.orphans(cursor, limit)` sweeps
+blobs no checkpoint or snapshot names, then chunks whose blob row is gone, at most `limit` rows a
+call from a cursor that resumes it; a blob a hold protects is named by its checkpoint and is never
+an orphan.
 
 Identity names are not interchangeable. `runnerId` addresses transient local browser or process
 routing. `replicaId` is a durable, internal, nonzero 16-byte delivery identity scoped by the local

@@ -157,6 +157,11 @@ export default defineSchema({
     .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
     .index("by_checkpointid", ["checkpointId"]),
 
+  /** One field's collection pass in flight, so a second schedule starts no second pass. */
+  passes: defineTable({ fieldId: v.id("fields"), limit: v.number() }).index("by_fieldid", [
+    "fieldId",
+  ]),
+
   blobs: defineTable({
     hash: v.string(),
     bytes: v.number(),
