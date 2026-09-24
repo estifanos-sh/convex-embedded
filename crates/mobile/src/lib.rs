@@ -693,6 +693,7 @@ fn mutation_record(value: &storage::MutationRecord) -> serde_json::Value {
             storage::MutationStatus::Accepted => "accepted",
             storage::MutationStatus::Committed => "committed",
             storage::MutationStatus::Failed => "failed",
+            storage::MutationStatus::Rejected => "rejected",
         },
     }))
 }

@@ -156,8 +156,10 @@ decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIB
 `refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
 and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. A write's
 `Disposition` is its durable lifecycle after any restart: `absent`, `failed`, `queued` (committed,
-its envelope replayed under its `replayId`), or `committed` (no longer queued);
-`docs/content/features/guarantees/+page.md` is its normative matrix. Semantic applicability is not
+its envelope replayed under its `replayId`), `committed` (applied or never replicated), or
+`rejected` with its closed `Rejection` code, which a same-id retry answers instead of the local
+result. A rejected field group moves its field's writer to a fresh actor.
+`docs/content/features/guarantees/+page.md` is the normative matrix for the lifecycle. Semantic applicability is not
 a settlement: an admitted operation that cannot render is inert with a
 typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.

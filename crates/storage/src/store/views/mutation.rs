@@ -41,6 +41,7 @@ impl Mutation<'_> {
                         text_value(txn.identity_key),
                         text_value(mutation_id),
                         text_value(MutationStatus::Committed.as_str().to_owned()),
+                        text_value(MutationStatus::Rejected.as_str().to_owned()),
                     ],
                 )?;
                 txn.origin_delete(OriginKind::Mutation, mutation_id.as_bytes())
@@ -86,12 +87,12 @@ impl Mutation<'_> {
                         error: record.error.unwrap_or_default(),
                     },
                     MutationStatus::Committed => Disposition::Committed {
-                        commit_seq: record.commit_seq.ok_or_else(|| {
-                            StorageError::IncompatibleStore(format!(
-                                "committed mutation {mutation_id} has no commit sequence"
-                            ))
-                        })?,
+                        commit_seq: committed_seq(&record)?,
                         result: record.result,
+                    },
+                    MutationStatus::Rejected => Disposition::Rejected {
+                        commit_seq: committed_seq(&record)?,
+                        error: record.error.unwrap_or_default(),
                     },
                 },
                 (record, Some((commit_seq, replay_id))) => {
@@ -144,4 +145,13 @@ impl Cache<'_> {
             })
         })
     }
+}
+
+fn committed_seq(record: &MutationRecord) -> Result<i64, StorageError> {
+    record.commit_seq.ok_or_else(|| {
+        StorageError::IncompatibleStore(format!(
+            "committed mutation {} has no commit sequence",
+            record.mutation_id
+        ))
+    })
 }

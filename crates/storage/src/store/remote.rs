@@ -5,10 +5,10 @@ use super::{
     result_paths_encode, revision_checkpoint_blob_keys, sql, text_value, ArchivedRev,
     AuthoritativeApplyResult, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
     DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet, IdMapping, IdMappingContent,
-    Ident, LocalEditBase, MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp, RowHead, Sha256,
-    StorageError, SubscriptionStateDigest, TableDef, Txn, Value, WriteBatch,
+    Ident, LocalEditBase, MergeChangeField, MutationStatus, OriginKind, ProjectionRemoteIdMapping,
+    RemoteMember, RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
+    RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef, Txn, Value, WriteBatch,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 use crate::types::RecordOrder;
@@ -44,6 +44,7 @@ impl EmbeddedStore {
                 schedules,
                 targets,
                 projections,
+                ..
             } => self.validate_remote_push_rejected(schedules, targets, projections)?,
         }
         Ok(())
@@ -826,10 +827,21 @@ impl Txn<'_> {
                 self.remote_push_apply(settlement, commit_seq, ids, schedules, projections, merge)?
             }
             RemoteSettlementOutcome::Rejected {
+                rejection,
                 schedules,
                 targets,
                 projections,
             } => {
+                self.driver.execute(
+                    sql::ledger::REJECT_MUTATION,
+                    vec![
+                        text_value(MutationStatus::Rejected.as_str().to_owned()),
+                        text_value(rejection.code().to_owned()),
+                        text_value(self.identity_key),
+                        text_value(&settlement.mutation_id),
+                        text_value(MutationStatus::Committed.as_str().to_owned()),
+                    ],
+                )?;
                 self.remote_push_reject(settlement, commit_seq, schedules, targets, projections)?
             }
         };
@@ -1167,6 +1179,10 @@ impl Txn<'_> {
             changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             match effect.status {
                 crate::types::MergeEffectStatus::Pending => {
+                    // The rejected counter can never be held, so a group naming it as its
+                    // predecessor would break the actor chain; the field's writer starts a
+                    // fresh actor instead of reusing a counter the deployment has seen.
+                    self.merge_writer_rotate(&FieldAt::new(table, row_id, field), manifest.epoch)?;
                     self.driver.execute(
                         sql::merge_state::REJECT_EFFECT,
                         vec![

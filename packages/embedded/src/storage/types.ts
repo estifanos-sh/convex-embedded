@@ -198,7 +198,7 @@ export interface MutationRecord {
   error?: string;
   mutationId: string;
   result?: string;
-  status: "accepted" | "committed" | "failed";
+  status: "accepted" | "committed" | "failed" | "rejected";
 }
 
 export type StorageRowChange =

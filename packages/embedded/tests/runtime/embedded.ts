@@ -769,12 +769,15 @@ class FakeStorage implements RuntimeStorage {
 
   readonly id = idStorage(this.ids);
 
-  precommitMutation(call: MutationCall): void {
+  precommitMutation(
+    call: MutationCall,
+    settled: Pick<MutationRecord, "error" | "status"> = { status: "committed" },
+  ): void {
     this.mutations.set(call.mutationId, {
       args: call.args,
       mutationId: call.mutationId,
       name: call.name,
-      status: "committed",
+      ...settled,
     });
   }
 
@@ -3076,6 +3079,33 @@ describe("runtime", () => {
         { mutationId: "mutation:old-void" },
       ),
     ).toBeNull();
+    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
+  });
+
+  test("a same-id retry of a rejected mutation answers the rejection, never the local result", async () => {
+    const store = new FakeStorage();
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
+    const id = text(
+      await r.mutation("messages:send", {
+        channel: "rejected-replay",
+        body: "before",
+      }),
+    );
+    store.precommitMutation(
+      {
+        args: Value.encode({ id, body: "after" }),
+        mutationId: "mutation:rejected",
+        name: "messages:rename",
+      },
+      { error: "EMBEDDED_REJECTED", status: "rejected" },
+    );
+
+    await expect(
+      r.mutation("messages:rename", { id, body: "after" }, { mutationId: "mutation:rejected" }),
+    ).rejects.toMatchObject({
+      code: "EMBEDDED_REJECTED",
+      name: "ConvexEmbeddedMutationRejectedError",
+    });
     expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
   });
 

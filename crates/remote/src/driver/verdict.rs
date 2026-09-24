@@ -130,7 +130,11 @@ impl PushLane {
                         "non-applied settlement carried merge acknowledgements".to_owned(),
                     ));
                 }
-                rejected_outcome(&queued, &revisions, response_outcome, projections)
+                let rejection = match response.verdict {
+                    crate::push::PushVerdict::Rejected(code) => code.rejection(),
+                    _ => storage::Rejection::Conflict,
+                };
+                rejected_outcome(&queued, &revisions, rejection, projections)
             }
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         };
@@ -240,6 +244,7 @@ impl PushLane {
                 expected_commit_seq: commit_seq,
                 now_ms,
                 outcome: storage::RemoteSettlementOutcome::Rejected {
+                    rejection: storage::Rejection::Rejected,
                     targets: rejected_write_targets(&queued)
                         .into_iter()
                         .map(|(table, local_document_id)| storage::RemoteRowTarget {
@@ -676,11 +681,12 @@ fn applied_merge_writes(
 fn rejected_outcome(
     queued: &PushEnvelope,
     revisions: &BTreeMap<(String, String), String>,
-    outcome: PushOutcome,
+    rejection: storage::Rejection,
     projections: Vec<AuthoritativeRow>,
 ) -> storage::RemoteSettlementOutcome {
-    let conflict = outcome == PushOutcome::Conflict;
+    let conflict = rejection == storage::Rejection::Conflict;
     storage::RemoteSettlementOutcome::Rejected {
+        rejection,
         schedules: queued.local_schedule_ids.clone(),
         targets: rejected_write_targets(queued)
             .into_iter()

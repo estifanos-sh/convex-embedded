@@ -37,7 +37,7 @@ pub use types::{
     MergeFieldManifest, MergeMaterialization, MergeObservation, MergeOp, MergeOperation,
     MergeProjectedValue, MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind,
     MergeRestore, MergeWireOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
-    MutationStatus, Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec,
+    MutationStatus, Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, Rejection,
     RemoteIdMapping, RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect,
     RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
     RemotePageWriteResult, RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome,

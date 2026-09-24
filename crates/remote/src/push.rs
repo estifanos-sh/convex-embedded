@@ -542,6 +542,16 @@ impl RejectionCode {
             Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
         }
     }
+
+    /// The closed rejection storage keeps on the settled mutation.
+    #[must_use]
+    pub const fn rejection(self) -> storage::Rejection {
+        match self {
+            Self::Rejected => storage::Rejection::Rejected,
+            Self::Divergence => storage::Rejection::Divergence,
+            Self::Inadmissible(_) => storage::Rejection::Inadmissible,
+        }
+    }
 }
 
 /// Validated server verdict for one replay.

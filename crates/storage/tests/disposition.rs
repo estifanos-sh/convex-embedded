@@ -7,6 +7,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde_json::json;
 use storage::*;
 use support::*;
 
@@ -122,6 +123,7 @@ fn child(dir: &Path, edge: Edge) -> ! {
                 &store,
                 committed.commit_seq,
                 RemoteSettlementOutcome::Rejected {
+                    rejection: Rejection::Rejected,
                     schedules: Vec::new(),
                     targets: Vec::new(),
                     projections: Vec::new(),
@@ -140,17 +142,20 @@ fn child(dir: &Path, edge: Edge) -> ! {
     std::process::abort();
 }
 
-fn killed_at(edge: Edge) -> PathBuf {
-    let dir = tmp_path(&format!("disposition_{edge:?}"));
-    let _ = std::fs::remove_dir_all(&dir);
+fn killed_at(child: &str, edge: impl std::fmt::Debug) -> PathBuf {
+    let dir = tmp_path(&format!("{child}_{edge:?}"));
+    std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "disposition_child", "--nocapture"])
+        .args(["--exact", child, "--nocapture"])
         .env(EDGE, format!("{edge:?}"))
         .env(DIR, &dir)
         .status()
         .unwrap();
-    assert!(!status.success(), "the child must die at {edge:?}");
+    assert!(
+        status.code().is_none(),
+        "the child must be killed at {edge:?}, not exit: {status}"
+    );
     dir
 }
 
@@ -165,7 +170,7 @@ fn disposition_child() {
 #[test]
 fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
     for edge in Edge::ALL {
-        let dir = killed_at(edge);
+        let dir = killed_at("disposition_child", edge);
         let store = open(&dir);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
         let commit_seq = read("commit_seq").map(|value| value.parse::<i64>().unwrap());
@@ -188,9 +193,13 @@ fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
                 commit_seq: commit_seq.unwrap(),
                 replay_id: "replay-2".into(),
             },
-            Edge::Apply | Edge::Reject => Disposition::Committed {
+            Edge::Apply => Disposition::Committed {
                 commit_seq: commit_seq.unwrap(),
                 result: Some(r#""kept""#.into()),
+            },
+            Edge::Reject => Disposition::Rejected {
+                commit_seq: commit_seq.unwrap(),
+                error: "EMBEDDED_REJECTED".into(),
             },
         };
         assert_eq!(disposition, expected, "{edge:?}");
@@ -222,7 +231,23 @@ fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
                 Disposition::Committed { .. }
             ));
         }
-        if matches!(edge, Edge::Fail) {
+        if matches!(edge, Edge::Reject) {
+            let retried = store.mutation().cache().read(&call()).unwrap();
+            assert_eq!(
+                (retried.status, retried.error.as_deref(), retried.result),
+                (MutationStatus::Rejected, Some("EMBEDDED_REJECTED"), None),
+                "a same-id retry after restart sees the rejection, never the local result",
+            );
+            store.mutation().fail(MUTATION, "handler failed").unwrap();
+            assert!(
+                matches!(
+                    store.mutation().disposition(MUTATION).unwrap(),
+                    Disposition::Rejected { .. }
+                ),
+                "a later local failure cannot overwrite a durable rejection",
+            );
+        }
+        if matches!(edge, Edge::Fail | Edge::Reject) {
             assert!(
                 store
                     .doc()
@@ -231,18 +256,18 @@ fn every_lifecycle_edge_survives_a_kill_with_its_acknowledged_disposition() {
                         &terminal_options(call(), r#""kept""#, false, None),
                     )
                     .is_err(),
-                "a failed mutation id cannot commit after restart",
+                "a failed or rejected mutation id cannot commit after restart",
             );
         }
         drop(store);
-        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
 
 #[test]
 fn unknown_and_failed_ids_have_terminal_dispositions() {
     let dir = tmp_path("disposition_disagree");
-    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).unwrap();
     let store = open(&dir);
     store.mutation().cache().read(&call()).unwrap();
@@ -255,4 +280,344 @@ fn unknown_and_failed_ids_have_terminal_dispositions() {
         store.mutation().disposition(MUTATION).unwrap(),
         Disposition::Failed { .. }
     ));
+}
+
+const AT: FieldAt<'static> = FieldAt::new("lists", "list-1", "body");
+const KINDS: [&str; 7] = ["cell", "count", "set", "map", "sequence", "text", "tree"];
+
+#[derive(Clone, Copy, Debug)]
+enum MergeEdge {
+    Pending,
+    Accepted,
+    Rejected,
+}
+
+impl MergeEdge {
+    const ALL: [Self; 3] = [Self::Pending, Self::Accepted, Self::Rejected];
+
+    fn decode(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|edge| format!("{edge:?}") == value)
+    }
+}
+
+fn open_merge(dir: &Path) -> EmbeddedStore {
+    let store = EmbeddedStore::open(dir.join("store.db").to_str().unwrap(), "", "").unwrap();
+    store
+        .setup(&StoreSchema {
+            hash: "8".repeat(64),
+            setup_hash: String::new(),
+            tables: vec![TableDef {
+                name: "lists".to_owned(),
+                placement: TablePlacement::Replicated,
+                columns: Vec::new(),
+                merge_fields: vec![MergeFieldDef {
+                    field: "body".to_owned(),
+                    kind: MergeFieldKind::Doc,
+                    optional: false,
+                    projection: None,
+                    member: None,
+                }],
+                local_fields: Vec::new(),
+                document: None,
+                indexes: Vec::new(),
+            }],
+        })
+        .unwrap();
+    store
+        .id()
+        .write(&IdMapping {
+            table: "lists".to_owned(),
+            local_id: "list-1".to_owned(),
+            mapping: IdMappingContent::Mapped {
+                convex_id: "hosted-list-1".to_owned(),
+            },
+            created_time: 1,
+            updated_time: 1,
+        })
+        .unwrap();
+    store
+}
+
+/// Authors one group from `commands` and commits it with its push envelope under `mutation_id`.
+fn author(store: &EmbeddedStore, commands: &serde_json::Value, mutation_id: &str) -> i64 {
+    let executed = store
+        .merge()
+        .author()
+        .execute(
+            MergeFieldAuthorRequest {
+                table: "lists".to_owned(),
+                row_id: "list-1".to_owned(),
+                field: "body".to_owned(),
+                kind: MergeFieldKind::Doc,
+            },
+            MergeAuthorPlan::from_json(
+                &json!({ "commands": commands, "result": {"type": "null"} }).to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    store
+        .doc()
+        .commit(
+            WriteBatch {
+                merge_ops: vec![MergeOp {
+                    row: RowKey {
+                        table: "lists".to_owned(),
+                        document_id: "list-1".to_owned(),
+                    },
+                    field: "body".to_owned(),
+                    seed: None,
+                    operation: MergeOperation::FieldMerge {
+                        update: executed.update,
+                    },
+                }],
+                ..WriteBatch::default()
+            },
+            &terminal_options(
+                MutationCall {
+                    args: "{}".to_owned(),
+                    mutation_id: mutation_id.to_owned(),
+                    name: "lists:apply".to_owned(),
+                },
+                "null",
+                true,
+                Some((
+                    format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[]}}"#),
+                    5,
+                )),
+            ),
+        )
+        .unwrap()
+        .commit_seq
+}
+
+/// One container of every kind published under the root, and text written into the text one.
+fn every_kind() -> serde_json::Value {
+    let mut commands = Vec::new();
+    for (slot, kind) in (0u32..).step_by(2).zip(KINDS) {
+        commands.push(json!({"type": "containerCreate", "slot": slot, "kind": kind}));
+        commands.push(json!({
+            "type": "mapAssign", "slot": slot + 1, "target": {"type": "root"}, "key": kind,
+            "value": {"type": "container", "kind": kind,
+                      "ref": {"type": "slot", "slot": slot, "output": "container"}},
+        }));
+    }
+    commands.push(json!({
+        "type": "textInsert", "slot": 14,
+        "target": {"type": "slot", "slot": 10},
+        "anchor": {"type": "start"}, "text": "kept",
+    }));
+    json!(commands)
+}
+
+fn effects(store: &EmbeddedStore) -> Vec<MergeEffectRecord> {
+    let epoch = store.merge().manifest().read(&AT).unwrap().unwrap().epoch;
+    let page = store
+        .merge()
+        .effect()
+        .list_after(&AT, epoch, None, 64)
+        .unwrap();
+    assert!(page.is_done);
+    page.entries
+}
+
+fn value(store: &EmbeddedStore) -> String {
+    store
+        .merge()
+        .value()
+        .read(&AT, &[])
+        .unwrap()
+        .map(MergeProjectedValue::into_json)
+        .unwrap_or_default()
+}
+
+fn merge_child(dir: &Path, edge: MergeEdge) -> ! {
+    let store = open_merge(dir);
+    let commit_seq = author(&store, &every_kind(), MUTATION);
+    let written = effects(&store);
+    let rejection = match edge {
+        MergeEdge::Pending => None,
+        MergeEdge::Accepted => Some(false),
+        MergeEdge::Rejected => Some(true),
+    };
+    std::fs::write(dir.join("committed_value"), value(&store)).unwrap();
+    if let Some(rejected) = rejection {
+        let outcome = if rejected {
+            RemoteSettlementOutcome::Rejected {
+                rejection: Rejection::Inadmissible,
+                schedules: Vec::new(),
+                targets: Vec::new(),
+                projections: Vec::new(),
+            }
+        } else {
+            RemoteSettlementOutcome::Applied {
+                ids: Vec::new(),
+                schedules: Vec::new(),
+                projections: Vec::new(),
+                merge: written
+                    .iter()
+                    .map(|effect| MergeRemoteWrite {
+                        table: effect.table.clone(),
+                        id: effect.row_id.clone(),
+                        field: effect.field.clone(),
+                        kind: effect.kind,
+                        effect_id: effect.effect_id.clone(),
+                        payload: effect.payload.clone(),
+                        hash: effect.hash.clone(),
+                    })
+                    .collect(),
+            }
+        };
+        settle(&store, commit_seq, outcome);
+    }
+    std::fs::write(dir.join("commit_seq"), commit_seq.to_string()).unwrap();
+    std::fs::write(dir.join("effects"), format!("{:?}", effects(&store))).unwrap();
+    std::fs::write(dir.join("value"), value(&store)).unwrap();
+    std::fs::write(
+        dir.join("envelope"),
+        store.remote().envelope().list(8).unwrap().concat(),
+    )
+    .unwrap();
+    std::process::abort();
+}
+
+#[test]
+fn merge_disposition_child() {
+    let (Ok(edge), Ok(dir)) = (std::env::var(EDGE), std::env::var(DIR)) else {
+        return;
+    };
+    merge_child(Path::new(&dir), MergeEdge::decode(&edge).unwrap());
+}
+
+#[test]
+fn a_field_group_of_every_kind_survives_a_kill_in_flight_with_its_bytes_and_writer() {
+    for edge in MergeEdge::ALL {
+        let dir = killed_at("merge_disposition_child", edge);
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        let commit_seq: i64 = read("commit_seq").parse().unwrap();
+        let store = open_merge(&dir);
+        let held = effects(&store);
+        assert_eq!(
+            format!("{held:?}"),
+            read("effects"),
+            "{edge:?}: every held group keeps its bytes, hash, actor, and status",
+        );
+        let [group] = held.as_slice() else {
+            panic!("{edge:?}: one authored group, held {}", held.len());
+        };
+        assert_eq!(
+            group.status,
+            match edge {
+                MergeEdge::Pending => MergeEffectStatus::Pending,
+                MergeEdge::Accepted => MergeEffectStatus::Accepted,
+                MergeEdge::Rejected => MergeEffectStatus::Rejected,
+            },
+            "{edge:?}",
+        );
+        assert_eq!(
+            value(&store),
+            read("value"),
+            "{edge:?}: the visible projection"
+        );
+        let projected = value(&store);
+        if matches!(edge, MergeEdge::Rejected) {
+            assert_ne!(
+                projected,
+                read("committed_value"),
+                "a rejected group no longer renders"
+            );
+        } else {
+            for kind in KINDS {
+                assert!(
+                    projected.contains(&format!("\"{kind}\"")),
+                    "{edge:?}: {kind}"
+                );
+            }
+            assert!(projected.contains("kept"), "{edge:?}: the text survives");
+        }
+        assert_eq!(
+            store.remote().envelope().list(8).unwrap().concat(),
+            read("envelope"),
+            "{edge:?}: the queued envelope is byte-identical",
+        );
+        assert_eq!(
+            store.mutation().disposition(MUTATION).unwrap(),
+            match edge {
+                MergeEdge::Pending => Disposition::Queued {
+                    commit_seq,
+                    replay_id: MUTATION.into(),
+                },
+                MergeEdge::Accepted => Disposition::Committed {
+                    commit_seq,
+                    result: Some("null".into()),
+                },
+                MergeEdge::Rejected => Disposition::Rejected {
+                    commit_seq,
+                    error: "EMBEDDED_INADMISSIBLE".into(),
+                },
+            },
+        );
+
+        author(
+            &store,
+            &json!([
+                {"type": "containerCreate", "slot": 0, "kind": "cell"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "after",
+                 "value": {"type": "container", "kind": "cell",
+                           "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ]),
+            "mutation-after-restart",
+        );
+        let after = effects(&store);
+        let next = after
+            .iter()
+            .find(|effect| effect.effect_id != group.effect_id)
+            .expect("the next group is held");
+        match edge {
+            MergeEdge::Rejected => assert_ne!(
+                next.actor_id, group.actor_id,
+                "a rejected counter is never a predecessor: the writer rotates",
+            ),
+            _ => assert_eq!(
+                next.actor_id, group.actor_id,
+                "{edge:?}: the writer identity survives the kill",
+            ),
+        }
+        assert_eq!(
+            after.len(),
+            2,
+            "{edge:?}: the next group spends a fresh counter"
+        );
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn a_rejected_field_group_leaves_its_field_authorable() {
+    let dir = tmp_path("reject_then_author");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = open_merge(&dir);
+    let commit_seq = author(&store, &every_kind(), MUTATION);
+    settle(
+        &store,
+        commit_seq,
+        RemoteSettlementOutcome::Rejected {
+            rejection: Rejection::Inadmissible,
+            schedules: Vec::new(),
+            targets: Vec::new(),
+            projections: Vec::new(),
+        },
+    );
+    author(
+        &store,
+        &json!([{"type": "containerCreate", "slot": 0, "kind": "cell"},
+               {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "after",
+                "value": {"type": "container", "kind": "cell",
+                          "ref": {"type": "slot", "slot": 0, "output": "container"}}}]),
+        "mutation-after",
+    );
 }

@@ -50,10 +50,13 @@ SELECT \"name\", \"args\" FROM \"__embedded_mutations\" WHERE \"identity_key\" =
 \"mutation_id\" = ?";
 pub(crate) const FAIL_MUTATION: &str = "\
 UPDATE \"__embedded_mutations\" SET \"status\" = ?, \"error\" = ?, \"result\" = NULL, \
-\"commit_seq\" = NULL WHERE \"identity_key\" = ? AND \"mutation_id\" = ? AND \"status\" <> ?";
+\"commit_seq\" = NULL WHERE \"identity_key\" = ? AND \"mutation_id\" = ? AND \"status\" NOT IN (?, ?)";
 pub(crate) const COMMIT_MUTATION: &str = "\
 UPDATE \"__embedded_mutations\" SET \"status\" = ?, \"result\" = ?, \"error\" = NULL, \
 \"commit_seq\" = ? WHERE \"identity_key\" = ? AND \"mutation_id\" = ? AND \"status\" = ?";
+pub(crate) const REJECT_MUTATION: &str = "\
+UPDATE \"__embedded_mutations\" SET \"status\" = ?, \"error\" = ?, \"result\" = NULL WHERE \
+\"identity_key\" = ? AND \"mutation_id\" = ? AND \"status\" = ?";
 pub(crate) const DELETE_MUTATIONS: &str = "\
 DELETE FROM \"__embedded_mutations\" WHERE \"identity_key\" = ? AND \"commit_seq\" IS NOT \
 NULL AND \"commit_seq\" <= ?";

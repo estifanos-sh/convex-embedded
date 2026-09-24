@@ -275,10 +275,33 @@ pub enum RemoteSettlementOutcome {
         merge: Vec<super::mutation::MergeRemoteWrite>,
     },
     Rejected {
+        rejection: Rejection,
         schedules: Vec<String>,
         targets: Vec<RemoteRowTarget>,
         projections: Vec<AuthoritativeRow>,
     },
+}
+
+/// Why the deployment settled a write without applying it: the closed code a rejected mutation
+/// keeps durably. Application reasons never cross into storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    Conflict,
+    Rejected,
+    Divergence,
+    Inadmissible,
+}
+
+impl Rejection {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Conflict => "EMBEDDED_CONFLICT",
+            Self::Rejected => "EMBEDDED_REJECTED",
+            Self::Divergence => "EMBEDDED_DIVERGENCE",
+            Self::Inadmissible => "EMBEDDED_INADMISSIBLE",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
