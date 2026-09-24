@@ -218,6 +218,61 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether every requirement holds on this field as it stands, as
+    /// `packages/embedded/src/component/merge/engine.ts` judges a push: a point slot is held by
+    /// exactly the named operation, or by none when it must be empty, and a slot in a container
+    /// that is not active, or not of the kind the selector reads, holds nothing it could name.
+    ///
+    /// A device asks this of its own group before landing it, so a stale requirement lands nothing
+    /// and is refused early. Tree nodes and ranges are left to the host: the device renders a node's
+    /// placement and a range's members through reads this law does not yet share.
+    pub fn require(&self, requirements: &[crate::Requirement]) -> Result<(), Refusal> {
+        for requirement in requirements {
+            let state = self
+                .active
+                .contains(&requirement.container)
+                .then(|| self.slots.get(&requirement.container))
+                .flatten()
+                .map(|slot| &slot.out);
+            let holders: Option<Vec<String>> = match (&requirement.slot, state) {
+                (crate::Slot::Node(_) | crate::Slot::Range, _) => continue,
+                (crate::Slot::Cell, Some(super::KindState::Cell(cell))) => Some(
+                    cell.entry()
+                        .map(|entry| entry.operation_id)
+                        .into_iter()
+                        .collect(),
+                ),
+                (crate::Slot::Map(key), Some(super::KindState::Map(map))) => Some(
+                    map.entry(key)
+                        .map(|entry| entry.operation_id)
+                        .into_iter()
+                        .collect(),
+                ),
+                (crate::Slot::Set(member), Some(super::KindState::Set(set))) => {
+                    Some(set.holders(member).into_iter().map(str::to_owned).collect())
+                }
+                (crate::Slot::Element(element), Some(super::KindState::Sequence(sequence))) => {
+                    Some(
+                        sequence
+                            .entry(element)
+                            .map(|entry| entry.position_id)
+                            .into_iter()
+                            .collect(),
+                    )
+                }
+                _ => None,
+            };
+            let held = holders.is_some_and(|holders| match &requirement.operation {
+                None => holders.is_empty(),
+                Some(operation) => holders.contains(operation),
+            });
+            if !held {
+                return Err(Refusal::RequirementNotHeld);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether this engine holds `group_id`, applied or withheld.
     fn holds(&self, group_id: &str) -> bool {
         self.reachable.contains_key(group_id) || self.withheld.contains_key(group_id)

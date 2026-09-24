@@ -38,7 +38,7 @@ pub use encode::{
 };
 pub use engine::{Engine, EngineError, Refusal};
 pub use update::Update;
-pub use wire::{decode_group, WireError};
+pub use wire::{decode_group, decode_requirements, Requirement, Slot, WireError};
 
 pub fn decode_group_id(bytes: &[u8]) -> Result<GroupId, String> {
     let group = decode_group(bytes).map_err(|error| format!("{error:?}"))?;

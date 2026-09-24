@@ -535,6 +535,16 @@ fn publications_in(
 }
 
 pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
+    decode_frame(bytes).map(|(group, _)| group)
+}
+
+/// The requirements a frame states, in wire order. They change no state, so the engine's group
+/// does not carry them; the device evaluates them before it lands its own group.
+pub fn decode_requirements(bytes: &[u8]) -> Result<Vec<Requirement>, WireError> {
+    decode_frame(bytes).map(|(_, requirements)| requirements)
+}
+
+fn decode_frame(bytes: &[u8]) -> Result<(Group, Vec<Requirement>), WireError> {
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
@@ -570,11 +580,14 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     // Requirements are admission's to evaluate and change no state, so the engine's group carries
     // only contributions. They still spend their ordinals, and their grammar is checked here.
     let mut required = std::collections::HashSet::new();
+    let mut requirements = Vec::new();
     for ordinal in 0..operation_count {
         if reader.rest().first() == Some(&REQUIRE_TAG) {
-            if operations.is_empty() || !required.insert(read_requirement(&mut reader, &root)?) {
+            let (slot, requirement) = read_requirement(&mut reader, &root)?;
+            if operations.is_empty() || !required.insert(slot) {
                 return Err(WireError::NonCanonical);
             }
+            requirements.push(requirement);
             continue;
         }
         if !required.is_empty() {
@@ -614,42 +627,71 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     resolve_container_kinds(&mut operations);
     derive_container_owners(&mut operations);
 
-    Ok(Group {
-        id: group_id,
-        actor_id,
-        counter,
-        epoch,
-        // The wire commits to a causal-context root rather than a dependency array. The readable
-        // model's dependency labels are the oracle's notation, so a decoded group has none; its
-        // reachability is the root below, which the engine resolves against its own actor clock.
-        dependency_group_ids: Vec::new(),
-        context_root,
-        context,
-        operations,
-    })
+    Ok((
+        Group {
+            id: group_id,
+            actor_id,
+            counter,
+            epoch,
+            // The wire commits to a causal-context root rather than a dependency array. The readable
+            // model's dependency labels are the oracle's notation, so a decoded group has none; its
+            // reachability is the root below, which the engine resolves against its own actor clock.
+            dependency_group_ids: Vec::new(),
+            context_root,
+            context,
+            operations,
+        },
+        requirements,
+    ))
 }
 
 const REQUIRE_TAG: u8 = 0x12;
 
+/// One predicate a group asks admission to confirm on the field it lands in:
+/// `packages/embedded/src/merge/requirement.ts` is the same grammar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Requirement {
+    /// The container, `""` for the field's root.
+    pub container: String,
+    pub slot: Slot,
+    /// For a point slot, the operation that must hold the slot, or `None` when it must be
+    /// empty. A range holds by members and carries none.
+    pub operation: Option<String>,
+}
+
+/// The slot a requirement reads, as its selector names it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Slot {
+    Cell,
+    Map(String),
+    Set(CanonicalValue),
+    Node(String),
+    Element(String),
+    /// A sequence or text range, held by the members between two stable boundaries.
+    Range,
+}
+
 /// `0x12 || address || selector || holds || evidence`, answering the slot it names — the address
 /// and the selector's exact bytes — so a frame requiring one slot twice is refused.
-fn read_requirement(reader: &mut Reader<'_>, root: &str) -> Result<(String, Vec<u8>), WireError> {
+fn read_requirement(
+    reader: &mut Reader<'_>,
+    root: &str,
+) -> Result<((String, Vec<u8>), Requirement), WireError> {
     reader.byte()?;
     let container = read_address(reader, root)?;
-    let selector = reader.rest();
-    let range = match reader.byte()? {
-        0x00 => None,
-        0x01 => {
-            read_string(reader)?;
-            None
-        }
-        0x02 => {
-            read_value(reader, 0)?;
-            None
-        }
-        0x03 | 0x04 => {
-            read_identity(reader, OPERATION_ID_BYTES)?;
-            None
+    let at = reader.rest();
+    let (selector, range) = match reader.byte()? {
+        0x00 => (Slot::Cell, None),
+        0x01 => (Slot::Map(read_string(reader)?), None),
+        0x02 => (Slot::Set(read_value(reader, 0)?), None),
+        tag @ (0x03 | 0x04) => {
+            let id = operation_text(&read_identity(reader, OPERATION_ID_BYTES)?);
+            let selector = if tag == 0x03 {
+                Slot::Node(id)
+            } else {
+                Slot::Element(id)
+            };
+            (selector, None)
         }
         tag @ (0x05 | 0x06) => {
             let width = if tag == 0x05 {
@@ -659,20 +701,28 @@ fn read_requirement(reader: &mut Reader<'_>, root: &str) -> Result<(String, Vec<
             };
             read_boundary(reader, width)?;
             read_boundary(reader, width)?;
-            Some(width)
+            (Slot::Range, Some(width))
         }
         _ => return Err(WireError::UnknownTag),
     };
-    let selector = selector[..selector.len() - reader.rest().len()].to_vec();
-    match (reader.byte()?, range) {
-        (0x00, None) => {
-            read_optional_operation(reader)?;
+    let slot = at[..at.len() - reader.rest().len()].to_vec();
+    let operation = match (reader.byte()?, range) {
+        (0x00, None) => read_optional_operation(reader)?,
+        (0x01, Some(width)) => {
+            read_members(reader, width)?;
+            None
         }
-        (0x01, Some(width)) => read_members(reader, width)?,
         (0x00 | 0x01, _) => return Err(WireError::NonCanonical),
         _ => return Err(WireError::UnknownTag),
-    }
-    Ok((container, selector))
+    };
+    Ok((
+        (container.clone(), slot),
+        Requirement {
+            container,
+            slot: selector,
+            operation,
+        },
+    ))
 }
 
 /// One range member or anchor: a placement, or a scalar within its insert's offset bound.

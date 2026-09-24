@@ -392,7 +392,7 @@ export class FieldEngine implements History {
     let epoch = this.epoch;
     for (const { group, bytes: carried } of frames) {
       epoch ??= group.epoch;
-      if (group.epoch !== epoch) throw new Error("merge group wire epoch differs from this field.");
+      if (group.epoch !== epoch) refuse("foreignEpoch");
       const existing = this.#held.get(group.id);
       if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
         throw new Error("merge group ID names different bytes.");
@@ -659,9 +659,7 @@ export class FieldEngine implements History {
    */
   #admit(frame: Frame, restored?: Clock): void {
     const { group } = frame;
-    if (this.#held.size !== 0 && group.epoch !== this.#epoch()) {
-      throw new Error("merge group wire epoch differs from this field.");
-    }
+    if (this.#held.size !== 0 && group.epoch !== this.#epoch()) refuse("foreignEpoch");
     const existing = this.#held.get(group.id);
     if (existing !== undefined) {
       if (!sameBytes(existing.frame.bytes, frame.bytes)) {

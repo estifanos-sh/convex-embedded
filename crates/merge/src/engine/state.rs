@@ -293,6 +293,17 @@ impl SetState {
         json!({ "kind": "set", "values": self.values() })
     }
 
+    /// The live adds that hold `member`.
+    pub(super) fn holders(&self, member: &super::CanonicalValue) -> Vec<&str> {
+        self.live
+            .get(&canonical_key(member))
+            .into_iter()
+            .flatten()
+            .filter(|id| self.adds.contains_key(*id))
+            .map(String::as_str)
+            .collect()
+    }
+
     pub(super) fn entry(
         &self,
         member: &super::CanonicalValue,

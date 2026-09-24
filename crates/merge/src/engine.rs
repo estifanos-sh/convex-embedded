@@ -584,11 +584,14 @@ impl Engine {
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
-        if group.epoch != self.epoch
-            || self.reachable.contains_key(&group.id)
+        if self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
             || self.refused.contains_key(&group.id)
         {
+            return;
+        }
+        if group.epoch != self.epoch {
+            self.refused.insert(group.id.clone(), Refusal::ForeignEpoch);
             return;
         }
         if let Err(refusal) = self.judge_delivery(group, later) {

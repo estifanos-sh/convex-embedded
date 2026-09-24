@@ -103,7 +103,13 @@ export class Rows implements History {
     heights: ReadonlyMap<string, bigint | undefined>,
     roots: ReadonlyMap<string, string | undefined>,
   ): Promise<ReadonlyMap<string, Context | Unanswerable>> {
-    const carried = new Map(frames.map(({ group, context }) => [group.id, context]));
+    // A frame the field already holds is judged as the group it holds, which places nothing new,
+    // so its cut is the stored one, fetched like any other head's.
+    const carried = new Map(
+      frames.flatMap(({ group, context }): [string, Context][] =>
+        heights.get(group.id) === undefined ? [[group.id, context]] : [],
+      ),
+    );
     const cuts = new Map<string, Context | Unanswerable>();
     const byRoot = new Map<string, Context | undefined>();
     const cutOf = (id: string) => {
