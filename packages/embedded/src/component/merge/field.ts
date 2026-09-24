@@ -139,33 +139,17 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     }
     const last = tail.findLast((effect) => typeof effect.appendCursor === "bigint");
     if (tail.length < MIN_FOLD_TAIL_EFFECTS || last === undefined) return null;
-    // A frame joins the checkpoint in the effect whose push placed it; one the field already held
-    // when it arrived again places nothing, and the log keeps no row naming it for that effect.
-    const placed = new Map<string, string>();
-    for await (const group of this.ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
-        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
-        return after === undefined
-          ? range.gte("appendCursor", 0n)
-          : range.gt("appendCursor", after);
-      }))
-      placed.set(group.groupId, group.effectId);
-    const frames = tail.flatMap((effect) =>
-      Update.frames(Update.decode(new Uint8Array(effect.bytes))).filter((frame) => {
-        if (placed.get(frame.group.id) !== effect.effectId) return false;
-        placed.delete(frame.group.id);
-        return true;
-      }),
-    );
+    const frames = await this.#appended(field, after, tail);
     const appended = new Frames(frames).encode();
     const bytes = (checkpoint?.bytes ?? 0) + appended.length;
     if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
-    const clock =
-      Clock.extend(
-        checkpoint?.clock,
-        frames.map(({ group, epoch, context }) => ({ group, epoch, context })),
-      ) ?? (await this.fold(field)).engine.exportClock();
+    // Nothing the component stores withholds a group: a push standing on work not placed is
+    // deferred, and a restore refuses a snapshot any of whose groups would not place.
+    const clock = Clock.extend(
+      checkpoint?.clock,
+      frames.map(({ group, epoch, context }) => ({ group, epoch, context })),
+    );
+    if (clock === undefined) throw new Error("merge checkpoint clock withholds a group.");
     const blob =
       checkpoint === undefined ? null : await this.ctx.db.get("blobs", checkpoint.blobId);
     if (checkpoint !== undefined && !blob) throw new Error("merge checkpoint blob is unavailable.");
@@ -187,6 +171,63 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       through: Effects.cursor(last),
       supersedes: checkpoint?._id ?? null,
     };
+  }
+
+  /**
+   * The field as one checkpoint's bytes — its checkpoint followed by the frames its tail placed
+   * first, exactly as a fold would write it — without decoding the checkpoint; `null` when empty
+   * or past the wire bound.
+   */
+  async snapshot(field: Field): Promise<ArrayBuffer | null> {
+    const checkpoint = await this.checkpoint(field);
+    const after = checkpoint?.throughCursor;
+    const [chunks, tail] = await Promise.all([
+      checkpoint === undefined
+        ? []
+        : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
+      new Effects(this.ctx).tail(field, after, MAX_SOURCE_EFFECTS + 1),
+    ]);
+    if (chunks === undefined) throw new Error("merge field checkpoint exceeds its bounded source.");
+    if (tail.length > MAX_SOURCE_EFFECTS) {
+      throw new Error("merge field tail exceeds its bounded source.");
+    }
+    const appended = new Frames(await this.#appended(field, after, tail)).encode();
+    const base = new Uint8Array(Blobs.join(chunks));
+    if (base.length + appended.length === 0) return null;
+    if (base.length + appended.length > WIRE_CHECKPOINT_MAX_BYTES) return null;
+    const bytes = new Uint8Array(base.length + appended.length);
+    bytes.set(base);
+    bytes.set(appended, base.length);
+    return bytes.buffer;
+  }
+
+  /**
+   * The tail's frames a checkpoint gains, in delivery order. A frame joins in the effect whose push
+   * placed it; one the field already held when it arrived again places nothing, and the log keeps
+   * no row naming it for that effect.
+   */
+  async #appended(
+    field: Field,
+    after: bigint | undefined,
+    tail: readonly { effectId: string; bytes: ArrayBuffer }[],
+  ) {
+    const placed = new Map<string, string>();
+    for await (const group of this.ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+        return after === undefined
+          ? range.gte("appendCursor", 0n)
+          : range.gt("appendCursor", after);
+      }))
+      placed.set(group.groupId, group.effectId);
+    return tail.flatMap((effect) =>
+      Update.frames(Update.decode(new Uint8Array(effect.bytes))).filter((frame) => {
+        if (placed.get(frame.group.id) !== effect.effectId) return false;
+        placed.delete(frame.group.id);
+        return true;
+      }),
+    );
   }
 
   /** Write the folded checkpoint over the one it read, unless another fold moved the field first. */

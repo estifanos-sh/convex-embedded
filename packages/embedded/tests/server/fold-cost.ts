@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 
-import { internal } from "../../src/component/_generated/api";
+import { api, internal } from "../../src/component/_generated/api";
 import { WIRE_BLOB_CHUNK_BYTES } from "../../src/contract/generated";
 import { Clock } from "../../src/merge/clock";
 import { Checkpoint, Frame } from "../../src/merge/frame";
@@ -236,3 +236,97 @@ test.each([1, 2, 3])(
     expect(blobs.size).toBeLessThanOrEqual(3);
   },
 );
+
+/**
+ * What one push-path read costs against a field of `groups` groups, folded as scheduled. A merge
+ * push and a revision's snapshot read the tail; materializing renders the value, which needs every
+ * group's operations, and so decodes the field once.
+ */
+async function pushPath(groups: number) {
+  const at: Address = { table: "documents", rowId: "documents:push", field: "body" };
+  const host = new Host();
+  const author = new Author(at);
+  for (let placed = 0; placed < groups; placed += 16) {
+    const effects = [];
+    for (let index = 0; index < 16; index += 1) effects.push(await author.next());
+    expect((await host.push(effects)).result.outcome).toBe("applied");
+    await host.folds();
+  }
+  const decode = vi.spyOn(Frame, "decode");
+  const counted = async <T>(run: () => Promise<{ cost: { bytesRead: number } } & T>) => {
+    decode.mockClear();
+    const sample = await run();
+    return { bytesRead: sample.cost.bytesRead, decoded: decode.mock.calls.length };
+  };
+  const push = await counted(async () => await host.push([await author.next()]));
+  const revision = await counted(() =>
+    host.measure((ctx) =>
+      ctx.runMutation(api.rev.create, { table: at.table, rowId: at.rowId, deleted: false }),
+    ),
+  );
+  const materialize = await counted(() =>
+    host.measure((ctx) =>
+      ctx.runQuery(api.protocol.materialize, {
+        rows: [{ table: at.table, rowId: at.rowId, fields: [at.field] }],
+      }),
+    ),
+  );
+  const { checkpoint } = await stored(host, at);
+  return { groups, checkpointBytes: checkpoint.bytes, push, revision, materialize };
+}
+
+test("push-path reads decode the tail; only materializing decodes the field", async () => {
+  const small = await pushPath(1_024);
+  const large = await pushPath(4_096);
+  console.log(JSON.stringify({ small, large }));
+  for (const sample of [small, large]) {
+    expect(sample.push.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
+    expect(sample.revision.decoded).toBeLessThanOrEqual(2 * FOLD_EVERY_HEIGHT);
+    // A revision's output is the field's whole checkpoint; it reads that once and the tail.
+    expect(sample.revision.bytesRead).toBeLessThanOrEqual(2 * sample.checkpointBytes + 64 * 1024);
+    expect(sample.materialize.decoded).toBeLessThanOrEqual(sample.groups + 2 * FOLD_EVERY_HEIGHT);
+  }
+  expect(large.push.bytesRead).toBeLessThanOrEqual(small.push.bytesRead + 4 * 1024);
+});
+
+test("a group pushed before its dependency is deferred across a fold, then folds canonically", async () => {
+  const at: Address = { table: "documents", rowId: "documents:pending", field: "body" };
+  const host = new Host();
+  const author = new Author(at);
+  const other = new Author(at, "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d");
+  for (let index = 0; index < 31; index += 1) {
+    expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+  }
+  const late = await author.next();
+  const pending = await author.next();
+  await expect(host.push([pending])).rejects.toThrow(/EMBEDDED_REBASE|causal history/);
+  for (let index = 0; index < 8; index += 1) {
+    expect((await host.push([await other.next()])).result.outcome).toBe("applied");
+  }
+  await host.folds();
+  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+  const cut = await stored(host, at);
+  expect(new Uint8Array(cut.bytes)).toEqual(
+    new Uint8Array(cut.canonical.bytes ?? new ArrayBuffer(0)),
+  );
+  expect(JSON.parse(new TextDecoder().decode(cut.checkpoint.clock)).withheld).toEqual([]);
+  expect((await host.push([late])).result.outcome).toBe("applied");
+  expect((await host.push([pending])).result.outcome).toBe("applied");
+  for (let index = 0; index < 4; index += 1) {
+    expect((await host.push([await other.next()])).result.outcome).toBe("applied");
+  }
+  await host.convex.action(internal.protocol.fold, { fieldId: await host.fieldId(at), epoch: 0 });
+  const folded = await stored(host, at);
+  expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
+  expect(new Uint8Array(folded.bytes)).toEqual(
+    new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
+  );
+  expect(new TextDecoder().decode(folded.checkpoint.clock)).toBe(folded.canonical.clock);
+  // A fresh process restores the stored checkpoint to the same field.
+  const restored = new FieldEngine();
+  restored.importCheckpoint(folded.bytes, folded.checkpoint.clock);
+  expect(new Uint8Array(restored.snapshot() ?? new ArrayBuffer(0))).toEqual(
+    new Uint8Array(folded.bytes),
+  );
+  expect(new TextDecoder().decode(restored.exportClock())).toBe(folded.canonical.clock);
+});
