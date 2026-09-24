@@ -1,4 +1,3 @@
-import { writeFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 
 import { describe, expect, test } from "vitest";
@@ -26,8 +25,7 @@ import { forged } from "../../testkit/value";
  *
  * Every case pushes one group standing on the whole history onto a field seeded the way the
  * component holds one after a fold: a checkpoint with its clock, and the effect and group rows of
- * every group it folds. `EMBEDDED_ADMISSION_COST=<file>` writes the full table there; the lane
- * asserts the bound alone.
+ * every group it folds. The lane asserts the bound on counted work.
  *
  * Every push here states no requirement. A push that does is judged on the folded field — its
  * checkpoint and tail — so its cost follows the field's size; that is the price of a requirement,
@@ -36,8 +34,6 @@ import { forged } from "../../testkit/value";
 
 const AUTHOR = unhex("0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a");
 const encoder = new TextEncoder();
-/** Where `EMBEDDED_ADMISSION_COST` names a file, the full table is written there as JSON. */
-const report = process.env.EMBEDDED_ADMISSION_COST;
 
 type Shape = "plain" | "nested" | "page" | "text";
 type Case = { readonly kind: MergeKind; readonly history: Frame[]; readonly push: Frame };
@@ -263,25 +259,6 @@ function judged(shape: Shape, groups: number, runs: number) {
 }
 
 describe("admission cost against history", () => {
-  test.runIf(report !== undefined)(
-    "prints the push cost at 100, 1k, and 10k groups",
-    async () => {
-      const rows: Record<string, unknown>[] = [];
-      for (const shape of ["plain", "nested", "text", "page"] as const) {
-        for (const groups of [100, 1_000, 10_000]) {
-          rows.push({
-            shape,
-            groups,
-            ...(await pushed(shape, groups, 7)),
-            admitMs: judged(shape, groups, 7),
-          });
-        }
-      }
-      writeFileSync(report ?? "", `${JSON.stringify(rows, null, 2)}\n`);
-    },
-    600_000,
-  );
-
   test("judging a small group costs what it touches, not the history behind it", () => {
     for (const shape of ["plain", "nested", "text", "page"] as const) {
       const paged = shape === "text" || shape === "page";

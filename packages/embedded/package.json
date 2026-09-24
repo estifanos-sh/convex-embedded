@@ -238,7 +238,7 @@
     "bench": "tsx tests/bench/commands/run.ts",
     "bench:causal": "tsx tests/bench/commands/causal.ts",
     "bench:wal-fence": "vitest run --config tests/vite.config.ts --project wal-fence",
-    "bench:cost": "vitest run --config tests/vite.config.ts --project cost",
+    "bench:cost": "node tests/commands/lane.ts cost",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

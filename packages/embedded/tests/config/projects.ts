@@ -1,22 +1,13 @@
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestProjectInlineConfiguration } from "vitest/config";
 
 const shuffledSequence = { seed: 20260829, shuffle: true } as const;
 const browserDemoRoot = fileURLToPath(new URL("../../../../demos/browser/vite", import.meta.url));
 
-/**
- * Files whose evidence runs only when an environment variable names its size or report. A default
- * lane runs everything it holds, so they live in the opt-in `cost` lane, which supplies the
- * variables and runs every test in them.
- */
-const costFiles = ["tests/unit/merge/admission-cost.ts", "tests/server/hosted-cost.ts"];
-
 const unitProject = {
   test: {
     environment: "node",
-    exclude: ["tests/unit/**/*.fixture.ts", ...costFiles],
+    exclude: ["tests/unit/**/*.fixture.ts"],
     include: ["tests/unit/**/*.ts"],
     name: "unit",
     sequence: shuffledSequence,
@@ -61,7 +52,6 @@ const runtimeProject = {
 const serverProject = {
   test: {
     environment: "node",
-    exclude: costFiles,
     include: ["tests/server/**/*.ts"],
     name: "server",
     sequence: shuffledSequence,
@@ -115,15 +105,16 @@ export const gauntletProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
+/**
+ * The hosted cost table at the retained-history heights a profiling run sizes. The default server
+ * lane runs the same file at its built-in height, so every counted gate in it holds there too.
+ */
 export const costProject = {
   test: {
-    env: {
-      EMBEDDED_ADMISSION_COST: join(tmpdir(), "embedded-admission-cost.json"),
-      EMBEDDED_HOSTED_COST_HEIGHTS: "256,1024",
-    },
+    env: { EMBEDDED_HOSTED_COST_HEIGHTS: "256,1024" },
     environment: "node",
     fileParallelism: false,
-    include: costFiles,
+    include: ["tests/server/hosted-cost.ts"],
     name: "cost",
     setupFiles: ["tests/testkit/matchers.ts"],
   },

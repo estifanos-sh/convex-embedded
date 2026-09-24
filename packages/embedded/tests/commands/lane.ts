@@ -8,7 +8,11 @@ import { laneSkipCounts, runCountedLane, runEvidenceLane } from "../testkit/lane
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const defaultProjectLanes = defaultProjectNames;
-type EvidenceProjectLane = (typeof defaultProjectLanes)[number];
+/** Opt-in lanes: run only when named, and held to the same no-skip evidence rule. */
+const optInProjectLanes = ["cost"] as const;
+type EvidenceProjectLane =
+  | (typeof defaultProjectLanes)[number]
+  | (typeof optInProjectLanes)[number];
 type CountedProjectLane = Extract<keyof typeof laneSkipCounts, "demo" | "remote">;
 type ProjectLane = CountedProjectLane | EvidenceProjectLane;
 
@@ -20,12 +24,13 @@ export function projectLane(value: string | undefined): ProjectLane {
   if (
     value === "demo" ||
     value === "remote" ||
-    defaultProjectLanes.includes(value as EvidenceProjectLane)
+    defaultProjectLanes.some((lane) => lane === value) ||
+    optInProjectLanes.some((lane) => lane === value)
   ) {
     return value as ProjectLane;
   }
   throw new Error(
-    `Unknown project lane ${JSON.stringify(value)}. Use unit, demo-unit, storage, runtime, server, surface, demo, or remote.`,
+    `Unknown project lane ${JSON.stringify(value)}. Use unit, demo-unit, storage, runtime, server, surface, cost, demo, or remote.`,
   );
 }
 
