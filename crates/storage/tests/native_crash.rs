@@ -291,7 +291,9 @@ fn child(dir: &Path, workload: Workload, kill: Option<usize>) {
         if matches!(workload.durability, Durability::Fence) {
             connection.wal_sync().unwrap();
         }
-        writeln!(acks, "{key}").unwrap();
+        // One write call per line: `writeln!` issues the digits and the newline separately, and a
+        // kill between them leaves a fragment the next child's first ack is appended to.
+        acks.write_all(format!("{key}\n").as_bytes()).unwrap();
         acks.sync_all().unwrap();
         if key % workload.every == 0 {
             checkpoints += 1;
@@ -358,13 +360,19 @@ fn spawn(dir: &Path, name: &str, kill: Option<usize>) -> Command {
     command
 }
 
+/// Every child resumes past the recovered maximum, so the acknowledgements only ever increase; a
+/// line that breaks that order is a torn ack, not a lost commit.
 fn acknowledged(dir: &Path) -> i64 {
-    fs::read_to_string(dir.join("acks"))
+    let acks: Vec<i64> = fs::read_to_string(dir.join("acks"))
         .unwrap_or_default()
         .split_terminator('\n')
-        .filter_map(|line| line.parse().ok())
-        .max()
-        .unwrap_or(0)
+        .map(|line| line.parse().unwrap())
+        .collect();
+    assert!(
+        acks.windows(2).all(|pair| pair[0] < pair[1]),
+        "the ack file is torn or out of order"
+    );
+    acks.last().copied().unwrap_or(0)
 }
 
 /// Reopen what a dead child left and check it; then write, checkpoint, and reopen again.
@@ -522,10 +530,29 @@ fn a_store_survives_asynchronous_kills() {
         std::thread::sleep(Duration::from_millis(5 + round * 37 % 90));
         child.kill().unwrap();
         child.wait().unwrap();
+        if std::env::var_os("CRASH_KEEP").is_some() {
+            let kept = dir.with_extension(format!("round{round}"));
+            fs::create_dir_all(&kept).unwrap();
+            for name in ["store.db", "store.db-wal", "acks"] {
+                if dir.join(name).exists() {
+                    fs::copy(dir.join(name), kept.join(name)).unwrap();
+                }
+            }
+            eprintln!("kept {}", kept.display());
+        }
         recovered = certify(&dir, workload, &format!("async round {round}"));
     }
     eprintln!("async: {rounds} kills, {recovered} rows recovered at the end");
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_torn_ack_file_is_refused_rather_than_read_as_a_larger_ack() {
+    let dir = scratch("torn");
+    fs::write(dir.join("acks"), "36\n3739\n40\n").unwrap();
+    let torn = std::panic::catch_unwind(|| acknowledged(&dir));
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(torn.is_err());
 }
 
 #[test]
