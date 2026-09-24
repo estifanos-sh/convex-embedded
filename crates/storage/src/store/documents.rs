@@ -1,10 +1,11 @@
 use std::collections::hash_map::Entry;
 
 use super::{
-    durable_doc_data, hex, millis, origin_key, resolve_pending_commit_ts, sql, text_value, wall_ms,
-    wall_ns, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore,
-    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError,
-    TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    durable_doc_data, hex, millis, origin_key, parse_json_row, read_json_path,
+    resolve_pending_commit_ts, set_json_path, sql, text_value, wall_ms, wall_ns, Arc, ColValue,
+    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashMap,
+    Ident, MergeField, OriginKind, Page, Projection, ReadSpec, Sha256, StorageError, TableDef,
+    TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::row::Row;
 
@@ -552,7 +553,8 @@ impl Txn<'_> {
                 .data_only_ids
                 .iter()
                 .any(|row| row.is(&doc_write.table, &doc_write.id));
-            self.doc_write(doc_write, &table, data_only)?;
+            let carried = self.unseeded_carry(doc_write, &table, batch)?;
+            self.doc_write_carrying(doc_write, &table, data_only, carried)?;
         } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
             let delete = &batch.deletes[0];
             let table = self.store().runtime(&delete.table)?;
@@ -572,7 +574,8 @@ impl Txn<'_> {
                     .data_only_ids
                     .iter()
                     .any(|row| row.is(&doc_write.table, &doc_write.id));
-                self.doc_write(doc_write, table, data_only)?;
+                let carried = self.unseeded_carry(doc_write, table, batch)?;
+                self.doc_write_carrying(doc_write, table, data_only, carried)?;
             }
             for delete in &batch.deletes {
                 let table = &tables[delete.table.as_str()];
@@ -882,8 +885,93 @@ impl Txn<'_> {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
+        self.doc_write_carrying(doc_write, table, data_only, Vec::new())
+    }
+
+    /// The plain values a committed write carries through for merge fields that hold no history yet.
+    ///
+    /// Such a field's value is the row's stored plain value, the one its first group seeds from
+    /// (a field converted from a plain column, not yet authored). A writer stages only the merge
+    /// fields its function disclosed and never writes one, so the stored value is carried as it is,
+    /// never re-rendered and never dropped. A field this batch seeds is left to its merge op.
+    fn unseeded_carry(
+        &self,
+        doc_write: &DocWrite,
+        table: &TableRuntime,
+        batch: &WriteBatch,
+    ) -> Result<Vec<(String, serde_json::Value)>, StorageError> {
+        if table.def.placement != TablePlacement::Replicated
+            || table.def.merge_fields.is_empty()
+            || batch
+                .fresh_ids
+                .iter()
+                .any(|row| row.is(&doc_write.table, &doc_write.id))
+        {
+            return Ok(Vec::new());
+        }
+        let mut stored: Option<Option<serde_json::Value>> = None;
+        let mut carried = Vec::new();
+        for field in &table.def.merge_fields {
+            let seeded = batch.merge_ops.iter().any(|op| {
+                op.row.table == doc_write.table
+                    && op.row.document_id == doc_write.id
+                    && op.field == field.field
+            });
+            if seeded
+                || self
+                    .merge_manifest_read(&FieldAt::new(
+                        &table.def.name,
+                        &doc_write.id,
+                        &field.field,
+                    ))?
+                    .is_some()
+            {
+                continue;
+            }
+            if stored.is_none() {
+                let params = vec![text_value(self.identity_key), text_value(&doc_write.id)];
+                let row = self.driver.run_row(&table.read_sql, params, |row| {
+                    let mut text = String::new();
+                    row.append_doc(&mut text)?;
+                    Ok(text)
+                })?;
+                stored = Some(row.as_deref().map(parse_json_row).transpose()?);
+            }
+            if let Some(value) = stored
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(|row| read_json_path(row, &field.field))
+            {
+                carried.push((field.field.clone(), value.clone()));
+            }
+        }
+        Ok(carried)
+    }
+
+    fn doc_write_carrying(
+        &self,
+        doc_write: &DocWrite,
+        table: &TableRuntime,
+        data_only: bool,
+        carried: Vec<(String, serde_json::Value)>,
+    ) -> Result<(), StorageError> {
         let keep = self.candidate_seed_keep(&table.def, &doc_write.id)?;
-        let data = durable_doc_data(&table.def, &doc_write.data, &keep)?;
+        let mut data = durable_doc_data(&table.def, &doc_write.data, &keep)?;
+        if !carried.is_empty() {
+            let serde_json::Value::Object(mut object) = parse_json_row(&data)? else {
+                return Err(StorageError::Unsatisfiable(
+                    "durable document is not an object".to_owned(),
+                ));
+            };
+            for (field, value) in carried {
+                set_json_path(&mut object, &field, value);
+            }
+            data = serde_json::to_string(&object).map_err(|error| StorageError::Decode {
+                expected: "durable ordinary document JSON",
+                index: 0,
+                got: error.to_string(),
+            })?;
+        }
         if data_only {
             self.driver.execute(
                 &table.update_data_sql,

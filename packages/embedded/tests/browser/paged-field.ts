@@ -11,8 +11,11 @@ interface Result {
   lastGroupMs: number;
   peakKiB: number;
   readMs: number;
+  refusal: { rejected: boolean; heldBytes: number; retried: boolean };
+  transaction: { bodyBytes: number; title: string; ms: number };
   reopenMs: number;
   reopenedKiB: number;
+  follower: { applyMs: number; bytes: number; title: string; peakKiB: number };
 }
 
 interface Progress {
@@ -33,7 +36,7 @@ interface Progress {
  */
 const GROWTH_PER_BYTE = 56;
 
-test("1 MiB and bounded-group 4 MiB text survive a fresh OPFS reopen", async () => {
+test("1 MiB and bounded-group 4 MiB text author, refuse and retry, transact, reopen, and follow", async () => {
   const samples: Result[] = [];
   for (const bytes of [1024 * 1024, 4 * 1024 * 1024]) {
     const worker = new Worker(new URL("./paged-field-worker.ts", import.meta.url), {
@@ -59,6 +62,18 @@ test("1 MiB and bounded-group 4 MiB text survive a fresh OPFS reopen", async () 
       );
       expect(sample.bytes).toBe(bytes);
       expect(sample.groups).toBe(bytes / (16 * 1024));
+      const chunk = 16 * 1024;
+      const refusedAt = Math.floor(sample.groups / 2);
+      expect(sample.refusal).toEqual({
+        rejected: true,
+        heldBytes: refusedAt * chunk,
+        retried: true,
+      });
+      expect(sample.transaction).toMatchObject({ bodyBytes: bytes + chunk, title: "paged field" });
+      expect(sample.follower).toMatchObject({ bytes: bytes + chunk, title: "paged field" });
+      expect(sample.follower.peakKiB - sample.initialKiB).toBeLessThanOrEqual(
+        (GROWTH_PER_BYTE * bytes) / 1024,
+      );
       expect(sample.reopenMs).toBeGreaterThan(0);
       expect(sample.reopenedKiB).toBeLessThanOrEqual(256 * 1024);
       expect(sample.peakKiB - sample.initialKiB).toBeLessThanOrEqual(

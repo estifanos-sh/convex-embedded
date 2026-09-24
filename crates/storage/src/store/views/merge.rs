@@ -393,11 +393,12 @@ impl Materialized<'_> {
                         "merge field kind does not match its manifest".to_owned(),
                     ));
                 }
-                let scope = txn.merge_lineage_scope(at)?.ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge materialized read has no durable lineage".to_owned(),
-                    )
-                })?;
+                // A field first held through a forwarded update has a manifest the ingest wrote
+                // and no lineage yet; its lineage is the row's, derived here as for an empty one.
+                let scope = match txn.merge_lineage_scope(at)? {
+                    Some(scope) => scope,
+                    None => txn.merge_lineage_ensure(at)?,
+                };
                 if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
                     return Err(StorageError::Unsatisfiable(
                         "merge lineage epoch does not match its manifest".to_owned(),

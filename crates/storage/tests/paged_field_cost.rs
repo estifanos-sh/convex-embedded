@@ -9,9 +9,9 @@ use std::cell::Cell;
 
 use serde_json::{json, Value};
 use storage::{
-    EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
-    MergeFieldDef, MergeFieldKind, MergeOp, MergeOperation, MutationCall, RowKey, StoreSchema,
-    TableDef, TablePlacement, WriteBatch,
+    EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
+    MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
+    MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 use support::{terminal_options, tmp_path};
 
@@ -215,4 +215,88 @@ fn a_paged_group_costs_its_own_size_not_the_history_before_it() {
             after / 1024
         );
     }
+}
+
+/// Every text run of the field's text container, page by page.
+fn text_bytes(store: &EmbeddedStore, text: &Value) -> usize {
+    let mut cursor: Option<String> = None;
+    let mut bytes = 0;
+    loop {
+        let result = store
+            .merge()
+            .materialized()
+            .read(
+                &FieldAt::new("notes", "note-1", "body"),
+                MergeMaterializedReadRequest::from_json(
+                    &json!({
+                        "address": {"kind": "text", "ref": {"id": text, "kind": "text"}},
+                        "method": "list",
+                        "args": {"paginationOpts": {"numItems": 64, "cursor": cursor}},
+                    })
+                    .to_string(),
+                )
+                .expect("request"),
+            )
+            .expect("read")
+            .expect("field");
+        let page: Value = serde_json::from_str(&result.into_json()).expect("json");
+        for run in page["page"].as_array().expect("runs") {
+            let run = run["text"].as_str().expect("text");
+            assert!(
+                run.bytes().all(|byte| byte == b'x'),
+                "the follower's text changed"
+            );
+            bytes += run.len();
+        }
+        if page["isDone"].as_bool().expect("isDone") {
+            return bytes;
+        }
+        cursor = Some(page["continueCursor"].as_str().expect("cursor").to_owned());
+    }
+}
+
+/// A follower that has never held the field receives the leader's groups as forwarded updates and
+/// reads the same text: the first update creates its manifest, and its first read derives lineage.
+#[test]
+fn a_follower_reads_the_forwarded_field_exactly() {
+    let leader = store();
+    let created = leader
+        .merge()
+        .author()
+        .execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "body",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create text");
+    let text = created.result.clone();
+    let mut updates = vec![created.update.clone()];
+    commit(&leader, created.update, "create");
+    for group in 0..16 {
+        let executed = leader
+            .merge()
+            .author()
+            .execute(
+                request(),
+                plan(json!({"commands": [{
+                    "type": "textInsert",
+                    "slot": 0,
+                    "target": {"type": "external", "token": text},
+                    "anchor": {"type": "end"},
+                    "text": "x".repeat(CHUNK),
+                }]})),
+            )
+            .expect("insert");
+        updates.push(executed.update.clone());
+        commit(&leader, executed.update, &format!("group-{group}"));
+    }
+    let follower = store();
+    for (index, update) in updates.into_iter().enumerate() {
+        commit(&follower, update, &format!("forwarded-{index}"));
+    }
+    assert_eq!(text_bytes(&leader, &text), 16 * CHUNK);
+    assert_eq!(text_bytes(&follower, &text), 16 * CHUNK);
 }

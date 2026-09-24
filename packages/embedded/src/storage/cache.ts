@@ -1,6 +1,7 @@
 import { Value } from "../runtime/value";
 import type { Change } from "../runtime/change";
 import { extractColEntries } from "../runtime/doc";
+import { fieldValue } from "../schema/field";
 import { ColKeys } from "./keys";
 import { pendingColumn } from "./types";
 import type {
@@ -283,8 +284,12 @@ export class ReadCache {
         );
         if (!survives) this.delete(this.page, key);
       }
+      const merge = this.schema?.tables.find((def) => def.name === table)?.mergeFields ?? [];
       for (const [id, doc] of rows) {
-        if (doc === undefined) this.delete(this.doc, `${table}\0${id}`);
+        // The doc slot holds the row with every merge field rendered. A writer stages only the
+        // merge fields its function disclosed, so a written row missing one is read through.
+        if (doc === undefined || merge.some(({ field }) => fieldValue(doc, field) === undefined))
+          this.delete(this.doc, `${table}\0${id}`);
         else this.writeDoc(this.docSlot(table, id), doc);
       }
     }

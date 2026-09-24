@@ -68,6 +68,15 @@ const textModules = {
       return null;
     },
   }),
+  retitle: text.mutation({
+    args: { id: v.id("documents"), title: v.string() },
+    merge: { documents: [] },
+    returns: v.null(),
+    handler: async (ctx, args) => {
+      await ctx.db.patch(args.id, { title: args.title });
+      return null;
+    },
+  }),
   list: text.query({ args: {}, handler: (ctx) => ctx.db.query("documents").collect() }),
 };
 
@@ -121,6 +130,9 @@ const splice = makeFunctionReference<
   { id: string; index: number; insert: string },
   null
 >("documents:splice");
+const retitle = makeFunctionReference<"mutation", { id: string; title: string }, null>(
+  "documents:retitle",
+);
 const listDocuments = makeFunctionReference<
   "query",
   Record<string, never>,
@@ -280,6 +292,31 @@ describe("a plain field that becomes a merge field", () => {
       );
       const converted = await opened(path, textSchema, textModules, rows);
       expect(converted.map((row) => row.body)).toEqual(["history"]);
+    } finally {
+      rmSync(path, { force: true });
+    }
+  });
+
+  test("a writer that did not disclose the converted field patches the row without dropping it", async () => {
+    const path = temporaryPath("keep_seed_undisclosed_patch");
+    try {
+      const id = await opened(path, plainSchema, plainModules, (open) =>
+        open.mutation(create, { body: "history", title: "one" }),
+      );
+      const patched = await opened(path, textSchema, textModules, async (open) => {
+        await open.mutation(retitle, { id, title: "two" });
+        return await rows(open);
+      });
+      expect(patched.map(({ body, title }) => ({ body, title }))).toEqual([
+        { body: "history", title: "two" },
+      ]);
+      const reopened = await opened(path, textSchema, textModules, async (open) => {
+        await open.mutation(splice, { id, index: 7, insert: "!" });
+        return await rows(open);
+      });
+      expect(reopened.map(({ body, title }) => ({ body, title }))).toEqual([
+        { body: "history!", title: "two" },
+      ]);
     } finally {
       rmSync(path, { force: true });
     }
