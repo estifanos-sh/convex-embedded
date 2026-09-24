@@ -1,0 +1,229 @@
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use merge::engine::MaterializedTextScalar;
+use merge::protocol::{Container, ContainerKind, Group, Operation};
+use merge::Engine;
+use serde_json::Value;
+
+use super::{encode, PageDigest, PageStore, Scalar, TextRoot};
+use crate::field::MergeField;
+use crate::types::MergeFieldKind;
+
+/// Pages read and bytes returned since the counters were last taken.
+struct Counted<'a> {
+    pages: &'a HashMap<PageDigest, Vec<u8>>,
+    reads: Cell<usize>,
+    bytes: Cell<usize>,
+}
+
+impl PageStore for Counted<'_> {
+    fn read(&self, digest: &PageDigest) -> Option<Vec<u8>> {
+        let page = self.pages.get(digest).cloned()?;
+        self.reads.set(self.reads.get() + 1);
+        self.bytes.set(self.bytes.get() + page.len());
+        Some(page)
+    }
+}
+
+/// The projection read from `start` must be the materialized read from `start`, scalar for scalar
+/// and byte for byte in the page encoding.
+fn agree(engine: &Engine, container: &str) {
+    let materialized = engine.materialized();
+    let whole = materialized
+        .text_scalars(container, 0)
+        .expect("text is active")
+        .collect::<Vec<_>>();
+    let mut pages = HashMap::new();
+    let root = TextRoot::build(whole.clone().into_iter(), &mut pages).expect("projection builds");
+    assert_eq!(root.length(), whole.len());
+    for start in 0..=whole.len() {
+        let projected = root
+            .scalars(&pages, start)
+            .collect::<Result<Vec<_>, _>>()
+            .expect("projection reads");
+        let read = materialized
+            .text_scalars(container, start)
+            .expect("text is active")
+            .collect::<Vec<_>>();
+        assert_eq!(projected, read, "{container} from {start}");
+        let bytes = |scalars: Vec<MaterializedTextScalar>| {
+            encode(&scalars.into_iter().map(Scalar::from).collect::<Vec<_>>()).expect("encodes")
+        };
+        assert_eq!(
+            bytes(projected),
+            bytes(read),
+            "{container} bytes from {start}"
+        );
+    }
+}
+
+/// Every semantic case's text, rendered from its production frames on the device, reads the same
+/// through the projection as through the materialized engine: the equivalence harness is the
+/// oracle.
+#[test]
+fn every_protocol_text_reads_the_same_through_its_pages() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol/merge/cases-frames.json");
+    let cases: Value = serde_json::from_slice(&std::fs::read(path).expect("frames")).expect("json");
+    let mut checked = 0;
+    for (name, case) in cases.as_object().expect("cases") {
+        let Some(frames) = case["groups"].as_array() else {
+            continue;
+        };
+        let kind: MergeFieldKind =
+            serde_json::from_value(case["field"].clone()).expect("field kind");
+        let mut field = MergeField::default();
+        for frame in frames {
+            let bytes = merge::bytes::decode_hex(frame.as_str().expect("hex")).expect("hex");
+            let _refused = field.admit(kind, &bytes).is_err();
+        }
+        let texts = case["expected"]
+            .as_object()
+            .expect("expected")
+            .iter()
+            .filter(|(_, state)| state["kind"] == "text")
+            .map(|(container, _)| container.clone())
+            .collect::<Vec<_>>();
+        if texts.is_empty() {
+            continue;
+        }
+        field
+            .with_materialized_engine(kind, |engine| {
+                for container in &texts {
+                    agree(engine, container);
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        checked += texts.len();
+    }
+    assert!(checked > 30, "only {checked} texts checked");
+}
+
+/// One text of `size` scalars written by `size / 64` insertions, each of 64.
+fn long_text(size: usize) -> Engine {
+    let mut engine = Engine::new(
+        "1",
+        &[Container {
+            id: "text".to_owned(),
+            kind: ContainerKind::Text,
+        }],
+    )
+    .expect("engine opens");
+    let mut after: Option<String> = None;
+    for counter in 1..=size / 64 {
+        let id = format!("actor:{counter}");
+        engine
+            .deliver(&Group {
+                id: id.clone(),
+                actor_id: "actor".to_owned(),
+                counter: counter.to_string(),
+                epoch: "1".to_owned(),
+                dependency_group_ids: (counter > 1)
+                    .then(|| format!("actor:{}", counter - 1))
+                    .into_iter()
+                    .collect(),
+                context_root: None,
+                context: Vec::new(),
+                operations: vec![Operation::TextInsert {
+                    id: format!("{id}:0"),
+                    container_id: "text".to_owned(),
+                    after_scalar_id: after.take(),
+                    text: "x".repeat(64),
+                }],
+            })
+            .expect("insert delivers");
+        after = Some(format!("{id}:0/63"));
+    }
+    engine
+}
+
+/// Opening a paged text and reading one page of 64 scalars — at its start or its middle — reads a
+/// constant number of pages and bytes, whatever the text's length.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release cost gate")]
+fn opening_a_paged_text_and_reading_a_page_costs_the_page() {
+    let mut rows = Vec::new();
+    for size in [4_096, 102_400] {
+        let engine = long_text(size);
+        let mut pages = HashMap::new();
+        let root = TextRoot::build(
+            engine
+                .materialized()
+                .text_scalars("text", 0)
+                .expect("text is active"),
+            &mut pages,
+        )
+        .expect("projection builds");
+        for start in [0, size / 2] {
+            let store = Counted {
+                pages: &pages,
+                reads: Cell::new(0),
+                bytes: Cell::new(0),
+            };
+            let page = root
+                .scalars(&store, start)
+                .take(64)
+                .collect::<Result<Vec<_>, _>>()
+                .expect("projection reads");
+            assert_eq!(page.len(), 64);
+            let read = engine
+                .materialized()
+                .text_scalars("text", start)
+                .expect("text is active")
+                .take(64)
+                .collect::<Vec<_>>();
+            assert_eq!(page, read);
+            eprintln!(
+                "TEXT_PAGES N={size} start={start} pages={} bytes={} root_children={}",
+                store.reads.get(),
+                store.bytes.get(),
+                root.interiors.len()
+            );
+            rows.push((size, start, store.reads.get(), store.bytes.get()));
+        }
+    }
+    for (size, start, reads, bytes) in &rows {
+        assert!(*reads <= 3, "N={size} start={start}: {reads} pages");
+        let (_, _, _, small) = rows[usize::from(*start != 0)];
+        assert!(
+            *bytes <= 2 * small,
+            "N={size} start={start}: {bytes} bytes vs {small}"
+        );
+    }
+}
+
+/// A page that does not hash to the digest its parent names is refused, and nothing of it is
+/// served.
+#[test]
+fn a_corrupt_page_is_refused_not_served() {
+    let engine = long_text(1_024);
+    let mut pages = HashMap::new();
+    let root = TextRoot::build(
+        engine
+            .materialized()
+            .text_scalars("text", 0)
+            .expect("text is active"),
+        &mut pages,
+    )
+    .expect("projection builds");
+    let leaf = pages
+        .iter()
+        .find(|(_, bytes)| {
+            bytes.first() == Some(&b'[')
+                && bytes.get(1) == Some(&b'{')
+                && bytes.windows(4).any(|window| window == b"\"id\"")
+        })
+        .map(|(digest, _)| *digest)
+        .expect("a leaf page");
+    let bytes = pages.get_mut(&leaf).expect("leaf");
+    let at = bytes
+        .iter()
+        .position(|byte| *byte == b'x')
+        .expect("a scalar");
+    bytes[at] = b'y';
+    let read = root.scalars(&pages, 0).collect::<Result<Vec<_>, _>>();
+    assert!(read.is_err_and(|error| error.to_string().contains("does not hash")));
+}

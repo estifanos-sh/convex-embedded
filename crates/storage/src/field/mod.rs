@@ -9,6 +9,7 @@ mod project;
 mod read;
 mod row;
 mod state;
+mod text_pages;
 
 pub(crate) use author::{group_token, identity_token};
 pub use author::{

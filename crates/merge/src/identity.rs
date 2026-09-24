@@ -805,3 +805,11 @@ mod tests {
         );
     }
 }
+
+impl TryFrom<&[u8]> for OperationId {
+    type Error = String;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, String> {
+        Self::decode(bytes).map_err(|error| error.to_string())
+    }
+}
