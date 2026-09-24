@@ -163,14 +163,16 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
           .take(1)
       : [];
     if (blob && !chunk) throw new Error("merge checkpoint blob is incomplete.");
+    const state = blob && (blob.state ?? (await this.#state(blob._id, from)));
     // The resumed digest covers only what this fold reads, so the chunk and the state it resumes
     // from are checked against the digest the checkpoint was published under before they extend it.
     if (
       blob &&
       chunk &&
+      state &&
       (blob.hash !== checkpoint?.hash ||
         hex(
-          new Sha256(new Uint8Array(blob.state), from * WIRE_BLOB_CHUNK_BYTES).finish(
+          new Sha256(new Uint8Array(state), from * WIRE_BLOB_CHUNK_BYTES).finish(
             new Uint8Array(chunk.bytes),
           ),
         ) !== blob.hash)
@@ -181,12 +183,24 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     if (chunk) rest.set(new Uint8Array(chunk.bytes));
     rest.set(appended, rest.length - appended.length);
     return {
-      base: blob ? { blobId: blob._id, from, state: blob.state } : null,
+      base: blob && state ? { blobId: blob._id, from, state } : null,
       rest: rest.buffer,
       clock,
       through: Effects.cursor(last),
       supersedes: checkpoint?._id ?? null,
     };
+  }
+
+  /**
+   * The SHA-256 state over a blob's first `from` chunks, for a blob stored without it: derived
+   * once, by the fold that first extends the blob, which stores the state its append resumes to.
+   */
+  async #state(blobId: Id<"blobs">, from: number): Promise<ArrayBuffer> {
+    const chunks = (await new Blobs(this.ctx).chunks(blobId, MAX_SOURCE_CHECKPOINT_CHUNKS)) ?? [];
+    if (chunks.length <= from) throw new Error("merge checkpoint blob is incomplete.");
+    const digest = new Sha256();
+    for (const chunk of chunks.slice(0, from)) digest.absorb(new Uint8Array(chunk.bytes));
+    return digest.state.slice().buffer;
   }
 
   /**

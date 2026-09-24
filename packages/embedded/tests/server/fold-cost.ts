@@ -470,3 +470,50 @@ test("a fold refuses a corrupt page or index; one it cannot see fails the publis
   expect(sha256Bytes(new Uint8Array(repaired.bytes))).toBe(repaired.checkpoint.hash);
   expect(repaired.pages).toBe(true);
 });
+
+test("a blob stored without its digest state has it derived once by the fold that extends it", async () => {
+  const at: Address = { table: "documents", rowId: "documents:stateless", field: "body" };
+  const host = new Host();
+  const author = new Author(at, "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f", "x".repeat(400));
+  for (let placed = 0; placed < 640; placed += 16) {
+    const effects = [];
+    for (let index = 0; index < 16; index += 1) effects.push(await author.next());
+    expect((await host.push(effects)).result.outcome).toBe("applied");
+    await host.folds();
+  }
+  for (let index = 0; index < 8; index += 1) {
+    expect((await host.push([await author.next()])).result.outcome).toBe("applied");
+  }
+  const fieldId = await host.fieldId(at);
+  const base = await stored(host, at);
+  expect(base.chunks).toBeGreaterThan(1);
+  const fold = () => host.convex.action(internal.protocol.fold, { fieldId, epoch: 0 });
+  const early = await host.convex.run(async (ctx) => {
+    await ctx.db.patch("blobs", base.checkpoint.blobId, { state: undefined });
+    const row = await ctx.db
+      .query("chunks")
+      .withIndex("by_blobid_and_ordinal", (q) =>
+        q.eq("blobId", base.checkpoint.blobId).eq("ordinal", 0),
+      )
+      .unique();
+    if (row === null) throw new Error("chunk missing");
+    const bytes = new Uint8Array(row.bytes.slice(0));
+    bytes[9] = (bytes[9] ?? 0) ^ 1;
+    await ctx.db.patch("chunks", row._id, { bytes: bytes.buffer });
+    return row;
+  });
+  // A state derived from a corrupt page does not resume to the published digest.
+  await expect(fold()).rejects.toThrow(/does not match its digest/);
+  await host.convex.run(
+    async (ctx) => await ctx.db.patch("chunks", early._id, { bytes: early.bytes }),
+  );
+  await fold();
+  const folded = await stored(host, at);
+  expect(folded.checkpoint.throughCursor).toBe(folded.last?.appendCursor);
+  expect(new Uint8Array(folded.bytes)).toEqual(
+    new Uint8Array(folded.canonical.bytes ?? new ArrayBuffer(0)),
+  );
+  expect(sha256Bytes(new Uint8Array(folded.bytes))).toBe(folded.checkpoint.hash);
+  expect(folded.blob?.state).toBeInstanceOf(ArrayBuffer);
+  expect(folded.pages).toBe(true);
+});

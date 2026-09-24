@@ -141,8 +141,11 @@ export default defineSchema({
     hash: v.string(),
     bytes: v.number(),
     chunks: v.number(),
-    /** The SHA-256 state over every chunk before the last, from which an append resumes `hash`. */
-    state: v.bytes(),
+    /**
+     * The SHA-256 state over every chunk before the last, from which an append resumes `hash`.
+     * Derived, so a blob stored without it has it rebuilt by the first fold that extends it.
+     */
+    state: v.optional(v.bytes()),
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_hash", ["hash"]),
