@@ -238,6 +238,25 @@ rejects.
 - Bounds: a field's projection holds at most 1024 fields per object, 8192 items per array, and
   1 MiB of JSON; an update that would cross one is `limitExceeded` and lands nothing.
 
+### Admission laws
+
+A verdict is a function of a group's bytes and its causal past, never of delivery order or of the
+path it arrives by; every ingest path in both languages gives it the same code.
+
+- Identity: a refusal claims no identity. A refused frame leaves nothing held under its group id,
+  so a later frame with that id is judged on its own bytes.
+- Precedence: a context leaf naming a frame later in the same update is `dependencyCycle`; else a
+  leaf naming the group itself or a later group of its actor is `selfDependency`, whatever else the
+  context names; else a gap in the actor's counters is `actorChain`.
+- Context: a root must digest the leaves its frame carries, at the frame's epoch. A group whose
+  leaves name a group not yet placed is withheld; once every one is placed, its context resolves or
+  the group is `contextMismatch`. A path that trusts a checkpoint's placement still checks each
+  root against its leaves; hydration replays only frames the store verified when it first held
+  them and hashes nothing.
+- Empty: an update carries at least one frame; empty bytes are `truncated` on every path.
+- Requirements: a requirement is judged against the field before its own group lands, so evidence
+  the group itself contributes never holds; authoring refuses it as `requirementNotHeld`.
+
 ### Settlement and durability
 
 A settlement keeps three decisions apart: applied (a durable append); `EMBEDDED_INADMISSIBLE` with

@@ -28,13 +28,78 @@ const plain = (value: unknown): unknown =>
     JSON.stringify(value, (_, each: unknown) => (typeof each === "bigint" ? `${each}` : each)),
   );
 
-test("drawn cuts place and refuse alike in both engines", () => {
+type Spec = readonly [number, readonly (readonly [number, number, number])[]];
+
+/** Each spec is an actor's next group over a cut of (actor, through counter, height) leaves. */
+const framed = (specs: readonly Spec[]): Uint8Array[] => {
+  const counters = [0n, 0n, 0n];
+  return specs.map(([who, cut]) => {
+    const counter = counters[who]!;
+    counters[who] = counter + 1n;
+    const leaves = new Map<number, ContextLeaf>();
+    for (const [actor, through, height] of cut) {
+      leaves.set(actor, {
+        actor: ACTORS[actor]!,
+        counter: BigInt(through),
+        height: BigInt(height),
+      });
+    }
+    return frame(
+      ACTORS[who]!,
+      counter,
+      [...leaves.values()],
+      [
+        {
+          type: "mapAssign",
+          address: null,
+          key: new TextEncoder().encode(`${who}:${counter}`),
+          value: { kind: "null" },
+        },
+      ],
+    ).bytes;
+  });
+};
+
+/** Both engines' observation and per-frame verdicts for `delivered`, in delivery order. */
+const judged = (delivered: readonly Uint8Array[]) => {
   const apply = (nativeModule() as unknown as { testkitMergeApply?: Apply }).testkitMergeApply;
   if (apply === undefined) throw new Error("build the native artifact with testkit");
+  const engine = new FieldEngine(0n);
+  const refused = new Map<string, string>();
+  for (const bytes of delivered) {
+    try {
+      engine.import(bytes.slice().buffer, "doc");
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      refused.set(Frame.decode(bytes).group.id, error.code);
+    }
+  }
+  const typescript = {
+    observed: plain(engine.materialized("doc").table),
+    verdicts: delivered.map((bytes) => {
+      const id = Frame.decode(bytes).group.id;
+      return (
+        refused.get(id) ??
+        engine.refusal(id) ??
+        (engine.held(id)?.withheld === false ? "applied" : "withheld")
+      );
+    }),
+  };
+  const { observed, verdicts } = JSON.parse(
+    apply(
+      "doc",
+      "0",
+      delivered.map((bytes) => hex(bytes)),
+    ),
+  ) as { observed: unknown; verdicts: string[] };
+  return { typescript, rust: { observed: plain(observed), verdicts } };
+};
+
+test("drawn cuts place and refuse alike in both engines", () => {
   let cases = 0;
   hegel.test((tc) => {
     cases += 1;
-    const specs = tc.draw(
+    const specs: Spec[] = tc.draw(
       gs.arrays(
         gs.tuples(
           gs.integers({ minValue: 0, maxValue: 2 }),
@@ -50,34 +115,7 @@ test("drawn cuts place and refuse alike in both engines", () => {
         { minSize: 1, maxSize: 8 },
       ),
     );
-    const counters = [0n, 0n, 0n];
-    const frames = specs.map(([who, cut]) => {
-      const counter = counters[who]!;
-      counters[who] = counter + 1n;
-      // A cut naming its own group is left out: its code depends on arrival order.
-      const leaves = new Map<number, ContextLeaf>();
-      for (const [actor, through, height] of cut) {
-        if (actor === who && BigInt(through) >= counter) continue;
-        leaves.set(actor, {
-          actor: ACTORS[actor]!,
-          counter: BigInt(through),
-          height: BigInt(height),
-        });
-      }
-      return frame(
-        ACTORS[who]!,
-        counter,
-        [...leaves.values()],
-        [
-          {
-            type: "mapAssign",
-            address: null,
-            key: new TextEncoder().encode(`${who}:${counter}`),
-            value: { kind: "null" },
-          },
-        ],
-      ).bytes;
-    });
+    const frames = framed(specs);
     const keys = tc.draw(
       gs.arrays(gs.integers({ minValue: 0, maxValue: 2 ** 31 }), {
         minSize: frames.length,
@@ -88,39 +126,7 @@ test("drawn cuts place and refuse alike in both engines", () => {
       .map((bytes, index) => ({ bytes, key: keys[index] ?? 0, index }))
       .sort((left, right) => left.key - right.key || left.index - right.index)
       .map(({ bytes }) => bytes);
-    const engine = new FieldEngine(0n);
-    const refused = new Map<string, string>();
-    for (const bytes of delivered) {
-      try {
-        engine.import(bytes.slice().buffer, "doc");
-      } catch (error) {
-        if (!(error instanceof Refusal)) throw error;
-        refused.set(Frame.decode(bytes).group.id, error.code);
-      }
-    }
-    const typescript = {
-      observed: plain(engine.materialized("doc").table),
-      verdicts: delivered.map((bytes) => {
-        const id = Frame.decode(bytes).group.id;
-        return refused.get(id) ?? (engine.held(id)?.withheld === false ? "applied" : "withheld");
-      }),
-    };
-    const { observed, verdicts } = JSON.parse(
-      apply(
-        "doc",
-        "0",
-        delivered.map((bytes) => hex(bytes)),
-      ),
-    ) as { observed: unknown; verdicts: string[] };
-    // A cut whose digest or heights disagree with what arrived is never placed by either engine,
-    // but TypeScript holds it as withheld where Rust refuses it `contextMismatch`: until they
-    // agree, a withheld verdict stands for any refusal.
-    const rust = {
-      observed: plain(observed),
-      verdicts: verdicts.map((verdict, index) =>
-        typescript.verdicts[index] === "withheld" && verdict !== "applied" ? "withheld" : verdict,
-      ),
-    };
+    const { typescript, rust } = judged(delivered);
     if (!isDeepStrictEqual(typescript, rust)) {
       throw new Error(
         `engines diverge\nts:   ${JSON.stringify(typescript)}\nrust: ${JSON.stringify(rust)}`,
@@ -129,3 +135,19 @@ test("drawn cuts place and refuse alike in both engines", () => {
   }, settings(300));
   expect(cases).toBeGreaterThan(0);
 }, 600_000);
+
+/**
+ * The shrunk history: a group claiming a leaf at a height its dependency was not placed at
+ * arrives first and is withheld; once the dependency is placed it can never resolve, and both
+ * engines refuse it `contextMismatch`.
+ */
+test("a context that cannot resolve once its leaves are placed is refused in both engines", () => {
+  const { typescript, rust } = judged(
+    framed([
+      [1, []],
+      [0, [[1, 0, 5]]],
+    ]).reverse(),
+  );
+  expect(typescript.verdicts).toEqual(["contextMismatch", "applied"]);
+  expect(rust).toEqual(typescript);
+});

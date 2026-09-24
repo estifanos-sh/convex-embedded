@@ -202,14 +202,10 @@ impl Engine {
             .iter()
             .find(|leaf| leaf.actor == actor)
             .map(|leaf| leaf.through_counter);
+        // Judged on the frame alone, never on what the field holds, so the code is the same
+        // whatever order the context's other leaves arrive in.
         if own.is_some_and(|own| own >= counter) {
-            return Err(
-                if leaves.iter().any(|id| *id != group.id && !self.holds(id)) {
-                    Refusal::DependencyCycle
-                } else {
-                    Refusal::SelfDependency
-                },
-            );
+            return Err(Refusal::SelfDependency);
         }
         // Counters start at 0 per actor, and each group stands on its actor's previous one: a
         // missing predecessor is waited on like any other leaf.
@@ -321,11 +317,6 @@ impl Engine {
         } else {
             Err(Refusal::RequirementNotHeld)
         }
-    }
-
-    /// Whether this engine holds `group_id`, applied or withheld.
-    fn holds(&self, group_id: &str) -> bool {
-        self.reachable.contains_key(group_id) || self.withheld.contains_key(group_id)
     }
 
     /// Every law a group must meet against its author's view, judged before any of it folds.

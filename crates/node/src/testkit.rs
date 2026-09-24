@@ -65,8 +65,8 @@ pub fn testkit_semantic_attempt(
 
 /// Deliver frames (hex) in order to one Rust merge engine of `kind` at `epoch`, answered as JSON
 /// `{ observed, verdicts }`: the engine's observation table, and per frame `applied`, `withheld`,
-/// the refusal code its decoder or admission gave it, or `repeated` for a frame naming a group id
-/// an earlier frame named, whose verdict the engine keeps only per id.
+/// or the refusal code its decoder or admission gave it. A frame refused on arrival answers for
+/// itself, since a refusal claims no identity; any other answers as its group ends up.
 #[napi(js_name = "testkitMergeApply")]
 pub fn testkit_merge_apply(
     kind: String,
@@ -89,23 +89,20 @@ pub fn testkit_merge_apply(
         }],
     )
     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-    let mut seen = std::collections::HashSet::new();
     let mut judged = Vec::with_capacity(frames.len());
     for frame in &frames {
         let bytes = merge::bytes::decode_hex(frame)
             .map_err(|_| napi::Error::from_reason("frames must be hex"))?;
         match merge::decode_group(&bytes) {
-            Ok(group) if !seen.insert(group.id.clone()) => {
-                engine
-                    .deliver(&group)
-                    .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-                judged.push(Err("repeated".to_owned()));
-            }
             Ok(group) => {
                 engine
                     .deliver(&group)
                     .map_err(|error| napi::Error::from_reason(error.to_string()))?;
-                judged.push(Ok(group.id));
+                judged.push(
+                    engine
+                        .refusal(&group.id)
+                        .map_or(Ok(group.id), |refusal| Err(refusal.to_string())),
+                );
             }
             Err(error) => judged.push(Err(error.refusal().to_string())),
         }

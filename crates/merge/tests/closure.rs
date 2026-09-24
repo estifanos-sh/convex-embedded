@@ -42,13 +42,8 @@ fn groups(tc: &TestCase) -> Vec<Group> {
         .into_iter()
         .map(|(who, leaves, foreign)| {
             let who = usize::from(who);
-            // Excluded until the code is order-free: a cut naming its own group is refused
-            // `selfDependency` when its other leaves are placed, `dependencyCycle` when not.
             let context: BTreeMap<[u8; 16], ActorClockLeaf> = leaves
                 .into_iter()
-                .filter(|(actor, counter, _)| {
-                    usize::from(*actor) != who || *counter < counters[who]
-                })
                 .map(|(actor, through_counter, terminal_height)| {
                     let actor = ACTORS[usize::from(actor)];
                     (

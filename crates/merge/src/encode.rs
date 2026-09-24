@@ -184,6 +184,9 @@ pub enum EncodeError {
     /// A requirement before a contribution, two requirements on one slot, or evidence that does
     /// not fit its selector.
     NonCanonicalRequirements,
+    /// Evidence the group itself contributes: admission judges a requirement before the group
+    /// lands, so it never holds, and authoring refuses it with admission's `requirementNotHeld`.
+    RequirementNotHeld,
 }
 
 fn vu32(value: u32, out: &mut Vec<u8>) {

@@ -359,8 +359,7 @@ impl Author {
         evidence: Option<&OperationId>,
     ) -> Result<(), EncodeError> {
         self.require(container, ContainerKind::Cell)?;
-        self.requirement(container, Selector::Cell, evidence);
-        Ok(())
+        self.requirement(container, Selector::Cell, evidence)
     }
 
     /// Admit this group only while `key`'s current contribution is `evidence`, or while the key
@@ -372,8 +371,7 @@ impl Author {
         evidence: Option<&OperationId>,
     ) -> Result<(), EncodeError> {
         self.require(container, ContainerKind::Map)?;
-        self.requirement(container, Selector::Key(key.into()), evidence);
-        Ok(())
+        self.requirement(container, Selector::Key(key.into()), evidence)
     }
 
     /// Admit this group only while `evidence` is a live add of `member`, or while the member has
@@ -385,8 +383,7 @@ impl Author {
         evidence: Option<&OperationId>,
     ) -> Result<(), EncodeError> {
         self.require(container, ContainerKind::Set)?;
-        self.requirement(container, Selector::Member(member), evidence);
-        Ok(())
+        self.requirement(container, Selector::Member(member), evidence)
     }
 
     /// Admit this group only while `node` is placed by exactly the placement `evidence` names,
@@ -402,8 +399,7 @@ impl Author {
             container,
             Selector::Node(node_bytes(node)),
             evidence.map(PositionId::operation),
-        );
-        Ok(())
+        )
     }
 
     /// Admit this group only while `element` is placed by `evidence`, or while the element is not
@@ -428,8 +424,7 @@ impl Author {
             container,
             Selector::Element(element_bytes),
             evidence.map(PositionId::operation),
-        );
-        Ok(())
+        )
     }
 
     /// Admit this group only while exactly `members`, in order, are the elements placed between
@@ -499,17 +494,23 @@ impl Author {
         Ok(())
     }
 
+    /// A requirement speaks about what its group stood on, and admission judges it against the
+    /// field before any of the group lands, so evidence this group contributes is never held.
     fn requirement(
         &mut self,
         container: Option<&ContainerId>,
         selector: Selector,
         evidence: Option<&OperationId>,
-    ) {
+    ) -> Result<(), EncodeError> {
+        if evidence.is_some_and(|operation| operation.group() == self.group_id) {
+            return Err(EncodeError::RequirementNotHeld);
+        }
         self.requirements.push(AuthoredOperation::Require {
             container: container.map(operation_bytes),
             selector,
             holds: Holds::Operation(evidence.map(|operation| *operation.as_bytes())),
         });
+        Ok(())
     }
 
     pub fn cell_assign(

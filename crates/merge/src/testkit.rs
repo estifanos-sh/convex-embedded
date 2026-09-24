@@ -332,10 +332,8 @@ impl History {
     ) -> Result<(), EncodeError> {
         let scope = at.as_ref();
         let pick = |count: usize| (count > 0 && b % 2 == 1).then(|| usize::from(b / 2) % count);
-        // Evidence is what the author observed before this group: the Author also takes one of
-        // the group's own contributions, which the hosted structural commit refuses.
         let contributions: Vec<OperationId> = self
-            .reachable(who, &[])
+            .reachable(who, made)
             .filter_map(|made| match made {
                 Made::Contribution(id) => Some(*id),
                 _ => None,

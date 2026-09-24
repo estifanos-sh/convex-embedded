@@ -12,8 +12,12 @@ pub enum Update<'a> {
 }
 
 impl<'a> Update<'a> {
-    /// The update `bytes` are; a container whose frames run past its end is truncated.
+    /// The update `bytes` are; a container whose frames run past its end is truncated, and so are
+    /// empty bytes, since an update carries at least one frame.
     pub fn decode(bytes: &'a [u8]) -> Result<Self, WireError> {
+        if bytes.is_empty() {
+            return Err(WireError::Truncated);
+        }
         let declared = bytes
             .get(..4)
             .and_then(|prefix| usize::try_from(u32::from_be_bytes(prefix.try_into().ok()?)).ok());

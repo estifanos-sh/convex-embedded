@@ -23,7 +23,7 @@ import type { Materialized } from "../../merge/materialize.js";
 import type { InertReason } from "../../merge/binding.js";
 import type { ContainerKind, Group } from "../../merge/model.js";
 import { type AuthoredOperation, encodeAuthored } from "../../merge/operation.js";
-import { Refusal, refuse } from "../../merge/refusal.js";
+import { type AdmissionCode, Refusal, refuse } from "../../merge/refusal.js";
 import type { Boundary, Requirement, RequirementSelector } from "../../merge/requirement.js";
 import { State, type Slot, type SlotBoundary } from "../../merge/state.js";
 import { nestingOf } from "./depth.js";
@@ -346,6 +346,11 @@ export class FieldEngine implements History {
   #placed: Placed | undefined;
   /** The groups held withheld, so a placement retries only these. */
   #withheld = new Set<string>();
+  /**
+   * The withheld groups whose context, once every group it names was placed, did not resolve. A
+   * refusal claims no identity: a later frame with the same id is judged on its own bytes.
+   */
+  #refused = new Map<string, AdmissionCode>();
 
   get #groups(): Group[] {
     return [...this.#held.values()].flatMap(({ group, withheld }) => (withheld ? [] : [group]));
@@ -363,6 +368,11 @@ export class FieldEngine implements History {
 
   held(groupId: string): Held | undefined {
     return this.#held.get(groupId);
+  }
+
+  /** Why this field turned a withheld group away once its context could be judged, if it did. */
+  refusal(groupId: string): AdmissionCode | undefined {
+    return this.#refused.get(groupId);
   }
 
   height(groupId: string): bigint | undefined {
@@ -468,7 +478,7 @@ export class FieldEngine implements History {
   static #source(bytes: ArrayBuffer): Uint8Array {
     // Copied once, so no retained frame aliases the buffer the caller handed in.
     const source = new Uint8Array(bytes.slice(0));
-    if (source.length === 0) throw new Error("merge verification base is empty.");
+    if (source.length === 0) refuse("truncated");
     return source;
   }
 
@@ -672,6 +682,7 @@ export class FieldEngine implements History {
       }
       return;
     }
+    this.#refused.delete(group.id);
     const dependencies =
       restored === undefined
         ? this.#clock.advance(group, frame.root, frame.context)?.dependencies
@@ -697,11 +708,16 @@ export class FieldEngine implements History {
       released = false;
       for (const id of this.#withheld) {
         const frame = this.#held.get(id)?.frame;
-        const context =
-          frame === undefined
-            ? undefined
-            : this.#clock.advance(frame.group, frame.root, frame.context);
-        if (frame === undefined || context === undefined) continue;
+        if (frame === undefined || this.#clock.missing(frame.context)) continue;
+        const context = this.#clock.advance(frame.group, frame.root, frame.context);
+        if (context === undefined) {
+          // Every group the context names is placed at a height that never moves, so a context
+          // that does not resolve now never will: `crates/merge/src/engine/fold.rs` refuses it too.
+          this.#held.delete(id);
+          this.#withheld.delete(id);
+          this.#refused.set(id, "contextMismatch");
+          continue;
+        }
         const group = { ...frame.group, dependencyGroupIds: context.dependencies };
         const known = knownOf(frame, nestingOf(frame.group, this).creates);
         this.#held.set(id, { known, frame, group, withheld: false });
@@ -716,6 +732,7 @@ export class FieldEngine implements History {
     copy.#held = new Map(this.#held);
     copy.#clock = this.#clock.copy();
     copy.#withheld = new Set(this.#withheld);
+    copy.#refused = new Map(this.#refused);
     return copy;
   }
 
@@ -723,6 +740,7 @@ export class FieldEngine implements History {
     this.#held = working.#held;
     this.#clock = working.#clock;
     this.#withheld = working.#withheld;
+    this.#refused = working.#refused;
   }
 
   /** Author one group into this working copy, so what follows stands on it. */

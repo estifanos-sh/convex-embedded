@@ -99,21 +99,18 @@ function authored(tc: hegel.TestCase): {
   return { kind, frames };
 }
 
-/**
- * What a replica or a hostile peer can send in place of the next authored group. `context` (a
- * root no clock digests to) is left out of the drawn set until the device agrees: its checkpoint
- * and hydrate paths admit what every other path refuses as `contextMismatch`.
- */
+/** What a replica or a hostile peer can send in place of the next authored group. */
 export const FORGERIES = [
   "none",
   "epoch",
   "counter",
   "actor",
+  "context",
   "reference",
   "replay",
   "truncate",
 ] as const;
-export type Forgery = (typeof FORGERIES)[number] | "context";
+export type Forgery = (typeof FORGERIES)[number];
 
 /** An operation identity no group of any drawn history names. */
 const ghost = (byte: number, length: number): Uint8Array => {
@@ -196,9 +193,8 @@ export function forge(
     case "replay":
       return accepted[byte % accepted.length] ?? frame;
     case "truncate":
-      // A push names the frame's actor and epoch beside it, so the cut keeps the prelude through
-      // the epoch; shorter bytes are the decoders' fuzz targets. An empty update is refused
-      // untyped on the structural, import, restore and device merge paths.
-      return frame.slice(0, 36 + (byte % (frame.length - 36)));
+      // A push names the frame's actor and epoch beside it, so a cut keeps the prelude through the
+      // epoch, or nothing at all; other short bytes are the decoders' fuzz targets.
+      return byte % 8 === 0 ? new Uint8Array(0) : frame.slice(0, 36 + (byte % (frame.length - 36)));
   }
 }

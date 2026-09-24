@@ -44,16 +44,22 @@ impl Path {
     }
 
     /// Admit an attempt as the one update it travels as: a frame, or a container of its frames.
+    /// A hydration replays only frames the store verified when it first held them, so bytes from
+    /// elsewhere reach a hydrating field through admission, and the hydration is `reopened`.
     fn attempt(
         self,
         field: &mut MergeField,
         kind: MergeFieldKind,
         frames: &[Vec<u8>],
     ) -> Result<(), crate::StorageError> {
-        match (self, frames) {
+        let path = match self {
+            Self::Hydrate => Self::Pull,
+            path => path,
+        };
+        match (path, frames) {
             (Self::Checkpoint, frames) => field.admit_checkpoint(kind, &checkpoint(frames)),
-            (_, [frame]) => self.update(field, kind, frame),
-            (_, frames) => self.update(field, kind, &checkpoint(frames)),
+            (_, [frame]) => path.update(field, kind, frame),
+            (_, frames) => path.update(field, kind, &checkpoint(frames)),
         }
     }
 

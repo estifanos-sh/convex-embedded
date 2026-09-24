@@ -164,7 +164,12 @@ impl From<turso_core::LimboError> for StorageError {
 
 impl From<merge::EncodeError> for StorageError {
     fn from(source: merge::EncodeError) -> Self {
-        Self::Unsatisfiable(format!("merge group cannot be authored: {source:?}"))
+        match source {
+            merge::EncodeError::RequirementNotHeld => {
+                Self::Inadmissible(merge::Refusal::RequirementNotHeld)
+            }
+            source => Self::Unsatisfiable(format!("merge group cannot be authored: {source:?}")),
+        }
     }
 }
 

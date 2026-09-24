@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 
 import { Arena } from "../../src/component/merge/arena";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { Checkpoint, Frame, ROOT } from "../../src/merge/frame";
+import { Checkpoint, Frame, ROOT, Update } from "../../src/merge/frame";
 import { hex, unhex } from "../../src/merge/identity";
 import { Refusal } from "../../src/merge/refusal";
 import { delivery, history, settings, type Kind } from "../testkit/merge/history";
@@ -20,6 +20,7 @@ import { nativeModule } from "../testkit/native";
  */
 
 type Apply = (kind: string, epoch: string, frames: string[]) => string;
+type Author = (kind: string, steps: string) => (string | null)[];
 type Result = { readonly observed: unknown; readonly verdicts: readonly string[] };
 
 /** Bigints spelled as decimal strings, so both engines' JSON compares by value. */
@@ -30,7 +31,6 @@ const plain = (value: unknown): unknown =>
 
 const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
   const engine = new FieldEngine(0n);
-  const seen = new Set<string>();
   const judged = frames.map((frame): { refused: string } | { id: string } => {
     let decoded: Frame;
     try {
@@ -39,8 +39,6 @@ const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
       if (!(error instanceof Refusal)) throw error;
       return { refused: error.code };
     }
-    const repeated = seen.has(decoded.group.id);
-    seen.add(decoded.group.id);
     const encoded = new Frame(
       {
         groupId: decoded.groupId,
@@ -58,16 +56,15 @@ const typescript = (kind: Kind, frames: readonly Uint8Array[]): Result => {
       engine.import(frame.slice().buffer, kind);
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
-      if (!repeated) return { refused: error.code };
+      return { refused: error.code };
     }
-    return repeated ? { refused: "repeated" } : { id: decoded.group.id };
+    return { id: decoded.group.id };
   });
   const verdicts = judged.map((each) =>
     "refused" in each
       ? each.refused
-      : engine.held(each.id)?.withheld === false
-        ? "applied"
-        : "withheld",
+      : (engine.refusal(each.id) ??
+        (engine.held(each.id)?.withheld === false ? "applied" : "withheld")),
   );
   return { observed: plain(engine.materialized(kind).table), verdicts };
 };
@@ -106,6 +103,20 @@ const damaged = (tc: hegel.TestCase, frames: readonly Uint8Array[]): Uint8Array[
   return out;
 };
 
+/**
+ * The frames with, on a drawn one, a copy claiming its group id at another epoch delivered just
+ * before it. A refusal claims no identity, so the genuine frame is judged on its own bytes.
+ */
+const forgedAhead = (tc: hegel.TestCase, frames: readonly Uint8Array[]): Uint8Array[] => {
+  const at = tc.draw(gs.integers({ minValue: -1, maxValue: frames.length - 1 }));
+  const frame = frames[at];
+  if (frame === undefined || frame.length < 36) return [...frames];
+  const copy = frame.slice();
+  const view = new DataView(copy.buffer);
+  view.setBigUint64(28, view.getBigUint64(28, false) + 1n, false);
+  return [...frames.slice(0, at), copy, ...frames.slice(at)];
+};
+
 const rust = (apply: Apply, kind: Kind, frames: readonly Uint8Array[]): Result => {
   const { observed, verdicts } = JSON.parse(
     apply(
@@ -129,8 +140,9 @@ test("TypeScript and Rust engines agree on any history of any field kind", () =>
     // here each fault must be one both decoders see.
     if (frames.some((frame, index) => hex(frame) !== hex(authored[index]!) && decodes(frame)))
       return;
-    const left = typescript(kind, frames);
-    const right = rust(apply, kind, frames);
+    const delivered = forgedAhead(tc, frames);
+    const left = typescript(kind, delivered);
+    const right = rust(apply, kind, delivered);
     if (!isDeepStrictEqual(left, right)) {
       throw new Error(
         `engines diverge on ${kind}\nts:   ${JSON.stringify(left)}\nrust: ${JSON.stringify(right)}`,
@@ -139,8 +151,6 @@ test("TypeScript and Rust engines agree on any history of any field kind", () =>
   }, settings(150));
   expect(cases).toBeGreaterThan(0);
 }, 600_000);
-
-type Author = (kind: string, steps: string) => (string | null)[];
 
 const native = (): { apply: Apply; author: Author } => {
   const { testkitMergeApply: apply, testkitMergeAuthor: author } = nativeModule() as unknown as {
@@ -158,6 +168,39 @@ const placed = (frames: readonly Frame[]) =>
   frames
     .map((frame) => ({ frame, height: Arena.record(frame).height }))
     .sort((left, right) => Number(left.height - right.height));
+
+/** One history the parity property shrank to, delivered to both engines as drawn. */
+const example = (kind: Kind, frames: readonly Uint8Array[]) => {
+  const apply = (nativeModule() as unknown as { testkitMergeApply?: Apply }).testkitMergeApply;
+  if (apply === undefined) throw new Error("build the native artifact with testkit");
+  const left = typescript(kind, frames);
+  expect(rust(apply, kind, frames)).toEqual(left);
+  return left.verdicts;
+};
+
+test("a refused forgery of a group id claims no identity in either engine", () => {
+  const author = (nativeModule() as unknown as { testkitMergeAuthor: Author }).testkitMergeAuthor;
+  const [frame] = author("doc", JSON.stringify([[0, 0, [[0, 0, 0, 0, 0]]]]));
+  if (frame === null || frame === undefined) throw new Error("the step authors a group");
+  const genuine = unhex(frame);
+  const forged = genuine.slice();
+  new DataView(forged.buffer).setBigUint64(28, 1n, false);
+  expect(example("doc", [forged, genuine])).toEqual(["foreignEpoch", "applied"]);
+});
+
+test("an empty update is truncated before its first frame", () => {
+  const code = (run: () => unknown) => {
+    try {
+      run();
+    } catch (error) {
+      if (error instanceof Refusal) return error.code;
+      throw error;
+    }
+    return "admitted";
+  };
+  expect(code(() => Update.decode(new Uint8Array(0)))).toBe("truncated");
+  expect(code(() => new FieldEngine(0n).import(new ArrayBuffer(0), "doc"))).toBe("truncated");
+});
 
 /**
  * The values index folded at every cut a fold could land on, each read as the containers it
@@ -343,4 +386,4 @@ test("a carried checkpoint refuses any root its leaves do not digest to", () => 
     const honest = new Checkpoint(frames.slice(0, at).map((frame) => Frame.decode(frame)));
     expect(honest.rekey(0n).encode()).toEqual(honest.encode());
   }, settings(100));
-});
+}, 600_000);

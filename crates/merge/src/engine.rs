@@ -447,7 +447,8 @@ pub struct Engine {
     chain_last: Option<String>,
     /// Every actor with an applied group.
     actors: PersistentOrdSet<Arc<str>>,
-    /// Groups admission turned away, with why; none of their operations ever folds.
+    /// The last delivery of each id admission turned away, with why; none of its operations ever
+    /// folds, and a later delivery of the id is judged afresh.
     refused: PersistentMap<String, Refusal>,
     /// Groups admission has examined: the work a cost gate counts.
     #[cfg(any(test, feature = "testkit"))]
@@ -529,7 +530,7 @@ impl Engine {
     }
 
     /// How many groups admission has examined: each delivery judged and each withheld group
-    /// scheduled. A group turned away is never examined again.
+    /// scheduled.
     #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub fn groups_examined(&self) -> usize {
@@ -624,12 +625,12 @@ impl Engine {
     }
 
     fn deliver_as(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
-        if self.reachable.contains_key(&group.id)
-            || self.withheld.contains_key(&group.id)
-            || self.refused.contains_key(&group.id)
-        {
+        if self.reachable.contains_key(&group.id) || self.withheld.contains_key(&group.id) {
             return;
         }
+        // A refusal claims no identity: the refused bytes may have forged this id, so every
+        // delivery is judged on its own bytes and answers only for itself.
+        self.refused.remove(&group.id);
         if group.epoch != self.epoch {
             self.refused.insert(group.id.clone(), Refusal::ForeignEpoch);
             return;

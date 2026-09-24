@@ -216,11 +216,14 @@ fn a_later_group_reads_a_container_depth_from_its_create() {
     }
 }
 
+/// A leaf naming its own group or a later one of its actor is `selfDependency` whatever else the
+/// context names and whatever the field holds, so the code does not depend on delivery order.
 #[test]
-fn a_self_leaf_beside_an_unheld_leaf_is_a_cycle_and_alone_is_self_dependency() {
-    for (seen, refused) in [
-        (vec![leaf(A, 0, 1), leaf(B, 3, 4)], Refusal::DependencyCycle),
-        (vec![leaf(A, 0, 1)], Refusal::SelfDependency),
+fn a_self_leaf_is_self_dependency_whatever_else_the_context_names() {
+    for seen in [
+        vec![leaf(A, 0, 1), leaf(B, 3, 4)],
+        vec![leaf(A, 0, 1)],
+        vec![leaf(A, 2, 1)],
     ] {
         let mut engine = engine(ContainerKind::Map);
         let operations = [AuthoredOperation::MapAssign {
@@ -230,9 +233,28 @@ fn a_self_leaf_beside_an_unheld_leaf_is_a_cycle_and_alone_is_self_dependency() {
         }];
         assert_eq!(
             verdict(&mut engine, &group(A, 0, &seen, &operations)),
-            Some(refused)
+            Some(Refusal::SelfDependency)
         );
     }
+}
+
+/// A refusal claims no identity: a forgery of a group id refused on arrival leaves the genuine
+/// group with that id to be judged on its own bytes (the shrunk parity history: one group, a copy
+/// of it at another epoch delivered first).
+#[test]
+fn a_refused_forgery_claims_no_identity() {
+    let operations = [AuthoredOperation::MapAssign {
+        container: None,
+        key: "k".to_owned(),
+        value: CanonicalValue::Null,
+    }];
+    let genuine = group(A, 0, &[], &operations);
+    let mut forged = genuine.clone();
+    forged.epoch = "2".to_owned();
+    let mut engine = engine(ContainerKind::Map);
+    assert_eq!(verdict(&mut engine, &forged), Some(Refusal::ForeignEpoch));
+    assert_eq!(verdict(&mut engine, &genuine), None);
+    assert!(engine.applied(&genuine.id));
 }
 
 #[test]

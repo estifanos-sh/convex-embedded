@@ -190,7 +190,7 @@ impl FieldCut {
             field.admit_checkpoint(kind, &checkpoint.bytes)?;
         }
         for group in tail {
-            field.admit_hydrated(kind, &group.payload)?;
+            field.admit(kind, &group.payload)?;
         }
         Ok(field.checkpoint_bytes())
     }

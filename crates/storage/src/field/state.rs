@@ -149,7 +149,8 @@ impl MergeField {
     }
 
     /// Admit frames this replica already held — a hydration from its own store — whose context
-    /// roots were verified when they were first admitted or by the deployment that folded them.
+    /// roots were verified when they were first admitted. Never bytes from elsewhere: hydration
+    /// hashes nothing, so its cost does not grow with the history it replays.
     pub(crate) fn admit_hydrated(
         &mut self,
         kind: MergeFieldKind,
@@ -486,14 +487,22 @@ impl MergeField {
         merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect()).encode()
     }
 
-    /// Admit a checkpoint: frames the deployment folded and verified.
+    /// Admit a checkpoint: frames the deployment folded and placed. Their placement is trusted,
+    /// but they arrived from elsewhere, so each root must digest the leaves its frame carries.
     pub(crate) fn admit_checkpoint(
         &mut self,
         kind: MergeFieldKind,
         bytes: &[u8],
     ) -> Result<(), StorageError> {
-        merge::checkpoint::Checkpoint::decode(bytes)
+        let checkpoint = merge::checkpoint::Checkpoint::decode(bytes)
             .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
+        if checkpoint.frames().is_empty() {
+            return Ok(());
+        }
+        for frame in checkpoint.frames() {
+            let group = decode_group(frame).map_err(|error| codec(&error))?;
+            merge::checkpoint::verify_context_root(&group).map_err(StorageError::Inadmissible)?;
+        }
         self.admit_update(kind, bytes, true)
     }
 
@@ -1164,6 +1173,41 @@ mod tests {
             .expect_err("a mixed-epoch checkpoint is refused");
         assert!(
             error.to_string().contains("refused foreignEpoch"),
+            "{error}"
+        );
+        assert!(target.is_empty());
+    }
+
+    /// A checkpoint's placement is trusted, not its roots: a frame whose root its leaves do not
+    /// digest to is refused `contextMismatch` and lands nothing, as on every other ingest path
+    /// (the shrunk ingest history: one authored group, its root overwritten, as a checkpoint).
+    #[test]
+    fn a_checkpoint_frame_whose_root_its_leaves_do_not_digest_is_refused() {
+        let mut source = MergeField::default();
+        source
+            .author(
+                MergeFieldKind::Text,
+                [1; 16],
+                7,
+                &[AuthoredOperation::TextInsert {
+                    container: None,
+                    after: None,
+                    text: "x".to_owned(),
+                }],
+            )
+            .expect("author a frame");
+        let mut checkpoint = source.checkpoint_bytes();
+        // The root is the 32 bytes before the prelude's end, behind the checkpoint's length.
+        checkpoint[4 + 36..4 + 68].fill(0);
+        let mut target = MergeField::default();
+        let error = target
+            .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
+            .expect_err("a forged root is refused");
+        assert!(
+            matches!(
+                error,
+                crate::StorageError::Inadmissible(merge::Refusal::ContextMismatch)
+            ),
             "{error}"
         );
         assert!(target.is_empty());

@@ -270,13 +270,9 @@ export class Admission {
     const ids = frame.context.groupIds;
     if (ids.some((id) => later.has(id))) return "dependencyCycle";
     const own = frame.context.leaves.find((leaf) => hex(leaf.actor) === group.actorId);
-    if (own !== undefined && own.counter >= counter) {
-      // A context is a closure, so a cycle through other groups reaches this one too: on the wire
-      // it is a leaf naming this group beside a leaf naming work that can never precede it.
-      return ids.some((id) => id !== group.id && this.#history.height(id) === undefined)
-        ? "dependencyCycle"
-        : "selfDependency";
-    }
+    // Judged on the frame alone, never on what the field holds, so the code is the same whatever
+    // order the context's other leaves arrive in.
+    if (own !== undefined && own.counter >= counter) return "selfDependency";
     return counter === 0n || own?.counter === counter - 1n ? undefined : "actorChain";
   }
 

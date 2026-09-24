@@ -158,9 +158,23 @@ fn an_element_requirement_travels_with_the_group() {
     } = sequence();
     let element = crate::ElementId::from_operation(*placed.operation());
     author
-        .sequence_require(Some(&container), &element, Some(&placed))
+        .sequence_require(Some(&container), &element, None)
         .expect("requirement");
     assert!(matches!(slots(author).as_slice(), [Slot::Element(_)]));
+}
+
+#[test]
+fn placement_evidence_from_its_own_group_is_requirement_not_held() {
+    let Sequence {
+        mut author,
+        container,
+        placed,
+    } = sequence();
+    let element = crate::ElementId::from_operation(*placed.operation());
+    assert_eq!(
+        author.sequence_require(Some(&container), &element, Some(&placed)),
+        Err(EncodeError::RequirementNotHeld)
+    );
 }
 
 #[test]
@@ -367,5 +381,20 @@ fn a_text_range_over_a_scalar_the_container_does_not_hold_is_refused() {
             &[foreign_scalar()],
         ),
         Err(EncodeError::InvalidReference)
+    );
+}
+
+/// A requirement whose evidence is its own group's contribution never holds, since admission
+/// judges it before the group lands: authoring refuses it with admission's code (the shrunk
+/// history: one group assigning a key and requiring it).
+#[test]
+fn evidence_from_its_own_group_is_requirement_not_held() {
+    let mut author = author();
+    let own = author
+        .map_assign(None, "key", string("value"))
+        .expect("assign");
+    assert_eq!(
+        author.map_require(None, "key", Some(&own)),
+        Err(EncodeError::RequirementNotHeld)
     );
 }

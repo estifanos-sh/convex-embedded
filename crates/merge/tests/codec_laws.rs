@@ -25,7 +25,8 @@ fn drawn(tc: &TestCase) -> Vec<Vec<u8>> {
 }
 
 /// Every authored frame decodes, and so does the checkpoint and the update of all of them, to the
-/// same frames in the same order.
+/// same frames in the same order; an update of none is `truncated`, since an update carries at
+/// least one frame.
 #[test]
 fn every_drawn_frame_and_bundle_decodes() {
     Hegel::new(|tc: TestCase| {
@@ -35,6 +36,10 @@ fn every_drawn_frame_and_bundle_decodes() {
             assert!(!group.operations.is_empty());
         }
         let page = Checkpoint::new(frames.iter().map(Vec::as_slice).collect()).encode();
+        if frames.is_empty() {
+            assert!(matches!(Update::decode(&page), Err(WireError::Truncated)));
+            return;
+        }
         let bundle = Update::decode(&page).expect("a checkpoint of authored frames decodes");
         assert_eq!(
             bundle.frames(),

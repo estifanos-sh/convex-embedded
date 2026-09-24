@@ -42,7 +42,9 @@ pub(crate) fn hydrate_field(
             ));
         }
         bytes = checkpoint.bytes.len();
-        field.admit_checkpoint(manifest.kind, &checkpoint.bytes)?;
+        if !checkpoint.bytes.is_empty() {
+            field.admit_hydrated(manifest.kind, &checkpoint.bytes)?;
+        }
     }
 
     let mut imported_pending = false;

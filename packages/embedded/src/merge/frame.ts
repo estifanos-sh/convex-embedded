@@ -708,8 +708,10 @@ export class Update {
   /**
    * A frame's first four bytes are its own length; a checkpoint's are its first frame's, four less
    * than the whole. That prefix alone picks the grammar, so a malformed frame is refused as a frame.
+   * An update carries at least one frame, so empty bytes are `truncated` before the first.
    */
   static decode(bytes: Uint8Array): Update {
+    if (bytes.length === 0) refuse("truncated");
     return new Update(
       bytes,
       bytes.length >= 4 && length(bytes, 0) === bytes.length
