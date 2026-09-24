@@ -10,6 +10,18 @@ const ignorePatterns = [
   "vendor/**",
 ];
 
+// Cargo reads sources from a child process, so the Rust tasks list their inputs rather than trace them.
+const rust = [
+  "crates/**",
+  "vendor/**",
+  "protocol/**",
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  "config/**",
+];
+const mutants = [...rust, "scripts/mutants.ts", ".cargo/mutants.toml", ".config/nextest.toml"];
+
 export default defineConfig({
   fmt: {
     ignorePatterns,
@@ -61,6 +73,29 @@ export default defineConfig({
         cache: false,
         dependsOn: ["bindings:generate"],
       },
+      // The working-copy change as a file the Rust tasks cache on, so a jj operation that leaves
+      // the change's contents alone keeps them cached. Arguments reach `jj diff` (`-r <rev>`).
+      change: {
+        command: "mkdir -p target && jj diff --git > target/change.diff",
+        cache: false,
+      },
+      "rust:affected": {
+        command: "node scripts/affected.ts",
+        dependsOn: ["change"],
+        input: [...rust, "target/change.diff", "scripts/affected.ts", ".config/nextest.toml"],
+      },
+      "mutants:diff": {
+        command: "node scripts/mutants.ts",
+        dependsOn: ["change"],
+        input: [...mutants, "target/change.diff"],
+      },
+      "mutants:module": {
+        command: "node scripts/mutants.ts -f",
+        input: mutants,
+      },
+      // What a lane runs before it reports; each step caches on its own inputs.
+      verify:
+        "vp run rust:affected && vp run mutants:diff && vp check && node packages/embedded/scripts/contract.ts --check",
     },
   },
   staged: {

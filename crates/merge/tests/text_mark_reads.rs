@@ -1,7 +1,4 @@
-use std::{
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::hint::black_box;
 
 use merge::{
     decode_group, encode_group,
@@ -15,19 +12,6 @@ static HEAP: Heap = Heap::new();
 
 fn allocated(run: impl FnOnce()) -> usize {
     usize::try_from(HEAP.measure(run).0.allocated).expect("bytes")
-}
-
-fn median(mut read: impl FnMut()) -> Duration {
-    let mut samples = Vec::new();
-    for _ in 0..9 {
-        let started = Instant::now();
-        for _ in 0..8 {
-            read();
-        }
-        samples.push(started.elapsed() / 8);
-    }
-    samples.sort();
-    samples[4]
 }
 
 fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> [u8; 25] {
@@ -102,51 +86,6 @@ fn page(text: &Engine, start: usize) {
         .take(64)
         .collect::<Vec<_>>();
     black_box(scalars);
-}
-
-#[test]
-#[ignore = "release-only measurement of marked text reads"]
-fn marked_page_latency_by_size() {
-    for marks in [1, 64] {
-        for size in [2_000, 8_000, 32_000] {
-            let (mut text, scalars) = marked(size, marks);
-            let render = |text: &Engine| {
-                black_box(text.materialized().text("").unwrap()[size / 2..size / 2 + 64].to_vec());
-            };
-            let whole = median(|| render(&text));
-            let warm = median(|| page(&text, size / 2));
-            let mut counter = 1 + u64::try_from(marks).unwrap();
-            let mut edited = |read: &dyn Fn(&Engine)| {
-                push(
-                    &mut text,
-                    counter,
-                    &[AuthoredOperation::TextInsert {
-                        container: None,
-                        after: scalars.last().copied(),
-                        text: "y".to_owned(),
-                    }],
-                );
-                counter += 1;
-                let started = Instant::now();
-                read(&text);
-                started.elapsed()
-            };
-            let mut samples = (0..9)
-                .map(|_| edited(&|text| page(text, size / 2)))
-                .collect::<Vec<_>>();
-            samples.sort();
-            let mut rendered = (0..9).map(|_| edited(&render)).collect::<Vec<_>>();
-            rendered.sort();
-            let (text, _) = marked(size, marks);
-            let bytes = allocated(|| page(&text, size / 2));
-            let old_bytes = allocated(|| render(&text));
-            println!(
-                "marks={marks} size={size}: page warm {warm:?}, after edit {:?}, first {bytes} B | whole render cached {whole:?}, after edit {:?}, first {old_bytes} B",
-                samples[4],
-                rendered[4]
-            );
-        }
-    }
 }
 
 /// Bytes a 64-scalar marked page allocates in the middle of `size` scalars under `marks` marks:

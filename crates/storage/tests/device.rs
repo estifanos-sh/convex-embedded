@@ -6,7 +6,7 @@ use storage::{
 };
 use support::device_options;
 use support::remote_options;
-use support::{doc_writes, issue, parse_docs};
+use support::{complete_empty_queue_policy, doc_writes, issue, parse_docs};
 
 fn schema() -> StoreSchema {
     let mut issues = support::schema().tables.remove(0);
@@ -30,14 +30,6 @@ fn schema() -> StoreSchema {
             },
         ],
     }
-}
-
-fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
-    assert!(store
-        .migration()
-        .policy()
-        .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
-        .unwrap());
 }
 
 #[test]

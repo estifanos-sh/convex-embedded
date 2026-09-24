@@ -3,48 +3,18 @@
 
 mod support;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
+use ::testkit::Heap;
 use storage::*;
 use support::*;
 
 const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
 const EFFECTS: usize = 64;
 
-thread_local! {
-    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Counts what this thread allocates, so a gate reads the work a pull or keystroke did rather
-/// than the time a loaded machine gave it.
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS
-            .try_with(|count| count.set(count.get() + 1))
-            .unwrap_or_default();
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 fn allocations() -> u64 {
-    ALLOCATIONS.with(Cell::get)
+    HEAP.thread().blocks
 }
 
 fn schema() -> StoreSchema {

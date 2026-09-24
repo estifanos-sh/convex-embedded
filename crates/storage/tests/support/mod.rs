@@ -3,10 +3,11 @@
     reason = "shared by several test crates, each using a subset"
 )]
 
+use serde_json::{json, Value};
 use storage::{
     ColValue, ColumnDef, CommitOptions, CommitResult, DocWrite, EmbeddedStore, IndexDef,
-    MigrationCandidate, MutationCall, Page, ReadSpec, StorageError, StoreSchema, TableDef,
-    TablePlacement, WriteBatch,
+    MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MigrationCandidate,
+    MutationCall, Page, ReadSpec, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
@@ -390,4 +391,58 @@ pub(crate) fn device_options() -> CommitOptions {
         true,
     )
     .expect("device commit options decode")
+}
+
+pub(crate) fn merge_schema() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "issues".into(),
+            placement: TablePlacement::Replicated,
+            local_fields: vec![],
+            columns: vec![ColumnDef {
+                name: "status".into(),
+                field: None,
+            }],
+            merge_fields: vec![MergeFieldDef {
+                field: "body".into(),
+                kind: MergeFieldKind::Text,
+                optional: false,
+                paged: false,
+                projection: None,
+                member: None,
+            }],
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_status".into(),
+                fields: vec!["status".into()],
+                columns: None,
+            }],
+        }],
+    }
+}
+
+pub(crate) fn request() -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
+        table: "notes".to_owned(),
+        row_id: "note-1".to_owned(),
+        field: "body".to_owned(),
+        kind: MergeFieldKind::Doc,
+    }
+}
+
+pub(crate) fn plan(mut value: Value) -> MergeAuthorPlan {
+    if value.get("result").is_none() {
+        value["result"] = json!({"type": "null"});
+    }
+    MergeAuthorPlan::from_json(&value.to_string()).expect("plan")
+}
+
+pub(crate) fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
+    assert!(store
+        .migration()
+        .policy()
+        .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
+        .unwrap());
 }

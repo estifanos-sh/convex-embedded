@@ -1,7 +1,4 @@
-use std::{
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::hint::black_box;
 
 use merge::{
     decode_group, encode_group,
@@ -47,19 +44,6 @@ fn push(engine: &mut Engine, counter: u64, operations: &[AuthoredOperation]) -> 
 
 fn text(value: String) -> CanonicalValue {
     CanonicalValue::String { value }
-}
-
-fn median(mut read: impl FnMut()) -> Duration {
-    let mut samples = Vec::new();
-    for _ in 0..9 {
-        let started = Instant::now();
-        for _ in 0..16 {
-            read();
-        }
-        samples.push(started.elapsed() / 16);
-    }
-    samples.sort();
-    samples[4]
 }
 
 /// Bytes one point read allocates once the container's derived state is warm.
@@ -119,53 +103,6 @@ fn sequence_of(size: usize) -> (Engine, String) {
         }
     }
     (sequence, first)
-}
-
-fn growth(label: &str, measure: impl Fn(usize) -> Duration) -> f64 {
-    let sizes = [1_000, 4_000, 16_000];
-    let times = sizes.map(&measure);
-    println!(
-        "{label}: 1k={:?} 4k={:?} 16k={:?}",
-        times[0], times[1], times[2]
-    );
-    times[2].as_secs_f64() / times[0].as_secs_f64().max(1e-9)
-}
-
-#[test]
-#[ignore = "release-only measurement of whole-container reads"]
-fn whole_container_reads_grow_with_the_container() {
-    let map = growth("map whole + find", |size| {
-        let map = map_of(size);
-        median(|| {
-            let found = map
-                .materialized()
-                .map("")
-                .unwrap()
-                .into_iter()
-                .find(|entry| entry.key == "k00000007");
-            black_box(found.unwrap());
-        })
-    });
-    let set = growth("set whole + contains", |size| {
-        let set = set_of(size);
-        let member = text("m00000007".to_owned());
-        median(|| {
-            black_box(set.materialized().set("").unwrap().contains(&member));
-        })
-    });
-    let sequence = growth("sequence whole + find", |size| {
-        let (sequence, first) = sequence_of(size);
-        median(|| {
-            let found = sequence
-                .materialized()
-                .sequence("")
-                .unwrap()
-                .into_iter()
-                .find(|entry| entry.element_id == first);
-            black_box(found.unwrap());
-        })
-    });
-    println!("16k/1k growth: map={map:.1} set={set:.1} sequence={sequence:.1}");
 }
 
 #[test]

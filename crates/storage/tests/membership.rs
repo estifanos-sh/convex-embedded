@@ -477,36 +477,6 @@ fn an_untracked_page_clears_the_previous_receipt() {
     );
 }
 
-fn merge_schema() -> StoreSchema {
-    StoreSchema {
-        hash: "0".repeat(64),
-        setup_hash: String::new(),
-        tables: vec![TableDef {
-            name: "issues".into(),
-            placement: TablePlacement::Replicated,
-            local_fields: vec![],
-            columns: vec![ColumnDef {
-                name: "status".into(),
-                field: None,
-            }],
-            merge_fields: vec![MergeFieldDef {
-                field: "body".into(),
-                kind: MergeFieldKind::Text,
-                optional: false,
-                paged: false,
-                projection: None,
-                member: None,
-            }],
-            document: None,
-            indexes: vec![IndexDef {
-                name: "by_status".into(),
-                fields: vec!["status".into()],
-                columns: None,
-            }],
-        }],
-    }
-}
-
 fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
     let source = EmbeddedStore::open(
         storage::testkit::Scratch::path("membership_merge_source.db")

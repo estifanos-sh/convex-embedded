@@ -1,42 +1,19 @@
 //! What an engine retains for concurrent contexts: one cut per distinct authored clock, shared by
 //! every group authored on it, never a copy of the clock per group.
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-};
-
 use merge::{
     checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope},
     protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
     Engine,
 };
-
-thread_local! {
-    static LIVE: Cell<usize> = const { Cell::new(0) };
-    static PEAK: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Tracking;
-
-unsafe impl GlobalAlloc for Tracking {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        LIVE.with(|live| {
-            let now = live.get().wrapping_add(layout.size());
-            live.set(now);
-            PEAK.with(|peak| peak.set(peak.get().max(now)));
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        LIVE.with(|live| live.set(live.get().wrapping_sub(layout.size())));
-        unsafe { System.dealloc(pointer, layout) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Tracking = Tracking;
+static HEAP: Heap = Heap::new();
+
+fn live() -> usize {
+    usize::try_from(HEAP.thread().live).expect("live bytes")
+}
 
 fn actor(index: u64) -> [u8; 16] {
     let mut actor = [0u8; 16];
@@ -55,7 +32,6 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
     let actors: Vec<([u8; 16], String)> = (0..actors_count)
         .map(|index| (actor(index), merge::bytes::hex(&actor(index))))
         .collect();
-    let live = || LIVE.with(Cell::get);
     let mut engine = Engine::new(
         "1",
         &[Container {
@@ -102,7 +78,7 @@ fn concurrent_rounds(actors_count: u64, rounds: u64) -> usize {
         "closure memory: A={actors_count} groups={groups} cuts={rounds} retained={retained} \
          per_group={} peak={}",
         retained / groups,
-        PEAK.with(Cell::get)
+        HEAP.thread().peak
     );
     retained
 }
@@ -205,12 +181,12 @@ fn offline_run(wide: u64) -> usize {
             group(&offline.1, counter, &context)
         })
         .collect();
-    let before = LIVE.with(Cell::get);
+    let before = live();
     for each in &run {
         engine.deliver(each).expect("delivers");
         assert!(engine.applied(&each.id), "{} was not applied", each.id);
     }
-    let retained = LIVE.with(Cell::get) - before;
+    let retained = live() - before;
     let per_group = retained / usize::try_from(RUN).expect("fits");
     eprintln!("offline run: A={wide} groups={RUN} retained={retained} per_group={per_group}");
     per_group

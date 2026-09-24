@@ -5,9 +5,6 @@
 
 mod support;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use serde_json::{json, Value};
 use storage::{
     EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
@@ -15,31 +12,10 @@ use storage::{
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 use support::terminal_options;
-
-thread_local! {
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED.with(|c| c.set(c.get().wrapping_add(layout.size())));
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Counting = Counting;
-
-fn measure<R>(f: impl FnOnce() -> R) -> (usize, R) {
-    let start = ALLOCATED.with(Cell::get);
-    let result = f();
-    (ALLOCATED.with(Cell::get).wrapping_sub(start), result)
-}
+static HEAP: Heap = Heap::new();
 
 const AT: FieldAt<'static> = FieldAt::new("notes", "n1", "body");
 const GROUP_SCALARS: usize = 4_096;
@@ -190,11 +166,11 @@ fn first_page(store: &EmbeddedStore, text: &Value) -> Value {
 }
 
 /// Bytes a fresh store allocates to answer the first 64-run page, and bytes a warm repeat costs.
-fn page_cost(groups: usize) -> (usize, usize) {
+fn page_cost(groups: usize) -> (u64, u64) {
     let (path, text) = seeded(groups);
     let store = open(&path);
     setup(&store);
-    let (cold, page) = measure(|| first_page(&store, &text));
+    let (cold, page) = HEAP.measure(|| first_page(&store, &text));
     let first: String = page["page"]
         .as_array()
         .expect("runs")
@@ -205,8 +181,8 @@ fn page_cost(groups: usize) -> (usize, usize) {
         first.starts_with('a'),
         "the page starts at the text's start"
     );
-    let (warm, _) = measure(|| first_page(&store, &text));
-    (cold, warm)
+    let (warm, _) = HEAP.measure(|| first_page(&store, &text));
+    (cold.allocated, warm.allocated)
 }
 
 #[test]

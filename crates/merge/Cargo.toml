@@ -22,9 +22,5 @@ sha2 = "0.10"
 
 [dev-dependencies]
 testkit = { path = "../testkit" }
-criterion = "0.5"
 proptest = "1.11"
 
-[[bench]]
-name = "engine"
-harness = false

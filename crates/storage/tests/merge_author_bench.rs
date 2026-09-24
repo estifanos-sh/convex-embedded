@@ -2,12 +2,11 @@ mod support;
 
 use serde_json::{json, Value};
 use storage::{
-    EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeAuthorPlan, MergeFieldAuthorRequest,
-    MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
-    MergeTokenizedChangePage, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement,
-    WriteBatch,
+    EmbeddedStore, FieldAt, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeTokenizedChangePage, MutationCall,
+    RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
-use support::terminal_options;
+use support::{plan, request, terminal_options};
 use testkit::Heap;
 
 #[global_allocator]
@@ -80,22 +79,6 @@ fn store_at(path: &std::path::Path) -> EmbeddedStore {
         })
         .expect("row mapping");
     store
-}
-
-fn request() -> MergeFieldAuthorRequest {
-    MergeFieldAuthorRequest {
-        table: "notes".to_owned(),
-        row_id: "note-1".to_owned(),
-        field: "body".to_owned(),
-        kind: MergeFieldKind::Doc,
-    }
-}
-
-fn plan(mut value: Value) -> MergeAuthorPlan {
-    if value.get("result").is_none() {
-        value["result"] = json!({"type": "null"});
-    }
-    MergeAuthorPlan::from_json(&value.to_string()).expect("plan")
 }
 
 fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {

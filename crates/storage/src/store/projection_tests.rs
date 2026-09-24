@@ -166,7 +166,7 @@ fn written(path: &std::path::Path, size: usize) -> EmbeddedStore {
 fn a_fresh_open_pages_a_long_text_without_hydrating_it() {
     let mut rows = Vec::new();
     for size in [4_096, 102_400] {
-        let path = tmp_path(&format!("projection_open_{size}.db"));
+        let path = crate::testkit::Scratch::path(&format!("projection_open_{size}.db"));
         drop(written(&path, size));
         let store = open(&path);
         HYDRATIONS.with(|count| count.set(0));
@@ -204,7 +204,7 @@ fn a_fresh_open_pages_a_long_text_without_hydrating_it() {
 /// through the projection is the page hydration reads.
 #[test]
 fn every_edit_leaves_the_projection_equal_to_the_hydrated_read() {
-    let path = tmp_path("projection_edits.db");
+    let path = crate::testkit::Scratch::path("projection_edits.db");
     let store = open(&path);
     splice(&store, 0, 0, &"x".repeat(700), true);
     let edits: [(i64, i64, &str); 8] = [
@@ -247,7 +247,7 @@ fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
             "a corrupt page",
         ),
     ] {
-        let path = tmp_path(&format!("projection_hostile_{}.db", what.len()));
+        let path = crate::testkit::Scratch::path(&format!("projection_hostile_{}.db", what.len()));
         let store = open(&path);
         splice(&store, 0, 0, &"q".repeat(500), true);
         let expected = hydrated(&store);
@@ -262,14 +262,6 @@ fn stale_roots_are_never_served_and_corrupt_pages_fall_back() {
     }
 }
 
-fn tmp_path(name: &str) -> std::path::PathBuf {
-    let path = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
-    for suffix in ["", "-wal", "-shm"] {
-        std::fs::remove_file(format!("{}{suffix}", path.display())).ok();
-    }
-    path
-}
-
 /// An edit rewrites the pages under the order chunks it wrote, plus an interior page and the
 /// root: a front insert costs the same pages at 100k scalars as at 4k.
 #[test]
@@ -277,7 +269,7 @@ fn tmp_path(name: &str) -> std::path::PathBuf {
 fn a_front_insert_rewrites_the_pages_it_touched() {
     let mut rows = Vec::new();
     for size in [4_096_usize, 102_400] {
-        let path = tmp_path(&format!("projection_front_{size}.db"));
+        let path = crate::testkit::Scratch::path(&format!("projection_front_{size}.db"));
         let store = open(&path);
         for at in (0..size).step_by(256) {
             let chunk: String = (0..256)
@@ -336,7 +328,7 @@ fn a_front_insert_rewrites_the_pages_it_touched() {
 fn past_the_page_cap_a_first_page_reads_a_constant() {
     let mut rows = Vec::new();
     for size in [1_048_576_usize, 4_194_304] {
-        let path = tmp_path(&format!("projection_cap_{size}.db"));
+        let path = crate::testkit::Scratch::path(&format!("projection_cap_{size}.db"));
         let store = open(&path);
         for at in (0..size).step_by(4_096) {
             let chunk: String = (0..4_096)
@@ -425,7 +417,7 @@ fn get(store: &EmbeddedStore, id: &Json) -> Json {
 /// every listed scalar, and for one an edit retracted.
 #[test]
 fn point_reads_by_identity_equal_the_hydrated_read() {
-    let path = tmp_path("projection_get.db");
+    let path = crate::testkit::Scratch::path("projection_get.db");
     let store = open(&path);
     splice(&store, 0, 0, &"g".repeat(300), true);
     splice(&store, 0, 0, "front", false);
@@ -454,7 +446,7 @@ fn point_reads_by_identity_equal_the_hydrated_read() {
 fn a_point_read_costs_one_chunk_not_the_text() {
     let mut rows = Vec::new();
     for size in [4_096_usize, 102_400] {
-        let path = tmp_path(&format!("projection_point_{size}.db"));
+        let path = crate::testkit::Scratch::path(&format!("projection_point_{size}.db"));
         let store = open(&path);
         for at in (0..size).step_by(256) {
             let chunk: String = (0..256)

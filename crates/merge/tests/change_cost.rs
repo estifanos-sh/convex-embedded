@@ -1,37 +1,13 @@
 //! Deriving the change one delivered group makes costs the same however long the field's history
 //! is, for every operation shape that neither publishes nor retires a container.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use merge::change::{ChangeOrigin, OrdinaryKindTag, OrdinaryOrigin, OriginSource};
 use merge::protocol::{CanonicalValue, Container, ContainerKind, Group, Operation};
 use merge::Engine;
-
-thread_local! {
-    static CALLS: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        CALLS.with(|calls| calls.set(calls.get() + 1));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        CALLS.with(|calls| calls.set(calls.get() + 1));
-        unsafe { System.realloc(pointer, layout, size) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) };
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 const ACTOR: &str = "a11ce00000000000000000000000000a";
 
@@ -90,7 +66,7 @@ impl History {
     }
 
     /// Allocations deriving the change of one more group.
-    fn cost(&mut self, operation: impl FnOnce(String) -> Operation) -> usize {
+    fn cost(&mut self, operation: impl FnOnce(String) -> Operation) -> u64 {
         let group = self.next(operation);
         let mut after = self.engine.clone();
         after.deliver(&group).expect("delivery");
@@ -99,17 +75,18 @@ impl History {
             group_kind: OrdinaryKindTag::Ordinary,
             group_id: group.id.clone(),
         });
-        let before = CALLS.with(Cell::get);
-        let baseline = self
-            .engine
-            .changes()
-            .baseline(std::slice::from_ref(&group))
-            .expect("baseline");
-        after
-            .changes()
-            .since(&baseline, origin, self.counter, None)
-            .expect("change");
-        CALLS.with(Cell::get) - before
+        let (usage, _) = HEAP.measure(|| {
+            let baseline = self
+                .engine
+                .changes()
+                .baseline(std::slice::from_ref(&group))
+                .expect("baseline");
+            after
+                .changes()
+                .since(&baseline, origin, self.counter, None)
+                .expect("change")
+        });
+        usage.blocks
     }
 }
 
@@ -147,7 +124,7 @@ fn history(size: usize) -> (History, Vec<String>, Vec<String>) {
 }
 
 /// Allocations per shape of deriving one change over a history of `size`.
-fn costs(size: usize) -> Vec<(&'static str, usize)> {
+fn costs(size: usize) -> Vec<(&'static str, u64)> {
     let (mut history, elements, nodes) = history(size);
     let middle = size / 2;
     let element = elements[middle].clone();

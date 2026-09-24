@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const changed = execFileSync("jj", ["diff", "--name-only"], { encoding: "utf8" })
-  .split("\n")
-  .filter(Boolean);
+// The `change` task writes the working-copy change here; this task caches on its contents.
+const changed = [
+  ...readFileSync("target/change.diff", "utf8").matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm),
+].map((match) => match[1]);
 
 const crates = new Set<string>();
 for (const path of changed) {

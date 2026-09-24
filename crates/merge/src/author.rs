@@ -21,6 +21,14 @@ const MAX_SCALAR_OFFSET: u16 = 32_767;
 const MAX_REFERENCED_SCALARS: usize = 32_768;
 
 #[cfg(test)]
+#[path = "author_reference_tests.rs"]
+mod author_reference_tests;
+
+#[cfg(test)]
+#[path = "author_requirement_tests.rs"]
+mod author_requirement_tests;
+
+#[cfg(test)]
 #[path = "author_scale_tests.rs"]
 mod author_scale_tests;
 

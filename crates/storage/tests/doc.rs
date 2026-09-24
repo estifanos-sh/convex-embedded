@@ -6,14 +6,6 @@ use storage::FieldAt;
 use storage::*;
 use support::*;
 
-fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
-    assert!(store
-        .migration()
-        .policy()
-        .write(generation, r#"{"collectComplete":true,"thresholds":[]}"#,)
-        .unwrap());
-}
-
 fn legacy_document_schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),

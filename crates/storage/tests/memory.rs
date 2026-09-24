@@ -28,36 +28,6 @@ fn record(scenario: &str, net_kb: usize, peak_kb: usize) {
     eprintln!("MEMBENCH scenario={scenario} netKB={net_kb} peakKB={peak_kb}");
 }
 
-fn merge_schema() -> StoreSchema {
-    StoreSchema {
-        hash: "0".repeat(64),
-        setup_hash: String::new(),
-        tables: vec![TableDef {
-            name: "issues".into(),
-            placement: TablePlacement::Replicated,
-            local_fields: vec![],
-            columns: vec![ColumnDef {
-                name: "status".into(),
-                field: None,
-            }],
-            merge_fields: vec![MergeFieldDef {
-                field: "body".into(),
-                kind: MergeFieldKind::Text,
-                optional: false,
-                paged: false,
-                projection: None,
-                member: None,
-            }],
-            document: None,
-            indexes: vec![IndexDef {
-                name: "by_status".into(),
-                fields: vec!["status".into()],
-                columns: None,
-            }],
-        }],
-    }
-}
-
 fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
     let doc_writes = (0..count)
         .map(|i| DocWrite {

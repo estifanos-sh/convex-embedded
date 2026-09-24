@@ -434,7 +434,7 @@ mod tests {
     /// file and the WAL is never reset.
     #[test]
     fn a_product_store_never_auto_checkpoints() {
-        let path = std::env::temp_dir().join(format!("{}-auto-checkpoint", uuid::Uuid::new_v4()));
+        let path = crate::testkit::Scratch::path("auto-checkpoint");
         let driver = Driver::open(path.to_str().expect("utf-8 temp path")).expect("open store");
         driver
             .execute("CREATE TABLE auto (id INTEGER PRIMARY KEY) STRICT", [])

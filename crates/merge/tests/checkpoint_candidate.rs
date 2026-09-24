@@ -148,3 +148,12 @@ fn a_duplicated_actor_is_refused() {
     };
     assert!(actor_clock_root(&[leaf, leaf]).is_err());
 }
+
+/// A checkpoint failure is closed and says which: a frame that runs past the bytes is reported
+/// as that, not as a blank error.
+#[test]
+fn a_truncated_checkpoint_says_why_it_is_refused() {
+    let error = merge::checkpoint::Checkpoint::decode(&[0, 0, 0, 9, 1])
+        .expect_err("a frame longer than the bytes");
+    assert_eq!(error.to_string(), "checkpoint frame runs past its end");
+}

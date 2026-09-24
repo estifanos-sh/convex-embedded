@@ -15,36 +15,14 @@
 
 mod support;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering};
-
+use ::testkit::Heap;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use storage::*;
 use support::*;
 
-struct Counting;
-
-static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 const SERVER: &str = "server";
 
@@ -482,7 +460,7 @@ fn diverge(devices: usize, commits: usize) -> Report {
         .map(|effect| effect.payload.len())
         .sum();
     let groups = order.body.len() + order.doc.len();
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = HEAP.process().blocks;
     for store in &stores {
         store
             .remote()
@@ -490,7 +468,7 @@ fn diverge(devices: usize, commits: usize) -> Report {
             .write(&page(&base, &order, "cursor:reconnect"))
             .unwrap();
     }
-    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let allocations = HEAP.process().blocks - before;
 
     let reference_doc = cut(&stores[devices - 1], &row, "doc");
     let reference_body = cut(&stores[devices - 1], &row, "body");
@@ -650,13 +628,13 @@ fn import_cost(size: usize) -> (u64, u64) {
             .page()
             .write(&page(&base, &empty, "cursor:base"))
             .unwrap();
-        let before = ALLOCATIONS.load(Ordering::Relaxed);
+        let before = HEAP.process().blocks;
         target
             .remote()
             .page()
             .write(&page(&base, &order, "cursor:import"))
             .unwrap();
-        (ALLOCATIONS.load(Ordering::Relaxed) - before) / u64::try_from(size).unwrap()
+        (HEAP.process().blocks - before) / u64::try_from(size).unwrap()
     };
     let body_cost = measure(
         Order {

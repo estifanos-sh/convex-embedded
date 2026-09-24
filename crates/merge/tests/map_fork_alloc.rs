@@ -6,30 +6,11 @@
 #[path = "support/protocol.rs"]
 mod protocol;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use crate::protocol::{CanonicalValue, Container, ContainerKind, Group, Operation};
-
-thread_local! {
-    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
-}
-
-struct Counting;
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATED.with(|allocated| allocated.set(allocated.get() + layout.size()));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
-    }
-}
+use testkit::Heap;
 
 #[global_allocator]
-static GLOBAL: Counting = Counting;
+static HEAP: Heap = Heap::new();
 
 fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
     let (actor, counter) = id.split_once(':').expect("group id");
@@ -47,7 +28,7 @@ fn group(id: &str, dependencies: &[String], operation: Operation) -> Group {
 
 /// Bytes one concurrent write allocates on a fork of an engine whose root container of `kind`
 /// holds `keys` entries.
-fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&str) -> Operation) -> usize {
+fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&str) -> Operation) -> u64 {
     let mut engine = merge::Engine::new(
         "1",
         &[Container {
@@ -86,9 +67,8 @@ fn fork_write_bytes(kind: ContainerKind, keys: usize, write: &dyn Fn(&str) -> Op
     }
     let concurrent = group("b:1", &["a:1".to_owned()], write("b:1:0"));
     let mut fork = engine.clone();
-    let before = ALLOCATED.with(Cell::get);
-    fork.deliver(&concurrent).expect("concurrent write");
-    ALLOCATED.with(Cell::get) - before
+    let (usage, ()) = HEAP.measure(|| fork.deliver(&concurrent).expect("concurrent write"));
+    usage.allocated
 }
 
 /// One concurrent write, by the operation id it is given.
