@@ -25,6 +25,9 @@ ignore = ["E501", "PLR0913", "PLR2004", "PLR0911", "PLR0912", "PLR0915"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Test files are named for their subject, like the Rust and TypeScript suites.
+python_files = ["*.py"]
+addopts = ["--import-mode=importlib"]
 
 [tool.ty.environment]
 python-version = "3.14"
