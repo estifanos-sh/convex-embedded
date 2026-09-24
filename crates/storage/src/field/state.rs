@@ -9,10 +9,14 @@
 //! that could disagree with them.
 
 use std::cell::{Ref, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use imbl::{HashSet as PersistentSet, Vector as PersistentVector};
+use imbl::{
+    HashMap as PersistentMap, HashSet as PersistentSet, OrdMap as PersistentOrdMap,
+    Vector as PersistentVector,
+};
 
 use merge::{
     decode_group, encode_group,
@@ -41,44 +45,44 @@ const ROOT: &str = "";
 
 #[derive(Clone)]
 pub(crate) struct MergeField {
-    groups: Vec<Group>,
+    groups: PersistentVector<Arc<Group>>,
     /// The index in `groups` of each held group, so a repeated frame is recognized without a
     /// scan of everything held.
-    delivered: std::collections::HashMap<String, usize>,
+    delivered: PersistentMap<String, usize>,
     /// The exact frames the groups were decoded from.
     ///
     /// Kept rather than re-encoded on demand, because a decoded group has already lost the one
     /// thing a checkpoint must preserve: the bytes a peer signed and hashed. Re-encoding would
     /// produce something that merges the same and hashes differently, which is the shape of a
     /// checkpoint nobody can verify.
-    frames: Vec<Vec<u8>>,
+    frames: PersistentVector<Arc<[u8]>>,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
     engine: RefCell<Option<(MergeFieldKind, Engine)>>,
     /// What an author sees of this field: every container and the order of everything ever
     /// placed in it, kept beside the groups and extended as they arrive. Built on first use, so a
     /// field nobody writes to never pays for it; shared with an open author, so a group arriving
     /// while it works copies rather than moves under it.
-    history: std::cell::RefCell<Option<std::sync::Arc<AuthorHistory>>>,
+    history: RefCell<Option<Arc<AuthorHistory>>>,
     /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
     /// them rather than off every group; `None` once a counter is not numeric.
-    counters: Option<BTreeMap<String, Vec<u64>>>,
+    counters: Option<PersistentOrdMap<String, PersistentVector<u64>>>,
     /// Groups no engine has verified, by index: admitted while none was materialized, or
     /// withheld by the one that was. A rebuild verifies these and trusts the rest — every other
     /// group was either applied live or hydrated from frames this replica or the deployment
     /// verified.
-    unverified: std::cell::RefCell<std::collections::HashSet<usize>>,
+    unverified: RefCell<PersistentSet<usize>>,
 }
 
 impl Default for MergeField {
     fn default() -> Self {
         Self {
-            groups: Vec::new(),
-            delivered: std::collections::HashMap::new(),
-            frames: Vec::new(),
+            groups: PersistentVector::new(),
+            delivered: PersistentMap::new(),
+            frames: PersistentVector::new(),
             engine: RefCell::new(None),
-            history: std::cell::RefCell::new(None),
-            counters: Some(BTreeMap::new()),
-            unverified: std::cell::RefCell::new(std::collections::HashSet::new()),
+            history: RefCell::new(None),
+            counters: Some(PersistentOrdMap::new()),
+            unverified: RefCell::new(PersistentSet::new()),
         }
     }
 }
@@ -94,6 +98,8 @@ impl std::fmt::Debug for MergeField {
 }
 
 impl MergeField {
+    /// Every held structure is persistent, so a fork shares them all and each side's writes
+    /// path-copy: a speculative edit costs the edit, never the history held.
     #[must_use]
     pub(crate) fn fork(&self) -> Self {
         self.clone()
@@ -149,7 +155,7 @@ impl MergeField {
     }
 
     fn established_epoch(&self) -> Option<&str> {
-        self.groups.first().map(|group| group.epoch.as_str())
+        self.groups.front().map(|group| group.epoch.as_str())
     }
 
     fn validate_epoch(&self, group: &Group) -> Result<(), StorageError> {
@@ -165,7 +171,11 @@ impl MergeField {
         let Some(&index) = self.delivered.get(id) else {
             return Ok(false);
         };
-        if self.frames.get(index).is_some_and(|held| held == frame) {
+        if self
+            .frames
+            .get(index)
+            .is_some_and(|held| held.as_ref() == frame)
+        {
             return Ok(true);
         }
         Err(StorageError::Inadmissible(Refusal::DuplicateIdentity))
@@ -226,7 +236,7 @@ impl MergeField {
 
     /// Forget every group held at or after `held`, as a refused update leaves the field.
     fn truncate(&mut self, held: usize) {
-        for group in self.groups.drain(held..) {
+        for group in self.groups.split_off(held) {
             self.delivered.remove(&group.id);
             if let (Some(counters), Ok(counter)) =
                 (&mut self.counters, group.counter.parse::<u64>())
@@ -277,7 +287,7 @@ impl MergeField {
             self.unverified.get_mut().insert(self.groups.len());
         }
         if let Some(history) = self.history.get_mut().as_mut() {
-            let history = std::sync::Arc::make_mut(history);
+            let history = Arc::make_mut(history);
             for operation in &group.operations {
                 history.record(operation);
             }
@@ -293,19 +303,19 @@ impl MergeField {
             (counters, Err(_)) => *counters = None,
             (None, Ok(_)) => {}
         }
-        self.groups.push(group.clone());
-        self.frames.push(frame.to_vec());
+        self.groups.push_back(Arc::new(group.clone()));
+        self.frames.push_back(Arc::from(frame));
         Ok(())
     }
 
     /// This field as an author reads it, container by container.
-    pub(crate) fn author_source(&self) -> std::sync::Arc<AuthorHistory> {
+    pub(crate) fn author_source(&self) -> Arc<AuthorHistory> {
         let mut slot = self.history.borrow_mut();
-        std::sync::Arc::clone(
-            slot.get_or_insert_with(|| {
-                std::sync::Arc::new(AuthorHistory::from_groups(&self.groups))
-            }),
-        )
+        Arc::clone(slot.get_or_insert_with(|| {
+            Arc::new(AuthorHistory::from_groups(
+                self.groups.iter().map(AsRef::as_ref),
+            ))
+        }))
     }
 
     /// The next counter for one actor: one past the greatest this field has seen it use.
@@ -314,12 +324,16 @@ impl MergeField {
     /// counter kept beside them could disagree with them after a crash, and the disagreement would
     /// only show when two groups claimed one identity.
     fn next_counter(&self, actor: &str) -> u64 {
-        self.groups
-            .iter()
-            .filter(|group| group.actor_id == actor)
-            .filter_map(|group| group.counter.parse::<u64>().ok())
-            .max()
-            .map_or(0, |greatest| greatest.saturating_add(1))
+        let greatest = match &self.counters {
+            Some(counters) => counters.get(actor).and_then(|held| held.last().copied()),
+            None => self
+                .groups
+                .iter()
+                .filter(|group| group.actor_id == actor)
+                .filter_map(|group| group.counter.parse::<u64>().ok())
+                .max(),
+        };
+        greatest.map_or(0, |greatest| greatest.saturating_add(1))
     }
 
     /// The causal context this field would author against: the clock over what it has applied,
@@ -460,12 +474,12 @@ impl MergeField {
 
     /// The bytes of every frame this field holds: what a hydration of it would have read.
     pub(crate) fn frame_bytes(&self) -> usize {
-        self.frames.iter().map(Vec::len).sum()
+        self.frames.iter().map(|frame| frame.len()).sum()
     }
 
     /// Every group this field holds, as one self-describing byte string.
     pub(crate) fn checkpoint_bytes(&self) -> Vec<u8> {
-        merge::checkpoint::Checkpoint::new(self.frames.iter().map(Vec::as_slice).collect()).encode()
+        merge::checkpoint::Checkpoint::new(self.frames.iter().map(AsRef::as_ref).collect()).encode()
     }
 
     /// Admit a checkpoint: frames the deployment folded and verified.
@@ -507,7 +521,7 @@ impl MergeField {
     fn install(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
         let epoch = self
             .groups
-            .first()
+            .front()
             .map_or("0", |group| group.epoch.as_str());
         let mut engine =
             Engine::new(epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
@@ -734,30 +748,19 @@ impl MergeField {
 /// out as its position.
 #[derive(Clone)]
 pub(crate) struct AuthorHistory {
-    kinds: BTreeMap<String, ContainerKind>,
-    sequences: BTreeMap<String, Vec<String>>,
-    scalars: BTreeMap<String, PersistentVector<merge::RawScalar>>,
-    retracted: PersistentSet<merge::RawScalar>,
-    tree_nodes: BTreeMap<String, BTreeSet<String>>,
-    tree_orders: BTreeMap<(String, Option<String>), Vec<String>>,
-    /// The element or node each sequence and tree placement stands for.
-    placements: BTreeMap<String, String>,
-    /// The placement that currently holds each element or node; the ones it left stay in the
-    /// orders as gaps an author may still anchor to.
-    current: BTreeMap<String, String>,
+    kinds: PersistentOrdMap<String, ContainerKind>,
+    sequences: PersistentOrdMap<String, merge::AuthorSequence>,
+    scalars: PersistentOrdMap<String, merge::AuthorText>,
+    trees: PersistentOrdMap<String, merge::AuthorTree>,
 }
 
 impl AuthorHistory {
-    fn from_groups(groups: &[Group]) -> Self {
+    fn from_groups<'a>(groups: impl IntoIterator<Item = &'a Group>) -> Self {
         let mut history = Self {
-            kinds: BTreeMap::new(),
-            sequences: BTreeMap::new(),
-            scalars: BTreeMap::new(),
-            retracted: PersistentSet::new(),
-            tree_nodes: BTreeMap::new(),
-            tree_orders: BTreeMap::new(),
-            placements: BTreeMap::new(),
-            current: BTreeMap::new(),
+            kinds: PersistentOrdMap::new(),
+            sequences: PersistentOrdMap::new(),
+            scalars: PersistentOrdMap::new(),
+            trees: PersistentOrdMap::new(),
         };
         for group in groups {
             for operation in &group.operations {
@@ -768,6 +771,7 @@ impl AuthorHistory {
     }
 
     fn record(&mut self, operation: &ProtocolOperation) {
+        let position = |id: &Option<String>| id.as_deref().and_then(merge::raw_position);
         match operation {
             ProtocolOperation::ContainerCreate { id, kind, .. } => {
                 self.kinds.insert(id.clone(), *kind);
@@ -786,10 +790,15 @@ impl AuthorHistory {
                 after_position_id,
                 ..
             } => {
-                let order = self.sequences.entry(container_id.clone()).or_default();
-                historical_place(order, id, after_position_id.as_deref());
-                self.placements.insert(id.clone(), element_id.clone());
-                self.current.insert(element_id.clone(), id.clone());
+                let (Some(placement), Some(element)) =
+                    (merge::raw_position(id), merge::raw_position(element_id))
+                else {
+                    return;
+                };
+                self.sequences
+                    .entry(container_id.clone())
+                    .or_default()
+                    .place(position(after_position_id).as_ref(), placement, element);
             }
             ProtocolOperation::TextInsert {
                 id,
@@ -800,26 +809,34 @@ impl AuthorHistory {
                 let Some(operation) = merge::raw_position(id) else {
                     return;
                 };
-                let entry = self.scalars.entry(container_id.clone()).or_default();
-                let index = after_scalar_id
-                    .as_deref()
-                    .and_then(merge::raw_scalar)
-                    .and_then(|anchor| entry.iter().position(|scalar| *scalar == anchor))
-                    .map_or(0, |index| index + 1);
                 let inserted = text
                     .chars()
                     .enumerate()
                     .filter_map(|(offset, _)| merge::raw_scalar_at(&operation, offset));
-                let tail = entry.split_off(index);
-                entry.append(inserted.collect());
-                entry.append(tail);
+                self.scalars
+                    .entry(container_id.clone())
+                    .or_default()
+                    .insert(
+                        after_scalar_id
+                            .as_deref()
+                            .and_then(merge::raw_scalar)
+                            .as_ref(),
+                        inserted,
+                    );
             }
-            ProtocolOperation::TextRetract { scalar_ids, .. } => {
-                self.retracted.extend(
-                    scalar_ids
-                        .iter()
-                        .filter_map(|scalar| merge::raw_scalar(scalar)),
-                );
+            ProtocolOperation::TextRetract {
+                container_id,
+                scalar_ids,
+                ..
+            } => {
+                self.scalars
+                    .entry(container_id.clone())
+                    .or_default()
+                    .retract(
+                        scalar_ids
+                            .iter()
+                            .filter_map(|scalar| merge::raw_scalar(scalar)),
+                    );
             }
             ProtocolOperation::TreeInsert {
                 id,
@@ -837,19 +854,17 @@ impl AuthorHistory {
                 after_position_id,
                 ..
             } => {
-                self.tree_nodes
-                    .entry(container_id.clone())
-                    .or_default()
-                    .insert(node_id.clone());
-                historical_place(
-                    self.tree_orders
-                        .entry((container_id.clone(), parent_node_id.clone()))
-                        .or_default(),
-                    id,
-                    after_position_id.as_deref(),
+                let (Some(placement), Some(node)) =
+                    (merge::raw_position(id), merge::raw_position(node_id))
+                else {
+                    return;
+                };
+                self.trees.entry(container_id.clone()).or_default().place(
+                    position(parent_node_id),
+                    position(after_position_id).as_ref(),
+                    placement,
+                    node,
                 );
-                self.placements.insert(id.clone(), node_id.clone());
-                self.current.insert(node_id.clone(), id.clone());
             }
             _ => {}
         }
@@ -862,98 +877,16 @@ impl merge::AuthorSource for AuthorHistory {
     }
 
     fn scalars(&self, container: &str) -> Option<merge::AuthorText> {
-        Some(merge::AuthorText {
-            scalars: self.scalars.get(container)?.clone(),
-            retracted: self.retracted.clone(),
-        })
+        self.scalars.get(container).cloned()
     }
 
     fn sequence(&self, container: &str) -> Option<merge::AuthorSequence> {
-        let order = self.sequences.get(container)?;
-        let placed: Vec<_> = order
-            .iter()
-            .filter_map(|placement| self.placed(placement))
-            .collect();
-        Some(merge::AuthorSequence {
-            order: placed.iter().map(|(placement, _)| *placement).collect(),
-            current: self.holding(order),
-            placements: placed.into_iter().collect(),
-        })
+        self.sequences.get(container).cloned()
     }
 
     fn tree(&self, container: &str) -> Option<merge::AuthorTree> {
-        let nodes = self.tree_nodes.get(container)?;
-        let children = self
-            .tree_orders
-            .iter()
-            .filter(|((candidate, _), _)| candidate == container)
-            .map(|((_, parent), order)| {
-                (
-                    parent.as_deref().and_then(merge::raw_position),
-                    order
-                        .iter()
-                        .filter_map(|node| merge::raw_position(node))
-                        .collect(),
-                )
-            })
-            .collect();
-        Some(merge::AuthorTree {
-            nodes: nodes
-                .iter()
-                .filter_map(|node| merge::raw_position(node))
-                .collect(),
-            placements: self
-                .tree_orders
-                .iter()
-                .filter(|((candidate, _), _)| candidate == container)
-                .flat_map(|(_, order)| order.iter().filter_map(|placement| self.placed(placement)))
-                .collect(),
-            current: self.holding(
-                self.tree_orders
-                    .iter()
-                    .filter(|((candidate, _), _)| candidate == container)
-                    .flat_map(|(_, order)| order),
-            ),
-            children,
-        })
+        self.trees.get(container).cloned()
     }
-}
-
-impl AuthorHistory {
-    /// Each element's current placement, among the placements named.
-    fn holding<'a>(
-        &self,
-        placements: impl IntoIterator<Item = &'a String>,
-    ) -> std::collections::HashMap<merge::RawPosition, merge::RawPosition> {
-        placements
-            .into_iter()
-            .filter(|placement| {
-                self.placements
-                    .get(*placement)
-                    .and_then(|element| self.current.get(element))
-                    == Some(*placement)
-            })
-            .filter_map(|placement| {
-                let (placement, element) = self.placed(placement)?;
-                Some((element, placement))
-            })
-            .collect()
-    }
-
-    fn placed(&self, placement: &str) -> Option<(merge::RawPosition, merge::RawPosition)> {
-        Some((
-            merge::raw_position(placement)?,
-            merge::raw_position(self.placements.get(placement)?)?,
-        ))
-    }
-}
-
-fn historical_place(order: &mut Vec<String>, id: &str, after: Option<&str>) {
-    order.retain(|candidate| candidate != id);
-    let index = after
-        .and_then(|anchor| order.iter().position(|candidate| candidate == anchor))
-        .map_or(0, |index| index + 1);
-    order.insert(index, id.to_owned());
 }
 
 fn root_container(kind: MergeFieldKind) -> merge::protocol::Container {
@@ -1040,6 +973,10 @@ fn decode_hex16(text: &str) -> Option<[u8; 16]> {
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "fork_tests.rs"]
+mod fork_tests;
 
 #[cfg(test)]
 mod tests {

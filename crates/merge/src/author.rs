@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use imbl::{HashSet as PersistentSet, Vector as PersistentVector};
-
+use crate::author_order::AuthorOrder;
+use crate::author_sequence::AuthorSequence;
+use crate::author_text::AuthorText;
+use crate::author_tree::AuthorTree;
 use crate::bytes::{decode_hex_array, hex};
 use crate::encode::{
     encode_group, AuthoredOperation, Boundary, EncodeError, GroupHeader, Holds, Selector,
@@ -17,13 +19,30 @@ use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, Sc
 const MAX_SCALAR_OFFSET: u16 = 32_767;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 32_768;
+
+#[cfg(test)]
+#[path = "author_scale_tests.rs"]
+mod author_scale_tests;
+
+#[cfg(test)]
+thread_local! {
+    static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Order entries an author has examined on this thread: the work the scale gate bounds.
+#[cfg(test)]
+fn visited() -> usize {
+    VISITED.with(std::cell::Cell::get)
+}
+
+#[cfg_attr(not(test), allow(unused_variables, reason = "counted only under test"))]
+pub(crate) fn visit(entries: usize) {
+    #[cfg(test)]
+    VISITED.with(|visited| visited.set(visited.get() + entries));
+}
+
 pub type RawPosition = [u8; 25];
 pub type RawScalar = [u8; 27];
-#[derive(Clone, Default)]
-pub struct AuthorText {
-    pub scalars: PersistentVector<RawScalar>,
-    pub retracted: PersistentSet<RawScalar>,
-}
 /// A container's operation bytes; `None` is the root.
 type Scope = Option<RawPosition>;
 
@@ -79,25 +98,6 @@ pub trait AuthorSource: Send + Sync {
     fn tree(&self, container: &str) -> Option<AuthorTree>;
 }
 
-/// A sequence container as an author sees it: every placement in order, the element each one
-/// places, and the placement that currently holds each element.
-#[derive(Default)]
-pub struct AuthorSequence {
-    pub order: Vec<RawPosition>,
-    pub placements: HashMap<RawPosition, RawPosition>,
-    pub current: HashMap<RawPosition, RawPosition>,
-}
-
-/// A tree container as an author sees it: its nodes, the order of placements under each parent,
-/// and the node each placement stands for.
-#[derive(Default)]
-pub struct AuthorTree {
-    pub nodes: HashSet<RawPosition>,
-    pub children: HashMap<Option<RawPosition>, Vec<RawPosition>>,
-    pub placements: HashMap<RawPosition, RawPosition>,
-    pub current: HashMap<RawPosition, RawPosition>,
-}
-
 /// One container as the group's author holds it: its kind, and for an ordered kind every
 /// placement it has ever held, with the element or node each placement stands for.
 enum Container {
@@ -135,49 +135,44 @@ impl Container {
         }
     }
 
-    fn scalars(&self) -> Result<&PersistentVector<RawScalar>, EncodeError> {
+    fn scalars(&self) -> Result<&AuthorOrder<RawScalar>, EncodeError> {
         match self {
-            Self::Text(text) => Ok(&text.scalars),
+            Self::Text(text) => Ok(text.order()),
             _ => Err(EncodeError::InvalidReference),
         }
     }
 
-    fn sequence(&self) -> Result<&[RawPosition], EncodeError> {
+    fn sequence(&self) -> Result<&AuthorOrder<RawPosition>, EncodeError> {
         match self {
-            Self::Sequence(sequence) => Ok(&sequence.order),
+            Self::Sequence(sequence) => Ok(sequence.order()),
             _ => Err(EncodeError::InvalidReference),
         }
     }
 
     /// The placements under `parent`: the root, or a node this tree holds.
-    fn siblings(&self, parent: Option<RawPosition>) -> Result<&[RawPosition], EncodeError> {
+    fn siblings(
+        &self,
+        parent: Option<RawPosition>,
+    ) -> Result<AuthorOrder<RawPosition>, EncodeError> {
         match self {
-            Self::Tree(tree) if parent.is_none_or(|node| tree.nodes.contains(&node)) => {
-                Ok(tree.children.get(&parent).map_or(&[], Vec::as_slice))
+            Self::Tree(tree) if parent.is_none_or(|node| tree.has(&node)) => {
+                Ok(tree.children(parent.as_ref()))
             }
             _ => Err(EncodeError::InvalidReference),
         }
     }
 
     fn has_node(&self, node: &NodeId) -> bool {
-        matches!(self, Self::Tree(tree) if tree.nodes.contains(&node_bytes(node)))
+        matches!(self, Self::Tree(tree) if tree.has(&node_bytes(node)))
     }
 
     fn scalar_position(&self, scalar: &ScalarId) -> Option<usize> {
-        let scalar = scalar_bytes(scalar).ok()?;
-        self.scalars()
-            .ok()?
-            .iter()
-            .position(|candidate| candidate == &scalar)
+        self.scalars().ok()?.rank(&scalar_bytes(scalar).ok()?)
     }
 
     /// A nonempty run of scalars in order with no visible scalar between two of them.
     fn validate_scalar_range(&self, scalars: &[ScalarId]) -> Result<(), EncodeError> {
-        let Self::Text(AuthorText {
-            scalars: held,
-            retracted,
-        }) = self
-        else {
+        let Self::Text(held) = self else {
             return Err(EncodeError::InvalidReference);
         };
         if scalars.len() > MAX_REFERENCED_SCALARS {
@@ -189,14 +184,9 @@ impl Container {
             .collect::<Option<Vec<_>>>()
             .ok_or(EncodeError::InvalidReference)?;
         if positions.is_empty()
-            || positions.windows(2).any(|pair| {
-                pair[1] <= pair[0]
-                    || held
-                        .iter()
-                        .skip(pair[0] + 1)
-                        .take(pair[1] - pair[0] - 1)
-                        .any(|between| !retracted.contains(between))
-            })
+            || positions
+                .windows(2)
+                .any(|pair| pair[1] <= pair[0] || held.visible_between(pair[0], pair[1]))
         {
             return Err(EncodeError::InvalidReference);
         }
@@ -419,7 +409,7 @@ impl Author {
         // belongs to another. Absent evidence cannot tell that from undelivered, so admission does.
         if evidence.is_some()
             && !matches!(held, Container::Sequence(sequence)
-                if sequence.placements.values().any(|placed| *placed == element_bytes))
+                if sequence.places(&element_bytes))
         {
             return Err(EncodeError::InvalidReference);
         }
@@ -444,8 +434,8 @@ impl Author {
         else {
             unreachable!("the container kind was checked")
         };
-        let gap = |raw: &RawPosition| sequence.order.contains(raw);
-        let placed = |raw: &RawPosition| sequence.current.values().any(|current| current == raw);
+        let gap = |raw: &RawPosition| sequence.order().holds(raw);
+        let placed = |raw: &RawPosition| sequence.holding(raw);
         let anchored = |boundary: Boundary| match boundary.anchor {
             PositionAnchor::Position(raw) => gap(&raw),
             PositionAnchor::Scalar(_) => false,
@@ -477,7 +467,7 @@ impl Author {
     ) -> Result<(), EncodeError> {
         let held = self.require(container, ContainerKind::Text)?;
         let order = held.scalars()?;
-        let written = |raw: &RawScalar| order.iter().any(|scalar| scalar == raw);
+        let written = |raw: &RawScalar| order.holds(raw);
         let anchored = |boundary: Boundary| match boundary.anchor {
             PositionAnchor::Scalar(raw) => written(&raw),
             PositionAnchor::Position(_) => false,
@@ -598,21 +588,20 @@ impl Author {
             return Err(EncodeError::InvalidReference);
         }
         let parent_raw = parent.map(node_bytes);
-        let insertion_index = match after {
-            Some(node) => held
-                .siblings(parent_raw)?
-                .iter()
-                .position(|candidate| *candidate == node_bytes(node))
-                .map(|index| index + 1)
-                .ok_or(EncodeError::InvalidReference)?,
-            None => 0,
-        };
+        let after_raw = after.map(node_bytes);
+        if after_raw.is_some_and(|anchor| {
+            !held
+                .siblings(parent_raw)
+                .is_ok_and(|order| order.holds(&anchor))
+        }) {
+            return Err(EncodeError::InvalidReference);
+        }
         let publications = self.value_publications(&value)?;
         let owner = self.created_container(container);
         let operation = self.push(AuthoredOperation::TreeInsert {
             container: container.map(operation_bytes),
             parent: parent_raw,
-            after: after.map(node_bytes),
+            after: after_raw,
             value,
         })?;
         self.record_publications(&publications, owner.as_ref());
@@ -621,13 +610,7 @@ impl Author {
         let Some(Container::Tree(tree)) = self.containers.get_mut(&scope(container)) else {
             unreachable!("the container kind was checked")
         };
-        tree.nodes.insert(raw);
-        tree.placements.insert(raw, raw);
-        tree.current.insert(raw, raw);
-        tree.children
-            .entry(parent_raw)
-            .or_default()
-            .insert(insertion_index, raw);
+        tree.place(parent_raw, after_raw.as_ref(), raw, raw);
         Ok(node)
     }
 
@@ -677,8 +660,7 @@ impl Author {
             unreachable!("the container kind was checked")
         };
         let current = sequence
-            .current
-            .get(&element_raw)
+            .current(&element_raw)
             .ok_or(EncodeError::InvalidReference)?;
         if after == Some(*current) {
             return Err(EncodeError::InvalidReference);
@@ -702,18 +684,10 @@ impl Author {
         let Some(Container::Sequence(sequence)) = self.containers.get_mut(&scope(container)) else {
             return Err(EncodeError::InvalidReference);
         };
-        let insertion_index = after
-            .map_or(Some(0), |anchor| {
-                sequence
-                    .order
-                    .iter()
-                    .position(|candidate| candidate == &anchor)
-                    .map(|index| index + 1)
-            })
-            .ok_or(EncodeError::InvalidReference)?;
-        sequence.order.insert(insertion_index, placement);
-        sequence.placements.insert(placement, element);
-        sequence.current.insert(element, placement);
+        if after.is_some_and(|anchor| !sequence.order().holds(&anchor)) {
+            return Err(EncodeError::InvalidReference);
+        }
+        sequence.place(after.as_ref(), placement, element);
         Ok(())
     }
 
@@ -727,7 +701,7 @@ impl Author {
         else {
             unreachable!("the container kind was checked")
         };
-        if sequence.current.remove(&element_raw).is_none() {
+        if !sequence.retract(&element_raw) {
             return Err(EncodeError::InvalidReference);
         }
         self.push(AuthoredOperation::SequenceRetract {
@@ -743,13 +717,9 @@ impl Author {
         text: impl Into<String>,
     ) -> Result<TextInsertion, EncodeError> {
         let held = self.require(container, ContainerKind::Text)?;
-        let insertion_index = match after {
-            Some(scalar) => held
-                .scalar_position(scalar)
-                .map(|position| position + 1)
-                .ok_or(EncodeError::InvalidReference)?,
-            None => 0,
-        };
+        if after.is_some_and(|scalar| held.scalar_position(scalar).is_none()) {
+            return Err(EncodeError::InvalidReference);
+        }
         let text = text.into();
         let scalar_count = text.chars().count();
         if scalar_count == 0 {
@@ -771,14 +741,10 @@ impl Author {
                 scalar_offset,
             })
             .collect::<Vec<_>>();
-        let Some(Container::Text(AuthorText { scalars: held, .. })) =
-            self.containers.get_mut(&scope(container))
-        else {
+        let Some(Container::Text(held)) = self.containers.get_mut(&scope(container)) else {
             unreachable!("the container kind was checked")
         };
-        let mut tail = held.split_off(insertion_index);
-        held.append(scalars.iter().map(scalar_raw).collect());
-        held.append(std::mem::take(&mut tail));
+        held.insert(after.as_ref(), scalars.iter().map(scalar_raw));
         Ok(TextInsertion {
             operation_id,
             scalars,
@@ -843,19 +809,13 @@ impl Author {
             unreachable!("the container kind was checked")
         };
         if position.parent == Some(node_raw)
-            || after.is_some_and(|anchor| tree.current.get(&node_raw) == Some(&anchor))
+            || after.is_some_and(|anchor| tree.current(&node_raw) == Some(&anchor))
         {
             return Err(EncodeError::InvalidReference);
         }
-        let order = tree.children.entry(position.parent).or_default();
-        let insertion_index = after
-            .map_or(Some(0), |anchor| {
-                order
-                    .iter()
-                    .position(|candidate| candidate == &anchor)
-                    .map(|index| index + 1)
-            })
-            .ok_or(EncodeError::InvalidReference)?;
+        if after.is_some_and(|anchor| !tree.children(position.parent.as_ref()).holds(&anchor)) {
+            return Err(EncodeError::InvalidReference);
+        }
         let operation = self.push(AuthoredOperation::TreeMove {
             container: container.map(operation_bytes),
             node: node_raw,
@@ -865,13 +825,12 @@ impl Author {
         let Some(Container::Tree(tree)) = self.containers.get_mut(&scope(container)) else {
             unreachable!("the container kind was checked")
         };
-        let placement = *operation.as_bytes();
-        tree.children
-            .entry(position.parent)
-            .or_default()
-            .insert(insertion_index, placement);
-        tree.placements.insert(placement, node_raw);
-        tree.current.insert(node_raw, placement);
+        tree.place(
+            position.parent,
+            after.as_ref(),
+            *operation.as_bytes(),
+            node_raw,
+        );
         Ok(operation)
     }
 
@@ -884,10 +843,10 @@ impl Author {
             unreachable!("the container kind was checked")
         };
         let node_raw = node_bytes(node);
-        if !tree.nodes.contains(&node_raw) {
+        if !tree.has(&node_raw) {
             return Err(EncodeError::InvalidReference);
         }
-        tree.current.remove(&node_raw);
+        tree.retract(&node_raw);
         self.push(AuthoredOperation::TreeRetract {
             container: container.map(operation_bytes),
             node: node_raw,
@@ -940,11 +899,11 @@ impl Author {
     ) -> Result<OperationId, EncodeError> {
         let held = self.require(container, ContainerKind::Text)?;
         held.validate_scalar_range(scalars)?;
-        let Container::Text(AuthorText { retracted, .. }) = held else {
+        let Container::Text(held) = held else {
             unreachable!("the container kind was checked")
         };
         let scalars = sorted_scalars(scalars)?;
-        retracted.extend(scalars.iter().copied());
+        held.retract(scalars.iter().copied());
         self.push(AuthoredOperation::TextRetract {
             container: container.map(operation_bytes),
             scalars,
@@ -998,9 +957,11 @@ impl Author {
             PositionKind::Sequence => {
                 capture_anchor(held.sequence()?, index, affinity, PositionAnchor::Position)?
             }
-            PositionKind::Text => capture_text_anchor(held.scalars()?, index, affinity)?,
+            PositionKind::Text => {
+                capture_anchor(held.scalars()?, index, affinity, PositionAnchor::Scalar)?
+            }
             PositionKind::Tree => capture_anchor(
-                held.siblings(parent)?,
+                &held.siblings(parent)?,
                 index,
                 affinity,
                 PositionAnchor::Position,
@@ -1065,14 +1026,10 @@ impl Author {
         }
         let parent = parent.map(node_bytes);
         let valid = match (kind, anchor) {
-            (PositionKind::Sequence, PositionAnchor::Position(raw)) => {
-                held.sequence()?.contains(&raw)
-            }
-            (PositionKind::Text, PositionAnchor::Scalar(raw)) => {
-                held.scalars()?.iter().any(|candidate| *candidate == raw)
-            }
+            (PositionKind::Sequence, PositionAnchor::Position(raw)) => held.sequence()?.holds(&raw),
+            (PositionKind::Text, PositionAnchor::Scalar(raw)) => held.scalars()?.holds(&raw),
             (PositionKind::Tree, PositionAnchor::Position(raw)) => {
-                held.siblings(parent)?.contains(&raw)
+                held.siblings(parent)?.holds(&raw)
             }
             _ => false,
         };
@@ -1124,14 +1081,32 @@ impl Author {
         }
         let held = self.require(container, container_kind(expected_kind))?;
         match expected_kind {
-            PositionKind::Sequence => {
-                resolve_anchor(held.sequence()?, position, PositionAnchor::Position)
-            }
-            PositionKind::Text => resolve_text_anchor(held.scalars()?, position),
-            PositionKind::Tree => resolve_anchor(
-                held.siblings(position.parent)?,
+            PositionKind::Sequence => resolve_anchor(
+                held.sequence()?,
                 position,
                 PositionAnchor::Position,
+                |anchor| match anchor {
+                    PositionAnchor::Position(raw) => Some(*raw),
+                    _ => None,
+                },
+            ),
+            PositionKind::Text => resolve_anchor(
+                held.scalars()?,
+                position,
+                PositionAnchor::Scalar,
+                |anchor| match anchor {
+                    PositionAnchor::Scalar(raw) => Some(*raw),
+                    _ => None,
+                },
+            ),
+            PositionKind::Tree => resolve_anchor(
+                &held.siblings(position.parent)?,
+                position,
+                PositionAnchor::Position,
+                |anchor| match anchor {
+                    PositionAnchor::Position(raw) => Some(*raw),
+                    _ => None,
+                },
             ),
         }
     }
@@ -1349,94 +1324,51 @@ fn parse_operation_text(value: &str) -> Result<RawPosition, EncodeError> {
     Ok(raw)
 }
 
-fn capture_anchor<T: Copy>(
-    order: &[T],
+fn capture_anchor<K: Copy + Eq + std::hash::Hash + crate::engine::order::Item>(
+    order: &AuthorOrder<K>,
     index: usize,
     affinity: PositionAffinity,
-    identity: impl Fn(T) -> PositionAnchor,
+    identity: impl Fn(K) -> PositionAnchor,
 ) -> Result<PositionAnchor, EncodeError> {
-    if index > order.len() {
+    let length = order.length();
+    if index > length {
         return Err(EncodeError::InvalidReference);
     }
+    let at = |index| {
+        order
+            .get(index)
+            .map(&identity)
+            .ok_or(EncodeError::InvalidReference)
+    };
     Ok(match affinity {
         PositionAffinity::Left if index == 0 => PositionAnchor::Start,
-        PositionAffinity::Left => identity(order[index - 1]),
-        PositionAffinity::Right if index == order.len() => PositionAnchor::End,
-        PositionAffinity::Right => identity(order[index]),
+        PositionAffinity::Left => at(index - 1)?,
+        PositionAffinity::Right if index == length => PositionAnchor::End,
+        PositionAffinity::Right => at(index)?,
     })
 }
 
-fn capture_text_anchor(
-    order: &PersistentVector<RawScalar>,
-    index: usize,
-    affinity: PositionAffinity,
-) -> Result<PositionAnchor, EncodeError> {
-    if index > order.len() {
-        return Err(EncodeError::InvalidReference);
-    }
-    Ok(match affinity {
-        PositionAffinity::Left if index == 0 => PositionAnchor::Start,
-        PositionAffinity::Left => PositionAnchor::Scalar(order[index - 1]),
-        PositionAffinity::Right if index == order.len() => PositionAnchor::End,
-        PositionAffinity::Right => PositionAnchor::Scalar(order[index]),
-    })
-}
-
-fn resolve_text_anchor(
-    order: &PersistentVector<RawScalar>,
+fn resolve_anchor<K: Copy + Eq + std::hash::Hash + crate::engine::order::Item>(
+    order: &AuthorOrder<K>,
     position: &GroupPosition,
+    identity: impl Fn(K) -> PositionAnchor,
+    key: impl Fn(&PositionAnchor) -> Option<K>,
 ) -> Result<PositionAnchor, EncodeError> {
-    match position.affinity {
-        PositionAffinity::Left => match position.anchor {
-            PositionAnchor::Start => Ok(PositionAnchor::Start),
-            PositionAnchor::Scalar(raw) if order.iter().any(|item| *item == raw) => {
-                Ok(PositionAnchor::Scalar(raw))
-            }
-            _ => Err(EncodeError::InvalidReference),
-        },
-        PositionAffinity::Right => match position.anchor {
-            PositionAnchor::End => Ok(order
-                .back()
-                .copied()
-                .map_or(PositionAnchor::Start, PositionAnchor::Scalar)),
-            PositionAnchor::Scalar(raw) => {
-                let index = order
-                    .iter()
-                    .position(|item| *item == raw)
-                    .ok_or(EncodeError::InvalidReference)?;
-                Ok(index.checked_sub(1).map_or(PositionAnchor::Start, |index| {
-                    PositionAnchor::Scalar(order[index])
-                }))
-            }
-            _ => Err(EncodeError::InvalidReference),
-        },
-    }
-}
-
-fn resolve_anchor<T: Copy>(
-    order: &[T],
-    position: &GroupPosition,
-    identity: impl Fn(T) -> PositionAnchor,
-) -> Result<PositionAnchor, EncodeError> {
+    let held = |anchor: &PositionAnchor| key(anchor).and_then(|key| order.rank(&key));
     match position.affinity {
         PositionAffinity::Left => match &position.anchor {
             PositionAnchor::Start => Ok(PositionAnchor::Start),
-            anchor if order.iter().any(|item| identity(*item) == *anchor) => Ok(*anchor),
+            anchor if held(anchor).is_some() => Ok(*anchor),
             _ => Err(EncodeError::InvalidReference),
         },
         PositionAffinity::Right => match &position.anchor {
-            PositionAnchor::End => Ok(order
-                .last()
-                .copied()
-                .map_or(PositionAnchor::Start, &identity)),
+            PositionAnchor::End => Ok(order.last().map_or(PositionAnchor::Start, &identity)),
             anchor => {
-                let index = order
-                    .iter()
-                    .position(|item| identity(*item) == *anchor)
-                    .ok_or(EncodeError::InvalidReference)?;
+                let index = held(anchor).ok_or(EncodeError::InvalidReference)?;
                 Ok(index
                     .checked_sub(1)
-                    .map_or(PositionAnchor::Start, |index| identity(order[index])))
+                    .and_then(|index| order.get(index))
+                    .map_or(PositionAnchor::Start, &identity))
             }
         },
     }
