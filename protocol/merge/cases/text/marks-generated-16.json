@@ -81,7 +81,7 @@
       "actorId": "carol",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": ["alice:2"],
+      "dependencyGroupIds": ["alice:2", "carol:1"],
       "operations": [
         {
           "type": "textMarkAssign",

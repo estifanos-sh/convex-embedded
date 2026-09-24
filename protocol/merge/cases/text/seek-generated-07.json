@@ -30,9 +30,7 @@
       "actorId": "alice",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1"
-      ],
+      "dependencyGroupIds": ["alice:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -52,9 +50,7 @@
           "type": "textRetract",
           "id": "alice:2:2",
           "containerId": "tx",
-          "scalarIds": [
-            "alice:1:0/2"
-          ]
+          "scalarIds": ["alice:1:0/2"]
         }
       ]
     },
@@ -63,9 +59,7 @@
       "actorId": "bob",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:2"
-      ],
+      "dependencyGroupIds": ["alice:2"],
       "operations": [
         {
           "type": "textInsert",
@@ -88,9 +82,7 @@
       "actorId": "carol",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "bob:1"
-      ],
+      "dependencyGroupIds": ["bob:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -120,9 +112,7 @@
       "actorId": "bob",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "carol:1"
-      ],
+      "dependencyGroupIds": ["carol:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -152,9 +142,7 @@
       "actorId": "bob",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "bob:2"
-      ],
+      "dependencyGroupIds": ["bob:2"],
       "operations": [
         {
           "type": "textInsert",
@@ -167,10 +155,7 @@
           "type": "textRetract",
           "id": "bob:3:1",
           "containerId": "tx",
-          "scalarIds": [
-            "bob:1:1/0",
-            "bob:1:1/1"
-          ]
+          "scalarIds": ["bob:1:1/0", "bob:1:1/1"]
         },
         {
           "type": "textInsert",
@@ -183,30 +168,9 @@
     }
   ],
   "deliveries": [
-    [
-      "alice:1",
-      "carol:1",
-      "bob:2",
-      "bob:1",
-      "alice:2",
-      "bob:3"
-    ],
-    [
-      "alice:2",
-      "alice:1",
-      "bob:3",
-      "bob:2",
-      "bob:1",
-      "carol:1"
-    ],
-    [
-      "bob:3",
-      "bob:1",
-      "bob:2",
-      "alice:1",
-      "carol:1",
-      "alice:2"
-    ]
+    ["alice:1", "carol:1", "bob:2", "bob:1", "alice:2", "bob:3"],
+    ["alice:2", "alice:1", "bob:3", "bob:2", "bob:1", "carol:1"],
+    ["bob:3", "bob:1", "bob:2", "alice:1", "carol:1", "alice:2"]
   ],
   "prefixes": [],
   "expected": {

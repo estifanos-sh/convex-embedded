@@ -30,9 +30,7 @@
       "actorId": "carol",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1"
-      ],
+      "dependencyGroupIds": ["alice:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -62,9 +60,7 @@
       "actorId": "bob",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "carol:1"
-      ],
+      "dependencyGroupIds": ["carol:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -87,9 +83,7 @@
       "actorId": "carol",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "bob:1"
-      ],
+      "dependencyGroupIds": ["bob:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -119,9 +113,7 @@
       "actorId": "alice",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "bob:1"
-      ],
+      "dependencyGroupIds": ["bob:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -151,9 +143,7 @@
       "actorId": "bob",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:2"
-      ],
+      "dependencyGroupIds": ["alice:2"],
       "operations": [
         {
           "type": "groupVisibilityAssign",
@@ -165,30 +155,9 @@
     }
   ],
   "deliveries": [
-    [
-      "bob:2",
-      "carol:2",
-      "alice:2",
-      "carol:1",
-      "alice:1",
-      "bob:1"
-    ],
-    [
-      "alice:2",
-      "bob:2",
-      "alice:1",
-      "bob:1",
-      "carol:2",
-      "carol:1"
-    ],
-    [
-      "alice:2",
-      "carol:1",
-      "carol:2",
-      "alice:1",
-      "bob:1",
-      "bob:2"
-    ]
+    ["bob:2", "carol:2", "alice:2", "carol:1", "alice:1", "bob:1"],
+    ["alice:2", "bob:2", "alice:1", "bob:1", "carol:2", "carol:1"],
+    ["alice:2", "carol:1", "carol:2", "alice:1", "bob:1", "bob:2"]
   ],
   "prefixes": [],
   "expected": {

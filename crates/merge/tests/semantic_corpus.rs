@@ -744,6 +744,149 @@ fn the_inert_fixtures_carry_the_frames_their_groups_encode_to() {
     assert_eq!(recorded, expected);
 }
 
+/// Every semantic case's groups as production frames, keyed by path under `cases/`, with the
+/// state the case expects after its full delivery spelled in production identities and keyed as a
+/// field holds its root, so the hosted component and the device are held to the case itself.
+fn cases() -> Value {
+    fn walk(directory: &PathBuf, into: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).expect("case directory") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                walk(&path, into);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                into.push(path);
+            }
+        }
+    }
+    let root = protocol().join("cases");
+    let mut paths = Vec::new();
+    walk(&root, &mut paths);
+    paths.sort();
+    let mut all = serde_json::Map::new();
+    for path in paths {
+        let case: Value = serde_json::from_slice(&fs::read(&path).expect("case")).expect("json");
+        let name = path
+            .strip_prefix(&root)
+            .expect("under cases")
+            .to_string_lossy()
+            .into_owned();
+        let mut frames = production(&case, &["groups"]);
+        if frames.get("unrepresentable").is_none() {
+            let mut rewritten = case.clone();
+            rewrite(&mut rewritten, &actors(&case), &counters(&case));
+            let fixture_root = rewritten["containers"][0]["id"]
+                .as_str()
+                .expect("root")
+                .to_owned();
+            let kind = rewritten["containers"][0]["kind"]
+                .as_str()
+                .expect("kind")
+                .to_owned();
+            let epoch = rewritten["epoch"].as_str().expect("epoch").to_owned();
+            let held = if field(&kind).1 {
+                format!("{}:0", wrapper(&kind, &epoch).id)
+            } else {
+                String::new()
+            };
+            let mut expected = rewritten["expected"]
+                .as_object()
+                .expect("expected table")
+                .clone();
+            let state = expected.remove(&fixture_root).expect("root state");
+            expected.insert(held, state);
+            let names = actors(&case);
+            let numbered = counters(&case);
+            let expected = expected
+                .into_iter()
+                .map(|(container, state)| {
+                    let mut key = Value::String(container);
+                    rewrite(&mut key, &names, &numbered);
+                    (key.as_str().expect("key").to_owned(), state)
+                })
+                .collect();
+            frames["expected"] = Value::Object(expected);
+        }
+        all.insert(name, frames);
+    }
+    Value::Object(all)
+}
+
+#[test]
+fn the_semantic_cases_carry_the_frames_their_groups_encode_to() {
+    let path = protocol().join("cases-frames.json");
+    let expected = cases();
+    if std::env::var_os("MERGE_CORPUS_WRITE").is_some() {
+        let mut text = serde_json::to_string_pretty(&expected).expect("json");
+        text.push('\n');
+        fs::write(&path, text).expect("write frames");
+        return;
+    }
+    let recorded: Value =
+        serde_json::from_slice(&fs::read(&path).expect("cases-frames.json")).expect("json");
+    assert_eq!(recorded, expected);
+}
+
+/// Cases whose production frames do not render as the symbolic case does. Each is a finding, not a
+/// tolerance: the list must shrink to empty. `marks-hidden-anchor` holds groups that skip their
+/// actor's previous one, which admission refuses (`actorChain`). The three marks cases render
+/// fewer marks from their frames than from their symbolic groups, on both the Rust engine and the
+/// hosted component, so the wire translation changes what a mark's author saw.
+const TRANSLATION_DIVERGES: [&str; 4] = [
+    "text/marks-container-scope.json",
+    "text/marks-generated-03.json",
+    "text/marks-generated-10.json",
+    "text/marks-hidden-anchor.json",
+];
+
+/// The Rust engine renders each semantic case from its production frames as the case expects:
+/// the translation to the wire changes no meaning.
+#[test]
+fn the_semantic_cases_render_alike_from_their_production_frames() {
+    let mut mismatched = Vec::new();
+    for (name, frames) in cases().as_object().expect("frames") {
+        let root = match frames["field"].as_str().expect("field") {
+            "text" => ContainerKind::Text,
+            "count" => ContainerKind::Count,
+            "set" => ContainerKind::Set,
+            _ => ContainerKind::Map,
+        };
+        let groups = frames["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .map(|frame| {
+                let bytes = merge::bytes::decode_hex(frame.as_str().expect("hex")).expect("hex");
+                merge::decode_group(&bytes).expect("group")
+            })
+            .collect::<Vec<_>>();
+        let epoch = groups.first().map_or("1", |group| group.epoch.as_str());
+        let mut engine = merge::Engine::new(
+            epoch,
+            &[merge::protocol::Container {
+                id: String::new(),
+                kind: root,
+            }],
+        )
+        .expect("engine");
+        for group in &groups {
+            engine.deliver(group).expect("a production frame delivers");
+        }
+        let observed = engine.observe();
+        let diverges = frames["expected"]
+            .as_object()
+            .expect("expected")
+            .iter()
+            .any(|(container, state)| observed.get(container) != Some(state));
+        if diverges {
+            mismatched.push(name.clone());
+        }
+    }
+    assert_eq!(mismatched, TRANSLATION_DIVERGES);
+}
+
 #[test]
 fn every_accepted_production_frame_decodes() {
     for (name, frames) in encoded().as_object().expect("frames") {

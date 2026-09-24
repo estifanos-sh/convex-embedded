@@ -30,9 +30,7 @@
       "actorId": "bob",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1"
-      ],
+      "dependencyGroupIds": ["alice:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -55,9 +53,7 @@
       "actorId": "carol",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1"
-      ],
+      "dependencyGroupIds": ["alice:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -70,10 +66,7 @@
           "type": "textRetract",
           "id": "carol:1:1",
           "containerId": "tx",
-          "scalarIds": [
-            "alice:1:0/0",
-            "alice:1:0/1"
-          ]
+          "scalarIds": ["alice:1:0/0", "alice:1:0/1"]
         }
       ]
     },
@@ -82,10 +75,7 @@
       "actorId": "bob",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "bob:1",
-        "carol:1"
-      ],
+      "dependencyGroupIds": ["bob:1", "carol:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -98,9 +88,7 @@
           "type": "textRetract",
           "id": "bob:2:1",
           "containerId": "tx",
-          "scalarIds": [
-            "bob:1:0/3"
-          ]
+          "scalarIds": ["bob:1:0/3"]
         }
       ]
     },
@@ -109,10 +97,7 @@
       "actorId": "alice",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1",
-        "bob:1"
-      ],
+      "dependencyGroupIds": ["alice:1", "bob:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -135,46 +120,21 @@
       "actorId": "bob",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1"
-      ],
+      "dependencyGroupIds": ["alice:1", "bob:2"],
       "operations": [
         {
           "type": "textRetract",
           "id": "bob:3:0",
           "containerId": "tx",
-          "scalarIds": [
-            "alice:1:0/3"
-          ]
+          "scalarIds": ["alice:1:0/3"]
         }
       ]
     }
   ],
   "deliveries": [
-    [
-      "bob:2",
-      "alice:1",
-      "alice:2",
-      "bob:3",
-      "carol:1",
-      "bob:1"
-    ],
-    [
-      "bob:1",
-      "bob:2",
-      "bob:3",
-      "carol:1",
-      "alice:2",
-      "alice:1"
-    ],
-    [
-      "bob:1",
-      "alice:2",
-      "bob:3",
-      "alice:1",
-      "bob:2",
-      "carol:1"
-    ]
+    ["bob:2", "alice:1", "alice:2", "bob:3", "carol:1", "bob:1"],
+    ["bob:1", "bob:2", "bob:3", "carol:1", "alice:2", "alice:1"],
+    ["bob:1", "alice:2", "bob:3", "alice:1", "bob:2", "carol:1"]
   ],
   "prefixes": [],
   "expected": {

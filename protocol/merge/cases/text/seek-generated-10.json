@@ -30,9 +30,7 @@
       "actorId": "bob",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1"
-      ],
+      "dependencyGroupIds": ["alice:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -55,9 +53,7 @@
       "actorId": "alice",
       "counter": "2",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "bob:1"
-      ],
+      "dependencyGroupIds": ["bob:1"],
       "operations": [
         {
           "type": "textInsert",
@@ -73,10 +69,7 @@
       "actorId": "carol",
       "counter": "1",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1",
-        "alice:2"
-      ],
+      "dependencyGroupIds": ["alice:1", "alice:2"],
       "operations": [
         {
           "type": "textInsert",
@@ -92,10 +85,7 @@
       "actorId": "alice",
       "counter": "3",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:1",
-        "bob:1"
-      ],
+      "dependencyGroupIds": ["alice:1", "bob:1", "alice:2"],
       "operations": [
         {
           "type": "textInsert",
@@ -108,7 +98,7 @@
           "type": "textInsert",
           "id": "alice:3:1",
           "containerId": "tx",
-          "afterScalarId": "alice:1:0/1",
+          "afterScalarId": "bob:1:1/0",
           "text": "a"
         }
       ]
@@ -118,9 +108,7 @@
       "actorId": "alice",
       "counter": "4",
       "epoch": "1",
-      "dependencyGroupIds": [
-        "alice:3"
-      ],
+      "dependencyGroupIds": ["alice:3"],
       "operations": [
         {
           "type": "textInsert",
@@ -133,30 +121,9 @@
     }
   ],
   "deliveries": [
-    [
-      "bob:1",
-      "alice:2",
-      "alice:1",
-      "alice:4",
-      "alice:3",
-      "carol:1"
-    ],
-    [
-      "alice:4",
-      "alice:3",
-      "carol:1",
-      "alice:1",
-      "alice:2",
-      "bob:1"
-    ],
-    [
-      "carol:1",
-      "alice:2",
-      "alice:4",
-      "bob:1",
-      "alice:1",
-      "alice:3"
-    ]
+    ["bob:1", "alice:2", "alice:1", "alice:4", "alice:3", "carol:1"],
+    ["alice:4", "alice:3", "carol:1", "alice:1", "alice:2", "bob:1"],
+    ["carol:1", "alice:2", "alice:4", "bob:1", "alice:1", "alice:3"]
   ],
   "prefixes": [],
   "expected": {
@@ -176,15 +143,15 @@
         "alice:2:0/0",
         "alice:2:0/1",
         "bob:1:1/0",
+        "alice:3:1/0",
         "bob:1:0/0",
         "alice:1:0/1",
-        "alice:3:1/0",
         "alice:1:0/2",
         "alice:1:0/3",
         "alice:1:0/4",
         "alice:1:0/5"
       ],
-      "text": "ccccAccbcéécaBaCDEF"
+      "text": "ccccAccbcéécaaBCDEF"
     }
   }
 }

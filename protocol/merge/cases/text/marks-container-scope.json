@@ -160,15 +160,15 @@
       ]
     },
     {
-      "id": "dave:1",
-      "actorId": "dave",
-      "counter": "1",
+      "id": "erin:2",
+      "actorId": "erin",
+      "counter": "2",
       "epoch": "1",
       "dependencyGroupIds": ["erin:1"],
       "operations": [
         {
           "type": "groupVisibilityAssign",
-          "id": "dave:1:0",
+          "id": "erin:2:0",
           "groupId": "erin:1",
           "visible": false
         }
@@ -176,9 +176,9 @@
     }
   ],
   "deliveries": [
-    ["seed:1", "erin:1", "dave:1", "carol:1", "alice:1", "bob:1"],
-    ["seed:1", "alice:1", "bob:1", "carol:1", "erin:1", "dave:1"],
-    ["seed:1", "carol:1", "erin:1", "dave:1", "bob:1", "alice:1"]
+    ["seed:1", "erin:1", "erin:2", "carol:1", "alice:1", "bob:1"],
+    ["seed:1", "alice:1", "bob:1", "carol:1", "erin:1", "erin:2"],
+    ["seed:1", "carol:1", "erin:1", "erin:2", "bob:1", "alice:1"]
   ],
   "expected": {
     "root": {
