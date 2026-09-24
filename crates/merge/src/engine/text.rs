@@ -19,6 +19,7 @@ use super::{
     text_marks::{MarkPlan, MarkSpan, MarkSweep},
     text_order::{TextOrder, TextOrderPosition},
     text_scalars::MarkedScalars,
+    view::Author,
     MarkBoundaryAffinity, MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan,
     OpRef, Operation, Priority,
 };
@@ -40,6 +41,15 @@ pub(super) struct MarkWindow {
 }
 
 impl MarkWindow {
+    /// A window bounding nothing: the mark covers only the scalars it names.
+    pub(super) fn named(targets: &[String], first: &str) -> Self {
+        Self {
+            targets: targets.iter().cloned().collect(),
+            start: StartBound::At(first.to_owned()),
+            end: EndBound::Through(first.to_owned()),
+        }
+    }
+
     pub(super) fn frozen(
         targets: &[String],
         (first, last): (&str, &str),
@@ -113,6 +123,8 @@ pub(super) struct TextState {
     visible_inserts: PersistentSet<String>,
     retracted: PersistentMap<ScalarKey, usize>,
     retracts: PersistentMap<String, Arc<[ScalarKey]>>,
+    /// Every delivered retraction naming each scalar, shown or hidden, so an author's view can
+    /// weigh the ones that author saw shown.
     retractors: PersistentMap<ScalarKey, PersistentVector<OpRef>>,
     marks: MarkIndex,
     order: TextOrder,
@@ -191,7 +203,7 @@ impl TextState {
                 self.rebuild_order();
             } else {
                 let predecessor = self.predecessor(&first);
-                let _ = self.order.insert_after(
+                let moved = self.order.insert_after(
                     predecessor.as_ref(),
                     &TextSegment {
                         depth: self.inserts[&insert].depth,
@@ -202,6 +214,27 @@ impl TextState {
                     &self.visible_inserts,
                     &self.retracted,
                 );
+                #[cfg(test)]
+                self.work().schedule(moved);
+                #[cfg(not(test))]
+                let _ = moved;
+            }
+        }
+    }
+
+    /// Record a delivered retraction, whether or not its group is shown.
+    pub(super) fn retract(&mut self, op: &OpRef) {
+        let Operation::TextRetract { scalar_ids, .. } = op.operation() else {
+            return;
+        };
+        let keys = scalar_ids
+            .iter()
+            .filter_map(|id| self.key(id))
+            .collect::<Vec<_>>();
+        for key in keys {
+            let retractors = self.retractors.entry(key).or_default();
+            if !retractors.iter().any(|retractor| retractor.id() == op.id()) {
+                retractors.push_back(op.clone());
             }
         }
     }
@@ -246,10 +279,6 @@ impl TextState {
                     .collect::<Vec<_>>();
                 for key in &keys {
                     *self.retracted.entry(key.clone()).or_insert(0) += 1;
-                    self.retractors
-                        .entry(key.clone())
-                        .or_default()
-                        .push_back(op.clone());
                 }
                 let keys: Arc<[ScalarKey]> = keys.into();
                 self.retracts.insert(id.clone(), Arc::clone(&keys));
@@ -274,9 +303,6 @@ impl TextState {
             Operation::TextRetract { id, .. } => {
                 let keys = self.retracts.remove(id).unwrap_or_default();
                 for key in keys.iter() {
-                    if let Some(retractors) = self.retractors.get_mut(key) {
-                        retractors.retain(|retractor| retractor.id() != id);
-                    }
                     if let Some(count) = self.retracted.get_mut(key) {
                         *count -= 1;
                         if *count == 0 {
@@ -456,15 +482,17 @@ impl TextState {
     }
 
     /// Whether the author held this scalar: the state as it is when the author saw all of it, or
-    /// else inserted by a group it saw and not retracted by one it saw.
-    fn held(&self, key: &ScalarKey, known: Option<&OpRef>) -> bool {
-        match known {
+    /// else inserted in its view and not retracted in it.
+    fn held(&self, key: &ScalarKey, author: Option<Author<'_>>) -> bool {
+        #[cfg(test)]
+        self.work().visit(1);
+        match author {
             None => self.shown(key),
             Some(author) => {
                 let insert = &self.inserts[&key.insert];
-                author.saw(&insert.source)
+                author.held(&insert.source)
                     && !self.retractors.get(key).is_some_and(|retractors| {
-                        retractors.iter().any(|retractor| author.saw(retractor))
+                        retractors.iter().any(|retractor| author.held(retractor))
                     })
             }
         }
@@ -476,7 +504,7 @@ impl TextState {
         &self,
         scalar_ids: &[String],
         (first, last): (&str, &str),
-        known: Option<&OpRef>,
+        author: Option<Author<'_>>,
     ) -> bool {
         let named: HashSet<&str> = scalar_ids.iter().map(String::as_str).collect();
         let (Some(from), Some(to)) = (self.key(first), self.key(last)) else {
@@ -487,7 +515,7 @@ impl TextState {
             let mut skipped = false;
             while at != *to {
                 at = self.successor(&at)?;
-                if at != *to && self.held(&at, known) && !named.contains(at.encode().as_str()) {
+                if at != *to && self.held(&at, author) && !named.contains(at.encode().as_str()) {
                     skipped = true;
                 }
             }
@@ -502,14 +530,21 @@ impl TextState {
         &self,
         first: &str,
         last: &str,
-        known: Option<&OpRef>,
+        author: Option<Author<'_>>,
     ) -> Option<(Option<String>, Option<String>)> {
-        let visible = |key: &ScalarKey| self.held(key, known);
-        let mut left = self.predecessor(&self.key(first)?);
+        let (first, last) = (self.key(first)?, self.key(last)?);
+        if let Some(author) = author {
+            let knew = |key: &ScalarKey| author.saw(&self.inserts[&key.insert].source);
+            if !knew(&first) || !knew(&last) {
+                return None;
+            }
+        }
+        let visible = |key: &ScalarKey| self.held(key, author);
+        let mut left = self.predecessor(&first);
         while left.as_ref().is_some_and(|key| !visible(key)) {
             left = self.predecessor(left.as_ref()?);
         }
-        let mut right = self.successor(&self.key(last)?);
+        let mut right = self.successor(&last);
         while right.as_ref().is_some_and(|key| !visible(key)) {
             right = self.successor(right.as_ref()?);
         }
@@ -522,6 +557,8 @@ impl TextState {
 
     fn rebuild_order(&mut self) {
         let segments = self.causal_segments();
+        #[cfg(test)]
+        self.work().visit(segments.len());
         self.order
             .replace(&segments, &self.visible_inserts, &self.retracted);
     }

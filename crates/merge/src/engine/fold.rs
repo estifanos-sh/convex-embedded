@@ -7,7 +7,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use super::{view, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
+use super::{view, Author, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
 
 impl Engine {
@@ -127,7 +127,6 @@ impl Engine {
         }
         let mut structural = false;
         let mut created = false;
-        let mut cut = None;
         for ordinal in 0..record.operations.len() {
             let op = OpRef {
                 group: Arc::clone(&record),
@@ -155,7 +154,7 @@ impl Engine {
                 self.sync_activity();
             }
             created |= matches!(op.operation(), Operation::ContainerCreate { .. });
-            self.fold(&op, frozen, visible, &mut cut);
+            self.fold(&op, frozen, visible);
         }
         // Text operations own no container, so a group of them alone moves no activation.
         if structural || !changed_visibility.is_empty() {
@@ -275,6 +274,13 @@ impl Engine {
             else {
                 continue;
             };
+            self.assignments
+                .entry(group_id.clone())
+                .or_default()
+                .push_back(OpRef {
+                    group: Arc::clone(record),
+                    ordinal,
+                });
             let priority = record.priority(ordinal);
             let beaten = self
                 .controls
@@ -328,13 +334,7 @@ impl Engine {
     }
 
     /// One operation, in the order its author wrote it.
-    fn fold(
-        &mut self,
-        op: &OpRef,
-        frozen: Frozen,
-        visible: bool,
-        cut: &mut Option<view::AuthorCut>,
-    ) {
+    fn fold(&mut self, op: &OpRef, frozen: Frozen, visible: bool) {
         let operation = op.operation();
         if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
             return;
@@ -347,14 +347,21 @@ impl Engine {
                 state.insert(op);
             }
         }
-        self.freeze(op, frozen, cut);
+        if let Operation::TextRetract { container_id, .. } = operation {
+            if let Some(KindState::Text(state)) =
+                self.slots.get_mut(container_id).map(|s| &mut s.out)
+            {
+                state.retract(op);
+            }
+        }
+        self.freeze(op, frozen);
         if visible {
             self.bind(op);
         }
     }
 
     /// Compute the parts of an operation that are fixed at authoring time and never move again.
-    fn freeze(&mut self, op: &OpRef, frozen: Frozen, cut: &mut Option<view::AuthorCut>) {
+    fn freeze(&mut self, op: &OpRef, frozen: Frozen) {
         match op.operation() {
             Operation::SetRetract {
                 id,
@@ -404,18 +411,12 @@ impl Engine {
                 let Some((affinity, bounds)) = affinity.zip(mark_bounds(scalar_ids)) else {
                     return;
                 };
-                let window = match frozen {
-                    Frozen::Rebuilt => {
-                        let cut = match cut {
-                            Some(cut) if cut.serves(op, container_id) => cut,
-                            _ => cut.insert(view::AuthorCut::new(self, op, container_id)),
-                        };
-                        view::mark_window(cut, scalar_ids, bounds, affinity)
-                    }
-                    known => {
-                        self.frozen_window(container_id, scalar_ids, bounds, affinity, known.of(op))
-                    }
+                let author = match frozen {
+                    Frozen::Current => None,
+                    Frozen::Known => Some(Author::new(op, None)),
+                    Frozen::Rebuilt => Some(Author::new(op, Some(&self.assignments))),
                 };
+                let window = self.frozen_window(container_id, scalar_ids, bounds, affinity, author);
                 match window {
                     Some(window) => {
                         self.windows.insert(id.clone(), Arc::new(window));
@@ -454,16 +455,18 @@ impl Engine {
         scalar_ids: &[String],
         (first, last): (&str, &str),
         affinity: TextMarkAffinity,
-        known: Option<&OpRef>,
+        author: Option<Author<'_>>,
     ) -> Option<super::MarkWindow> {
-        let neighbours = match self.slots.get(container_id).map(|slot| &slot.out) {
-            Some(KindState::Text(state)) => {
-                if state.skips(scalar_ids, (first, last), known) {
-                    return None;
-                }
-                state.neighbours(first, last, known).unwrap_or((None, None))
-            }
-            _ => (None, None),
+        let Some(KindState::Text(state)) = self.slots.get(container_id).map(|slot| &slot.out)
+        else {
+            return Some(super::MarkWindow::named(scalar_ids, first));
+        };
+        if state.skips(scalar_ids, (first, last), author) {
+            return None;
+        }
+        // A named end the author never held bounds nothing: the mark covers only what it names.
+        let Some(neighbours) = state.neighbours(first, last, author) else {
+            return Some(super::MarkWindow::named(scalar_ids, first));
         };
         Some(super::MarkWindow::frozen(
             scalar_ids,
@@ -481,7 +484,8 @@ enum Frozen {
     Current,
     /// The author saw the groups its closure names, all of them visible.
     Known,
-    /// The author's view has to be rebuilt from the history.
+    /// The author saw the groups its closure names, shown or hidden as the visibility assignments
+    /// it had merged decide.
     Rebuilt,
 }
 

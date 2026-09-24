@@ -1,24 +1,18 @@
-//! Rebuilding an author's frozen view, for the histories the fast path cannot claim.
+//! An author's frozen view, for the histories the fast path cannot claim.
 //!
 //! A retraction covers what its author could see, and a mark's boundaries anchor to the scalars
 //! its author could see. Where the delivered history is a chain, that view is the state already
-//! folded and costs nothing to consult. Where it is not — concurrent writers, hidden groups — the
-//! view has to be rebuilt from the causal closure, and this module is that path. It is the one
-//! place in the engine whose cost is the history rather than the change.
+//! folded and costs nothing to consult. Where it is not — concurrent writers, hidden groups — a
+//! set or map retraction's view is rebuilt from the causal closure here, at the cost of the
+//! history. A mark's view is an [`Author`] asked of the text's own order, one scalar at a time.
 
-use imbl::HashMap as PersistentMap;
+use imbl::{HashMap as PersistentMap, Vector as PersistentVector};
 use std::{
-    cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
-use super::{
-    referenced_containers,
-    text::{EndBound, MarkWindow, StartBound},
-    ContainerKind, Engine, OpRef, Operation, Priority,
-};
-use crate::protocol::TextMarkAffinity;
+use super::{referenced_containers, ContainerKind, Engine, OpRef, Operation, Priority};
 
 /// Every operation the author of this one had already merged, plus its own earlier ordinals.
 fn author_view(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
@@ -247,184 +241,48 @@ pub(super) fn map_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
         .collect()
 }
 
-/// The boundary anchors a mark froze, read off the author's own document.
-///
-/// Each boundary is the scalar the author still held nearest the named end, found by walking out
-/// through what the author had retracted: the same boundaries `TextState::neighbours` freezes,
-/// so a mark's window never depends on which path froze it. A named end the author never held
-/// bounds nothing, and the mark covers only what it names.
-pub(super) fn mark_window(
-    cut: &AuthorCut,
-    scalar_ids: &[String],
-    (first, last): (&str, &str),
-    affinity: TextMarkAffinity,
-) -> Option<MarkWindow> {
-    let order = &cut.order;
-    let (Some(&first_at), Some(&last_at)) = (cut.at.get(first), cut.at.get(last)) else {
-        return Some(MarkWindow {
-            targets: scalar_ids.iter().cloned().collect(),
-            start: StartBound::At(first.to_owned()),
-            end: EndBound::Through(first.to_owned()),
-        });
-    };
-    let listed: HashSet<&str> = scalar_ids.iter().map(String::as_str).collect();
-    if order[first_at.min(last_at)..=first_at.max(last_at)]
-        .iter()
-        .any(|(id, held)| *held && !listed.contains(id.as_str()))
-    {
-        return None;
-    }
-    let before = order[..first_at]
-        .iter()
-        .rev()
-        .find(|(_, held)| *held)
-        .map(|(id, _)| id.clone());
-    let after = order[last_at + 1..]
-        .iter()
-        .find(|(_, held)| *held)
-        .map(|(id, _)| id.clone());
-    Some(MarkWindow::frozen(
-        scalar_ids,
-        (first, last),
-        affinity,
-        (before, after),
-    ))
+/// Every visibility assignment the history holds, per target group.
+pub(super) type Controls = PersistentMap<String, PersistentVector<OpRef>>;
+
+/// Whose view a mark's boundaries are frozen against: an operation's author, and — where the
+/// history assigns visibility — the assignments that decide which merged groups it saw shown.
+#[derive(Clone, Copy)]
+pub(super) struct Author<'a> {
+    op: &'a OpRef,
+    controls: Option<&'a Controls>,
 }
 
-/// One author's document at the cut it wrote against: every scalar it knew, in order, with
-/// whether it held each. It depends only on the author's group and the text operations the group
-/// wrote before the mark, so every mark of a group frozen against the same cut shares one build.
-pub(super) struct AuthorCut {
-    group: Arc<str>,
-    own: usize,
-    container: String,
-    order: Vec<(String, bool)>,
-    at: HashMap<String, usize>,
-}
-
-impl AuthorCut {
-    pub(super) fn new(engine: &Engine, source: &OpRef, container: &str) -> Self {
-        let order = author_scalars(
-            container,
-            &author_known(engine, source),
-            &author_view(engine, source),
-        );
-        #[cfg(test)]
-        engine
-            .cut_scalars
-            .fetch_add(order.len(), std::sync::atomic::Ordering::Relaxed);
-        let at = order
-            .iter()
-            .enumerate()
-            .map(|(index, (id, _))| (id.clone(), index))
-            .collect();
-        Self {
-            group: Arc::clone(&source.group.id),
-            own: Self::own(source),
-            container: container.to_owned(),
-            order,
-            at,
-        }
+impl<'a> Author<'a> {
+    pub(super) fn new(op: &'a OpRef, controls: Option<&'a Controls>) -> Self {
+        Self { op, controls }
     }
 
-    /// Whether this is the cut `source`'s author wrote against in `container`.
-    pub(super) fn serves(&self, source: &OpRef, container: &str) -> bool {
-        self.group == source.group.id
-            && self.own == Self::own(source)
-            && self.container == container
+    /// Whether the author had merged `other`, shown or hidden.
+    pub(super) fn saw(self, other: &OpRef) -> bool {
+        self.op.saw(other)
     }
 
-    /// The text operations `source`'s group wrote before it, which its author's document holds.
-    fn own(source: &OpRef) -> usize {
-        source.group.operations[..source.ordinal]
-            .iter()
-            .filter(|operation| {
+    /// Whether `other` was in the author's document: merged, and in its own group or a group the
+    /// latest assignment the author had merged left shown.
+    pub(super) fn held(self, other: &OpRef) -> bool {
+        self.op.saw(other) && (other.group.id == self.op.group.id || self.shown(&other.group.id))
+    }
+
+    fn shown(self, group: &str) -> bool {
+        let Some(controls) = self.controls else {
+            return true;
+        };
+        controls
+            .get(group)
+            .into_iter()
+            .flatten()
+            .filter(|assignment| self.op.group.knows(&assignment.group))
+            .max_by_key(|assignment| assignment.priority())
+            .is_none_or(|assignment| {
                 matches!(
-                    operation,
-                    Operation::TextInsert { .. } | Operation::TextRetract { .. }
+                    assignment.operation(),
+                    Operation::GroupVisibilityAssign { visible: true, .. }
                 )
             })
-            .count()
     }
-}
-
-/// Every operation of every group the author had merged, hidden ones included, plus its own
-/// earlier ordinals: the topology a hidden scalar still anchors, though the author could not hold it.
-fn author_known(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
-    let mut known = Vec::new();
-    for record in &engine.order {
-        if source.group.knows(record) {
-            push_ordinary(record, record.operations.len(), &mut known);
-        }
-    }
-    push_ordinary(&source.group, source.ordinal, &mut known);
-    known
-}
-
-/// The author's text in `container`: every scalar of it the author knew inserted, in order, each
-/// with whether the author held it: inserted by a group its view shows, and not retracted in that
-/// view. A hidden group's scalars keep their place and are not held. A mark belongs to one
-/// container, so no other container's text can bound it or be skipped by it.
-fn author_scalars(container: &str, known: &[OpRef], view: &[OpRef]) -> Vec<(String, bool)> {
-    let shown: HashSet<&str> = view.iter().map(|op| op.group.id.as_ref()).collect();
-    let mut scalars: Vec<(String, Option<String>, Priority, bool)> = Vec::new();
-    for op in known {
-        let Operation::TextInsert {
-            id,
-            container_id,
-            after_scalar_id,
-            text,
-        } = op.operation()
-        else {
-            continue;
-        };
-        if container_id != container {
-            continue;
-        }
-        for (offset, _) in text.chars().enumerate() {
-            let anchor = if offset == 0 {
-                after_scalar_id.clone()
-            } else {
-                Some(format!("{id}/{}", offset - 1))
-            };
-            scalars.push((
-                format!("{id}/{offset}"),
-                anchor,
-                op.priority(),
-                shown.contains(op.group.id.as_ref()),
-            ));
-        }
-    }
-    let removed: HashSet<&str> = view
-        .iter()
-        .filter_map(|op| match op.operation() {
-            Operation::TextRetract { scalar_ids, .. } => Some(scalar_ids),
-            _ => None,
-        })
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    let mut children: HashMap<Option<String>, Vec<usize>> = HashMap::new();
-    for (index, scalar) in scalars.iter().enumerate() {
-        children.entry(scalar.1.clone()).or_default().push(index);
-    }
-    for indexes in children.values_mut() {
-        indexes.sort_by_key(|index| Reverse(scalars[*index].2.clone()));
-    }
-    let mut output = Vec::new();
-    let mut pending: Vec<usize> = children
-        .get(&None)
-        .map(|roots| roots.iter().rev().copied().collect())
-        .unwrap_or_default();
-    while let Some(index) = pending.pop() {
-        let scalar = &scalars[index];
-        output.push((
-            scalar.0.clone(),
-            scalar.3 && !removed.contains(scalar.0.as_str()),
-        ));
-        if let Some(next) = children.get(&Some(scalar.0.clone())) {
-            pending.extend(next.iter().rev().copied());
-        }
-    }
-    output
 }

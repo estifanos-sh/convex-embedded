@@ -378,81 +378,80 @@ fn group(id: &str, dependencies: &[&str], operations: Vec<Operation>) -> Group {
     }
 }
 
-/// Scalars laid out rebuilding authors' documents for `marks` marks in one concurrent group over
-/// `size` scalars, in a history with a visibility control so the author's view is rebuilt.
+/// Scalars the rebuilt path examines freezing `marks` marks, each written by its own concurrent
+/// author over two adjacent scalars of `size`, in a history with a visibility control so every
+/// author's view is rebuilt.
 fn rebuilt_marks(size: usize, marks: usize) -> (usize, Engine) {
     let mut engine = Doc::new().engine;
-    engine
-        .deliver(&group(
-            "a:1",
-            &[],
-            vec![Operation::TextInsert {
-                id: "a:1:0".to_owned(),
-                container_id: "text".to_owned(),
-                after_scalar_id: None,
-                text: "x".repeat(size),
-            }],
-        ))
-        .expect("text delivers");
-    engine
-        .deliver(&group(
+    let text = |id: &str, after: Option<&str>, text: String| Operation::TextInsert {
+        id: id.to_owned(),
+        container_id: "text".to_owned(),
+        after_scalar_id: after.map(str::to_owned),
+        text,
+    };
+    for (id, dependencies, operation) in [
+        ("a:1", vec![], text("a:1:0", None, "x".repeat(size))),
+        (
             "d:1",
-            &["a:1"],
-            vec![Operation::TextInsert {
-                id: "d:1:0".to_owned(),
-                container_id: "text".to_owned(),
-                after_scalar_id: Some("a:1:0/0".to_owned()),
-                text: "z".to_owned(),
-            }],
-        ))
-        .expect("concurrent insert delivers");
-    engine
-        .deliver(&group(
+            vec!["a:1"],
+            text("d:1:0", Some("a:1:0/0"), "z".to_owned()),
+        ),
+        (
             "c:1",
-            &["d:1"],
-            vec![Operation::GroupVisibilityAssign {
+            vec!["d:1"],
+            Operation::GroupVisibilityAssign {
                 id: "c:1:0".to_owned(),
                 group_id: "d:1".to_owned(),
                 visible: false,
-            }],
-        ))
-        .expect("control delivers");
-    let operations = (0..marks)
-        .map(|mark| Operation::TextMarkAssign {
-            id: format!("b:1:{mark}"),
-            container_id: "text".to_owned(),
-            scalar_ids: vec![
-                format!("a:1:0/{}", 2 * mark + 1),
-                format!("a:1:0/{}", 2 * mark + 2),
-            ],
-            key: "k".to_owned(),
-            value: CanonicalValue::Boolean { value: true },
-            affinity: Some(TextMarkAffinity {
-                start: MarkBoundaryAffinity::Expand,
-                end: MarkBoundaryAffinity::Expand,
-            }),
-        })
-        .collect();
-    engine
-        .cut_scalars
-        .store(0, std::sync::atomic::Ordering::Relaxed);
-    engine
-        .deliver(&group("b:1", &["a:1"], operations))
-        .expect("marks deliver");
-    let spent = engine
-        .cut_scalars
-        .load(std::sync::atomic::Ordering::Relaxed);
+            },
+        ),
+    ] {
+        engine
+            .deliver(&group(id, &dependencies, vec![operation]))
+            .expect("setup delivers");
+    }
+    let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
+        panic!("text state");
+    };
+    state.work().take();
+    for mark in 0..marks {
+        let id = format!("b{mark}:1");
+        engine
+            .deliver(&group(
+                &id,
+                &["a:1"],
+                vec![Operation::TextMarkAssign {
+                    id: format!("{id}:0"),
+                    container_id: "text".to_owned(),
+                    scalar_ids: vec![
+                        format!("a:1:0/{}", 2 * mark + 1),
+                        format!("a:1:0/{}", 2 * mark + 2),
+                    ],
+                    key: "k".to_owned(),
+                    value: CanonicalValue::Boolean { value: true },
+                    affinity: Some(TextMarkAffinity {
+                        start: MarkBoundaryAffinity::Expand,
+                        end: MarkBoundaryAffinity::Expand,
+                    }),
+                }],
+            ))
+            .expect("mark delivers");
+    }
+    let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
+        panic!("text state");
+    };
+    let spent = state.work().take().visits;
     (spent, engine)
 }
 
 #[test]
-fn a_group_of_marks_rebuilds_its_authors_document_once() {
+fn rebuilt_mark_boundaries_cost_the_scalars_around_them() {
     for (size, marks) in [(256, 1), (256, 64), (4_096, 64)] {
         let (spent, engine) = rebuilt_marks(size, marks);
         eprintln!("REBUILT_MARKS N={size} M={marks} scalars={spent}");
         assert!(
-            spent <= size + 1,
-            "N={size} M={marks}: laid out {spent} scalars"
+            spent <= 8 * marks,
+            "N={size} M={marks}: examined {spent} scalars"
         );
         let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
             panic!("text state");
@@ -462,5 +461,70 @@ fn a_group_of_marks_rebuilds_its_authors_document_once() {
             .filter(|scalar| !scalar.marks.is_empty())
             .count();
         assert_eq!(marked, 2 * marks);
+    }
+}
+
+/// The work one concurrent insertion's predecessor seek spends when it lands beside a
+/// higher-priority subtree of `size` insertions: at the document's start, or anchored inside it.
+/// Its actor sorts below the chain's at the same height, so it follows the whole subtree.
+fn concurrent_seek(size: usize, anchored: bool) -> usize {
+    let mut doc = Doc::new();
+    let mut after = None;
+    let mut chain = Vec::with_capacity(size);
+    for _ in 0..size {
+        let insert = doc.insert(after, "x".to_owned());
+        after = Some(format!("{insert}/0"));
+        chain.push(insert);
+    }
+    let state = doc.state();
+    state.work().take();
+    state
+        .order
+        .order
+        .examined
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let anchor = anchored.then(|| format!("{}/0", chain[0]));
+    doc.engine
+        .deliver(&group(
+            "a:1",
+            if anchored { &["actor:1"] } else { &[] },
+            vec![Operation::TextInsert {
+                id: "a:1:0".to_owned(),
+                container_id: "text".to_owned(),
+                after_scalar_id: anchor.clone(),
+                text: "z".to_owned(),
+            }],
+        ))
+        .expect("concurrent insert delivers");
+    let state = doc.state();
+    let spent = state.work().take();
+    let text = state
+        .marked(0)
+        .map(|scalar| scalar.value)
+        .collect::<String>();
+    assert_eq!(text.len(), size + 1);
+    assert!(
+        text.ends_with('z'),
+        "the lower-priority insertion follows the subtree"
+    );
+    spent.visits
+        + spent.schedule
+        + state
+            .order
+            .order
+            .examined
+            .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release cost gate")]
+fn a_concurrent_insert_seeks_its_predecessor_in_history_flat_work() {
+    for anchored in [false, true] {
+        let spent = SIZES.map(|size| concurrent_seek(size, anchored));
+        eprintln!("CONCURRENT_SEEK anchored={anchored} N={SIZES:?} work={spent:?}");
+        assert!(
+            spent.iter().all(|work| *work <= 2 * spent[0] + 64),
+            "anchored={anchored}: {spent:?} over {SIZES:?}"
+        );
     }
 }

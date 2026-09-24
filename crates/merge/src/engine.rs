@@ -71,6 +71,7 @@ use sequence::SequenceState;
 use state::{CellState, CountState, MapState, SetState};
 use text::{MarkWindow, TextSegment, TextState};
 use tree::TreeState;
+use view::{Author, Controls};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContainerActivity {
@@ -405,15 +406,15 @@ pub struct Engine {
     symbolic_names: bool,
     /// The winning `GroupVisibilityAssign` per target group.
     controls: PersistentMap<String, (Priority, bool)>,
+    /// Every visibility assignment per target group, so an author's view of a group is decided by
+    /// the assignments that author had merged.
+    assignments: Controls,
     /// Groups whose operations are currently counted.
     registered: PersistentSet<String>,
     coverage: PersistentMap<String, Vec<String>>,
     windows: PersistentMap<String, Arc<MarkWindow>>,
     /// Marks whose named run skips a scalar their author held: admitted, applying nothing.
     skipped: PersistentMap<String, OpRef>,
-    /// Scalars laid out while rebuilding authors' documents, so cost gates count work.
-    #[cfg(test)]
-    cut_scalars: Arc<std::sync::atomic::AtomicUsize>,
     slots: PersistentMap<String, Slot>,
     creates: PersistentMap<String, CreateRecord>,
     op_container: PersistentMap<String, String>,
@@ -455,12 +456,11 @@ impl Engine {
             order: PersistentVector::new(),
             symbolic_names: false,
             controls: PersistentMap::new(),
+            assignments: Controls::new(),
             registered: PersistentSet::new(),
             coverage: PersistentMap::new(),
             windows: PersistentMap::new(),
             skipped: PersistentMap::new(),
-            #[cfg(test)]
-            cut_scalars: Arc::default(),
             slots: PersistentMap::new(),
             creates: PersistentMap::new(),
             op_container: PersistentMap::new(),

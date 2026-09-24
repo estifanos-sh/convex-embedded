@@ -32,7 +32,7 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 /// A text's scalar runs in document order, each located by its insert and first offset.
 #[derive(Clone, Default)]
 pub(super) struct TextOrder {
-    order: Order<OrderEntry>,
+    pub(super) order: Order<OrderEntry>,
     locations: PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
     #[cfg(test)]
     pub(super) work: Arc<super::text_work::TextWork>,
