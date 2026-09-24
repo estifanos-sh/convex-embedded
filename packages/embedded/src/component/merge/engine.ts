@@ -1,6 +1,6 @@
 import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { record } from "../../lib/record";
-import { hex, compareBytes, unhex } from "../../merge/identity.js";
+import { SEED_ACTOR, hex, compareBytes, unhex } from "../../merge/identity.js";
 
 /**
  * A field is its frames and the order they arrived in. Nothing materialized is stored: the value
@@ -9,13 +9,28 @@ import { hex, compareBytes, unhex } from "../../merge/identity.js";
  */
 
 import { Clock } from "../../merge/clock.js";
-import { Checkpoint, Frame, ROOT, ScalarText, Update } from "../../merge/frame.js";
-import { sha256 } from "../../merge/hash.js";
+import {
+  Checkpoint,
+  Frame,
+  ROOT,
+  ScalarText,
+  Update,
+  operationText,
+  scalar,
+} from "../../merge/frame.js";
 import type { Materialized } from "../../merge/materialize.js";
+import type { InertReason } from "../../merge/binding.js";
 import type { ContainerKind, Group } from "../../merge/model.js";
 import { Authored, type AuthoredOperation } from "../../merge/operation.js";
-import { Refusal } from "../../merge/refusal.js";
-import { State } from "../../merge/state.js";
+import { Refusal, refuse } from "../../merge/refusal.js";
+import type { Boundary, Requirement, RequirementSelector } from "../../merge/requirement.js";
+import { State, type Slot, type SlotBoundary } from "../../merge/state.js";
+import { Depth } from "./depth.js";
+import { Admission, type Judged, type Placed } from "./admission.js";
+import { Known, type Held, type History } from "./history.js";
+
+/** A group this field holds: the history entry, and the frame and group it renders from. */
+type Entry = Held & { readonly frame: Frame; readonly group: Group };
 import type { MergeValue } from "../../merge/value.js";
 
 /** The transport's door into the merge toolkit: what a push or a fold hands the engine. */
@@ -23,14 +38,7 @@ export { Update } from "../../merge/frame.js";
 
 export type MergeKind = "text" | "count" | "doc" | "set";
 
-/**
- * The reserved actor for the deterministic seed group.
- *
- * A field can hold a plain value written before it became collaborative. The first edit seeds that
- * value under this fixed actor so every device produces byte-identical seed bytes and the merge
- * dedups them; a per-device actor would make one seed per device.
- */
-const SEED_ACTOR = Uint8Array.of(0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+const SEED = unhex(SEED_ACTOR);
 const ACTOR_BYTES = 16;
 const MAX_I64 = 9_223_372_036_854_775_807n;
 const MIN_I64 = -9_223_372_036_854_775_808n;
@@ -116,7 +124,7 @@ const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperatio
   return sameBytes(canonical(derived), canonical(candidate));
 };
 
-const rootKind = (kind: MergeKind): ContainerKind =>
+export const rootKind = (kind: MergeKind): ContainerKind =>
   kind === "doc" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";
 
 /** The value a field of each kind reads as while it holds nothing. */
@@ -129,10 +137,42 @@ const emptyValue = (kind: MergeKind): unknown =>
  * `null` is a seed the kind cannot carry; an empty list is a value that seeds nothing, which is not
  * a group — a group with an identity and nothing to say would spend a counter to record that.
  */
+/** The scalars one insertion may hold: its last scalar's offset is a 16-bit value of at most 32,767. */
+const MAX_INSERTED_SCALARS = 32_768;
+
+/**
+ * A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
+ * the one before, exactly as the device authors it (`hydrate.rs`), so a long seed is one group.
+ */
+const textSeed = (text: string): AuthoredOperation[] => {
+  const scalars = Array.from(text);
+  const operations: AuthoredOperation[] = [];
+  let after: Uint8Array | null = null;
+  for (
+    let start = 0, ordinal = 0;
+    start < scalars.length;
+    start += MAX_INSERTED_SCALARS, ordinal += 1
+  ) {
+    const run = scalars.slice(start, start + MAX_INSERTED_SCALARS);
+    operations.push({
+      type: "textInsert",
+      address: null,
+      after,
+      text: encoder.encode(run.join("")),
+    });
+    const last = new Uint8Array(27);
+    last.set(SEED);
+    last[24] = ordinal;
+    new DataView(last.buffer).setUint16(25, run.length - 1);
+    after = last;
+  }
+  return operations;
+};
+
 const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | null => {
   if (kind === "text") {
     if (typeof seed !== "string" || seed.length === 0) return [];
-    return [{ type: "textInsert", address: null, after: null, text: encoder.encode(seed) }];
+    return textSeed(seed);
   }
   if (kind === "count") {
     if (typeof seed !== "number" || seed === 0 || !Number.isFinite(seed)) return [];
@@ -217,6 +257,46 @@ export type Verdict = "admitted" | "refused" | "deferred";
 /** Raised inside verification where a boolean check finds a missing prefix; never escapes it. */
 class DeferredContext extends Error {}
 
+/** How a range's members and anchors are spelled: placements for a sequence, scalars for text. */
+const spelling = (kind: "sequenceRange" | "textRange") =>
+  kind === "sequenceRange" ? operationText : (bytes: Uint8Array) => ScalarText.encode(bytes);
+
+const slot = (selector: RequirementSelector): Slot => {
+  switch (selector.kind) {
+    case "set":
+      return { kind: "set", member: scalar(selector.member) };
+    case "node":
+      return { kind: "node", node: operationText(selector.node) };
+    case "element":
+      return { kind: "element", element: operationText(selector.element) };
+    case "sequenceRange":
+    case "textRange": {
+      const spell = spelling(selector.kind);
+      const boundary = ({ affinity, anchor }: Boundary): SlotBoundary => ({
+        affinity,
+        anchor: typeof anchor === "string" ? anchor : spell(anchor),
+      });
+      return { kind: selector.kind, from: boundary(selector.from), to: boundary(selector.to) };
+    }
+    default:
+      return selector;
+  }
+};
+
+/** Whether the slot's current holders are what the requirement says they must be. */
+const satisfied = (requirement: Requirement, holders: readonly string[]): boolean => {
+  if (requirement.holds === "members") {
+    const spell = spelling(requirement.selector.kind);
+    return (
+      holders.length === requirement.members.length &&
+      requirement.members.every((member, at) => spell(member) === holders[at])
+    );
+  }
+  return requirement.operation === null
+    ? holders.length === 0
+    : holders.includes(operationText(requirement.operation));
+};
+
 /**
  * A merge field's causal state, as the component holds it while checking or reading one push.
  *
@@ -224,22 +304,154 @@ class DeferredContext extends Error {}
  * length — because the component feeds both through the same door and a checkpoint is exactly the
  * groups it folds rather than a second encoding that could disagree with them.
  */
-export class FieldEngine {
-  /** Every group this field holds in delivery order: its frame and the group as admitted. */
-  #held = new Map<string, { readonly frame: Frame; readonly group: Group }>();
+/** One operation a field renders nothing for, named by its identity text. */
+export interface Inert {
+  readonly operationId: string;
+  readonly reason: InertReason;
+}
+
+const INERT_ORDER: readonly InertReason[] = [
+  "unknownReference",
+  "ownershipCycle",
+  "limitExceeded",
+  "targetNotLive",
+  "structuralIdentityNotLive",
+  "treeCycle",
+];
+
+/** `actor:counter:ordinal` in identity-byte order, then the reason in the device's order. */
+const compareInert = (left: Inert | undefined, right: Inert): number => {
+  if (left === undefined) return -1;
+  const [la = "", lc = "0", lo = "0"] = left.operationId.split(":");
+  const [ra = "", rc = "0", ro = "0"] = right.operationId.split(":");
+  if (la !== ra) return la < ra ? -1 : 1;
+  const counter = BigInt(lc) - BigInt(rc);
+  if (counter !== 0n) return counter < 0n ? -1 : 1;
+  const ordinal = Number(lo) - Number(ro);
+  if (ordinal !== 0) return ordinal;
+  return INERT_ORDER.indexOf(left.reason) - INERT_ORDER.indexOf(right.reason);
+};
+
+export class FieldEngine implements History {
+  /**
+   * Every group this field holds in delivery order: its frame, the group as admitted, and whether
+   * it is withheld — held durably while its context names work this field has not placed, and
+   * rendered only once that work arrives.
+   */
+  #held = new Map<string, Entry>();
   #clock = new Clock(0n);
-  #placed: { groupId: string; height: bigint } | undefined;
+  #placed: Placed | undefined;
+  /** The groups held withheld, so a placement retries only these. */
+  #withheld = new Set<string>();
 
   get #groups(): Group[] {
-    return [...this.#held.values()].map(({ group }) => group);
+    return [...this.#held.values()].flatMap(({ group, withheld }) => (withheld ? [] : [group]));
   }
 
-  /** Admit a whole update or none of it: the frames land in a fork that replaces this engine. */
-  import(bytes: ArrayBuffer): void {
+  get epoch(): string | undefined {
+    return this.#held.size === 0 ? undefined : this.#epoch();
+  }
+
+  held(groupId: string): Held | undefined {
+    return this.#held.get(groupId);
+  }
+
+  height(groupId: string): bigint | undefined {
+    return this.#clock.height(groupId);
+  }
+
+  /**
+   * Admit a whole update or none of it. Each frame is judged by the same laws a push is; one
+   * standing on work not held is withheld rather than refused, because history may arrive in any
+   * order. A refusal throws its code and holds nothing.
+   */
+  import(bytes: ArrayBuffer, kind?: MergeKind): void {
     const frames = Update.frames(Update.decode(FieldEngine.#source(bytes)));
+    const judged = this.#judged(
+      new Admission(this, kind === undefined ? undefined : rootKind(kind)).judge(
+        frames,
+        new Set(),
+        true,
+      ),
+    );
+    if ("refused" in judged) refuse(judged.refused);
+    for (const frame of frames) this.#admit(frame);
+  }
+
+  /**
+   * Place this field's own durable history without judging it again: every group in it was
+   * admitted when it was appended, and rendering holds inert whatever cannot apply.
+   */
+  replay(bytes: ArrayBuffer): void {
+    const frames = Update.frames(Update.decode(FieldEngine.#source(bytes)));
+    let epoch = this.epoch;
+    for (const { group, bytes: carried } of frames) {
+      epoch ??= group.epoch;
+      if (group.epoch !== epoch) throw new Error("merge group wire epoch differs from this field.");
+      const existing = this.#held.get(group.id);
+      if (existing !== undefined && !sameBytes(existing.frame.bytes, carried)) {
+        throw new Error("merge group ID names different bytes.");
+      }
+    }
+    for (const frame of frames) this.#admit(frame);
+  }
+
+  /**
+   * Judge an update the way a push appends it, without holding it: whole or not at all, with a
+   * group standing on work this field has not placed deferred to its author's outstanding push.
+   * `following` names the groups the rest of the same atomic request carries, which none of these
+   * may stand on.
+   */
+  admit(
+    kind: MergeKind,
+    frames: readonly Frame[],
+    following: ReadonlySet<string> = new Set(),
+  ): Exclude<Judged, { unknown: true }> {
+    const admission = new Admission(this, rootKind(kind));
+    if (frames.every((frame) => frame.requirements.length === 0)) {
+      return this.#judged(admission.judge(frames, following));
+    }
+    // A requirement speaks about what its group stood on, so each frame is judged after the
+    // update's earlier frames and before its own operations.
     const working = this.#fork();
-    for (const frame of frames) working.#admit(frame);
-    this.#adopt(working);
+    const placed: Placed[] = [];
+    for (const [index, frame] of frames.entries()) {
+      const later = new Set(following);
+      for (const next of frames.slice(index + 1)) later.add(next.group.id);
+      const judged = working.#judged(new Admission(working, rootKind(kind)).judge([frame], later));
+      if (!("placed" in judged)) return judged;
+      if (judged.placed.length > 0 && !working.#holds(kind, frame)) {
+        return { refused: "requirementNotHeld" };
+      }
+      placed.push(...judged.placed);
+      working.#admit(frame);
+    }
+    return { placed };
+  }
+
+  /** Whether every requirement a frame states holds on this field as it stands. */
+  #holds(kind: MergeKind, frame: Frame): boolean {
+    const groups = this.#groups;
+    const state = new State({
+      epoch: this.#epoch(),
+      containers: [{ id: ROOT, kind: rootKind(kind) }],
+      groups,
+    });
+    const delivery = groups.map((group) => group.id);
+    return frame.requirements.every((requirement) => {
+      const holders = state.holders(
+        delivery,
+        requirement.address === null ? ROOT : operationText(requirement.address),
+        slot(requirement.selector),
+      );
+      return holders !== undefined && satisfied(requirement, holders);
+    });
+  }
+
+  /** A judgement against this engine, which holds the whole field and so answers every question. */
+  #judged(judged: Judged): Exclude<Judged, { unknown: true }> {
+    if ("unknown" in judged) throw new Error("merge field engine left an admission unanswered.");
+    return judged;
   }
 
   static #source(bytes: ArrayBuffer): Uint8Array {
@@ -266,7 +478,7 @@ export class FieldEngine {
     const { frames } = Checkpoint.decode(FieldEngine.#source(bytes));
     const restored = Clock.decode(
       clock,
-      frames.map(({ group }) => group.id),
+      frames.map(({ group, context }) => ({ id: group.id, context })),
     );
     const epoch = frames[0]?.group.epoch;
     if (epoch !== undefined && restored.epoch.toString() !== epoch) {
@@ -280,14 +492,14 @@ export class FieldEngine {
 
   /** The clock over every group this field holds, for storing beside {@link snapshot}. */
   exportClock(): ArrayBuffer {
-    return this.#clock.encode(this.#groups.map((group) => group.id));
+    return this.#clock.encode([...this.#held.keys()]);
   }
 
   /** Every group this field holds with the height its context resolved to, in delivery order. */
-  groupHeights(): Array<{ groupId: string; height: bigint }> {
-    return this.#groups.flatMap((group) => {
-      const height = this.#clock.height(group.id);
-      return height === undefined ? [] : [{ groupId: group.id, height }];
+  groupHeights(): Placed[] {
+    return [...this.#held.values()].flatMap(({ group, known, withheld }) => {
+      const height = withheld ? undefined : this.#clock.height(group.id);
+      return height === undefined ? [] : [{ groupId: group.id, height, known }];
     });
   }
 
@@ -305,6 +517,31 @@ export class FieldEngine {
    * A `doc` field's nested containers sit beside the root in this table, so the projection needs
    * the whole of it to resolve the references the root's own entries carry.
    */
+  /**
+   * Every operation this field renders nothing for, and why, in the order the device lists it: by
+   * identity bytes, then reason.
+   */
+  inert(kind: MergeKind): readonly Inert[] {
+    const ids = this.#groups.map((group) => group.id);
+    const state = new State({
+      epoch: this.#epoch(),
+      containers: [{ id: ROOT, kind: rootKind(kind) }],
+      groups: this.#groups,
+    });
+    const entries: Inert[] = [
+      ...state.dormant(ids).map((operationId): Inert => ({ operationId, reason: "targetNotLive" })),
+      ...state.discarded(ids),
+      ...state
+        .materialize(ids)
+        .inert(ROOT)
+        .map(({ containerId, reason }): Inert => ({ operationId: containerId, reason })),
+    ];
+    return entries
+      .toSorted(compareInert)
+      .filter((entry, index, all) => index === 0 || compareInert(all[index - 1], entry) !== 0)
+      .map((entry) => Object.freeze(entry));
+  }
+
   materialized(kind: MergeKind): Materialized {
     return new State({
       epoch: this.#epoch(),
@@ -366,38 +603,6 @@ export class FieldEngine {
     const author = actor(request.actorId);
     if (author === undefined) return false;
 
-    if (declared.op === "merge") {
-      if (typeof declared["updateHash"] !== "string") return false;
-      if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
-      let frames: readonly Frame[];
-      try {
-        frames = Update.frames(Update.decode(bytes));
-      } catch {
-        return false;
-      }
-      if (frames.length === 0) return false;
-      try {
-        this.#validateUpdate(kind, frames);
-      } catch (error) {
-        if (error instanceof DeferredContext) throw error;
-        return false;
-      }
-      // A structural update is authored by an application-owned document rather than by an intent
-      // this component can replay, so there is no derivation to compare its root against — the
-      // application's declared digest covers the whole update, the roots included, and that is
-      // what stands behind it. What the context does have to be is *reachable*: a leaf naming a
-      // group this field has never held is an author whose earlier push is still outstanding,
-      // and `#validateUpdate` defers that as an unresolved context rather than admitting a group
-      // the clock would then hold at a height no replica agrees on.
-      if (sameBytes(author, SEED_ACTOR)) return false;
-      return frames.every(
-        (frame) =>
-          frame.group.epoch === this.#epoch() &&
-          !this.#held.has(frame.group.id) &&
-          sameBytes(author, frame.actor),
-      );
-    }
-
     let frame: Frame;
     try {
       frame = Frame.decode(bytes);
@@ -406,13 +611,16 @@ export class FieldEngine {
     }
     if (frame.group.epoch !== this.#epoch()) return false;
     if (this.#held.has(frame.group.id)) return false;
+    // A derived group states no requirement: the server authors it, so a candidate carrying one is
+    // not the group the intent authorises.
+    if (frame.requirements.length > 0) return false;
 
     const working = this.#fork();
     if (declared.op === "initialize") {
       if (working.#held.size !== 0) return false;
       const operations = seedOperations(kind, declared["value"]);
       if (operations === null || operations.length === 0) return false;
-      return this.#placedBy(working, working.#authored(SEED_ACTOR, operations, frame));
+      return this.#placedBy(working, working.#authored(SEED, operations, frame));
     }
 
     const seed = declared["seed"];
@@ -423,10 +631,10 @@ export class FieldEngine {
       // The client authors the seed as its own group under the reserved actor before it writes, so
       // the derivation has to stand on the same base — the seed decides both the next counter and
       // the scalars a splice index resolves against.
-      if (seeded.length > 0) working.#author(SEED_ACTOR, seeded);
+      if (seeded.length > 0) working.#author(SEED, seeded);
     }
 
-    if (sameBytes(author, SEED_ACTOR)) return false;
+    if (sameBytes(author, SEED)) return false;
     const operations = await working.#intentOperations(kind, declared);
     if (operations === null || operations.length === 0) return false;
     return this.#placedBy(working, working.#authored(author, operations, frame));
@@ -438,10 +646,11 @@ export class FieldEngine {
   }
 
   /**
-   * Admit one frame; what it stands on, or `undefined` when its context names work not held.
-   * Against a `restored` clock the frame is placed where that clock already placed it.
+   * Place one frame, or hold it withheld while its context names work not placed. Against a
+   * `restored` clock the frame is placed where that clock already placed it. Each placement may
+   * complete a withheld group's context, so those are retried until none more resolve.
    */
-  #admit(frame: Frame, restored?: Clock): readonly string[] | undefined {
+  #admit(frame: Frame, restored?: Clock): void {
     const { group } = frame;
     if (this.#held.size !== 0 && group.epoch !== this.#epoch()) {
       throw new Error("merge group wire epoch differs from this field.");
@@ -451,7 +660,7 @@ export class FieldEngine {
       if (!sameBytes(existing.frame.bytes, frame.bytes)) {
         throw new Error("merge group ID names different bytes.");
       }
-      return this.#clock.resolve(frame.root, frame.context)?.dependencies;
+      return;
     }
     if (this.#held.size === 0 && group.epoch !== "0") this.#clock = new Clock(frame.epoch);
     const dependencies =
@@ -461,44 +670,50 @@ export class FieldEngine {
           ? undefined
           : frame.context.groupIds;
     this.#held.set(group.id, {
+      known: Known.of(frame, Depth.of(group, this).creates),
       frame,
       group: dependencies === undefined ? group : { ...group, dependencyGroupIds: dependencies },
+      withheld: dependencies === undefined,
     });
-    return dependencies;
+    if (dependencies === undefined) {
+      this.#withheld.add(group.id);
+      return;
+    }
+    if (restored === undefined && this.#withheld.size > 0) this.#release();
   }
 
-  #validateUpdate(kind: MergeKind, frames: readonly Frame[]): void {
-    const root = rootKind(kind);
-    if (
-      frames.some((frame) =>
-        frame.operations.some(
-          (operation) =>
-            "address" in operation &&
-            operation.address === null &&
-            Authored.kind(operation) !== root,
-        ),
-      )
-    )
-      throw new Error("merge update root does not match the field kind.");
-    const candidate = this.#fork();
-    for (const frame of frames) {
-      if (candidate.#admit(frame) === undefined && candidate.#clock.missing(frame.context)) {
-        throw new DeferredContext();
+  #release(): void {
+    let released = true;
+    while (released) {
+      released = false;
+      for (const id of this.#withheld) {
+        const frame = this.#held.get(id)?.frame;
+        const context =
+          frame === undefined
+            ? undefined
+            : this.#clock.advance(frame.group, frame.root, frame.context);
+        if (frame === undefined || context === undefined) continue;
+        const group = { ...frame.group, dependencyGroupIds: context.dependencies };
+        const known = Known.of(frame, Depth.of(frame.group, this).creates);
+        this.#held.set(id, { known, frame, group, withheld: false });
+        this.#withheld.delete(id);
+        released = true;
       }
     }
-    candidate.materialized(kind);
   }
 
   #fork(): FieldEngine {
     const copy = new FieldEngine();
     copy.#held = new Map(this.#held);
     copy.#clock = this.#clock.copy();
+    copy.#withheld = new Set(this.#withheld);
     return copy;
   }
 
   #adopt(working: FieldEngine): void {
     this.#held = working.#held;
     this.#clock = working.#clock;
+    this.#withheld = working.#withheld;
   }
 
   /** Author one group into this working copy, so what follows stands on it. */
@@ -524,15 +739,12 @@ export class FieldEngine {
     const authored =
       sameBytes(actor, frame.actor) &&
       frame.counter === this.#nextCounter(hex(actor)) &&
-      frame.operations.length === operations.length &&
-      operations.every((operation, index) => {
-        const arrived = frame.operations[index];
-        return arrived !== undefined && operationAdmits(operation, arrived);
-      });
+      FieldEngine.carries(operations, frame);
     if (!authored) return false;
     const context = this.#clock.resolve(frame.root, frame.context);
     if (context !== undefined) {
-      this.#placed = { groupId: frame.group.id, height: context.height };
+      const known = Known.of(frame, Depth.of(frame.group, this).creates);
+      this.#placed = { groupId: frame.group.id, height: context.height, known };
       return true;
     }
     if (this.#clock.missing(frame.context)) throw new DeferredContext();
@@ -540,7 +752,7 @@ export class FieldEngine {
   }
 
   /** The last admitted candidate's group and the height it resolved to on this field's clock. */
-  placed(): { groupId: string; height: bigint } | undefined {
+  placed(): Placed | undefined {
     return this.#placed;
   }
 
@@ -564,7 +776,13 @@ export class FieldEngine {
     return this.#held.values().next().value?.group.epoch ?? "0";
   }
 
-  async #intentOperations(kind: MergeKind, intent: Intent): Promise<AuthoredOperation[] | null> {
+  /**
+   * The operations a count or set intent authors, which no field state decides; `undefined` for
+   * an intent whose derivation reads the field (a splice) or stands on a seed, and `null` for an
+   * intent that authors nothing.
+   */
+  static stateless(kind: MergeKind, intent: Intent): AuthoredOperation[] | null | undefined {
+    if (intent["seed"] !== undefined) return undefined;
     if (kind === "count" && intent.op === "add") {
       const delta = intent["delta"];
       if (typeof delta !== "number" || !Number.isFinite(delta) || !Number.isInteger(delta)) {
@@ -576,6 +794,24 @@ export class FieldEngine {
       const value = mergeValue(intent["value"]);
       return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
     }
+    return undefined;
+  }
+
+  /** Whether `frame` carries exactly `operations`, compared by their canonical bytes. */
+  static carries(operations: readonly AuthoredOperation[], frame: Frame): boolean {
+    return (
+      frame.requirements.length === 0 &&
+      frame.operations.length === operations.length &&
+      operations.every((operation, index) => {
+        const arrived = frame.operations[index];
+        return arrived !== undefined && operationAdmits(operation, arrived);
+      })
+    );
+  }
+
+  async #intentOperations(kind: MergeKind, intent: Intent): Promise<AuthoredOperation[] | null> {
+    const stateless = FieldEngine.stateless(kind, { ...intent, seed: undefined });
+    if (stateless !== undefined) return stateless;
     if (kind === "text" && intent.op === "splice") {
       const root = this.#held.size === 0 ? undefined : this.materialized("text").text(ROOT);
       return textSplice(root?.scalars ?? [], intent);

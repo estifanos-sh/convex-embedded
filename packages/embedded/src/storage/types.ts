@@ -1,6 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON } from "convex/values";
 
+import type { AdmissionCode } from "../merge/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 
 export interface PendingCommitTs {
@@ -598,6 +599,18 @@ export type RemoteMutationSettlement =
       functionName: string;
       outcome: "rejected";
       code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+      cause?: RemoteMutationCause;
+      retainedRevisions: RemoteReroot[];
+      /** Milliseconds between dispatching the push and observing its verdict. */
+      hostedMs?: number;
+    }
+  | {
+      mutationId: string;
+      functionName: string;
+      outcome: "rejected";
+      /** The field refused the append; `refusal` says why, and nothing else does. */
+      code: "EMBEDDED_INADMISSIBLE";
+      refusal: AdmissionCode;
       cause?: RemoteMutationCause;
       retainedRevisions: RemoteReroot[];
       /** Milliseconds between dispatching the push and observing its verdict. */

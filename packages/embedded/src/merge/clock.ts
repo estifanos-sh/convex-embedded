@@ -176,6 +176,7 @@ export class Context {
     for (let index = 0; index < count; index += 1) {
       const at = index * CONTEXT_LEAF_BYTES;
       const actor = bytes.slice(at, at + 16);
+      if (actor.every((byte) => byte === 0)) refuse("zeroActor");
       const previous = leaves.at(-1);
       if (previous !== undefined && compareBytes(previous.actor, actor) >= 0) {
         refuse("nonCanonical");
@@ -269,24 +270,27 @@ export class Clock {
 
   /**
    * The clock a checkpoint was folded with, restored beside its frames instead of replayed. The
-   * bytes are the JSON `encode` stored; `heights` is indexed like the checkpoint's frames, the
-   * height each group was placed at or `null` for one whose context never resolved. Not a wire
+   * bytes are the JSON `encode` stored. A placed group's height is one past the greatest height
+   * its own context leaves claim, which is what `apply` recorded when the fold resolved it, so the
+   * heights are recomputed from the frames; only the groups whose context never resolved are
+   * named. That keeps the stored clock the size of its actors, not of its history. Not a wire
    * shape: a checkpoint without one still imports by replay.
    */
-  static decode(bytes: ArrayBuffer, groupIds: readonly string[]): Clock {
-    const { epoch, usable, root, leaves, heights } =
+  static decode(
+    bytes: ArrayBuffer,
+    frames: readonly { readonly id: string; readonly context: Context }[],
+  ): Clock {
+    const { epoch, usable, root, leaves, withheld } =
       record(JSON.parse(new TextDecoder().decode(bytes))) ?? {};
     if (
       typeof epoch !== "string" ||
       typeof usable !== "boolean" ||
       typeof root !== "string" ||
       !Array.isArray(leaves) ||
-      !Array.isArray(heights)
+      !Array.isArray(withheld) ||
+      withheld.some((id) => typeof id !== "string")
     )
       return malformed();
-    if (heights.length !== groupIds.length) {
-      throw new Error("clock snapshot does not cover its checkpoint");
-    }
     const clock = new Clock(BigInt(epoch));
     for (const entry of leaves) {
       const [actorId, counter, height] = Array.isArray(entry) ? entry : [];
@@ -298,11 +302,17 @@ export class Clock {
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf);
     }
-    for (const [index, id] of groupIds.entries()) {
-      const height = heights[index];
-      if (height === null) continue;
-      if (typeof height !== "string") return malformed();
-      clock.#heights.set(id, BigInt(height));
+    const unresolved = new Set(withheld);
+    const ids = new Set(frames.map(({ id }) => id));
+    if (withheld.some((id) => !ids.has(id))) {
+      throw new Error("clock snapshot withholds a group its checkpoint does not hold");
+    }
+    for (const { id, context } of frames) {
+      if (unresolved.has(id)) continue;
+      clock.#heights.set(
+        id,
+        context.leaves.reduce((top, leaf) => (leaf.height > top ? leaf.height : top), 0n) + 1n,
+      );
     }
     clock.#root = root;
     clock.#usable = usable;
@@ -398,7 +408,7 @@ export class Clock {
     return copy;
   }
 
-  /** The clock at rest, as JSON bytes stored beside the checkpoint whose frames are `groupIds`. */
+  /** The clock at rest, as JSON bytes stored beside a checkpoint; `groupIds` are its frames. */
   encode(groupIds: readonly string[]): ArrayBuffer {
     return new TextEncoder().encode(
       JSON.stringify({
@@ -410,7 +420,7 @@ export class Clock {
           leaf.counter.toString(),
           leaf.height.toString(),
         ]),
-        heights: groupIds.map((id) => this.#heights.get(id)?.toString() ?? null),
+        withheld: groupIds.filter((id) => !this.#heights.has(id)),
       }),
     ).buffer;
   }

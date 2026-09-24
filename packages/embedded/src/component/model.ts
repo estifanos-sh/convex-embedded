@@ -1,6 +1,13 @@
 import { v, type PropertyValidators } from "convex/values";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { ADMISSION_CODES } from "../merge/refusal";
+
+const [firstAdmissionCode, ...otherAdmissionCodes] = ADMISSION_CODES;
+const admissionCodeValidator = v.union(
+  v.literal(firstAdmissionCode),
+  ...otherAdmissionCodes.map((code) => v.literal(code)),
+);
 
 export const mergeKindValidator = v.union(
   v.literal("text"),
@@ -117,11 +124,18 @@ function settlement<Fields extends PropertyValidators>(fields: Fields) {
     v.object({
       ...fields,
       outcome: v.literal("rejected"),
-      error: v.object({
-        code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
-        /** Bounded diagnostic text; the durable disposition is the code alone. */
-        reason: v.optional(v.string()),
-      }),
+      error: v.union(
+        v.object({
+          code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
+          /** Bounded diagnostic text; the durable disposition is the code alone. */
+          reason: v.optional(v.string()),
+        }),
+        v.object({
+          code: v.literal("EMBEDDED_INADMISSIBLE"),
+          /** Why the append was refused: the whole durable disposition. */
+          refusal: admissionCodeValidator,
+        }),
+      ),
     }),
     v.object({
       ...fields,

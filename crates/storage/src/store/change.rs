@@ -1011,7 +1011,7 @@ impl Txn<'_> {
             .and_then(|row| row.after_image.as_deref());
         let after = if let Some(image) = image {
             let mut after = crate::field::MergeField::default();
-            after.admit_checkpoint(image)?;
+            after.admit_checkpoint(manifest.kind, image)?;
             after
         } else {
             if version != manifest.version {
@@ -1052,22 +1052,19 @@ impl Txn<'_> {
         target: MergeChangeField<'_>,
         manifest: &mut crate::types::MergeFieldManifest,
         materialized: &mut crate::field::MergeField,
-        pending: &std::collections::HashSet<String>,
         update: &[u8],
     ) -> Result<bool, StorageError> {
         let mut admitted = false;
-        for frame in crate::field::update_frames(update)? {
+        let frames = crate::field::update_frames(update)?;
+        for (at, frame) in frames.iter().copied().enumerate() {
             // A group this replica already holds — its own, echoed back at its server cursor —
             // changes nothing it materializes, so it moves no version and wakes no reader.
             if materialized.holds(frame)? {
                 continue;
             }
             let before = materialized.change_baseline(target.kind, frame)?;
-            materialized.admit(frame)?;
+            materialized.admit_among(target.kind, frame, &frames[at + 1..])?;
             manifest.advance()?;
-            manifest.accepted_frontier = materialized.frontier_without(pending);
-            manifest.frontier = materialized.frontier();
-            self.merge_manifest_write(manifest)?;
             let change = MergeChangeVersion::derive_delivery(
                 &before,
                 materialized,
@@ -1556,7 +1553,6 @@ mod tests {
             .read(|txn| txn.atomic(|| txn.merge_manifest_write(&manifest)))
             .expect("write manifest");
         let mut materialized = MergeField::default();
-        let pending = std::collections::HashSet::new();
         let first_actor = [0x31; 16];
         let winner_actor = [0x41; 16];
         let first = map_frame(first_actor, "first");
@@ -1573,7 +1569,6 @@ mod tests {
                     },
                     &mut manifest,
                     &mut materialized,
-                    &pending,
                     &update(&[first, winner]),
                 )
             })
@@ -1627,7 +1622,6 @@ mod tests {
                     },
                     &mut manifest,
                     &mut materialized,
-                    &pending,
                     &losing,
                 )
             })

@@ -108,3 +108,12 @@ export const Lineage = {
     );
   },
 };
+
+/**
+ * The reserved actor for the deterministic seed group.
+ *
+ * A field can hold a plain value written before it became collaborative. The first edit seeds that
+ * value under this fixed actor so every device produces byte-identical seed bytes and the merge
+ * dedups them; a per-device actor would make one seed per device.
+ */
+export const SEED_ACTOR = "73656564000000000000000000000001";

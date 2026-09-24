@@ -1,0 +1,788 @@
+//! Admission: whether a delivered group may join the field at all.
+//!
+//! Delivery judges what a group says about itself — its shape, its context, its own containers —
+//! before it waits on anything. Promotion judges each operation against its author's view,
+//! immediately before that operation folds, so a later ordinal sees what the group already wrote.
+//! A verdict is a function of the group and its causal past only, which is what makes every
+//! replica refuse the same groups whatever order they arrive in.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
+
+use super::{
+    collect_value_containers, implied_kind, ContainerKind, Engine, Group, OpRef, Operation,
+};
+use crate::protocol::CanonicalValue;
+
+/// Why an append was refused: a law a group broke, a frame no decoder reads, or bytes the
+/// application did not authorize. One vocabulary, so every ingest path and every settlement spells
+/// a refusal the same way.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    ActorChain,
+    ActorMismatch,
+    AuthorTreeCycle,
+    ContainerKindMismatch,
+    ContextMismatch,
+    CrossActorVisibility,
+    CrossContainerReference,
+    DeclaredLengthMismatch,
+    DependencyCycle,
+    DuplicateIdentity,
+    EmptyGroup,
+    ForeignEpoch,
+    IntentMismatch,
+    InvalidTextMarkRange,
+    InvalidUtf8,
+    LimitExceeded,
+    MixedVisibilityGroup,
+    NonCanonical,
+    NoncausalReference,
+    OwnerNotUnique,
+    OwnershipCycle,
+    ReferenceKindMismatch,
+    RequirementNotHeld,
+    ScalarOffsetOverflow,
+    ScalarOutOfRange,
+    SelfDependency,
+    StructuralIdentityNotLive,
+    TargetNotLive,
+    TrailingBytes,
+    Truncated,
+    Unadmitted,
+    UnknownDependency,
+    UnknownReference,
+    UnknownTag,
+    ZeroActor,
+}
+
+impl Refusal {
+    const ALL: [Self; 35] = [
+        Self::ActorChain,
+        Self::ActorMismatch,
+        Self::AuthorTreeCycle,
+        Self::ContainerKindMismatch,
+        Self::ContextMismatch,
+        Self::CrossActorVisibility,
+        Self::CrossContainerReference,
+        Self::DeclaredLengthMismatch,
+        Self::DependencyCycle,
+        Self::DuplicateIdentity,
+        Self::EmptyGroup,
+        Self::ForeignEpoch,
+        Self::IntentMismatch,
+        Self::InvalidTextMarkRange,
+        Self::InvalidUtf8,
+        Self::LimitExceeded,
+        Self::MixedVisibilityGroup,
+        Self::NonCanonical,
+        Self::NoncausalReference,
+        Self::OwnerNotUnique,
+        Self::OwnershipCycle,
+        Self::ReferenceKindMismatch,
+        Self::RequirementNotHeld,
+        Self::ScalarOffsetOverflow,
+        Self::ScalarOutOfRange,
+        Self::SelfDependency,
+        Self::StructuralIdentityNotLive,
+        Self::TargetNotLive,
+        Self::TrailingBytes,
+        Self::Truncated,
+        Self::Unadmitted,
+        Self::UnknownDependency,
+        Self::UnknownReference,
+        Self::UnknownTag,
+        Self::ZeroActor,
+    ];
+
+    /// The refusal a peer spelled as `code`, or `None` for a code no admitting path uses.
+    #[must_use]
+    pub fn decode(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|refusal| refusal.code() == code)
+    }
+
+    /// The code the protocol corpus and every other admitting path spell this refusal with.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ActorChain => "actorChain",
+            Self::ActorMismatch => "actorMismatch",
+            Self::AuthorTreeCycle => "authorTreeCycle",
+            Self::ContainerKindMismatch => "containerKindMismatch",
+            Self::ContextMismatch => "contextMismatch",
+            Self::CrossActorVisibility => "crossActorVisibility",
+            Self::CrossContainerReference => "crossContainerReference",
+            Self::DeclaredLengthMismatch => "declaredLengthMismatch",
+            Self::DependencyCycle => "dependencyCycle",
+            Self::DuplicateIdentity => "duplicateIdentity",
+            Self::EmptyGroup => "emptyGroup",
+            Self::ForeignEpoch => "foreignEpoch",
+            Self::IntentMismatch => "intentMismatch",
+            Self::InvalidTextMarkRange => "invalidTextMarkRange",
+            Self::InvalidUtf8 => "invalidUtf8",
+            Self::LimitExceeded => "limitExceeded",
+            Self::MixedVisibilityGroup => "mixedVisibilityGroup",
+            Self::NonCanonical => "nonCanonical",
+            Self::NoncausalReference => "noncausalReference",
+            Self::OwnerNotUnique => "ownerNotUnique",
+            Self::OwnershipCycle => "ownershipCycle",
+            Self::ReferenceKindMismatch => "referenceKindMismatch",
+            Self::RequirementNotHeld => "requirementNotHeld",
+            Self::ScalarOffsetOverflow => "scalarOffsetOverflow",
+            Self::ScalarOutOfRange => "scalarOutOfRange",
+            Self::SelfDependency => "selfDependency",
+            Self::StructuralIdentityNotLive => "structuralIdentityNotLive",
+            Self::TargetNotLive => "targetNotLive",
+            Self::TrailingBytes => "trailingBytes",
+            Self::Truncated => "truncated",
+            Self::Unadmitted => "unadmitted",
+            Self::UnknownDependency => "unknownDependency",
+            Self::UnknownReference => "unknownReference",
+            Self::UnknownTag => "unknownTag",
+            Self::ZeroActor => "zeroActor",
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.code())
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl Engine {
+    /// Why this engine refused `group_id`, if it did.
+    #[must_use]
+    pub fn refusal(&self, group_id: &str) -> Option<Refusal> {
+        self.refused.get(group_id).copied()
+    }
+
+    /// The laws a group's own context proves before it waits on anything: it names no group its
+    /// update carries later, not itself, and it stands on its actor's previous group.
+    ///
+    /// Only a group committed on the wire is judged: its identities are the operations that
+    /// created them, which is what admission resolves. A group in the readable model's notation
+    /// names containers and elements freely and is the oracle's to check.
+    pub(super) fn judge_delivery(
+        &self,
+        group: &Group,
+        later: &HashSet<String>,
+    ) -> Result<(), Refusal> {
+        if group.context_root.is_none() {
+            return Ok(());
+        }
+        let leaves: Vec<String> = group
+            .context
+            .iter()
+            .map(super::fold::leaf_group_id)
+            .collect();
+        if leaves.iter().any(|id| later.contains(id)) {
+            return Err(Refusal::DependencyCycle);
+        }
+        let Some((actor, counter)) =
+            super::fold::actor_bytes(&group.actor_id).zip(group.counter.parse::<u64>().ok())
+        else {
+            return Ok(());
+        };
+        let own = group
+            .context
+            .iter()
+            .find(|leaf| leaf.actor == actor)
+            .map(|leaf| leaf.through_counter);
+        if own.is_some_and(|own| own >= counter) {
+            return Err(
+                if leaves.iter().any(|id| *id != group.id && !self.holds(id)) {
+                    Refusal::DependencyCycle
+                } else {
+                    Refusal::SelfDependency
+                },
+            );
+        }
+        // Counters start at 0 per actor, and each group stands on its actor's previous one: a
+        // missing predecessor is waited on like any other leaf.
+        if counter > 0 && own != Some(counter - 1) {
+            return Err(Refusal::ActorChain);
+        }
+        if let [Operation::GroupVisibilityAssign { group_id, .. }] = group.operations.as_slice() {
+            if later.contains(group_id) {
+                return Err(Refusal::NoncausalReference);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this engine holds `group_id`, applied or withheld.
+    fn holds(&self, group_id: &str) -> bool {
+        self.reachable.contains_key(group_id) || self.withheld.contains_key(group_id)
+    }
+
+    /// Every law a group must meet against its author's view, judged before any of it folds.
+    pub(super) fn judge_group(
+        &self,
+        record: &std::sync::Arc<super::GroupRecord>,
+    ) -> Result<(), Refusal> {
+        let controls = record
+            .operations
+            .iter()
+            .filter(|operation| matches!(operation, Operation::GroupVisibilityAssign { .. }))
+            .count();
+        if controls > 0 {
+            if controls != 1 || record.operations.len() != 1 {
+                return Err(Refusal::MixedVisibilityGroup);
+            }
+            return self.judge_control(&OpRef {
+                group: std::sync::Arc::clone(record),
+                ordinal: 0,
+            });
+        }
+        for ordinal in 0..record.operations.len() {
+            self.judge_operation(&OpRef {
+                group: std::sync::Arc::clone(record),
+                ordinal,
+            })?;
+        }
+        owners(&record.operations)?;
+        if self.nesting(&record.operations).exceeds {
+            return Err(Refusal::LimitExceeded);
+        }
+        Ok(())
+    }
+
+    /// How a group nests the field's value, read the way a row verifies it: the render depth of
+    /// each container it creates and publishes, and whether anything it writes would nest past
+    /// `FIELD_DEPTH`. A container is published exactly once, in its creating group, so its depth is
+    /// where that reference sits and a later group reads it from the create's record alone.
+    /// `packages/embedded/src/component/merge/depth.ts` is the same law.
+    pub(super) fn nesting(&self, operations: &[Operation]) -> Nesting {
+        let own: HashMap<&str, &Operation> = operations
+            .iter()
+            .map(|operation| (operation.id(), operation))
+            .collect();
+        let mut publications: HashMap<&str, (&Operation, usize)> = HashMap::new();
+        for operation in operations {
+            if let Some(value) = published_value(operation) {
+                reference_offsets(value, 0, &mut |container, offset| {
+                    publications.entry(container).or_insert((operation, offset));
+                });
+            }
+        }
+        let mut nesting = Nesting::default();
+        for operation in operations {
+            if let Operation::ContainerCreate { id, .. } = operation {
+                self.create_depth(
+                    id,
+                    &own,
+                    &publications,
+                    &mut nesting.creates,
+                    &mut HashSet::new(),
+                );
+            }
+        }
+        for operation in operations {
+            let (Some(value), Some(container)) =
+                (published_value(operation), operation.container_id())
+            else {
+                continue;
+            };
+            let at = self
+                .container_depth(container, &own, &publications, &mut nesting.creates)
+                .and_then(|depth| item_depth(operation, depth));
+            match at {
+                Some(at) => nesting.exceeds |= exceeds(value, at),
+                None => nesting.unknown = true,
+            }
+        }
+        nesting
+    }
+
+    fn container_depth(
+        &self,
+        container: &str,
+        own: &HashMap<&str, &Operation>,
+        publications: &HashMap<&str, (&Operation, usize)>,
+        creates: &mut HashMap<String, usize>,
+    ) -> Option<usize> {
+        if self.root_kinds.contains_key(container) {
+            return Some(1);
+        }
+        if matches!(own.get(container), Some(Operation::ContainerCreate { .. })) {
+            return self.create_depth(container, own, publications, creates, &mut HashSet::new());
+        }
+        self.creates.get(container).and_then(|record| record.depth)
+    }
+
+    fn create_depth(
+        &self,
+        container: &str,
+        own: &HashMap<&str, &Operation>,
+        publications: &HashMap<&str, (&Operation, usize)>,
+        creates: &mut HashMap<String, usize>,
+        resolving: &mut HashSet<String>,
+    ) -> Option<usize> {
+        if let Some(depth) = creates.get(container) {
+            return Some(*depth);
+        }
+        let (publisher, offset) = publications.get(container)?;
+        if !resolving.insert(container.to_owned()) {
+            return None;
+        }
+        let owner = publisher.container_id()?;
+        let base = if self.root_kinds.contains_key(owner) {
+            Some(1)
+        } else if matches!(own.get(owner), Some(Operation::ContainerCreate { .. })) {
+            self.create_depth(owner, own, publications, creates, resolving)
+        } else {
+            self.creates.get(owner).and_then(|record| record.depth)
+        };
+        let depth = item_depth(publisher, base?)? + offset;
+        creates.insert(container.to_owned(), depth);
+        Some(depth)
+    }
+
+    /// A visibility control names an ordinary group its own actor authored and its author knew.
+    fn judge_control(&self, source: &OpRef) -> Result<(), Refusal> {
+        let Operation::GroupVisibilityAssign { group_id, .. } = source.operation() else {
+            return Ok(());
+        };
+        let operations = match (self.reachable.get(group_id), self.withheld.get(group_id)) {
+            (Some(target), _) => &target.operations,
+            (None, Some(target)) => &target.operations,
+            (None, None) => return Err(Refusal::UnknownReference),
+        };
+        if operations
+            .iter()
+            .any(|operation| matches!(operation, Operation::GroupVisibilityAssign { .. }))
+        {
+            return Err(Refusal::ReferenceKindMismatch);
+        }
+        let Some(target) = self.reachable.get(group_id) else {
+            return Err(Refusal::NoncausalReference);
+        };
+        if target.actor != source.group.actor {
+            return Err(Refusal::CrossActorVisibility);
+        }
+        if source.group.knows(target) {
+            Ok(())
+        } else {
+            Err(Refusal::NoncausalReference)
+        }
+    }
+
+    /// One operation against its author's view: the folded state and its own group's earlier
+    /// ordinals.
+    fn judge_operation(&self, source: &OpRef) -> Result<(), Refusal> {
+        let operation = source.operation();
+        if let (Some(container), Some(kind)) = (operation.container_id(), needed_kind(operation)) {
+            self.judge_target(source, container, kind)?;
+        }
+        if let Some(value) = published_value(operation) {
+            let mut containers = Vec::new();
+            collect_value_containers(value, &mut containers);
+            for container in containers {
+                self.judge_publication(source, value, &container)?;
+            }
+        }
+        match operation {
+            Operation::SequenceInsert {
+                after_position_id, ..
+            } => self.judge_sequence_anchor(source, after_position_id.as_deref()),
+            Operation::SequenceMove {
+                element_id,
+                after_position_id,
+                ..
+            } => {
+                self.within(source, element_id, Accepts::Element, false)?;
+                self.judge_sequence_anchor(source, after_position_id.as_deref())
+            }
+            Operation::SequenceRetract { element_id, .. } => self
+                .within(source, element_id, Accepts::Element, false)
+                .map(drop),
+            Operation::TreeInsert {
+                parent_node_id,
+                after_position_id,
+                ..
+            } => self.judge_tree_placement(
+                source,
+                parent_node_id.as_deref(),
+                after_position_id.as_deref(),
+            ),
+            Operation::TreeMove {
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            } => {
+                self.within(source, node_id, Accepts::Node, false)?;
+                self.judge_tree_placement(
+                    source,
+                    parent_node_id.as_deref(),
+                    after_position_id.as_deref(),
+                )
+            }
+            Operation::TreeRetract { node_id, .. } => {
+                self.within(source, node_id, Accepts::Node, false).map(drop)
+            }
+            Operation::TextInsert {
+                after_scalar_id, ..
+            } => after_scalar_id
+                .iter()
+                .try_for_each(|scalar| self.judge_scalar(source, scalar, true)),
+            Operation::TextRetract { scalar_ids, .. }
+            | Operation::TextMarkAssign { scalar_ids, .. }
+            | Operation::TextMarkRetract { scalar_ids, .. } => scalar_ids
+                .iter()
+                .try_for_each(|scalar| self.judge_scalar(source, scalar, false)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The operation `id` names as `source`'s author could name it. A name nothing held carries is
+    /// unknown — or, for an anchor, a place the author could not have seen; a held operation of the
+    /// wrong kind is a mismatch before it is anything else; and a held one outside the author's
+    /// view is noncausal.
+    fn site<'a>(
+        &'a self,
+        source: &'a OpRef,
+        id: &str,
+        accepts: Accepts,
+        anchor: bool,
+    ) -> Result<&'a Operation, Refusal> {
+        let (group, ordinal) = id
+            .rsplit_once(':')
+            .and_then(|(group, ordinal)| Some((group, ordinal.parse::<usize>().ok()?)))
+            .unwrap_or((id, usize::MAX));
+        let (operation, causal) = if group == source.group.id.as_ref() {
+            (
+                source.group.operations.get(ordinal),
+                ordinal < source.ordinal,
+            )
+        } else if let Some(record) = self.reachable.get(group) {
+            (record.operations.get(ordinal), source.group.knows(record))
+        } else {
+            (
+                self.withheld
+                    .get(group)
+                    .and_then(|withheld| withheld.operations.get(ordinal)),
+                false,
+            )
+        };
+        let operation = operation.ok_or(if anchor {
+            Refusal::NoncausalReference
+        } else {
+            Refusal::UnknownReference
+        })?;
+        if !accepts.admits(operation) {
+            return Err(Refusal::ReferenceKindMismatch);
+        }
+        if causal {
+            Ok(operation)
+        } else {
+            Err(Refusal::NoncausalReference)
+        }
+    }
+
+    /// A site in the same container as `source`.
+    fn within<'a>(
+        &'a self,
+        source: &'a OpRef,
+        id: &str,
+        accepts: Accepts,
+        anchor: bool,
+    ) -> Result<&'a Operation, Refusal> {
+        let site = self.site(source, id, accepts, anchor)?;
+        if site.container_id().is_some() && site.container_id() == source.operation().container_id()
+        {
+            Ok(site)
+        } else {
+            Err(Refusal::CrossContainerReference)
+        }
+    }
+
+    /// The container an operation writes into: the root, or a container its author knew of this
+    /// kind. Whether that container still renders is rendering's to decide — an edit to a
+    /// container its author saw replaced is held inert, exactly as one to a container replaced
+    /// concurrently.
+    fn judge_target(
+        &self,
+        source: &OpRef,
+        container: &str,
+        kind: ContainerKind,
+    ) -> Result<(), Refusal> {
+        if let Some(root) = self.root_kinds.get(container) {
+            return (*root == kind)
+                .then_some(())
+                .ok_or(Refusal::ContainerKindMismatch);
+        }
+        let Operation::ContainerCreate { kind: created, .. } =
+            self.site(source, container, Accepts::Create, false)?
+        else {
+            return Err(Refusal::ReferenceKindMismatch);
+        };
+        if *created == kind {
+            Ok(())
+        } else {
+            Err(Refusal::ContainerKindMismatch)
+        }
+    }
+
+    /// A dynamic container is published exactly once, by the group that creates it; another
+    /// group's container is judged as the republication it is before its kind.
+    fn judge_publication(
+        &self,
+        source: &OpRef,
+        value: &CanonicalValue,
+        container: &str,
+    ) -> Result<(), Refusal> {
+        let Operation::ContainerCreate { kind, .. } =
+            self.site(source, container, Accepts::Create, false)?
+        else {
+            return Err(Refusal::ReferenceKindMismatch);
+        };
+        if !same_group(source, container) {
+            return Err(Refusal::OwnerNotUnique);
+        }
+        if declared_kind(value, container).is_some_and(|declared| declared != *kind) {
+            return Err(Refusal::ContainerKindMismatch);
+        }
+        Ok(())
+    }
+
+    fn judge_sequence_anchor(&self, source: &OpRef, anchor: Option<&str>) -> Result<(), Refusal> {
+        anchor.map_or(Ok(()), |anchor| {
+            self.within(source, anchor, Accepts::SequencePlacement, true)
+                .map(drop)
+        })
+    }
+
+    /// A tree placement: a parent node of this tree, and an anchor placed under that same parent.
+    fn judge_tree_placement(
+        &self,
+        source: &OpRef,
+        parent: Option<&str>,
+        anchor: Option<&str>,
+    ) -> Result<(), Refusal> {
+        if let Some(parent) = parent {
+            self.within(source, parent, Accepts::Node, false)?;
+        }
+        let Some(anchor) = anchor else {
+            return Ok(());
+        };
+        let anchor_parent = match self.within(source, anchor, Accepts::TreePlacement, true)? {
+            Operation::TreeInsert { parent_node_id, .. }
+            | Operation::TreeMove { parent_node_id, .. } => parent_node_id.as_deref(),
+            _ => None,
+        };
+        if anchor_parent == parent {
+            Ok(())
+        } else {
+            Err(Refusal::CrossContainerReference)
+        }
+    }
+
+    /// A scalar: an offset inside one insertion of this text.
+    fn judge_scalar(&self, source: &OpRef, scalar: &str, anchor: bool) -> Result<(), Refusal> {
+        let (insert, offset) = scalar.rsplit_once('/').unwrap_or((scalar, ""));
+        let Operation::TextInsert { text, .. } =
+            self.within(source, insert, Accepts::TextInsert, anchor)?
+        else {
+            return Err(Refusal::ReferenceKindMismatch);
+        };
+        match offset.parse::<usize>() {
+            Ok(offset) if offset < text.chars().count() => Ok(()),
+            _ => Err(Refusal::ScalarOutOfRange),
+        }
+    }
+}
+
+/// What a reference in one role may name.
+#[derive(Clone, Copy)]
+enum Accepts {
+    Create,
+    Element,
+    Node,
+    SequencePlacement,
+    TreePlacement,
+    TextInsert,
+}
+
+impl Accepts {
+    const fn admits(self, operation: &Operation) -> bool {
+        matches!(
+            (self, operation),
+            (Self::Create, Operation::ContainerCreate { .. })
+                | (
+                    Self::Element | Self::SequencePlacement,
+                    Operation::SequenceInsert { .. }
+                )
+                | (Self::SequencePlacement, Operation::SequenceMove { .. })
+                | (
+                    Self::Node | Self::TreePlacement,
+                    Operation::TreeInsert { .. }
+                )
+                | (Self::TreePlacement, Operation::TreeMove { .. })
+                | (Self::TextInsert, Operation::TextInsert { .. })
+        )
+    }
+}
+
+/// The container kind an operation writes into.
+fn needed_kind(operation: &Operation) -> Option<ContainerKind> {
+    implied_kind(operation).or(match operation {
+        Operation::SequenceInsert { .. }
+        | Operation::SequenceMove { .. }
+        | Operation::SequenceRetract { .. } => Some(ContainerKind::Sequence),
+        Operation::TreeInsert { .. }
+        | Operation::TreeMove { .. }
+        | Operation::TreeRetract { .. } => Some(ContainerKind::Tree),
+        _ => None,
+    })
+}
+
+/// The deepest a field's value may nest: a row verifies as a Convex value of at most sixteen
+/// levels and the field sits one level inside its row. `crates/storage/src/field/project.rs`
+/// renders past it as inert.
+pub(super) const FIELD_DEPTH: usize = 16;
+
+/// How one group nests the field's value.
+#[derive(Default)]
+pub(super) struct Nesting {
+    /// The render depth of each container the group creates and publishes.
+    pub(super) creates: HashMap<String, usize>,
+    /// Whether something the group writes would nest past [`FIELD_DEPTH`].
+    pub(super) exceeds: bool,
+    /// Whether a container it writes has no known depth.
+    pub(super) unknown: bool,
+}
+
+/// The level a value written by `operation` sits at, below its container rendered at `depth`.
+fn item_depth(operation: &Operation, depth: usize) -> Option<usize> {
+    match operation {
+        Operation::CellAssign { .. } => Some(depth),
+        Operation::SetAdd { .. }
+        | Operation::MapAssign { .. }
+        | Operation::SequenceInsert { .. } => Some(depth + 1),
+        Operation::TreeInsert { .. } => Some(depth + 2),
+        _ => None,
+    }
+}
+
+/// Each container reference in `value`, with how many arrays and objects enclose it.
+fn reference_offsets<'a>(
+    value: &'a CanonicalValue,
+    offset: usize,
+    visit: &mut impl FnMut(&'a str, usize),
+) {
+    match value {
+        CanonicalValue::Container { container_id, .. } => visit(container_id, offset),
+        CanonicalValue::Array { items } => {
+            for item in items {
+                reference_offsets(item, offset + 1, visit);
+            }
+        }
+        CanonicalValue::Object { entries } => {
+            for entry in entries {
+                reference_offsets(&entry.value, offset + 1, visit);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `value`, written at level `at`, puts an array, an object, or a nesting container past
+/// [`FIELD_DEPTH`].
+fn exceeds(value: &CanonicalValue, at: usize) -> bool {
+    match value {
+        CanonicalValue::Container { kind, .. } => {
+            at > FIELD_DEPTH
+                && matches!(
+                    kind,
+                    ContainerKind::Map
+                        | ContainerKind::Set
+                        | ContainerKind::Sequence
+                        | ContainerKind::Tree
+                )
+        }
+        CanonicalValue::Array { items } => {
+            at > FIELD_DEPTH || items.iter().any(|item| exceeds(item, at + 1))
+        }
+        CanonicalValue::Object { entries } => {
+            at > FIELD_DEPTH || entries.iter().any(|entry| exceeds(&entry.value, at + 1))
+        }
+        _ => false,
+    }
+}
+
+/// The value an operation publishes, for the operations that may own a container.
+fn published_value(operation: &Operation) -> Option<&CanonicalValue> {
+    match operation {
+        Operation::CellAssign { value, .. }
+        | Operation::SetAdd { value, .. }
+        | Operation::MapAssign { value, .. }
+        | Operation::SequenceInsert { value, .. }
+        | Operation::TreeInsert { value, .. } => Some(value),
+        _ => None,
+    }
+}
+
+fn same_group(source: &OpRef, id: &str) -> bool {
+    id.rsplit_once(':')
+        .is_some_and(|(group, _)| group == source.group.id.as_ref())
+}
+
+/// Every container a group creates is owned by exactly one of its own publications, and no chain
+/// of owners returns to where it started.
+fn owners(operations: &[Operation]) -> Result<(), Refusal> {
+    let by_id: HashMap<&str, &Operation> = operations
+        .iter()
+        .map(|operation| (operation.id(), operation))
+        .collect();
+    let creates: HashMap<&str, &str> = operations
+        .iter()
+        .filter_map(|operation| match operation {
+            Operation::ContainerCreate { id, owner, .. } => {
+                Some((id.as_str(), owner.operation_id.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    for (create, owner) in &creates {
+        if owner == create {
+            return Err(Refusal::OwnerNotUnique);
+        }
+        let mut cursor = *create;
+        let mut seen = HashSet::new();
+        while let Some(owner) = creates.get(cursor) {
+            if !seen.insert(cursor) {
+                return Err(Refusal::OwnershipCycle);
+            }
+            let Some(container) = by_id
+                .get(owner)
+                .and_then(|operation| operation.container_id())
+            else {
+                break;
+            };
+            cursor = container;
+        }
+    }
+    Ok(())
+}
+
+/// The kind a value's reference to `container` declares.
+fn declared_kind(value: &CanonicalValue, container: &str) -> Option<ContainerKind> {
+    match value {
+        CanonicalValue::Container { container_id, kind } => {
+            (container_id == container).then_some(*kind)
+        }
+        CanonicalValue::Array { items } => {
+            items.iter().find_map(|item| declared_kind(item, container))
+        }
+        CanonicalValue::Object { entries } => entries
+            .iter()
+            .find_map(|entry| declared_kind(&entry.value, container)),
+        _ => None,
+    }
+}

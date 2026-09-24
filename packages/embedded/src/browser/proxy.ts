@@ -136,6 +136,7 @@ export class WorkerRunner implements EmbeddedRunner {
   private link: Link | undefined;
   /** What ended the current generation, when it was not a suspension. */
   private error: Error | undefined;
+  private uncertain: IndeterminateMutationError | undefined;
   private runtime: RuntimeIdentity | undefined;
   private setup: LocalSetup | undefined;
   private nextId = 1;
@@ -212,6 +213,7 @@ export class WorkerRunner implements EmbeddedRunner {
    */
   async open(setup: LocalSetup | undefined): Promise<void> {
     this.ensureOpen();
+    if (this.uncertain) throw this.uncertain;
     if (this.runtime === undefined) {
       for (const [type, listener] of this.listeners) this.global.addEventListener?.(type, listener);
       if (this.init.remote !== undefined && this.global.navigator?.onLine === false) {
@@ -411,6 +413,7 @@ export class WorkerRunner implements EmbeddedRunner {
 
   async resume(): Promise<void> {
     if (this.state !== "suspended") return;
+    if (this.uncertain) return;
     this.state = "active";
     this.error = undefined;
     const link = this.temporaryStorage && this.link ? this.link : this.spawn();
@@ -777,7 +780,18 @@ export class WorkerRunner implements EmbeddedRunner {
         if (local?.status === "ready" && local.persistence === "temporary") {
           this.temporaryStorage = true;
         }
-        return this.connection.write(message.frame);
+        this.connection.write(message.frame);
+        const replication = message.frame.replication;
+        if (
+          replication?.status === "error" &&
+          replication.error.code === "EMBEDDED_COMMIT_INDETERMINATE"
+        ) {
+          const error = new IndeterminateMutationError(replication.error.message);
+          this.uncertain = error;
+          this.connection.write(failed(error));
+          this.fail(link, error);
+        }
+        return;
       }
       case "settled":
         return this.settlements.write(message.rejected);

@@ -5,10 +5,8 @@
 //! renders only the operations whose container references all resolve. Collapsing them would make
 //! activation depend on itself.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use imbl::{HashMap as PersistentMap, HashSet as PersistentSet};
+use std::{collections::HashSet, sync::Arc};
 
 use super::{
     referenced_containers, CreateRecord, Engine, KindState, MarkWindow, OpKey, OpRef, Operation,
@@ -23,7 +21,7 @@ impl Engine {
         if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
             return;
         }
-        if !self.admitted.insert(op.key()) {
+        if self.admitted.insert(op.key()).is_some() {
             return;
         }
         if let Operation::ContainerCreate { id, kind, owner } = operation {
@@ -36,12 +34,14 @@ impl Engine {
                     .insert(id.clone());
                 self.activity_dirty.insert(container);
             }
+            let depth = self.nesting(&op.group.operations).creates.get(id).copied();
             self.creates.insert(
                 id.clone(),
                 CreateRecord {
                     kind: *kind,
                     owner: owner.to_owned(),
                     identity,
+                    depth,
                 },
             );
             self.ensure_slot(id, *kind);
@@ -73,7 +73,7 @@ impl Engine {
             return;
         }
         let key = op.key();
-        if !self.admitted.remove(&key) {
+        if self.admitted.remove(&key).is_none() {
             return;
         }
         self.resync(&key);
@@ -142,9 +142,11 @@ impl Engine {
     pub(super) fn sync_activity(&mut self) {
         let mut pending: Vec<(String, bool)> = self
             .activity_dirty
-            .drain()
+            .iter()
+            .cloned()
             .map(|container| (container, false))
             .collect();
+        self.activity_dirty.clear();
         let mut evaluated: HashSet<String> = HashSet::new();
         let mut changed: Vec<String> = Vec::new();
         while let Some((container, flipped_below)) = pending.pop() {
@@ -248,10 +250,10 @@ fn rendering_references(operation: &Operation) -> Vec<String> {
 
 /// The activity of dynamic containers, settled one at a time against the field's membership.
 struct Activation<'a> {
-    creates: &'a HashMap<String, CreateRecord>,
-    op_container: &'a HashMap<String, String>,
-    slots: &'a HashMap<String, Slot>,
-    active: &'a mut HashSet<String>,
+    creates: &'a PersistentMap<String, CreateRecord>,
+    op_container: &'a PersistentMap<String, String>,
+    slots: &'a PersistentMap<String, Slot>,
+    active: &'a mut PersistentSet<String>,
     changed: &'a mut Vec<String>,
 }
 

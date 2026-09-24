@@ -1,6 +1,8 @@
 mod author;
 mod cache;
 mod change;
+#[cfg(test)]
+mod corpus;
 mod cursor;
 mod hydrate;
 mod project;

@@ -4,7 +4,8 @@ export type ValueMeter =
   | "arrayItems"
   | "objectEntries"
   | "referencedIdsPerOperation"
-  | "referencedScalarsPerOperation";
+  | "referencedScalarsPerOperation"
+  | "rangeMembers";
 
 /**
  * Thrown while decoding and caught at each codec's boundary, so refusals stay values.
@@ -29,3 +30,49 @@ export class Refusal<Code extends string = string> extends Error {
 export function refuse(code: string, meter?: ValueMeter): never {
   throw new Refusal(code, meter);
 }
+
+/**
+ * Why an append was refused: a law in the semantic corpus's vocabulary
+ * (`protocol/merge/invalid/semantic`), a frame no decoder reads, or bytes the application did not
+ * authorize. Every ingest path answers the same attempt with the same code, and a rejected
+ * settlement carries it as its durable disposition.
+ */
+export const ADMISSION_CODES = [
+  "actorChain",
+  "actorMismatch",
+  "authorTreeCycle",
+  "containerKindMismatch",
+  "contextMismatch",
+  "crossActorVisibility",
+  "crossContainerReference",
+  "declaredLengthMismatch",
+  "dependencyCycle",
+  "duplicateIdentity",
+  "emptyGroup",
+  "foreignEpoch",
+  "intentMismatch",
+  "invalidTextMarkRange",
+  "invalidUtf8",
+  "limitExceeded",
+  "mixedVisibilityGroup",
+  "nonCanonical",
+  "noncausalReference",
+  "ownerNotUnique",
+  "ownershipCycle",
+  "referenceKindMismatch",
+  "requirementNotHeld",
+  "scalarOffsetOverflow",
+  "scalarOutOfRange",
+  "selfDependency",
+  "structuralIdentityNotLive",
+  "targetNotLive",
+  "trailingBytes",
+  "truncated",
+  "unadmitted",
+  "unknownDependency",
+  "unknownReference",
+  "unknownTag",
+  "zeroActor",
+] as const;
+
+export type AdmissionCode = (typeof ADMISSION_CODES)[number];

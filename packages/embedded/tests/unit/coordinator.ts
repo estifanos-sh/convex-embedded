@@ -193,6 +193,66 @@ describe("browser deployment coordination", () => {
     expect(closed).toEqual(["remote", "store", "pthreads", "opfs"]);
   });
 
+  test("reopens the same storage under a new term after an indeterminate page commit", async () => {
+    const responses: WorkerResponse[] = [];
+    const closed: string[] = [];
+    const paths: string[] = [];
+    const leads: Frame[] = [];
+    const workers: Worker[] = [];
+    const runtime = new Coordinator(
+      initRequest("owner"),
+      bundle,
+      { postMessage: (response) => responses.push(response) },
+      { request: async (_name, callback) => await callback() },
+      { open: () => recordingChannel(leads) },
+      async (request) => {
+        paths.push(request.storagePath);
+        const worker = testRuntime(`store${workers.length + 1}`, closed, async () => undefined);
+        workers.push(worker);
+        return worker;
+      },
+    );
+
+    await runtime.start();
+    const first = one(workers);
+    first.reopen?.(new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed"));
+    await waitUntil(() => workers.length === 2 && runtime.state.kind === "leader");
+
+    expect(closed).toEqual(["store1"]);
+    expect(paths).toEqual(["documents.db", "documents.db"]);
+    const terms = leads.filter((frame) => frame.op === "lead").map((frame) => frame.term.fence);
+    expect(terms).toHaveLength(2);
+    expect(Number(terms[1])).toBeGreaterThan(Number(terms[0]));
+    expect(responses.filter((response) => response.op === "terminal")).toEqual([]);
+    await runtime.close();
+  });
+
+  test("a failed reopen after an indeterminate commit ends the runtime with its error", async () => {
+    const responses: WorkerResponse[] = [];
+    const closed: string[] = [];
+    let opens = 0;
+    const workers: Worker[] = [];
+    const runtime = ownerCoordinatorRuntime(responses, async () => {
+      opens += 1;
+      if (opens === 2) throw new Error("storage reopen refused");
+      const worker = testRuntime(`store${opens}`, closed, async () => undefined);
+      workers.push(worker);
+      return worker;
+    });
+
+    await runtime.start();
+    one(workers).reopen?.(
+      new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed"),
+    );
+    await waitUntil(() => responses.some((response) => response.op === "terminal"));
+
+    const terminal = responses.find((response) => response.op === "terminal");
+    expect(terminal).toMatchObject({
+      error: { message: expect.stringContaining("reopen refused") },
+    });
+    expect(closed).toEqual(["store1"]);
+  });
+
   test("acknowledges close only after the storage runtime has closed", async () => {
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];

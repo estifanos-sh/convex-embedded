@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import type * as TypeScript from "typescript";
 import { workspaceVp } from "../../../config/workspace.ts";
 
@@ -228,13 +228,63 @@ function browserSurface(): unknown {
   };
 }
 
+/**
+ * What a deployment admits: every source the hosted admission, commit, restore and push paths
+ * import, and the protocol laws they are held to. A change to any of them is a change to what a
+ * deployment accepts, which devices built against another contract must not assume.
+ */
 function hostedSurface(): unknown {
   return {
-    implementation: typescriptImplementations([
-      "packages/embedded/src/component/merge/engine.ts",
-      "packages/embedded/src/component/merge/field.ts",
-    ]),
+    implementation: typescriptImplementations(
+      importClosure([
+        "packages/embedded/src/component/commit.ts",
+        "packages/embedded/src/component/revision.ts",
+        "packages/embedded/src/component/merge/admission.ts",
+        "packages/embedded/src/component/merge/engine.ts",
+        "packages/embedded/src/component/merge/field.ts",
+        "packages/embedded/src/server/push.ts",
+      ]),
+    ),
+    laws: ["protocol/merge/invalid/semantic", "protocol/merge/inert"].flatMap((directory) =>
+      readdirSync(resolve(root, directory))
+        .filter((entry) => entry.endsWith(".json"))
+        .sort(compareStrings)
+        .map((entry) => {
+          const file = `${directory}/${entry}`;
+          return { file, law: JSON.parse(sourceText(file)) as unknown };
+        }),
+    ),
   };
+}
+
+/**
+ * The package sources `roots` reach through relative imports. Generated contract files are
+ * outputs of this digest, so reaching them would make the digest depend on itself.
+ */
+function importClosure(roots: string[]): string[] {
+  const ts = readTypeScript();
+  const seen = new Set<string>();
+  const visit = (file: string) => {
+    if (seen.has(file) || file.includes("/_generated/") || file.includes("/src/contract/")) return;
+    seen.add(file);
+    const source = ts.createSourceFile(file, sourceText(file), ts.ScriptTarget.ESNext, false);
+    for (const statement of source.statements) {
+      const specifier =
+        (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
+        statement.moduleSpecifier !== undefined &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+          ? statement.moduleSpecifier.text
+          : undefined;
+      if (specifier === undefined || !specifier.startsWith(".")) continue;
+      const target = posix.join(posix.dirname(file), specifier).replace(/\.js$/, "");
+      const resolved = [`${target}.ts`, `${target}/index.ts`, target].find(
+        (candidate) => candidate.endsWith(".ts") && existsSync(resolve(root, candidate)),
+      );
+      if (resolved !== undefined) visit(resolved);
+    }
+  };
+  for (const file of roots) visit(file);
+  return [...seen];
 }
 
 /** Every path the mobile binding invokes on the typed artifact table, as `ExpoBinding` spells it. */

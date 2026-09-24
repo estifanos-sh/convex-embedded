@@ -4,6 +4,7 @@ import { browserRuntimeLog } from "./browser/harness/log.js";
 import { benchProject } from "./config/bench.js";
 import { browserProject } from "./config/browser.js";
 import { webkitProject } from "./config/webkit.js";
+import { pagedFieldBrowserProject, pagedFieldWebkitProject } from "./config/paged-field.js";
 import {
   causalProject,
   defaultProjects,
@@ -28,6 +29,8 @@ export default defineConfig({
       soakProject,
       browserProject,
       webkitProject,
+      pagedFieldBrowserProject,
+      pagedFieldWebkitProject,
     ],
   },
 });

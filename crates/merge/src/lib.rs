@@ -16,16 +16,21 @@ pub mod hashing;
 mod identity;
 pub mod protocol;
 pub mod token;
+mod update;
 mod wire;
 
 pub use author::{
-    raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource, AuthorTree,
-    AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
+    raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSequence, AuthorSource,
+    AuthorText, AuthorTree, AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
 };
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
-pub use encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
-pub use engine::{Engine, EngineError};
+pub use encode::{
+    encode_group, AuthoredOperation, Boundary, EncodeError, GroupHeader, Holds, Selector,
+    MAX_RANGE_MEMBERS,
+};
+pub use engine::{Engine, EngineError, Refusal};
+pub use update::Update;
 pub use wire::{decode_group, WireError};
 
 pub fn decode_group_id(bytes: &[u8]) -> Result<GroupId, String> {

@@ -540,7 +540,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         let before = materialized.fork();
-        materialized.admit_checkpoint(&checkpoint.bytes)?;
+        materialized.admit_checkpoint(manifest.kind, &checkpoint.bytes)?;
         manifest.checkpoint = Some(reference);
         if !epoch.new {
             manifest.advance()?;
@@ -595,13 +595,13 @@ impl Txn<'_> {
             .zip(admit_effect)
             .filter_map(|(e, admit)| admit.then_some(e))
         {
-            wrote_import_group |= self.merge_import_update_changes(
-                field,
-                manifest,
-                materialized,
-                pending,
-                &effect.payload,
-            )?;
+            wrote_import_group |=
+                self.merge_import_update_changes(field, manifest, materialized, &effect.payload)?;
+        }
+        if wrote_import_group {
+            manifest.accepted_frontier = materialized.frontier_without(pending);
+            manifest.frontier = materialized.frontier();
+            self.merge_manifest_write(manifest)?;
         }
         Ok(wrote_import_group)
     }

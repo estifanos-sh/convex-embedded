@@ -16,6 +16,7 @@ testkit = []
 
 [dependencies]
 base64 = "0.13"
+imbl = "7"
 merge = { path = "../merge" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

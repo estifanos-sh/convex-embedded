@@ -34,6 +34,8 @@ enum KeptValue {
     /// the whole text would cost the keystroke the length of the document.
     TextEdits(HashSet<String>),
     Tree(Vec<MaterializedTreeEntry>),
+    /// Where the tree's journal stood: a tree change is read off it rather than diffed.
+    TreeMark(super::tree::Mark),
 }
 
 /// The text inserts and retracts `groups` aim at `container`, when they are all that aims at
@@ -123,11 +125,8 @@ impl ChangeBaseline {
         }
     }
 
-    fn tree(&self, id: &str) -> &[MaterializedTreeEntry] {
-        match self.values.get(id) {
-            Some(KeptValue::Tree(value)) => value,
-            _ => &[],
-        }
+    fn tree(&self, id: &str) -> Option<&KeptValue> {
+        self.values.get(id)
     }
 }
 
@@ -139,6 +138,9 @@ pub(super) struct ChangeCommit<'a> {
     /// The containers whose values may differ, when the caller knows them; every container's
     /// activity is still compared. `None` compares every value.
     touched: Option<&'a BTreeSet<String>>,
+    /// Set when a tree's journal no longer reaches its baseline: more changed than one change
+    /// version carries, so the change collapses to a reset.
+    beyond: std::cell::Cell<bool>,
 }
 
 fn structural(group: &Group) -> bool {
@@ -266,7 +268,10 @@ impl ChangeBaseline {
                     ),
                     None => KeptValue::Text(materialized.text(&id).unwrap_or_default()),
                 },
-                ContainerKind::Tree => KeptValue::Tree(materialized.tree(&id).unwrap_or_default()),
+                ContainerKind::Tree => match materialized.tree_mark(&id) {
+                    Some(mark) => KeptValue::TreeMark(mark),
+                    None => KeptValue::Tree(materialized.tree(&id).unwrap_or_default()),
+                },
             };
             self.values.insert(id, value);
         }
@@ -292,6 +297,7 @@ impl Changes<'_> {
             origin,
             version,
             touched,
+            beyond: std::cell::Cell::new(false),
         }
         .derive()
     }
@@ -362,7 +368,7 @@ impl ChangeCommit<'_> {
             self.derive_container(&container_id, &mut items)?;
         }
         set_last(&mut items);
-        if items.len() > CHANGE_ITEM_LIMIT {
+        if self.beyond.get() || items.len() > CHANGE_ITEM_LIMIT {
             return Ok(vec![self.reset()?]);
         }
         if crate::change::measure_change_version(&items, &production_actors(self.after))?
@@ -706,8 +712,8 @@ impl ChangeCommit<'_> {
                         continue;
                     };
                     items.push(item(
-                        left.map(str::to_owned),
-                        right.map(str::to_owned),
+                        left,
+                        right,
                         Vec::new(),
                         vec![TextRun {
                             text: text.clone(),
@@ -735,8 +741,8 @@ impl ChangeCommit<'_> {
                         continue;
                     };
                     items.push(item(
-                        left.map(str::to_owned),
-                        right.map(str::to_owned),
+                        left,
+                        right,
                         ScalarRun::coalesce(removed.iter().map(String::as_str))?,
                         Vec::new(),
                     ));
@@ -754,13 +760,38 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = keyed_tree(self.before.tree(id));
-        let after = self.after.materialized().tree(id).unwrap_or_default();
-        let after = keyed_tree(&after);
-        for node_id in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
-            if before.get(node_id) == after.get(node_id) {
-                continue;
+        let changes = match self.before.tree(id) {
+            Some(KeptValue::TreeMark(mark)) => {
+                let Some(changes) = self.after.materialized().tree_changes(id, mark) else {
+                    self.beyond.set(true);
+                    return;
+                };
+                changes
             }
+            kept => {
+                let before = match kept {
+                    Some(KeptValue::Tree(value)) => keyed_tree(value),
+                    _ => BTreeMap::new(),
+                };
+                let after = self.after.materialized().tree(id).unwrap_or_default();
+                let after = keyed_tree(&after);
+                before
+                    .keys()
+                    .chain(after.keys())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .filter(|node_id| before.get(*node_id) != after.get(*node_id))
+                    .map(|node_id| {
+                        (
+                            (*node_id).to_owned(),
+                            before.get(node_id).map(|entry| (*entry).clone()),
+                            after.get(node_id).map(|entry| (*entry).clone()),
+                        )
+                    })
+                    .collect()
+            }
+        };
+        for (node_id, previous, value) in changes {
             items.push(ChangeItem::Tree(TreeChange {
                 tag: TreeTag::Tree,
                 version: self.version.to_string(),
@@ -768,11 +799,9 @@ impl ChangeCommit<'_> {
                 origin: self.origin.clone(),
                 container: container.clone(),
                 owners: owners.to_vec(),
-                node_id: (*node_id).to_owned(),
-                previous: before
-                    .get(node_id)
-                    .map(|entry| tree_entry((*entry).clone())),
-                value: after.get(node_id).map(|entry| tree_entry((*entry).clone())),
+                node_id,
+                previous: previous.map(tree_entry),
+                value: value.map(tree_entry),
             }));
         }
     }
@@ -1300,6 +1329,96 @@ mod tests {
         apply_text(&items, &mut scalars);
         assert_eq!(scalars, rendered_ids(&after));
         assert!(item_is_last(items.last().expect("last item")));
+    }
+
+    #[test]
+    fn text_edit_neighbours_cross_hidden_split_runs_and_retracted_scalars() {
+        let mut before = engine(ContainerKind::Text);
+        let seed = group(
+            ACTOR,
+            1,
+            Vec::new(),
+            vec![Operation::TextInsert {
+                id: format!("{ACTOR}:1:0"),
+                container_id: "field".to_owned(),
+                after_scalar_id: None,
+                text: "abcdef".to_owned(),
+            }],
+        );
+        before.deliver(&seed).expect("seed");
+        let branch = group(
+            OTHER,
+            1,
+            vec![seed.id.clone()],
+            vec![Operation::TextInsert {
+                id: format!("{OTHER}:1:0"),
+                container_id: "field".to_owned(),
+                after_scalar_id: Some(format!("{ACTOR}:1:0/2")),
+                text: "XY".to_owned(),
+            }],
+        );
+        before.deliver(&branch).expect("split run");
+        let hide = group(
+            ACTOR,
+            2,
+            vec![seed.id.clone(), branch.id],
+            vec![Operation::GroupVisibilityAssign {
+                id: format!("{ACTOR}:2:0"),
+                group_id: seed.id,
+                visible: false,
+            }],
+        );
+        before.deliver(&hide).expect("hide seed but retain anchors");
+        let edit = group(
+            ACTOR,
+            3,
+            vec![hide.id],
+            vec![
+                Operation::TextInsert {
+                    id: format!("{ACTOR}:3:0"),
+                    container_id: "field".to_owned(),
+                    after_scalar_id: Some(format!("{ACTOR}:1:0/1")),
+                    text: "Z".to_owned(),
+                },
+                Operation::TextRetract {
+                    id: format!("{ACTOR}:3:1"),
+                    container_id: "field".to_owned(),
+                    scalar_ids: vec![format!("{OTHER}:1:0/0")],
+                },
+            ],
+        );
+        let baseline = before
+            .changes()
+            .baseline(std::slice::from_ref(&edit))
+            .expect("baseline");
+        let mut after = before.clone();
+        after.deliver(&edit).expect("edit after hidden anchor");
+        let items = after
+            .changes()
+            .since(&baseline, ordinary(3), 7, Some(&touched_containers(&edit)))
+            .expect("journal");
+        let boundaries = items
+            .iter()
+            .map(|item| {
+                let ChangeItem::Text(change) = item else {
+                    panic!("text change");
+                };
+                (change.left.clone(), change.right.clone())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            boundaries,
+            vec![
+                (None, Some(format!("{OTHER}:1:0/1"))),
+                (
+                    Some(format!("{ACTOR}:3:0/0")),
+                    Some(format!("{OTHER}:1:0/1"))
+                ),
+            ]
+        );
+        let mut scalars = rendered_ids(&before);
+        apply_text(&items, &mut scalars);
+        assert_eq!(scalars, rendered_ids(&after));
     }
 
     #[test]

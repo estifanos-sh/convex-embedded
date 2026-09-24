@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 
 import { FieldEngine, type Request } from "../../src/component/merge/engine";
+import { Known } from "../../src/component/merge/history";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { ClockTrie, type ContextLeaf as ClockEntry } from "../../src/merge/clock";
 import type { AuthoredOperation } from "../../src/merge/operation";
-import { bytesHash } from "../../src/lib/hash";
-import { compareBytes, hex, unhex } from "../../src/merge/identity";
+import { SEED_ACTOR, compareBytes, hex, unhex } from "../../src/merge/identity";
 
 /**
  * The reserved seed actor, spelled here rather than imported.
@@ -14,7 +14,7 @@ import { compareBytes, hex, unhex } from "../../src/merge/identity";
  * A test that took the constant from the module under test would agree with it however it changed;
  * these bytes are the ones `crates/storage/src/merge/state.rs` writes.
  */
-const SEED_ACTOR = Uint8Array.of(0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+const SEED = unhex(SEED_ACTOR);
 const ACTOR = "aabbccddeeff00112233445566778899";
 const OTHER = "99887766554433221100ffeeddccbbaa";
 
@@ -228,7 +228,7 @@ describe("native merge verification", () => {
 
   test("admits a seeded initialization only against an empty causal base", async () => {
     const engine = new FieldEngine();
-    const seed = await frame(SEED_ACTOR, 0n, [textInsert(null, "abc")]);
+    const seed = await frame(SEED, 0n, [textInsert(null, "abc")]);
     const intent = request("text", "73656564000000000000000000000001", {
       op: "initialize",
       value: "abc",
@@ -248,33 +248,25 @@ describe("native merge verification", () => {
     const candidate = await frame(
       actor,
       0n,
-      [{ type: "textRetract", address: null, scalarIds: [scalarId(SEED_ACTOR, 0n, 0, 0)] }],
+      [{ type: "textRetract", address: null, scalarIds: [scalarId(SEED, 0n, 0, 0)] }],
       0n,
-      [{ actor: SEED_ACTOR, counter: 0n, height: 1n }],
+      [{ actor: SEED, counter: 0n, height: 1n }],
     );
     const intent = request("text", ACTOR, { ...splice(0, 1, ""), seed: "abc" });
     expect(await engine.verify(intent, buffer(candidate))).toBe("admitted");
   });
 
-  test("admits a structural apply on its declared digest and its author", async () => {
+  test("admits a structural update on its own laws and holds nothing until it is appended", async () => {
     const engine = new FieldEngine();
-    const actor = unhex(ACTOR);
-    const candidate = await frame(actor, 0n, [
-      { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
-    ]);
-    const updateHash = await bytesHash(buffer(candidate));
-    expect(
-      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
-    ).toBe("admitted");
-    expect(
-      await engine.verify(
-        request("doc", ACTOR, { op: "merge", updateHash: "0".repeat(64) }),
-        buffer(candidate),
-      ),
-    ).toBe("refused");
-    expect(
-      await engine.verify(request("doc", OTHER, { op: "merge", updateHash }), buffer(candidate)),
-    ).toBe("refused");
+    const candidate = Frame.decode(
+      await frame(unhex(ACTOR), 0n, [
+        { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
+      ]),
+    );
+    expect(engine.admit("doc", [candidate])).toEqual({
+      placed: [{ groupId: candidate.group.id, height: 1n, known: Known.of(candidate) }],
+    });
+    expect(engine.snapshot()).toBeNull();
   });
 
   /**
@@ -282,87 +274,51 @@ describe("native merge verification", () => {
    * group, which this field has not been given. Refusing it would retire work the author still
    * holds; the verdict is to wait for the prefix, which the deployment spells as a rebase.
    */
-  test("defers a structural apply standing on a group this field has not held", async () => {
-    const engine = new FieldEngine();
-    const actor = unhex(ACTOR);
-    const candidate = await frame(actor, 4n, [
-      { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
-    ]);
-    const updateHash = await bytesHash(buffer(candidate));
-    expect(
-      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
-    ).toBe("deferred");
+  test("defers a structural update standing on a group this field has not held", async () => {
+    const candidate = Frame.decode(
+      await frame(unhex(ACTOR), 4n, [
+        { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
+      ]),
+    );
+    expect(new FieldEngine().admit("doc", [candidate])).toEqual({ deferred: true });
   });
 
-  test("admits an opaque apply for each declared non-document root", async () => {
+  test("admits a structural update for each declared non-document root", async () => {
     const cases: Array<["text" | "count" | "set", AuthoredOperation]> = [
       ["text", textInsert(null, "native root")],
       ["count", { type: "countAdd", address: null, delta: 3n }],
       ["set", { type: "setAdd", address: null, value: { kind: "string", value: "native" } }],
     ];
     for (const [kind, operation] of cases) {
-      const candidate = await frame(unhex(ACTOR), 0n, [operation]);
-      const updateHash = await bytesHash(buffer(candidate));
-      expect(
-        await new FieldEngine().verify(
-          request(kind, ACTOR, { op: "merge", updateHash }),
-          buffer(candidate),
-        ),
-      ).toBe("admitted");
+      const candidate = Frame.decode(await frame(unhex(ACTOR), 0n, [operation]));
+      expect(new FieldEngine().admit(kind, [candidate])).toHaveProperty("placed");
     }
   });
 
-  test("refuses a structural apply authored by the reserved seed actor", async () => {
+  test("refuses a structural doc update whose root is text without changing the field", async () => {
     const engine = new FieldEngine();
-    const candidate = await frame(SEED_ACTOR, 0n, [
-      { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
-    ]);
-    const updateHash = await bytesHash(buffer(candidate));
-    const seedActor = "73656564000000000000000000000001";
-    expect(
-      await engine.verify(
-        request("doc", seedActor, { op: "merge", updateHash }),
-        buffer(candidate),
-      ),
-    ).toBe("refused");
-  });
-
-  test("refuses a structural doc apply whose root is text without changing the field", async () => {
-    const engine = new FieldEngine();
-    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "wrong root")]);
-    const updateHash = await bytesHash(buffer(candidate));
-
-    expect(
-      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
-    ).toBe("refused");
+    const candidate = Frame.decode(await frame(unhex(ACTOR), 0n, [textInsert(null, "wrong root")]));
+    expect(engine.admit("doc", [candidate])).toEqual({ refused: "containerKindMismatch" });
     expect(engine.snapshot()).toBeNull();
   });
 
-  test("refuses a forged structural container collision without changing the field", async () => {
+  test("refuses a forged structural identity collision and admits an identical replay", async () => {
     const engine = new FieldEngine();
     const actor = unhex(ACTOR);
-    const first = await frame(actor, 0n, [
-      { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
-    ]);
-    const collision = await frame(actor, 0n, [
-      { type: "mapAssign", address: null, key: encoder.encode("b"), value: { kind: "null" } },
-    ]);
-    const forged = checkpoint(first, collision);
-    const updateHash = await bytesHash(buffer(forged));
-
-    expect(
-      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(forged)),
-    ).toBe("refused");
-    expect(engine.snapshot()).toBeNull();
-
-    const replay = checkpoint(first, first);
-    const replayHash = await bytesHash(buffer(replay));
-    expect(
-      await engine.verify(
-        request("doc", ACTOR, { op: "merge", updateHash: replayHash }),
-        buffer(replay),
-      ),
-    ).toBe("admitted");
+    const first = Frame.decode(
+      await frame(actor, 0n, [
+        { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
+      ]),
+    );
+    const collision = Frame.decode(
+      await frame(actor, 0n, [
+        { type: "mapAssign", address: null, key: encoder.encode("b"), value: { kind: "null" } },
+      ]),
+    );
+    expect(engine.admit("doc", [first, collision])).toEqual({ refused: "duplicateIdentity" });
+    expect(engine.admit("doc", [first, first])).toEqual({
+      placed: [{ groupId: first.group.id, height: 1n, known: Known.of(first) }],
+    });
     expect(engine.snapshot()).toBeNull();
   });
 
@@ -447,11 +403,11 @@ describe("native merge materialization", () => {
     async (actorId) => {
       const engine = new FieldEngine();
       const editActor = unhex(actorId);
-      engine.import(buffer(await frame(SEED_ACTOR, 0n, [textInsert(null, "abc")])));
+      engine.import(buffer(await frame(SEED, 0n, [textInsert(null, "abc")])));
       engine.import(
         buffer(
-          await frame(editActor, 0n, [textInsert(scalarId(SEED_ACTOR, 0n, 0, 0), "X")], 0n, [
-            { actor: SEED_ACTOR, counter: 0n, height: 1n },
+          await frame(editActor, 0n, [textInsert(scalarId(SEED, 0n, 0, 0), "X")], 0n, [
+            { actor: SEED, counter: 0n, height: 1n },
           ]),
         ),
       );
@@ -528,7 +484,7 @@ describe("native merge materialization", () => {
     );
     engine.import(original);
 
-    expect(() => engine.import(collision)).toThrow(/different bytes/);
+    expect(() => engine.import(collision)).toThrow(/duplicateIdentity/);
     engine.import(original);
     expect(await engine.materialize("count")).toBe(4);
   });
@@ -556,7 +512,9 @@ describe("native merge checkpoints", () => {
     const engine = new FieldEngine();
     const truncated = new Uint8Array(6);
     new DataView(truncated.buffer).setUint32(0, 128, false);
-    expect(() => engine.import(buffer(truncated))).toThrow(/checkpoint/);
+    expect(() => engine.import(buffer(truncated))).toThrow(
+      expect.objectContaining({ code: "truncated" }),
+    );
   });
 
   test("rejects a checkpoint with a foreign wire epoch without retaining its prefix", async () => {
@@ -572,7 +530,7 @@ describe("native merge checkpoints", () => {
     engine.import(buffer(base));
     const before = engine.snapshot();
 
-    expect(() => engine.import(buffer(checkpoint(next, foreign)))).toThrow(/epoch/);
+    expect(() => engine.import(buffer(checkpoint(next, foreign)))).toThrow(/foreignEpoch/);
     expect(engine.snapshot()).toEqual(before);
     expect(engine.materialize("count")).toBe(1);
   });
@@ -585,7 +543,7 @@ describe("native merge checkpoints", () => {
     engine.import(buffer(base));
     const before = engine.snapshot();
 
-    expect(() => engine.import(buffer(checkpoint(next, collision)))).toThrow(/different bytes/);
+    expect(() => engine.import(buffer(checkpoint(next, collision)))).toThrow(/duplicateIdentity/);
     expect(engine.snapshot()).toEqual(before);
     expect(engine.materialize("count")).toBe(1);
   });

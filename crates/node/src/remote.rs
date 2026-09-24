@@ -102,6 +102,7 @@ pub struct JsRemoteMutationSettlement {
     pub function_name: String,
     pub outcome: String,
     pub code: Option<String>,
+    pub refusal: Option<String>,
     pub cause: Option<JsRemoteMutationCause>,
     pub retained_revisions: Vec<JsReroot>,
     pub hosted_ms: f64,
@@ -612,6 +613,10 @@ impl JsRemoteMutationSettlement {
             function_name: settlement.function,
             outcome: settlement.outcome.as_str().to_owned(),
             code: settlement.outcome.code().map(str::to_owned),
+            refusal: settlement
+                .outcome
+                .refusal()
+                .map(|refusal| refusal.code().to_owned()),
             cause: settlement.cause.map(|cause| JsRemoteMutationCause {
                 code: cause.code,
                 message: cause.message,

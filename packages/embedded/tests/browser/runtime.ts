@@ -196,6 +196,9 @@ interface WalResult {
 }
 
 type WalMessage = { error: string; ok: false } | { ok: true; result: WalResult };
+type CrashMessage =
+  | { error: string; ok: false }
+  | { ok: true; result: { rows: number; rowsAfterWrite: number } };
 
 describe("browser runtime", () => {
   test("opens through a typed setup action and rejects a distinct failing setup", async () => {
@@ -531,6 +534,37 @@ describe("browser runtime", () => {
       worker.terminate();
     }
   }, 45_000);
+
+  test("keeps every fenced write when its OPFS worker is terminated mid-write", async () => {
+    for (let round = 0; round < 8; round += 1) {
+      const storageId = `crash-${getTimerTime()}-${round}-${Math.random().toString(36).slice(2)}`;
+      const writer = new Worker(new URL("./crash.ts", import.meta.url), { type: "module" });
+      let acknowledged = 0;
+      writer.onmessage = (event: MessageEvent<{ acknowledged: number }>) => {
+        acknowledged = Math.max(acknowledged, event.data.acknowledged);
+      };
+      writer.postMessage({ storageId, mode: "write" });
+      await vi.waitFor(() => expect(acknowledged).toBeGreaterThan(round), { timeout: 20_000 });
+      await new Promise((resolve) => setTimeout(resolve, (round * 53) % 40));
+      writer.terminate();
+      const verifier = new Worker(new URL("./crash.ts", import.meta.url), { type: "module" });
+      try {
+        const message = await withTimeout(
+          new Promise<CrashMessage>((resolve, reject) => {
+            verifier.onmessage = (event: MessageEvent<CrashMessage>) => resolve(event.data);
+            verifier.onerror = (event) => reject(new Error(event.message || "crash worker error"));
+            verifier.postMessage({ storageId, mode: "verify" });
+          }),
+          "crash verify run",
+        );
+        if (!message.ok) throw new Error(message.error);
+        expect(message.result.rows).toBeGreaterThanOrEqual(acknowledged);
+        expect(message.result.rowsAfterWrite).toBe(message.result.rows + 1);
+      } finally {
+        verifier.terminate();
+      }
+    }
+  }, 240_000);
 
   hosted(
     "converges alternating merge edits across independent browser stores and reopen",

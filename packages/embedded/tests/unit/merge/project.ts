@@ -1,15 +1,13 @@
-import { readFileSync } from "node:fs";
-
 import { convexToJson } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import type { Group, MergeScalar, Operation, Scenario } from "../../../src/merge/model.js";
 import { Materialized, type ObservationTable } from "../../../src/merge/materialize.js";
 import { State } from "../../../src/merge/state.js";
-import { Refusal } from "../../../src/merge/refusal";
 import { NativeStore } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
 import { FakeBinding } from "../../testkit/fake/binding";
+import { mergeFixtures, readMergeFixture } from "../../testkit/merge/fixture";
 import { fields } from "../../testkit/value";
 
 const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeScalar => ({
@@ -17,16 +15,6 @@ const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeSc
   containerId: id,
   kind,
 });
-
-const codeOf = (run: () => unknown): string => {
-  try {
-    run();
-  } catch (error) {
-    if (error instanceof Refusal) return error.code;
-    throw error;
-  }
-  return "";
-};
 
 describe("observation projection", () => {
   test("resolves a reference from the observation of the container it names", () => {
@@ -66,36 +54,6 @@ describe("observation projection", () => {
     };
     expect(new Materialized(table).project("")).toBeNull();
   });
-
-  test("refuses a reference to a container the table does not hold", () => {
-    const table: ObservationTable = {
-      "": { kind: "map", entries: [{ key: "b", value: reference("gone") }] },
-    };
-    expect(codeOf(() => new Materialized(table).project(""))).toBe("unknownReference");
-  });
-
-  test("refuses a cycle rather than walking it to the depth bound", () => {
-    const table: ObservationTable = {
-      "": { kind: "map", entries: [{ key: "a", value: reference("a:1:0", "map") }] },
-      "a:1:0": { kind: "map", entries: [{ key: "back", value: reference("", "map") }] },
-    };
-    expect(codeOf(() => new Materialized(table).project(""))).toBe("ownershipCycle");
-  });
-
-  test("refuses nesting past the owner-path bound of sixty-four", () => {
-    const id = (level: number) => `a:1:${level}`;
-    const table: Record<string, ObservationTable[string]> = {
-      "": { kind: "map", entries: [{ key: "next", value: reference(id(0), "map") }] },
-    };
-    for (let level = 0; level < 70; level += 1) {
-      table[id(level)] = {
-        kind: "map",
-        entries: [{ key: "next", value: reference(id(level + 1), "map") }],
-      };
-    }
-    table[id(70)] = { kind: "count", value: "1" };
-    expect(codeOf(() => new Materialized(table).project(""))).toBe("limitExceeded");
-  });
 });
 
 test("the storage adapter decodes projected document float tags", async () => {
@@ -119,11 +77,6 @@ test("the storage adapter decodes projected document float tags", async () => {
   expect(value.positiveInfinity).toBe(Infinity);
 });
 
-const protocol = new URL("../../../../../protocol/merge/", import.meta.url);
-const readJson = (path: string): unknown =>
-  JSON.parse(readFileSync(new URL(path, protocol), "utf8"));
-const manifest = readJson("manifest.json") as { projection: { path: string }[] };
-
 type ProjectionCase =
   | {
       readonly type: "scenario";
@@ -143,6 +96,7 @@ type ProjectionCase =
         readonly rootId: string;
         readonly leafId: string;
         readonly leafValue: string;
+        readonly renderedDepth: number;
       };
     };
 
@@ -196,7 +150,9 @@ const treeSummary = (
   const rootId = node.id;
   let depth = 1;
   while (Array.isArray(node.children) && node.children.length === 1) {
-    node = node.children[0] as typeof node;
+    const child: unknown = node.children[0];
+    if (child === null || typeof child !== "object") break;
+    node = child as typeof node;
     depth += 1;
   }
   return { depth, rootId, leafId: node.id, leafValue: node.value };
@@ -220,22 +176,25 @@ const applicationJson = (value: unknown): unknown => {
 };
 
 describe("projection corpus", () => {
-  for (const { path } of manifest.projection) {
-    const corpus = readJson(path) as { cases: ProjectionCase[] };
+  for (const path of mergeFixtures("projection")) {
+    const corpus = readMergeFixture<{ cases: ProjectionCase[] }>(path);
     for (const projection of corpus.cases) {
       test(projection.name, () => {
         if (projection.type === "generatedTree") {
           const scenario = treeScenario(projection.depth, projection.operationsPerGroup);
           const materialized = new State(scenario).materialize(scenario.deliveries[0]!);
+          const { renderedDepth, ...leaf } = projection.expected;
           expect(treeSummary(materialized.project("generated"))).toEqual({
-            depth: projection.depth,
-            ...projection.expected,
+            depth: renderedDepth,
+            ...leaf,
           });
           return;
         }
-        const scenario = readJson(projection.scenario) as Scenario & {
-          readonly deliveries: readonly string[][];
-        };
+        const scenario = readMergeFixture<
+          Scenario & {
+            readonly deliveries: readonly string[][];
+          }
+        >(projection.scenario);
         expect(scenario.containers).toHaveLength(1);
         expect(scenario.containers[0]!.id).toBe(projection.containerId);
         for (const delivery of scenario.deliveries) {

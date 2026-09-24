@@ -53,3 +53,4 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 
 # Coverage instrumentation output (`-C instrument-coverage`).
 *.profraw
+.convex-embedded/

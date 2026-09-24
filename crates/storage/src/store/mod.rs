@@ -23,11 +23,12 @@ use crate::types::{
     DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent,
     MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall, MutationRecord,
     MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page, PendingUpload,
-    ReadSpec, RemoteMember, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    ResultEntry, RevKey, RevState, RowChange, RowChangeOp, RowHead, RowKey, ScheduledJob,
-    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
-    UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    ReadSpec, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RevKey, RevState, RowChange,
+    RowChangeOp, RowHead, RowKey, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
+    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch, ORIGIN_FLAG_DISCARDED,
+    ORIGIN_FLAG_QUARANTINED,
 };
 
 mod author;
@@ -226,6 +227,7 @@ struct LocalEditBase {
 
 pub struct EmbeddedStore {
     instance: u64,
+    open_id: [u8; 16],
     driver: Driver,
     identity_key: Guarded<String>,
     selector_key: String,
@@ -264,8 +266,6 @@ pub struct EmbeddedStore {
     /// found it. Every commit asks; scanning the window each time would charge a keystroke the
     /// window's length. An entry is dropped when the window is cut or a baseline is written.
     change_baseline_active: Guarded<FxHashMap<(String, String, String), bool>>,
-    /// Full hydrations performed, so a test can prove a path served from the cache.
-    hydrations: std::sync::atomic::AtomicUsize,
     candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
 }

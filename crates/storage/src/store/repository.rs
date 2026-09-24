@@ -92,8 +92,9 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<bool, StorageError> {
         crate::types::MergeFieldManifest::decode(manifest)?;
-        if let Some(existing) = self.merge_manifest_read(&manifest.at())? {
-            if existing == *manifest {
+        let existing = self.merge_manifest_read(&manifest.at())?;
+        if let Some(existing) = &existing {
+            if existing == manifest {
                 return Ok(false);
             }
             if manifest.version <= existing.version {
@@ -102,7 +103,15 @@ impl Txn<'_> {
                 ));
             }
         }
-        self.merge_manifest_checkpoint(manifest)?;
+        // The stored reference was checked against its checkpoint when it was written; reading
+        // the checkpoint again for every tail group made each import cost the field's history.
+        if !existing.is_some_and(|existing| {
+            existing.checkpoint == manifest.checkpoint
+                && existing.epoch == manifest.epoch
+                && existing.kind == manifest.kind
+        }) {
+            self.merge_manifest_checkpoint(manifest)?;
+        }
         self.driver.execute(
             sql::merge_state::WRITE_MANIFEST,
             vec![
@@ -530,9 +539,6 @@ impl Txn<'_> {
         include_pending: bool,
         include_rejected: bool,
     ) -> Result<(MergeField, usize), StorageError> {
-        self.store()
-            .hydrations
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let checkpoint = self.merge_manifest_checkpoint(manifest)?;
         let mut effects = self.merge_effects_for_manifest(manifest)?;
         if !include_pending {

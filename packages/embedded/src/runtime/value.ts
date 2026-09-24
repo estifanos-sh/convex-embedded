@@ -33,6 +33,8 @@ interface Frozen {
 
 /** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
 export class Value {
+  static readonly view = Symbol("value.view");
+
   static encode(value: unknown): string {
     return JSON.stringify(Value.json(value));
   }
@@ -62,15 +64,17 @@ export class Value {
   }
 
   /**
-   * The value as a Convex value a caller may hold: a frozen binary-free tree is handed back as it
-   * is, since nobody can change it; anything else is copied so no caller aliases state another
-   * still holds.
+   * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
+   * stay inside the handler, while the returned snapshot must still pass through its read traps.
    */
   static check(value: unknown): ConvexValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk();
     walk.verify(value, "value", 0);
-    return walk.aliasable ? value : Value.clone(value);
+    if (walk.aliasable && !walk.views) return value;
+    const copied = Value.clone(value);
+    if (walk.aliasable) Value.freeze(copied);
+    return copied;
   }
 
   static object(value: unknown): Record<string, ConvexValue | undefined> {
@@ -198,6 +202,7 @@ function revived(value: unknown): unknown {
 class Walk {
   aliasable = true;
   binary = false;
+  views = false;
 
   verify(value: unknown, path: string, depth: number): asserts value is ConvexValue {
     if (value === null || value === commitTsPlaceholder) return;
@@ -227,6 +232,7 @@ class Walk {
       this.aliasable = false;
       return;
     }
+    if (Reflect.get(value, Value.view) === true) this.views = true;
     if (!Object.isFrozen(value)) this.aliasable = false;
     if (Array.isArray(value)) {
       if (value.length > MAX_ARRAY_LENGTH) {

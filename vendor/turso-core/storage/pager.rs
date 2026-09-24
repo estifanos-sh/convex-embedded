@@ -1559,6 +1559,7 @@ enum AllocatePageState {
 enum AllocatePage1State {
     Start,
     Writing { page: PageRef },
+    Syncing { page: PageRef, completion: Completion },
     Done,
 }
 
@@ -5453,6 +5454,27 @@ impl Pager {
             AllocatePage1State::Writing { page } => {
                 turso_assert!(page.is_loaded(), "page should be loaded");
                 tracing::trace!("allocate_page1(Writing done)");
+                // Page 1 goes to the database file, not the WAL, and every later commit stands on
+                // it. Recovery treats an empty database file as a new database and ignores the
+                // WAL, so until this write is durable a power loss discards commits the WAL fence
+                // already acknowledged. One sync per database closes that window.
+                let completion = self
+                    .db_file
+                    .sync(Completion::new_sync(|_| {}), self.get_sync_type())?;
+                *self.allocate_page1_state.write() = AllocatePage1State::Syncing {
+                    page,
+                    completion: completion.clone(),
+                };
+                if !completion.finished() {
+                    io_yield_one!(completion);
+                }
+                Ok(IOResult::IO(IOCompletions::Single(completion)))
+            }
+            AllocatePage1State::Syncing { page, completion } => {
+                if let Some(error) = completion.get_error() {
+                    *self.allocate_page1_state.write() = AllocatePage1State::Writing { page };
+                    return Err(error.into());
+                }
                 let page_key = PageCacheKey::new(page.get().id);
                 let mut cache = self.page_cache.write();
                 cache.insert(page_key, page.clone()).map_err(|e| {

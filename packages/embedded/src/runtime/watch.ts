@@ -28,6 +28,8 @@ interface Subscriber {
 
 type Matcher = (doc: StoredDoc) => boolean;
 
+type Descriptor = { fn: string; resultCacheKey: string } & RemoteSubscription;
+
 /**
  * The read set one evaluation of a watched query produced, keyed by invalidation key. A table
  * read wholesale reruns on any row of it; a point read reruns on that row; an index-bounded scan
@@ -98,6 +100,13 @@ class Watcher {
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
+  /**
+   * The hosted subscription last formed for this watcher under `identity`. A resolved one reads only
+   * mapped ids, which only a remote change or a forced refresh can move, so a local turn reuses it;
+   * one still waiting on an unmapped id is never kept, because a push acknowledgement maps it
+   * without any change reaching the watchers.
+   */
+  described?: { identity: string; descriptor: Descriptor | undefined; canonical?: string };
 
   readonly remoteScope: () => boolean;
 
@@ -202,6 +211,7 @@ export class Watch {
 
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
+    if (source === "remote") this.forget();
     this.changes.write({ change, source });
     this.queued.add(change);
     if (this.notifyQueued) return;
@@ -214,7 +224,10 @@ export class Watch {
   }
 
   publish(refresh = false): Promise<void> {
-    if (refresh) this.remoteScopeRefresh += 1;
+    if (refresh) {
+      this.remoteScopeRefresh += 1;
+      this.forget();
+    }
     if (this.remoteScopePublish) {
       this.remoteScopeQueued = true;
       return this.remoteScopePublish;
@@ -306,33 +319,40 @@ export class Watch {
   }
 
   /** The hosted subscription a watcher scopes, or `undefined` when it has none; a failure is traced. */
-  private async descriptor(
-    watcher: Watcher,
-    identity: string,
-  ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> {
+  /** Drop every formed subscription, so the next publish re-reads the id map. */
+  private forget(): void {
+    for (const watcher of this.watchers.values()) watcher.described = undefined;
+  }
+
+  private async descriptor(watcher: Watcher, identity: string): Promise<Descriptor | undefined> {
+    if (watcher.described?.identity === identity) return watcher.described.descriptor;
     const { core } = this;
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
-      if (watched.placement === "local") return undefined;
-      const subscription = await hostedPullArgs(
-        core.store,
-        watched.idPaths(watcher.args),
-        watcher.args,
-      );
-      if (subscription === undefined) return undefined;
+      const subscription =
+        watched.placement === "local"
+          ? undefined
+          : await hostedPullArgs(core.store, watched.idPaths(watcher.args), watcher.args);
       const fn = functionName(watcher.ref);
-      return {
-        fn,
-        ...subscription,
-        resultCacheKey: await hashValue({
-          functionPath: fn,
-          argsKey: canonicalJson(subscription.args),
-          identity,
-          schemaHash: core.schema.hash ?? "local",
-          moduleGraphHash: core.moduleGraphHash,
-        }),
-      };
+      const descriptor =
+        subscription === undefined
+          ? undefined
+          : {
+              fn,
+              ...subscription,
+              resultCacheKey: await hashValue({
+                functionPath: fn,
+                argsKey: canonicalJson(subscription.args),
+                identity,
+                schemaHash: core.schema.hash ?? "local",
+                moduleGraphHash: core.moduleGraphHash,
+              }),
+            };
+      if (descriptor !== undefined || watched.placement === "local") {
+        watcher.described = { identity, descriptor };
+      }
+      return descriptor;
     } catch (error) {
       this.remoteError(error);
       return undefined;
@@ -364,16 +384,19 @@ export class Watch {
         scoped.map((watcher) => this.descriptor(watcher, identity)),
       );
       if (version !== this.remoteScopeVersion) return;
-      const unique = new Map<string, NonNullable<(typeof resolved)[number]>>();
-      for (const subscription of resolved) {
-        if (subscription !== undefined) unique.set(canonicalJson(subscription), subscription);
+      const unique = new Map<string, Descriptor>();
+      for (const [index, subscription] of resolved.entries()) {
+        if (subscription === undefined) continue;
+        const described = scoped[index]?.described;
+        const canonical = described?.canonical ?? canonicalJson(subscription);
+        if (described !== undefined) described.canonical = canonical;
+        unique.set(canonical, subscription);
       }
-      const scope: RemoteScope = {
-        subscriptions: [...unique]
-          .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-          .map(([, subscription]) => subscription),
-      };
-      const key = canonicalJson(scope);
+      const sorted = [...unique].sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      );
+      const scope: RemoteScope = { subscriptions: sorted.map(([, subscription]) => subscription) };
+      const key = sorted.map(([canonical]) => canonical).join("\n");
       if (key === this.remoteScopeKey && refresh === 0) return;
       const previousKey = this.remoteScopeKey;
       this.remoteScopeKey = key;

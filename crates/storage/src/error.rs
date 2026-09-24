@@ -31,6 +31,10 @@ pub enum StorageError {
     #[error("unsatisfiable: {0}")]
     Unsatisfiable(String),
 
+    /// An append no admitting path takes, named by the one refusal vocabulary.
+    #[error("merge admission refused {0}")]
+    Inadmissible(merge::Refusal),
+
     /// A committed pull page left a row the deployment disclosed unresolvable on this replica.
     ///
     /// The invariant holds at the page-commit boundary, so this names the exact row that broke it
@@ -64,6 +68,7 @@ impl StorageError {
         match self {
             Self::Desync { .. } => "EMBEDDED_DESYNC",
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
+            Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
             _ => "EMBEDDED_STORAGE",
         }
     }
@@ -85,6 +90,7 @@ impl StorageError {
             | Self::CommitIndeterminate(_)
             | Self::Decode { .. }
             | Self::Desync { .. }
+            | Self::Inadmissible(_)
             | Self::IncompatibleStore(_)
             | Self::InvalidCursor(_)
             | Self::InvalidIdent(_)

@@ -1,3 +1,4 @@
+import type { Value } from "convex/values";
 import { commitTsPlaceholder } from "../../src/runtime/value";
 
 import { temporaryPath as tmp } from "../testkit/runtime";
@@ -8,7 +9,9 @@ import { tables, Writer } from "../../src/runtime/database";
 import { Staged } from "../../src/runtime/transaction";
 import { Ids } from "../../src/runtime/doc";
 import { Field } from "../../src/runtime/field";
+import type { ContainerRef, PointObservation } from "../../src/merge/binding";
 import { FieldEngine } from "../../src/component/merge/engine";
+import { Update } from "../../src/merge/frame";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
@@ -21,6 +24,8 @@ import type { Store } from "../../src/storage/store";
 import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
 import { branded } from "../testkit/id";
 import { ref } from "../testkit/merge/container";
+import { ACTOR, OTHER, frame, holds, ladder, operationId } from "../testkit/merge/requirement";
+import { readMergeFixture } from "../testkit/merge/fixture";
 import { at, bytes, fields, first, forged, last } from "../testkit/value";
 
 const schema: StoreSchema = {
@@ -299,6 +304,1019 @@ describe("native storage details", () => {
     await textHandle.close();
     await countHandle.close();
     await setHandle.close();
+    await store.close();
+  });
+
+  test("a plan that throws or answers a promise authors nothing and spends no counter", async () => {
+    const store = await open(tmp("native_planned.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000031";
+    await commitRoot(store, rowId, "roots:planned");
+    const published: Uint8Array[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(new Uint8Array(update.slice(0)));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+
+    await expect(
+      doc.author(() => {
+        throw new Error("plan refused");
+      }),
+    ).rejects.toThrow("plan refused");
+    await expect(
+      doc.author((group) => {
+        group.map.assign({ target: group.root, key: "k", value: "v" });
+        return forged<null>(Promise.resolve(null));
+      }),
+    ).rejects.toThrow(/synchronous/);
+    expect(published).toHaveLength(0);
+
+    await doc.author((group) => {
+      group.map.assign({ target: group.root, key: "k", value: "v" });
+      return null;
+    });
+    expect(published).toHaveLength(1);
+    expect(first(Update.frames(Update.decode(first(published)))).group.counter).toBe("0");
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a native group requires the contribution it observed, not the value", async () => {
+    const store = await open(tmp("native_requirement.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000003";
+    await commitRoot(store, rowId, "roots:requirement");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+
+    await doc.author((group) => {
+      group.map.assign({ target: group.root, key: "fill", value: "red" });
+      group.map.assign({ target: group.root, key: "stroke", value: "black" });
+      return null;
+    });
+    const fill = await doc.observation.get({ map: null, key: "fill" });
+    const stroke = await doc.observation.get({ map: null, key: "stroke" });
+    const absent = await doc.observation.get({ map: null, key: "opacity" });
+    expect(fill.operationId).not.toBeNull();
+    expect(absent.operationId).toBeNull();
+
+    await doc.author((group) => {
+      group.map.retract({ target: group.root, key: "fill" });
+      group.map.assign({ target: group.root, key: "fill", value: "red" });
+      return null;
+    });
+    await doc.author((group) => {
+      group.require(fill, "operation");
+      group.map.assign({ target: group.root, key: "fill", value: "blue" });
+      return null;
+    });
+    await doc.author((group) => {
+      group.require(stroke, "operation");
+      group.require(absent, "operation");
+      group.map.assign({ target: group.root, key: "stroke", value: "blue" });
+      return null;
+    });
+
+    const [, , stale, unrelated] = published.map((bytes) =>
+      Update.frames(Update.decode(new Uint8Array(bytes))),
+    );
+    expect(first(stale).requirements).toHaveLength(1);
+    expect(first(unrelated).requirements).toHaveLength(2);
+    const component = new FieldEngine();
+    component.replay(first(published));
+    // The stale group stands on the reassignment, so it waits for it rather than being judged.
+    expect(component.admit("doc", stale)).toEqual({ deferred: true });
+    component.replay(last(published.slice(0, 2)));
+    expect(component.materialize("doc")).toEqual({ fill: "red", stroke: "black" });
+    expect(holds(component, "doc", stale)).toBe(false);
+    component.replay(last(published.slice(0, 3)));
+    expect(holds(component, "doc", unrelated)).toBe(true);
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a native set group requires the add it observed, not the membership", async () => {
+    const store = await open(tmp("native_requirement_set.db"));
+    await store.setup(rootSchema);
+    const rows = [
+      "roots|00000000000040008000000000000006",
+      "roots|00000000000040008000000000000007",
+    ];
+    const published: ArrayBuffer[] = [];
+    const sets = [];
+    for (const rowId of rows) {
+      await commitRoot(store, rowId, `roots:${rowId}`);
+      sets.push(
+        await Field.open<unknown, "set", Value>(
+          native(store),
+          { table: "roots", rowId, field: "set", kind: "set" },
+          async (update) => {
+            if (rowId === rows[0]) published.push(update.slice(0));
+            const staged = new Staged();
+            const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+            await writer.field.merge("roots", branded("roots", rowId), "set", { update });
+            await store.commit(staged.batch());
+          },
+        ),
+      );
+    }
+    const [set, other] = sets;
+    if (set === undefined || other === undefined) throw new Error("both sets open");
+
+    const first = await set.author((group) => group.set.add({ target: group.root, value: "a" }));
+    const second = await set.author((group) => group.set.add({ target: group.root, value: "a" }));
+    const seen = await set.observation.get({ set: null, member: "a" });
+    const absent = await set.observation.get({ set: null, member: "b" });
+    expect(seen).toMatchObject({ kind: "set", target: null, member: "a" });
+    expect(seen.operationId?.key).toBe(first.result.key);
+    expect(seen.operationId?.key).not.toBe(second.result.key);
+    expect(await set.root.has({ value: "a" })).toBe(true);
+    expect(await set.root.has({ value: "b" })).toBe(false);
+    expect(absent.operationId).toBeNull();
+
+    await set.author((group) => {
+      group.set.retract({ target: group.root, value: "a" });
+      group.set.add({ target: group.root, value: "a" });
+      return null;
+    });
+    await set.author((group) => {
+      group.require(seen, "operation");
+      group.set.add({ target: group.root, value: "z" });
+      return null;
+    });
+    await set.author((group) => {
+      group.require(absent, "operation");
+      group.set.add({ target: group.root, value: "y" });
+      return null;
+    });
+    const frames = published.map((bytes) => Update.frames(Update.decode(new Uint8Array(bytes))));
+    const [, , , stale, unrelated] = frames;
+    if (stale === undefined || unrelated === undefined) throw new Error("five groups published");
+    const [firstAdd, secondAdd, reAdded] = published;
+    if (!firstAdd || !secondAdd || !reAdded) throw new Error("adds published");
+    const component = new FieldEngine();
+    component.replay(firstAdd);
+    component.replay(secondAdd);
+    expect(component.admit("set", stale)).toEqual({ deferred: true });
+    component.replay(reAdded);
+    expect(component.materialize("set")).toEqual(["a"]);
+    expect(holds(component, "set", stale)).toBe(false);
+    const staleBytes = published[3];
+    if (staleBytes === undefined) throw new Error("the stale group was published");
+    component.replay(staleBytes);
+    expect(holds(component, "set", unrelated)).toBe(true);
+
+    const spelled = await other.author((group) =>
+      group.set.add({ target: group.root, value: { b: 1, a: 2 } }),
+    );
+    const respelled = await other.observation.get({ set: null, member: { a: 2, b: 1 } });
+    expect(respelled.operationId?.key).toBe(spelled.result.key);
+    expect(await other.root.has({ value: { a: 2, b: 1 } })).toBe(true);
+
+    await other.author((group) => {
+      group.set.add({ target: group.root, value: "a" });
+      return null;
+    });
+    const foreign = await other.observation.get({ set: null, member: "a" });
+    await expect(
+      set.author((group) => {
+        group.require(foreign, "operation");
+        group.set.add({ target: group.root, value: "x" });
+        return null;
+      }),
+    ).rejects.toThrow(/scopeMismatch/);
+
+    for (const each of sets) await each.close();
+    await store.close();
+  });
+
+  test("a native plan refuses evidence from another field and a selector of the wrong kind", async () => {
+    const store = await open(tmp("native_requirement_scope.db"));
+    await store.setup(rootSchema);
+    const rows = [
+      "roots|00000000000040008000000000000004",
+      "roots|00000000000040008000000000000005",
+    ];
+    const docs = [];
+    for (const rowId of rows) {
+      await commitRoot(store, rowId, `roots:${rowId}`);
+      docs.push(
+        await Field.open<unknown, "map">(
+          native(store),
+          { table: "roots", rowId, field: "doc", kind: "doc" },
+          async (update) => {
+            const staged = new Staged();
+            const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+            await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+            await store.commit(staged.batch());
+          },
+        ),
+      );
+    }
+    const [mine, theirs] = docs;
+    if (mine === undefined || theirs === undefined) throw new Error("both fields open");
+    for (const doc of docs) {
+      await doc.author((group) => {
+        group.map.assign({ target: group.root, key: "fill", value: "red" });
+        return null;
+      });
+    }
+    const foreign = await theirs.observation.get({ map: null, key: "fill" });
+    const own = await mine.observation.get({ map: null, key: "fill" });
+    const write = (observation: typeof own) =>
+      mine.author((group) => {
+        group.require(observation, "operation");
+        group.map.assign({ target: group.root, key: "fill", value: "blue" });
+        return null;
+      });
+
+    await expect(write(foreign)).rejects.toThrow(/scopeMismatch/);
+    await expect(
+      write(forged<typeof own>({ kind: "cell", target: null, operationId: own.operationId })),
+    ).rejects.toThrow();
+    await expect(mine.observation.get({ cell: null })).rejects.toThrow();
+    await expect(mine.observation.get({ set: null, member: "fill" })).rejects.toThrow();
+    await expect(
+      write(forged<typeof own>({ kind: "set", target: null, member: "fill", operationId: null })),
+    ).rejects.toThrow();
+    await expect(write(own)).resolves.toMatchObject({ result: null });
+
+    for (const doc of docs) await doc.close();
+    await store.close();
+  });
+
+  test("a native group requires the placement of the sequence element it observed", async () => {
+    const store = await open(tmp("native_requirement_sequence.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000006";
+    await commitRoot(store, rowId, "roots:requirement-sequence");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+
+    const { result: elements } = await doc.author((group) => {
+      const sequence = group.sequence();
+      group.map.assign({ target: group.root, key: "list", value: sequence });
+      const a = group.sequence.insert({ target: sequence, at: { type: "start" }, value: "a" });
+      const b = group.sequence.insert({
+        target: sequence,
+        at: { type: "after", anchor: a.positionId },
+        value: "b",
+      });
+      return { a: a.positionId, b: b.id };
+    });
+    const list = ref((await doc.root.get({ key: "list" }))?.value, "sequence");
+    const held = await doc.container.get({ ref: list });
+    if (!held || held.state !== "active") throw new Error("sequence is not active");
+
+    const seen = await doc.observation.get({ sequence: list, element: elements.b });
+    const read = await held.handle.get({ id: elements.b });
+    expect(seen.kind).toBe("sequence");
+    expect(seen.positionId?.key).toBe(read?.positionId.key);
+
+    await doc.author((group) => {
+      group.sequence.move({ target: list.id, element: elements.b, at: { type: "start" } });
+      return null;
+    });
+    await doc.author((group) => {
+      group.sequence.move({
+        target: list.id,
+        element: elements.b,
+        at: { type: "after", anchor: elements.a },
+      });
+      return null;
+    });
+    const fresh = await doc.observation.get({ sequence: list, element: elements.b });
+    expect(fresh.positionId?.key).toBe((await held.handle.get({ id: elements.b }))?.positionId.key);
+    expect(fresh.positionId?.key).not.toBe(seen.positionId?.key);
+
+    const guarded = (observation: typeof seen) =>
+      doc.author((group) => {
+        group.require(observation, "operation");
+        group.map.assign({ target: group.root, key: "stroke", value: "blue" });
+        return null;
+      });
+    await guarded(seen);
+    await guarded(fresh);
+    const [, , , stale, current] = published.map((bytes) =>
+      Update.frames(Update.decode(new Uint8Array(bytes))),
+    );
+    const component = new FieldEngine();
+    for (const update of published.slice(0, 3)) component.replay(update);
+    expect(holds(component, "doc", stale)).toBe(false);
+    component.replay(last(published.slice(0, 4)));
+    expect(holds(component, "doc", current)).toBe(true);
+
+    await doc.author((group) => {
+      group.sequence.retract({ target: list.id, element: elements.b });
+      return null;
+    });
+    expect(
+      (await doc.observation.get({ sequence: list, element: elements.b })).positionId,
+    ).toBeNull();
+
+    await expect(
+      doc.observation.get({
+        map: forged<ContainerRef<unknown, "map">>({ id: list.id, kind: "map" }),
+        key: "x",
+      }),
+    ).rejects.toThrow();
+    await expect(guarded(forged<typeof seen>({ ...fresh, target: null }))).rejects.toThrow();
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a native range requirement guards the members between two captured gaps", async () => {
+    const store = await open(tmp("native_requirement_range.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000009";
+    await commitRoot(store, rowId, "roots:requirement-range");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const { result: placed } = await doc.author((group) => {
+      const sequence = group.sequence();
+      group.map.assign({ target: group.root, key: "list", value: sequence });
+      const other = group.sequence();
+      group.map.assign({ target: group.root, key: "other", value: other });
+      group.sequence.insert({ target: other, at: { type: "start" }, value: "z" });
+      const text = group.text();
+      group.map.assign({ target: group.root, key: "text", value: text });
+      group.text.insert({ target: text, at: { type: "start" }, text: "abcd" });
+      let anchor = group.sequence.insert({ target: sequence, at: { type: "start" }, value: 0 });
+      const positions = [anchor.positionId];
+      for (let value = 1; value < 70; value += 1) {
+        anchor = group.sequence.insert({
+          target: sequence,
+          at: { type: "after", anchor: anchor.positionId },
+          value,
+        });
+        positions.push(anchor.positionId);
+      }
+      return positions;
+    });
+    const handle = async <K extends "sequence" | "text">(key: string, kind: K) => {
+      const target = ref((await doc.root.get({ key }))?.value, kind);
+      const held = await doc.container.get({ ref: target });
+      if (!held || held.state !== "active") throw new Error(`${key} is not active`);
+      return { target, handle: held.handle };
+    };
+    const list = await handle("list", "sequence");
+    const other = await handle("other", "sequence");
+    const text = await handle("text", "text");
+    const gap = (index: bigint, affinity: "left" | "right") =>
+      list.handle.position.capture({ index, affinity });
+
+    const range = { from: await gap(1n, "left"), to: await gap(3n, "right") };
+    const seen = await doc.observation.get({ sequence: list.target, range });
+    const page = await list.handle.list({ paginationOpts: { numItems: 4, cursor: null } });
+    expect(seen.kind).toBe("sequenceRange");
+    expect(seen.members.map(({ key }) => key)).toEqual(
+      page.page.slice(1, 3).map(({ positionId }) => positionId.key),
+    );
+    const typed = {
+      from: await text.handle.position.capture({ index: 1n, affinity: "left" }),
+      to: await text.handle.position.capture({ index: 3n, affinity: "right" }),
+    };
+    const letters = await doc.observation.get({ text: text.target, range: typed });
+    expect(letters.members.map(({ scalarOffset }) => scalarOffset)).toEqual([1, 2]);
+
+    const guarded = (observation: typeof seen | typeof letters) =>
+      doc.author((group) => {
+        group.require(observation, "members");
+        group.map.assign({ target: group.root, key: "stroke", value: "blue" });
+        return null;
+      });
+    /** A group requiring `observation`, judged against exactly the history it was authored on. */
+    const judged = async (observation: typeof seen | typeof letters) => {
+      const before = published.length;
+      await guarded(observation);
+      const component = new FieldEngine();
+      for (const update of published.slice(0, before)) component.replay(update);
+      const candidate = published[before];
+      if (candidate === undefined) throw new Error("the requiring group was published");
+      return holds(component, "doc", Update.frames(Update.decode(new Uint8Array(candidate))));
+    };
+    expect(await judged(seen)).toBe(true);
+    expect(await judged(letters)).toBe(true);
+
+    await doc.author((group) => {
+      group.sequence.insert({
+        target: list.target.id,
+        at: { type: "after", anchor: first(placed.slice(1)) },
+        value: "x",
+      });
+      return null;
+    });
+    expect(await judged(seen)).toBe(false);
+    expect(await judged(letters)).toBe(true);
+
+    const after = await doc.observation.get({ sequence: list.target, range });
+    await doc.author((group) => {
+      group.sequence.insert({
+        target: list.target.id,
+        at: { type: "after", anchor: first(placed.slice(5)) },
+        value: "y",
+      });
+      group.text.insert({ target: text.target.id, at: { type: "end" }, text: "!" });
+      return null;
+    });
+    expect(await judged(after)).toBe(true);
+    expect(await judged(letters)).toBe(true);
+
+    const wide = { from: await gap(0n, "left"), to: await gap(65n, "right") };
+    await expect(doc.observation.get({ sequence: list.target, range: wide })).rejects.toThrow(
+      /member bound/,
+    );
+    const page64 = { from: await gap(0n, "left"), to: await gap(64n, "left") };
+    expect(
+      (await doc.observation.get({ sequence: list.target, range: page64 })).members,
+    ).toHaveLength(64);
+    await expect(
+      doc.observation.get({
+        sequence: list.target,
+        range: { from: range.to, to: range.from },
+      }),
+    ).rejects.toThrow(/reversed/);
+    await expect(doc.observation.get({ sequence: other.target, range })).rejects.toThrow();
+    await expect(guarded({ ...seen, target: other.target })).rejects.toThrow();
+    await expect(guarded(forged<typeof seen>({ ...seen, kind: "textRange" }))).rejects.toThrow();
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a move anchors on a placement its element has since left, on both engines", async () => {
+    const store = await open(tmp("native_superseded_anchor.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|0000000000004000800000000000000a";
+    await commitRoot(store, rowId, "roots:superseded-anchor");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const { result: seeded } = await doc.author((group) => {
+      const list = group.sequence();
+      group.map.assign({ target: group.root, key: "list", value: list });
+      const a = group.sequence.insert({ target: list, at: { type: "start" }, value: "a" });
+      const b = group.sequence.insert({
+        target: list,
+        at: { type: "after", anchor: a.positionId },
+        value: "b",
+      });
+      const c = group.sequence.insert({
+        target: list,
+        at: { type: "after", anchor: b.positionId },
+        value: "c",
+      });
+      const tree = group.tree();
+      group.map.assign({ target: group.root, key: "tree", value: tree });
+      const p = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "start" },
+        value: "p",
+      });
+      const q = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "after", anchor: p.positionId },
+        value: "q",
+      });
+      const n = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "after", anchor: q.positionId },
+        value: "n",
+      });
+      const m = group.tree.insert({ target: tree, parent: null, at: { type: "end" }, value: "m" });
+      return {
+        a: a.id,
+        aPlaced: a.positionId,
+        b: b.id,
+        c: c.id,
+        bPlaced: b.positionId,
+        q: q.id,
+        qPlaced: q.positionId,
+        n: n.id,
+        m: m.id,
+        mPlaced: m.positionId,
+        p: p.id,
+      };
+    });
+    const list = ref((await doc.root.get({ key: "list" }))?.value, "sequence");
+    const tree = ref((await doc.root.get({ key: "tree" }))?.value, "tree");
+
+    await doc.author((group) => {
+      group.sequence.move({ target: list.id, element: seeded.b, at: { type: "end" } });
+      group.tree.move({ target: tree.id, node: seeded.q, parent: seeded.p, at: { type: "start" } });
+      return null;
+    });
+    await doc.author((group) => {
+      group.sequence.move({
+        target: list.id,
+        element: seeded.c,
+        at: { type: "after", anchor: seeded.bPlaced },
+      });
+      group.tree.move({
+        target: tree.id,
+        node: seeded.n,
+        parent: null,
+        at: { type: "after", anchor: seeded.qPlaced },
+      });
+      return null;
+    });
+    await doc.author((group) => {
+      group.sequence.move({
+        target: list.id,
+        element: seeded.c,
+        at: { type: "before", anchor: seeded.bPlaced },
+      });
+      group.tree.move({
+        target: tree.id,
+        node: seeded.m,
+        parent: null,
+        at: { type: "before", anchor: seeded.qPlaced },
+      });
+      return null;
+    });
+
+    await doc.author((group) => {
+      group.sequence.move({ target: list.id, element: seeded.a, at: { type: "end" } });
+      group.sequence.move({
+        target: list.id,
+        element: seeded.b,
+        at: { type: "after", anchor: seeded.aPlaced },
+      });
+      group.tree.move({ target: tree.id, node: seeded.m, parent: null, at: { type: "start" } });
+      group.tree.move({
+        target: tree.id,
+        node: seeded.n,
+        parent: null,
+        at: { type: "after", anchor: seeded.mPlaced },
+      });
+      return null;
+    });
+
+    const component = new FieldEngine();
+    for (const update of published) component.import(update);
+    expect(await store.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual(
+      component.materialize("doc"),
+    );
+    const order = await doc.container.get({ ref: list });
+    if (order?.state !== "active") throw new Error("list is active");
+    const page = await order.handle.list({ paginationOpts: { numItems: 8, cursor: null } });
+    expect(page.page.map(({ value }) => value)).toEqual(["b", "c", "a"]);
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("the device's sequence evidence is what admission judges held", async () => {
+    const store = await open(tmp("native_requirement_sequence_parity.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000007";
+    await commitRoot(store, rowId, "roots:requirement-sequence-parity");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const { result: seeded } = await doc.author((group) => {
+      const sequence = group.sequence();
+      group.map.assign({ target: group.root, key: "list", value: sequence });
+      const a = group.sequence.insert({ target: sequence, at: { type: "start" }, value: "a" });
+      const b = group.sequence.insert({
+        target: sequence,
+        at: { type: "after", anchor: a.positionId },
+        value: "b",
+      });
+      const c = group.sequence.insert({
+        target: sequence,
+        at: { type: "after", anchor: b.positionId },
+        value: "c",
+      });
+      return { a: a.id, b: b.id, c: c.id };
+    });
+    const list = ref((await doc.root.get({ key: "list" }))?.value, "sequence");
+    const agrees = async (element: typeof seeded.b) => {
+      const seen = await doc.observation.get({ sequence: list, element });
+      const before = published.length;
+      await doc.author((group) => {
+        group.require(seen, "operation");
+        group.map.assign({ target: group.root, key: "probe", value: before });
+        return null;
+      });
+      const component = new FieldEngine();
+      for (const update of published.slice(0, before)) component.import(update);
+      const frames = Update.frames(
+        Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))),
+      );
+      return holds(component, "doc", frames);
+    };
+
+    await doc.author((group) => {
+      group.sequence.move({ target: list.id, element: seeded.b, at: { type: "start" } });
+      group.sequence.move({ target: list.id, element: seeded.b, at: { type: "end" } });
+      return null;
+    });
+    expect(await agrees(seeded.b)).toBe(true);
+
+    await doc.author((group) => {
+      group.sequence.move({ target: list.id, element: seeded.a, at: { type: "end" } });
+      return null;
+    });
+    const bPlaced = (await doc.observation.get({ sequence: list, element: seeded.b })).positionId;
+    if (bPlaced === null) throw new Error("b is placed");
+    await doc.author((group) => {
+      group.sequence.move({
+        target: list.id,
+        element: seeded.c,
+        at: { type: "after", anchor: bPlaced },
+      });
+      return null;
+    });
+    expect(await agrees(seeded.c)).toBe(true);
+    expect(await agrees(seeded.a)).toBe(true);
+
+    await doc.author((group) => {
+      group.sequence.retract({ target: list.id, element: seeded.b });
+      return null;
+    });
+    await doc
+      .author((group) => {
+        group.sequence.move({ target: list.id, element: seeded.b, at: { type: "start" } });
+        return null;
+      })
+      .catch(() => undefined);
+    expect(await agrees(seeded.b)).toBe(true);
+    expect(
+      (await doc.observation.get({ sequence: list, element: seeded.b })).positionId,
+    ).toBeNull();
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a sequence requirement refuses an element another sequence holds", async () => {
+    const store = await open(tmp("native_requirement_sequence_foreign.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000008";
+    await commitRoot(store, rowId, "roots:requirement-sequence-foreign");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const { result: foreign } = await doc.author((group) => {
+      const first = group.sequence();
+      const second = group.sequence();
+      group.map.assign({ target: group.root, key: "first", value: first });
+      group.map.assign({ target: group.root, key: "second", value: second });
+      group.sequence.insert({ target: first, at: { type: "start" }, value: "a" });
+      return group.sequence.insert({ target: second, at: { type: "start" }, value: "f" }).id;
+    });
+    const first = ref((await doc.root.get({ key: "first" }))?.value, "sequence");
+    const second = ref((await doc.root.get({ key: "second" }))?.value, "sequence");
+    const there = await doc.observation.get({ sequence: second, element: foreign });
+    const here = await doc.observation.get({ sequence: first, element: foreign });
+    expect(there.positionId).not.toBeNull();
+    expect(here.positionId).toBeNull();
+    const guarded = (observation: typeof here) =>
+      doc.author((group) => {
+        group.require(observation, "operation");
+        group.map.assign({ target: group.root, key: "probe", value: 1 });
+        return null;
+      });
+
+    await expect(guarded({ ...there, target: first })).rejects.toThrow(/InvalidReference/);
+    const before = published.length;
+    await guarded(here);
+    const component = new FieldEngine();
+    for (const update of published.slice(0, before)) component.import(update);
+    const frames = Update.frames(
+      Update.decode(new Uint8Array(published[before] ?? new ArrayBuffer(0))),
+    );
+    expect(holds(component, "doc", frames)).toBe(false);
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a native tree requirement holds a node's placement, not its location", async () => {
+    const store = await open(tmp("native_tree_requirement.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000006";
+    await commitRoot(store, rowId, "roots:tree-requirement");
+    const published: ArrayBuffer[] = [];
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async (update) => {
+        published.push(update.slice(0));
+        const staged = new Staged();
+        const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+        await writer.field.merge("roots", branded("roots", rowId), "doc", { update });
+        await store.commit(staged.batch());
+      },
+    );
+    const component = new FieldEngine();
+    const admitted = () => {
+      for (const update of published.splice(0)) component.replay(update);
+    };
+    const held = async (observation: PointObservation<unknown>) => {
+      admitted();
+      await doc.author((group) => {
+        group.require(observation, "operation");
+        group.map.assign({ target: group.root, key: "x", value: "1" });
+        return null;
+      });
+      const [candidate] = published.splice(0);
+      if (candidate === undefined) throw new Error("the requiring group was published");
+      const verdict = holds(
+        component,
+        "doc",
+        Update.frames(Update.decode(new Uint8Array(candidate))),
+      );
+      // The device holds what it authored, and its next groups stand on it.
+      component.replay(candidate);
+      return verdict;
+    };
+
+    const { result: nodes } = await doc.author((group) => {
+      const tree = group.tree();
+      group.map.assign({ target: group.root, key: "t", value: tree });
+      const p = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "start" },
+        value: "p",
+      });
+      const n = group.tree.insert({
+        target: tree,
+        parent: p.id,
+        at: { type: "start" },
+        value: "n",
+      });
+      const q = group.tree.insert({
+        target: tree,
+        parent: null,
+        at: { type: "after", anchor: p.positionId },
+        value: "q",
+      });
+      return { p: p.id, n: n.id, q: q.id };
+    });
+    const tree = ref((await doc.root.get({ key: "t" }))?.value, "tree");
+    const handle = await doc.container.get({ ref: tree });
+    if (handle?.state !== "active") throw new Error("the tree is active");
+    const observe = (node: typeof nodes.n) => doc.observation.get({ tree, node });
+
+    const seen = await observe(nodes.n);
+    expect(seen.positionId?.key).toBe((await handle.handle.get({ id: nodes.n }))?.positionId.key);
+    expect(await held(seen)).toBe(true);
+
+    await doc.author((group) => {
+      group.tree.move({ target: tree.id, node: nodes.n, parent: nodes.q, at: { type: "start" } });
+      return null;
+    });
+    await doc.author((group) => {
+      group.tree.move({ target: tree.id, node: nodes.n, parent: nodes.p, at: { type: "start" } });
+      return null;
+    });
+    expect((await handle.handle.get({ id: nodes.n }))?.parentNodeId?.key).toBe(nodes.p.key);
+    expect(await held(seen)).toBe(false);
+    expect(await held(await observe(nodes.n))).toBe(true);
+
+    const { id: sheltering, result: parent } = await doc.author((group) => {
+      const r = group.tree.insert({
+        target: tree.id,
+        parent: null,
+        at: { type: "end" },
+        value: "r",
+      });
+      return r.id;
+    });
+    const { result: child } = await doc.author((group) => {
+      const c = group.tree.insert({ target: tree.id, parent, at: { type: "start" }, value: "c" });
+      return c.id;
+    });
+    const sheltered = await observe(child);
+    expect(sheltered.positionId).not.toBeNull();
+    await doc.group.visibility.assign({ targetGroupId: sheltering, visible: false });
+    expect(await handle.handle.get({ id: child })).toBeNull();
+    const orphan = await observe(child);
+    expect(orphan.positionId).toBeNull();
+    expect(await held(orphan)).toBe(true);
+    expect(await held(sheltered)).toBe(false);
+
+    await doc.author((group) => {
+      group.tree.retract({ target: tree.id, node: nodes.p });
+      return null;
+    });
+    expect(await handle.handle.get({ id: nodes.n })).toBeNull();
+    const gone = await observe(nodes.n);
+    expect(gone.positionId).toBeNull();
+    expect(await held(gone)).toBe(true);
+    expect(await held(await observe(nodes.q))).toBe(true);
+
+    const { id: groupId } = await doc.author((group) => {
+      group.map.assign({ target: group.root, key: "y", value: "1" });
+      return null;
+    });
+    const operationId = (await doc.root.get({ key: "y" }))?.operationId;
+    const naming = (node: unknown) =>
+      doc.author((group) => {
+        group.require(forged({ ...gone, node }), "operation");
+        group.map.assign({ target: group.root, key: "x", value: "2" });
+        return null;
+      });
+    await expect(naming(groupId)).rejects.toThrow(/forged identity token/);
+    await expect(naming(operationId)).rejects.toThrow(/wrongIdentityKind/);
+    await expect(doc.observation.get({ tree: null, node: nodes.n })).rejects.toThrow();
+
+    await doc.close();
+    await store.close();
+  });
+
+  test("a native field refuses a self-republishing insert and keeps reading", async () => {
+    const store = await open(tmp("native_inert_cycle.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000009";
+    await commitRoot(store, rowId, "roots:inert");
+    const merge = async (update: Uint8Array) => {
+      const staged = new Staged();
+      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+      await writer.field.merge("roots", branded("roots", rowId), "doc", {
+        update: update.slice().buffer,
+      });
+      await store.commit(staged.batch());
+    };
+    const list = operationId(ACTOR, 0n, 0);
+    const reference = { kind: "container", operationId: list } as const;
+    await merge(
+      frame(
+        ACTOR,
+        0n,
+        [],
+        [
+          { type: "containerCreate", kind: 4 },
+          {
+            type: "mapAssign",
+            address: null,
+            key: new TextEncoder().encode("list"),
+            value: reference,
+          },
+        ],
+      ).bytes,
+    );
+    await expect(
+      merge(
+        frame(
+          ACTOR,
+          1n,
+          [{ actor: ACTOR, counter: 0n, height: 1n }],
+          [{ type: "sequenceInsert", address: list, after: null, value: reference }],
+        ).bytes,
+      ),
+    ).rejects.toThrow(/refused ownerNotUnique/);
+    expect(await store.merge.value.read({ table: "roots", rowId, field: "doc" })).toEqual({
+      list: [],
+    });
+    await store.close();
+  });
+
+  test("a device reads the collaborative field of a row it just inserted and has not pushed", async () => {
+    const store = await open(tmp("native_pushed_insert_lineage.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000011";
+    const mutationId = crypto.randomUUID();
+    await store.commit(
+      {
+        deletes: [],
+        docWrites: [
+          {
+            table: "roots",
+            id: rowId,
+            data: { count: 0, doc: {}, set: [], text: "" },
+            cols: {},
+            creationTime: 1,
+          },
+        ],
+        freshIds: [{ table: "roots", id: rowId }],
+      },
+      {
+        changes: "omit",
+        source: "local",
+        mutation: "push",
+        mutationId,
+        push: { json: JSON.stringify({ mutationId, merge: [] }), nowMs: 1 },
+      },
+    );
+    const doc = await Field.open<unknown, "map">(
+      native(store),
+      { table: "roots", rowId, field: "doc", kind: "doc" },
+      async () => undefined,
+    );
+    await expect(doc.root.get({ key: "missing" })).resolves.toBeNull();
+    await doc.close();
+    await store.close();
+  });
+
+  test("the component re-derives a device's text seed longer than one insertion", async () => {
+    const store = await open(tmp("native_long_text_seed.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000012";
+    await commitRoot(store, rowId, "roots:long-seed");
+    const seed = "é".repeat(70_000) + "end";
+    const result = await store.commit({
+      deletes: [],
+      docWrites: [],
+      mergeOps: [
+        {
+          table: "roots",
+          id: rowId,
+          field: "text",
+          seed,
+          kind: "text.splice",
+          index: 0,
+          delete: 0,
+          insert: "x",
+        },
+      ],
+    });
+    const [effect] = result.mergeOps ?? [];
+    if (effect === undefined) throw new Error("the splice wrote no merge effect");
+    const engine = new FieldEngine();
+    await expect(
+      engine.verify(
+        {
+          kind: "text",
+          actorId: effect.actorId,
+          intent: { ...JSON.parse(effect.intentJson), seed },
+        },
+        Uint8Array.from(Buffer.from(effect.payload, "base64")).buffer,
+      ),
+    ).resolves.toBe("admitted");
     await store.close();
   });
 
@@ -1500,3 +2518,186 @@ function resultEntry(key: string): ResultEntry {
     clock: 1,
   };
 }
+
+describe("inert operations", () => {
+  const frames =
+    readMergeFixture<Record<string, { field: "doc" | "text"; groups: string[] }>>(
+      "inert-frames.json",
+    );
+  const text = (token: { bytes: ArrayBuffer }): string =>
+    operationText(new Uint8Array(token.bytes).slice(41));
+
+  const field = async <K extends "map" | "text" = "map">(name: string, kind: "doc" | "text") => {
+    const store = await open(tmp(`native_inert_${name}.db`));
+    await store.setup(rootSchema);
+    const rowId = "roots|000000000000400080000000000000a1";
+    await store.commit({
+      deletes: [],
+      docWrites: [{ table: "roots", id: rowId, data: {}, cols: {}, creationTime: 1 }],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: `roots:${name}`,
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+    const merge = async (update: ArrayBuffer) => {
+      const staged = new Staged();
+      const writer = new Writer(store, tables(rootSchema), new Ids(), staged);
+      await writer.field.merge("roots", branded("roots", rowId), kind, { update });
+      await store.commit(staged.batch());
+    };
+    const handle = await Field.open<unknown, K>(
+      native(store),
+      { table: "roots", rowId, field: kind, kind },
+      merge,
+    );
+    await handle.inert.list({ paginationOpts: { numItems: 1, cursor: null } });
+    return { store, handle, merge };
+  };
+
+  const listed = async (handle: Pick<Field<unknown, "map">, "inert">) => {
+    const all: { operationId: { bytes: ArrayBuffer; key: string }; reason: string }[] = [];
+    let cursor: string | null = null;
+    for (;;) {
+      const page = await handle.inert.list({ paginationOpts: { numItems: 2, cursor } });
+      all.push(...page.page);
+      if (page.isDone) return all;
+      cursor = page.continueCursor;
+    }
+  };
+
+  const agree = async (name: string) => {
+    const { field: kind, groups } = at(frames, name) as { field: "doc" | "text"; groups: string[] };
+    const { store, handle, merge } = await field(name.replace(".json", ""), kind);
+    const hosted = new FieldEngine();
+    for (const hex of groups) {
+      const update = Update.rekey(Uint8Array.from(Buffer.from(hex, "hex")), 0n).buffer;
+      await merge(update.slice(0)).catch(() => undefined);
+      try {
+        hosted.import(update.slice(0), kind);
+      } catch {
+        // A refused group is refused on both sides; the listing compares what was admitted.
+      }
+    }
+    const device = await listed(handle);
+    expect(device.map((entry) => [text(entry.operationId), entry.reason])).toEqual(
+      hosted.inert(kind).map((entry) => [entry.operationId, entry.reason]),
+    );
+    if (name === "dormant-target.json") {
+      expect(device.map((entry) => entry.reason)).toContain("targetNotLive");
+    }
+    const oracle = readMergeFixture<{ expected: { operations?: readonly { reason: string }[] } }>(
+      `inert/${name}`,
+    ).expected.operations;
+    if (oracle !== undefined) {
+      expect(device.map((entry) => entry.reason)).toEqual(oracle.map((entry) => entry.reason));
+    }
+    expect(await listed(handle)).toEqual(device);
+    await handle.close();
+    await store.close();
+  };
+
+  test.each(Object.keys(frames).filter((name) => name !== "owner-depth.json"))(
+    "%s: the device lists exactly what the component renders inert",
+    agree,
+  );
+
+  test("owner-depth.json: the device and the component admit the same nesting", () =>
+    agree("owner-depth.json"));
+
+  test.each([
+    [14, "admitted"],
+    [15, "admitted"],
+    [16, "limitExceeded"],
+    [63, "limitExceeded"],
+  ] as const)(
+    "a group nesting %i maps below the root is %s on the device and the component alike",
+    async (levels, expected) => {
+      const { store, handle, merge } = await field(`ladder${levels}`, "doc");
+      const bytes = ladder(levels).bytes;
+      const device = await merge(bytes.slice().buffer).then(
+        () => "admitted",
+        (error: unknown) => /refused (\w+)/.exec(String(error))?.[1] ?? String(error),
+      );
+      const judged = new FieldEngine().admit("doc", [first(Update.frames(Update.decode(bytes)))]);
+      const hosted = "refused" in judged ? judged.refused : "admitted";
+      expect([device, hosted]).toEqual([expected, expected]);
+      await handle.close();
+      await store.close();
+    },
+  );
+
+  test("a field with no inert operation lists none; pages are bounded; tokens name their field", async () => {
+    const empty = await field("empty", "doc");
+    expect(
+      await empty.handle.inert.list({ paginationOpts: { numItems: 64, cursor: null } }),
+    ).toEqual({ page: [], isDone: true, continueCursor: "" });
+    const depth = await field("depth", "doc");
+    for (const hex of at(frames, "dormant-target.json", "groups") as string[]) {
+      await depth.merge(Update.rekey(Uint8Array.from(Buffer.from(hex, "hex")), 0n).buffer);
+    }
+    for (const numItems of [0, 65]) {
+      await expect(
+        empty.handle.inert.list({ paginationOpts: { numItems, cursor: null } }),
+      ).rejects.toThrow();
+    }
+    const [entry] = await listed(depth.handle);
+    if (entry === undefined) throw new Error("dormant-target lists an inert edit");
+    await expect(
+      empty.handle.author((group) => {
+        group.require(
+          forged({ kind: "map", target: null, key: "k", operationId: entry.operationId }),
+          "operation",
+        );
+        group.map.assign({ target: group.root, key: "k", value: 1 });
+        return null;
+      }),
+    ).rejects.toThrow(/scopeMismatch/);
+    for (const each of [empty, depth]) {
+      await each.handle.close();
+      await each.store.close();
+    }
+  });
+
+  test("an author reads that its edit became inert when a concurrent group retired the target", async () => {
+    const { store, handle, merge } = await field("author", "doc");
+    const created = await handle.author((group) => {
+      const inner = group.map();
+      group.map.assign({ target: group.root, key: "m", value: inner });
+      return null;
+    });
+    const entry = await handle.root.get({ key: "m" });
+    const { result: edit } = await handle.author((group) =>
+      group.map.assign({ target: ref(entry?.value, "map").id, key: "x", value: 1 }),
+    );
+    const raw = new Uint8Array(created.id.bytes).slice(44);
+    const actor = raw.slice(0, 16);
+    await merge(
+      frame(
+        OTHER,
+        0n,
+        [{ actor, counter: 0n, height: 1n }],
+        [
+          {
+            type: "mapAssign",
+            address: null,
+            key: new TextEncoder().encode("m"),
+            value: { kind: "string", value: "replaced" },
+          },
+        ],
+      ).bytes.slice().buffer,
+    );
+    const inert = await listed(handle);
+    expect(inert.map((each) => [each.operationId.key, each.reason])).toEqual([
+      [edit.key, "targetNotLive"],
+    ]);
+    await handle.close();
+    await store.close();
+  });
+});

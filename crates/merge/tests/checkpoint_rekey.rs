@@ -35,7 +35,7 @@ fn authored(engine: &Engine, actor: u8, counter: u64, epoch: u64, key: &str) -> 
 fn a_rekeyed_checkpoint_replays_verified_at_the_new_epoch_with_the_same_heights() {
     let mut origin = Engine::new("3", &[root()]).expect("engine");
     let mut frames = Vec::new();
-    for (actor, counter, key) in [(1, 1, "a"), (2, 1, "b"), (1, 2, "c")] {
+    for (actor, counter, key) in [(1, 0, "a"), (2, 0, "b"), (1, 1, "c")] {
         let frame = authored(&origin, actor, counter, 3, key);
         origin
             .deliver(&decode_group(&frame).expect("group"))
@@ -59,11 +59,11 @@ fn a_rekeyed_checkpoint_replays_verified_at_the_new_epoch_with_the_same_heights(
     assert_ne!(restored.context_root(), origin.context_root());
     assert_eq!(restored.observe(), origin.observe());
 
-    let next = authored(&restored, 2, 2, 7, "d");
+    let next = authored(&restored, 2, 1, 7, "d");
     restored
         .deliver(&decode_group(&next).expect("group"))
         .expect("a group authored on the restored base applies");
-    assert!(restored.applied(&format!("{}:2", "02".repeat(16))));
+    assert!(restored.applied(&format!("{}:1", "02".repeat(16))));
 }
 
 #[test]

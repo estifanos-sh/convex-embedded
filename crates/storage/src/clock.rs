@@ -1,5 +1,9 @@
 //! Monotonic storage clock. `next()` never goes backward and is unique within a wall-clock
 //! millisecond; `observe()` applies a remote floor and recovers the high-water mark on open.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the storage clock is the one reader of absolute wall time"
+)]
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

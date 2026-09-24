@@ -139,6 +139,7 @@ function observeMergeReads(
   };
   return new Proxy(document, {
     get(target, property, receiver) {
+      if (property === Value.view) return true;
       mark(property);
       return Reflect.get(target, property, receiver);
     },
@@ -288,7 +289,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const document = disclosed
       ? shown(def, base.stored, fields, this.disclosure)
       : { ...base.stored, ...fields };
-    return tracker === undefined || witness !== "observed"
+    return tracker === undefined || witness !== "observed" || available.length === 0
       ? document
       : observeMergeReads(document, available, observed);
   }

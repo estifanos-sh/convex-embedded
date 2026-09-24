@@ -6,14 +6,55 @@ reference to the relevant specification. Match the surrounding comment density.
 
 --- project-doc ---
 
-- don't run the dev server, that is manually handled by another proccess
+- don't run a long-lived dev server; `vp exec convex dev --once` (codegen + push, then exit) is fine
 - we use vp and pnpm
 - temporary artifacts — hand-off docs, notes, design write-ups, patches, logs — never go in the repo
   tree. Write them to a `.rifts/` directory or `/tmp`. Only tracked project documentation belongs in
   the repository.
-- after changing package source, run `vp run bindings`: it rebuilds and touches the component
-  config so a running `convex dev` rebundles. `convex dev` resolves the component through `dist/`
+- after changing package source, run `vp run bindings`: it regenerates contracts and the
+  component API, rebuilds, and touches the component config so a running `convex dev` rebundles. `convex dev` resolves the component through `dist/`
   and does not rebundle when `dist` changes.
+
+## Tooling
+
+Mechanical work goes through a tool, never by hand or by an agent: a tool is faster, cheaper, and
+repeatable. Reach for the row below before writing a script or editing generated output.
+
+| Job                                                 | Tool                                                | Command                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Version control, isolated work, integration         | jj, primary (colocated; the repo is a jj workspace) | `jj status`, `jj diff`, `jj log`; see "jj workflow" below                                                                                                                                                                                                                                                     |
+| Isolated checkout                                   | rift (copies `.git`/`.jj`)                          | `rift create --name <name>` from a clean snapshot; `rift remove <path>`; `rift gc`                                                                                                                                                                                                                            |
+| Format                                              | oxfmt via vp; rustfmt                               | `vp fmt`; `cargo fmt`                                                                                                                                                                                                                                                                                         |
+| Lint and type check                                 | vp (oxlint + tsc); clippy                           | `vp check`; `cargo clippy -p <crate> --tests`                                                                                                                                                                                                                                                                 |
+| TS tests                                            | vitest via vp                                       | `vp test run --config tests/vite.config.ts --project <unit\|storage\|server\|surface\|runtime\|remote>` from `packages/embedded`                                                                                                                                                                              |
+| Rust tests                                          | cargo-nextest                                       | `cargo nextest run --no-fail-fast -p <crate>`; never plain `cargo test` for suites (it stops at the first failing binary)                                                                                                                                                                                     |
+| Test strength                                       | cargo-mutants                                       | `cargo mutants --in-diff <(jj diff --git)` on your change; `cargo mutants -f <file>` for a module. Every missed mutant gets a law-derived test or a documented exclusion                                                                                                                                      |
+| Generated code (contracts, component API, bindings) | `vp run bindings`                                   | one step regenerates the contracts, runs Convex component codegen, formats `_generated/`, and rebuilds `dist`. Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `node packages/embedded/scripts/contract.ts --check` verifies |
+| Native / wasm artifact                              | repo scripts                                        | `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 vp run @estifanos-sh/convex-embedded#native` locally; `#wasm` for the browser build. Never change `[profile.release]`: it is the shipped profile                                                                                                                      |
+| Hosted deploy (root / test fixture)                 | Convex CLI, run outside the sandbox                 | `vp exec convex dev --once` from the repo root, and from `packages/embedded/tests/fixture` for the remote lane                                                                                                                                                                                                |
+| Compile cache                                       | sccache (global `~/.cargo/config.toml`)             | automatic; keep `CARGO_TARGET_DIR` inside the checkout so cache keys match across rifts                                                                                                                                                                                                                       |
+| Cost gates                                          | work counters and allocation counts                 | assert on counted work, not wall time; wall-time gates flake under load                                                                                                                                                                                                                                       |
+
+### jj workflow
+
+jj is the primary interface to this repository: status, diffs, history, isolation, integration,
+and undo all go through `jj`. Reach for raw `git` only where jj has no equivalent. The working copy
+is a jj commit that jj snapshots on every command, and changes are first-class, so parallel rifts
+are parallel changes that jj rebases and merges against their real common ancestor. Never
+integrate with hand-written merge scripts or file copies.
+
+- Before creating rifts: `jj commit -m "base: <what>"` in the main checkout, so every rift starts
+  from the same commit.
+- First command in a new rift: `jj new -m "rift: <name>"`. The rift copies the parent's `@`, so
+  without its own change the two sides share a change id and merge as divergent.
+- Finish in the rift: `jj describe -m "<what changed>"` and `jj bookmark set rift/<name> -r @`.
+- Integrate from the main checkout: `jj git remote add <name> <rift path>` once, then
+  `jj git fetch --remote <name> --branch 'rift/*'` and `jj new @ 'rift/<name>@<name>'` to merge (or
+  `jj rebase -r 'rift/<name>@<name>' -d @`). jj merges three-way against the real common ancestor
+  and records conflicts in the commit; resolve with `jj resolve`. Drop the remote after
+  (`jj git remote remove <name>`).
+- Inspect with `jj log`, `jj diff -r <change>`, `jj evolog`; undo any step with `jj op undo`.
+- Nothing is pushed unless asked.
 
 --- project-doc ---
 
@@ -71,7 +112,17 @@ a stable causal gap, never a mutable index. `epoch` is a restorable field genera
 plan and resolves `{ id, result }` only after `mergeFieldAuthorExecute` authors it. Plan symbols,
 identities, values, and field updates never escape as raw authoring inputs. `ctx.db.field.merge`
 forwards one already-authored opaque field update after application authorization; callers supply
-neither a root kind nor a raw import or recovery path.
+neither a root kind nor a raw import or recovery path. A `Summary` is the canonical, bounded
+authorization view of one update, decoded from the same bytes that are forwarded
+(`Summary.decode`); a finer rule reads it and never parses operations itself. `field.inert.list`
+pages the operations the field holds but cannot render, each with its typed `InertReason`,
+including tree placements the cycle law discarded (`treeCycle`), whose node renders at its next
+candidate.
+A `Transaction` is the atomic boundary across several fields and rows:
+`transaction.stage(field, plan)` authors one group per field without applying it, and
+`transaction.commit(mutation, args)` runs one application mutation that forwards every staged
+update beside its row writes, so they commit, push, settle, and roll back as one. Only committed
+groups exist; a refused or abandoned transaction spends no actor counter.
 
 Use `assign` for cell, map, and text-mark contributions; `add` for count and set
 contributions; `insert` for sequence, text, and tree content; `move` for a new ordered placement;
@@ -89,7 +140,12 @@ exactly once in its creating group, and only within its owning field.
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
 terminal for the handle. Field status describes local lifecycle, draft work, and the current
 error; it is separate from connection status. A rejected group is a `settled` event with
-`outcome: "rejected"` on the `remote.tick` span and nothing else. Connection status is one cell the
+`outcome: "rejected"` on the `remote.tick` span and nothing else. A settlement keeps three
+decisions apart: an applied settlement is a durable append; `EMBEDDED_INADMISSIBLE` with its
+`refusal` is an append the field refused, named by the one refusal vocabulary every ingest path
+and both languages share; `EMBEDDED_REJECTED` is the application's own domain decision. Semantic
+applicability is not a settlement: an admitted operation that cannot render is inert with a
+typed reason, and never blocks fold, read, or recovery. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.
 Diagnostics are spans: named, attributed, timed, and published to `trace.subscribe` when they open
 and when they close. Connection state is never derived from a span. A listener observes an already
@@ -147,7 +203,12 @@ Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.a
 (Rust: `Drop`). There is no module-level state and no side table: what belongs to a value is a
 field on it. One composition root, `new ConvexEmbeddedClient(options)`, builds the tree;
 collaborators arrive through constructors. A file holds one receiver (Rust: one `impl` block per
-receiver per file).
+receiver per file). A package entrypoint (`src/*.ts`) is an exit, never a module another source
+file imports.
+
+Types are the boundary: no `any`, non-null `!`, or value `as` in TypeScript. In Rust, borrow
+rather than `.clone()`, return errors rather than `unwrap`/`expect`, and never waive a clippy lint
+without a `reason`. Read time only through `lib/time.ts` (TypeScript) or the storage clock (Rust).
 
 Each behaviour has one implementation. Folding a merge field's history into a checkpoint is the
 component's (`Fields.fold`, run off the push path by `protocol.foldRead` / `foldWrite` when a group

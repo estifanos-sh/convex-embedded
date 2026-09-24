@@ -14,13 +14,14 @@ use std::collections::HashMap;
 use base64::Engine as _;
 
 use crate::bytes::{self, hex, VarintError};
+use crate::encode::MAX_RANGE_MEMBERS;
 use crate::protocol::{
     CanonicalValue, ContainerKind, ContainerOwner, Group, Operation, ValuePathIndex, ValuePathKey,
     ValuePathSegment,
 };
 
 /// `declaredBytes 4 || groupId 24 || epoch 8 || contextRoot 32 || count 2`, then `count`
-/// operations, then the context leaves the root digests, which run to the end of the frame.
+/// operations — contributions, then any requirements — then the context leaves the root digests, which run to the end of the frame.
 pub(crate) const PRELUDE_BYTES: usize = 70;
 /// `actor 16 || throughCounter 8 || terminalHeight 8`.
 pub(crate) const LEAF_BYTES: usize = 32;
@@ -34,6 +35,11 @@ const MAX_SCALAR_OFFSET: u16 = 32_767;
 const MAX_REFERENCED_RUNS: usize = 4_096;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 32_768;
+/// Arrays and objects nest at most this deep; a scalar may sit inside the deepest of them.
+const MAX_NESTING: usize = 16;
+const MAX_MAGNITUDE_BYTES: usize = 32;
+/// The one NaN a value may carry, so equal values have equal bytes.
+const CANONICAL_NAN: u64 = 0x7ff8_0000_0000_0000;
 
 /// Why a frame is not a group. Each names a different thing to fix, which is why they are separate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,9 +50,35 @@ pub enum WireError {
     EmptyGroup,
     UnknownTag,
     NonCanonical,
+    InvalidUtf8,
     ScalarOffsetOverflow,
     LimitExceeded,
     TrailingBytes,
+}
+
+impl WireError {
+    /// The append refusal this decode failure is.
+    #[must_use]
+    pub const fn refusal(&self) -> crate::Refusal {
+        match self {
+            Self::Truncated => crate::Refusal::Truncated,
+            Self::DeclaredLengthMismatch => crate::Refusal::DeclaredLengthMismatch,
+            Self::ZeroActor => crate::Refusal::ZeroActor,
+            Self::EmptyGroup => crate::Refusal::EmptyGroup,
+            Self::UnknownTag => crate::Refusal::UnknownTag,
+            Self::NonCanonical => crate::Refusal::NonCanonical,
+            Self::InvalidUtf8 => crate::Refusal::InvalidUtf8,
+            Self::ScalarOffsetOverflow => crate::Refusal::ScalarOffsetOverflow,
+            Self::LimitExceeded => crate::Refusal::LimitExceeded,
+            Self::TrailingBytes => crate::Refusal::TrailingBytes,
+        }
+    }
+
+    /// The code every decoder spells this refusal with.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        self.refusal().code()
+    }
 }
 
 /// The shared cursor speaking this decoder's vocabulary. A short read here is always truncation;
@@ -175,7 +207,7 @@ fn check_scalar_offset(bytes: &[u8]) -> Result<(), WireError> {
 fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
     let length = reader.vu32()?;
     let bytes = reader.take(length)?;
-    String::from_utf8(bytes.to_vec()).map_err(|_| WireError::NonCanonical)
+    String::from_utf8(bytes.to_vec()).map_err(|_| WireError::InvalidUtf8)
 }
 
 /// A nonempty list of scalar runs, each `operation || offset || count`, strictly ascending by
@@ -233,6 +265,9 @@ fn read_bigint(reader: &mut Reader<'_>) -> Result<String, WireError> {
     let descriptor = reader.byte()?;
     let negative = descriptor & 0x80 != 0;
     let length = usize::from(descriptor & 0x7f);
+    if length > MAX_MAGNITUDE_BYTES {
+        return Err(WireError::NonCanonical);
+    }
     if length == 0 {
         // Zero has one spelling: no sign and no magnitude. A signed zero would be a second.
         if negative {
@@ -255,9 +290,6 @@ fn read_bigint(reader: &mut Reader<'_>) -> Result<String, WireError> {
 }
 
 fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, WireError> {
-    if depth > 16 {
-        return Err(WireError::LimitExceeded);
-    }
     match reader.byte()? {
         0x00 => Ok(CanonicalValue::Null),
         0x01 => Ok(CanonicalValue::Boolean { value: false }),
@@ -268,9 +300,17 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
         0x04 => Ok(CanonicalValue::Integer {
             value: read_bigint(reader)?,
         }),
-        0x05 => Ok(CanonicalValue::Float {
-            bits: hex(reader.take(8)?),
-        }),
+        0x05 => {
+            let bits = u64_be(reader.take(8)?);
+            let nan = bits & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
+                && bits & 0x000f_ffff_ffff_ffff != 0;
+            if nan && bits != CANONICAL_NAN {
+                return Err(WireError::NonCanonical);
+            }
+            Ok(CanonicalValue::Float {
+                bits: format!("{bits:016x}"),
+            })
+        }
         0x06 => {
             let length = reader.vu32()?;
             let bytes = reader.take(length)?;
@@ -287,6 +327,9 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             })
         }
         0x08 => {
+            if depth >= MAX_NESTING {
+                return Err(WireError::LimitExceeded);
+            }
             let count = reader.vu32()?;
             if count > 8_192 {
                 return Err(WireError::LimitExceeded);
@@ -298,13 +341,24 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             Ok(CanonicalValue::Array { items })
         }
         0x09 => {
+            if depth >= MAX_NESTING {
+                return Err(WireError::LimitExceeded);
+            }
             let count = reader.vu32()?;
             if count > 1_024 {
                 return Err(WireError::LimitExceeded);
             }
-            let mut entries = Vec::with_capacity(count.min(1_024));
+            let mut entries: Vec<crate::protocol::ObjectEntry> =
+                Vec::with_capacity(count.min(1_024));
             for _ in 0..count {
                 let key = read_string(reader)?;
+                // Ordered and unique by raw UTF-8 bytes, so one object has exactly one encoding.
+                if entries
+                    .last()
+                    .is_some_and(|previous| previous.key.as_bytes() >= key.as_bytes())
+                {
+                    return Err(WireError::NonCanonical);
+                }
                 entries.push(crate::protocol::ObjectEntry {
                     key,
                     value: read_value(reader, depth + 1)?,
@@ -507,10 +561,25 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
         return Err(WireError::LimitExceeded);
     }
 
+    if operation_count > bytes.len() - PRELUDE_BYTES {
+        return Err(WireError::Truncated);
+    }
     let root = String::new();
     let mut reader = Reader::new(&bytes[PRELUDE_BYTES..]);
     let mut operations = Vec::with_capacity(operation_count);
+    // Requirements are admission's to evaluate and change no state, so the engine's group carries
+    // only contributions. They still spend their ordinals, and their grammar is checked here.
+    let mut required = std::collections::HashSet::new();
     for ordinal in 0..operation_count {
+        if reader.rest().first() == Some(&REQUIRE_TAG) {
+            if operations.is_empty() || !required.insert(read_requirement(&mut reader, &root)?) {
+                return Err(WireError::NonCanonical);
+            }
+            continue;
+        }
+        if !required.is_empty() {
+            return Err(WireError::NonCanonical);
+        }
         let id = format!("{group_id}:{ordinal}");
         operations.push(read_operation(&mut reader, &id, &root)?);
     }
@@ -529,6 +598,7 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     let mut context: Vec<crate::checkpoint::ActorClockLeaf> = Vec::with_capacity(leaf_count);
     for leaf in rest.as_chunks::<LEAF_BYTES>().0 {
         let actor: [u8; 16] = leaf[..16].try_into().map_err(|_| WireError::Truncated)?;
+        nonzero_actor(&actor)?;
         if context
             .last()
             .is_some_and(|previous| previous.actor >= actor)
@@ -559,6 +629,92 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     })
 }
 
+const REQUIRE_TAG: u8 = 0x12;
+
+/// `0x12 || address || selector || holds || evidence`, answering the slot it names — the address
+/// and the selector's exact bytes — so a frame requiring one slot twice is refused.
+fn read_requirement(reader: &mut Reader<'_>, root: &str) -> Result<(String, Vec<u8>), WireError> {
+    reader.byte()?;
+    let container = read_address(reader, root)?;
+    let selector = reader.rest();
+    let range = match reader.byte()? {
+        0x00 => None,
+        0x01 => {
+            read_string(reader)?;
+            None
+        }
+        0x02 => {
+            read_value(reader, 0)?;
+            None
+        }
+        0x03 | 0x04 => {
+            read_identity(reader, OPERATION_ID_BYTES)?;
+            None
+        }
+        tag @ (0x05 | 0x06) => {
+            let width = if tag == 0x05 {
+                OPERATION_ID_BYTES
+            } else {
+                SCALAR_ID_BYTES
+            };
+            read_boundary(reader, width)?;
+            read_boundary(reader, width)?;
+            Some(width)
+        }
+        _ => return Err(WireError::UnknownTag),
+    };
+    let selector = selector[..selector.len() - reader.rest().len()].to_vec();
+    match (reader.byte()?, range) {
+        (0x00, None) => {
+            read_optional_operation(reader)?;
+        }
+        (0x01, Some(width)) => read_members(reader, width)?,
+        (0x00 | 0x01, _) => return Err(WireError::NonCanonical),
+        _ => return Err(WireError::UnknownTag),
+    }
+    Ok((container, selector))
+}
+
+/// One range member or anchor: a placement, or a scalar within its insert's offset bound.
+fn read_member(reader: &mut Reader<'_>, width: usize) -> Result<Vec<u8>, WireError> {
+    let member = read_identity(reader, width)?;
+    if width == SCALAR_ID_BYTES {
+        check_scalar_offset(&member)?;
+    }
+    Ok(member)
+}
+
+/// `affinity || anchor`. A left gap cannot sit at the end nor a right gap at the start: each has
+/// exactly one spelling, the one that sticks to the member beside it.
+fn read_boundary(reader: &mut Reader<'_>, width: usize) -> Result<(), WireError> {
+    let left = match reader.byte()? {
+        0x00 => true,
+        0x01 => false,
+        _ => return Err(WireError::UnknownTag),
+    };
+    match reader.byte()? {
+        0x00 if left => Ok(()),
+        0x01 if !left => Ok(()),
+        0x00 | 0x01 => Err(WireError::NonCanonical),
+        0x02 => read_member(reader, width).map(|_| ()),
+        _ => Err(WireError::UnknownTag),
+    }
+}
+
+fn read_members(reader: &mut Reader<'_>, width: usize) -> Result<(), WireError> {
+    let count = reader.vu32()?;
+    if count > MAX_RANGE_MEMBERS {
+        return Err(WireError::LimitExceeded);
+    }
+    let mut seen = std::collections::HashSet::with_capacity(count);
+    for _ in 0..count {
+        if !seen.insert(read_member(reader, width)?) {
+            return Err(WireError::NonCanonical);
+        }
+    }
+    Ok(())
+}
+
 fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Operation, WireError> {
     let tag = reader.byte()?;
     match tag {
@@ -587,7 +743,8 @@ fn read_operation(reader: &mut Reader<'_>, id: &str, root: &str) -> Result<Opera
                 visible,
             })
         }
-        _ => read_addressed(reader, id, root, tag),
+        0x01..=0x10 => read_addressed(reader, id, root, tag),
+        _ => Err(WireError::UnknownTag),
     }
 }
 
@@ -687,6 +844,10 @@ fn read_text_or_tree(
             let text = read_string(reader)?;
             if text.is_empty() {
                 return Err(WireError::NonCanonical);
+            }
+            // Every scalar of an insertion must be addressable by a `u16` offset.
+            if text.chars().count() > MAX_REFERENCED_SCALARS {
+                return Err(WireError::LimitExceeded);
             }
             Operation::TextInsert {
                 id,

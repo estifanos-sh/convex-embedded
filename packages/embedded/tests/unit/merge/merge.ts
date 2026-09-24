@@ -1,9 +1,8 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, it } from "vitest";
 
 import type { Scenario } from "../../../src/merge/model.js";
 import { State } from "../../../src/merge/state.js";
+import { mergeFixtures, readMergeFixture } from "../../testkit/merge/fixture.js";
 
 /**
  * Drives the production merge engine against the semantic corpus.
@@ -13,19 +12,17 @@ import { State } from "../../../src/merge/state.js";
  * prefixes are checked too, since those are where the corpus records what a partial delivery may
  * expose.
  */
-const protocol = new URL("../../../../../protocol/merge/", import.meta.url);
-const readJson = (path: string): unknown =>
-  JSON.parse(readFileSync(new URL(path, protocol), "utf8"));
-const manifest = readJson("manifest.json") as { cases: { path: string }[] };
 
 describe("merge engine against the semantic corpus", () => {
-  for (const { path } of manifest.cases) {
+  for (const path of mergeFixtures("cases")) {
     it(path, () => {
-      const scenario = readJson(path) as Scenario & {
-        deliveries: string[][];
-        prefixes?: { delivery: string[]; expected: unknown }[];
-        expected: unknown;
-      };
+      const scenario = readMergeFixture<
+        Scenario & {
+          deliveries: string[][];
+          prefixes?: { delivery: string[]; expected: unknown }[];
+          expected: unknown;
+        }
+      >(path);
       for (const delivery of scenario.deliveries) {
         expect(
           new State(scenario).materialize(delivery).table,

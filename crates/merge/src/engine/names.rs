@@ -39,6 +39,21 @@ impl<'a> Names<'a> {
 
     #[must_use]
     pub fn operation(self, bytes: &[u8; 25]) -> Option<&'a str> {
+        if !self.engine.symbolic_names {
+            let counter = u64::from_be_bytes(bytes[16..24].try_into().ok()?);
+            let group_id = format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
+            let group = self.engine.reachable.get(&group_id)?;
+            let ordinal = usize::from(bytes[24]);
+            if group
+                .operation_id(ordinal)
+                .as_ref()
+                .map(crate::OperationId::as_bytes)
+                == Some(bytes)
+            {
+                return group.operations.get(ordinal).map(Operation::id);
+            }
+            return None;
+        }
         self.engine.order.iter().find_map(|group| {
             group
                 .operations

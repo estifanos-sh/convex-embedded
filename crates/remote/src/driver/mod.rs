@@ -235,9 +235,57 @@ pub struct RemoteDriver {
     store_wait_before: u64,
     /// Monotonic start of the actor turn whose tick is being built, if one is open.
     turn_started_at: Option<u64>,
+    attempts_checked: bool,
+    recovery_pending: BTreeSet<String>,
+    scope_written: bool,
 }
 
 impl RemoteDriver {
+    fn require_attempts_resolved(&mut self) -> RemoteResult<()> {
+        if self.attempts_checked {
+            return Ok(());
+        }
+        let resolutions = self.session.store.read(|store| {
+            let mut resolutions = Vec::new();
+            let mut after = String::new();
+            loop {
+                let Some(attempt) = store.remote().page().attempt().list(&after, 1)?.pop() else {
+                    break;
+                };
+                after.clone_from(&attempt.subscription);
+                let resolution = store
+                    .remote()
+                    .page()
+                    .attempt()
+                    .resolve(&attempt.subscription)?;
+                resolutions.push((attempt.subscription, resolution));
+            }
+            Ok(resolutions)
+        })?;
+        for (subscription, resolution) in resolutions {
+            if resolution == Some(storage::RemotePageAttemptResolution::NotApplied) {
+                self.recovery_pending.insert(subscription);
+            }
+        }
+        if self.scope_written {
+            let desired = self
+                .subscriptions
+                .scope
+                .subscriptions
+                .iter()
+                .map(remote_subscription_key)
+                .collect::<RemoteResult<BTreeSet<_>>>()?;
+            self.subscriptions.scope_pending_removals.extend(
+                self.recovery_pending
+                    .iter()
+                    .filter(|key| !desired.contains(*key))
+                    .cloned(),
+            );
+        }
+        self.attempts_checked = true;
+        Ok(())
+    }
+
     #[must_use]
     pub fn open(
         config: RemoteConfig,
@@ -264,6 +312,9 @@ impl RemoteDriver {
             store_writes_before,
             store_wait_before: 0,
             turn_started_at: None,
+            attempts_checked: false,
+            recovery_pending: BTreeSet::new(),
+            scope_written: false,
         }
     }
 
@@ -291,11 +342,12 @@ impl RemoteDriver {
     where
         F: FnMut() -> bool,
     {
+        self.require_attempts_resolved()?;
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.session.ensure_connected().await?;
 
-        if local_progress && !should_yield() {
+        if local_progress && !should_yield() && self.recovery_pending.is_empty() {
             let started = self.session.clock.monotonic_ms();
             tick.merge(
                 self.uploads
@@ -343,14 +395,14 @@ impl RemoteDriver {
         // Release the rebase wait here as well, then resume the retained envelope in the same
         // turn: otherwise a wait whose witness can no longer move leaves `pending.mutations`
         // climbing with no settlement.
-        if self.pushes.replay.is_waiting_for_remote_write() {
+        if self.recovery_pending.is_empty() && self.pushes.replay.is_waiting_for_remote_write() {
             self.release_unsatisfiable_rebase_wait();
             if !should_yield() && !self.pushes.replay.is_waiting_for_remote_write() {
                 tick.merge(self.pushes.dispatch(&mut self.session).await?);
             }
         }
 
-        if !self.pushes.has_pending(&self.session)? {
+        if self.recovery_pending.is_empty() && !self.pushes.has_pending(&self.session)? {
             self.pushes.dispatch_progress(&mut self.session, true)?;
         }
 
@@ -366,17 +418,18 @@ impl RemoteDriver {
     where
         F: FnMut() -> bool,
     {
+        self.require_attempts_resolved()?;
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.session.ensure_connected().await?;
-        if !should_yield() {
+        if !should_yield() && self.recovery_pending.is_empty() {
             tick.merge(
                 self.uploads
                     .drain(&mut self.session, &mut self.pushes)
                     .await?,
             );
         }
-        if !should_yield() {
+        if !should_yield() && self.recovery_pending.is_empty() {
             tick.merge(self.push_after_remote_write(&mut should_yield).await?);
         }
         if !should_yield() {
@@ -417,6 +470,9 @@ impl RemoteDriver {
         F: FnMut() -> bool,
     {
         let mut tick = RemoteTick::default();
+        if !self.recovery_pending.is_empty() {
+            return Ok(tick);
+        }
         // The wait only ever clears on a completed page write, and a page write is only queued for
         // a subscription result that differs from the one already observed. Waiting longer cannot
         // produce one, so the pull must be able to conclude the wait is unsatisfiable here.
@@ -563,6 +619,7 @@ impl RemoteDriver {
         let (keys, subscriptions): (Vec<String>, Vec<_>) = keyed.into_iter().unzip();
         let scope = RemoteScope { subscriptions };
         let desired = keys.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        self.scope_written = true;
         let persisted = self
             .session
             .store
@@ -574,7 +631,14 @@ impl RemoteDriver {
             && active
                 .iter()
                 .all(|subscription| desired.contains(subscription.key.as_str()));
-        if self.subscriptions.scope == scope && persisted_matches && active_matches {
+        if self.subscriptions.scope == scope
+            && persisted_matches
+            && active_matches
+            && self
+                .recovery_pending
+                .iter()
+                .all(|key| desired.contains(key.as_str()))
+        {
             return Ok(());
         }
 
@@ -587,6 +651,12 @@ impl RemoteDriver {
                 .iter()
                 .filter(|subscription| !desired.contains(subscription.key.as_str()))
                 .map(|subscription| subscription.key.clone()),
+        );
+        removed.extend(
+            self.recovery_pending
+                .iter()
+                .filter(|key| !desired.contains(key.as_str()))
+                .cloned(),
         );
         self.subscriptions.scope_pending_removals.extend(removed);
         self.subscriptions.scope = scope;
@@ -605,6 +675,7 @@ impl RemoteDriver {
     where
         F: Fn(RemoteTick),
     {
+        self.require_attempts_resolved()?;
         let (_, claimed) = mpsc::channel(1);
         let mut commands = std::mem::replace(&mut self.commands, claimed);
         let mut deferred_commands = VecDeque::new();
@@ -711,9 +782,26 @@ impl RemoteDriver {
         &mut self,
         applied: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
-        self.subscriptions
+        let subscription = self
+            .subscriptions
+            .writes
+            .active
+            .as_ref()
+            .map(|active| active.subscription.clone());
+        let committed = applied.is_ok();
+        if matches!(&applied, Err(storage::StorageError::CommitIndeterminate(_))) {
+            self.attempts_checked = false;
+        }
+        let tick = self
+            .subscriptions
             .complete_write(&mut self.session, &mut self.pushes, applied)
-            .await
+            .await?;
+        if committed {
+            if let Some(subscription) = subscription {
+                self.recovery_pending.remove(&subscription);
+            }
+        }
+        Ok(tick)
     }
 
     /// One reconnect attempt from a host wake: the tick to observe, if any.
@@ -820,7 +908,9 @@ impl RemoteDriver {
         tick.merge(self.pushes.settle(&mut self.session)?);
         let settled = self.session.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
-        tick.merge(self.pushes.dispatch(&mut self.session).await?);
+        if self.recovery_pending.is_empty() {
+            tick.merge(self.pushes.dispatch(&mut self.session).await?);
+        }
         tick.dispatch_ms += self.session.clock.monotonic_ms().saturating_sub(settled);
         Ok(())
     }

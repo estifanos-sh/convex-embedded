@@ -96,3 +96,90 @@ impl TreeRead {`,
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
 });
+
+const wireId = (mutation?: readonly [string, string, string]) => {
+  const result = spawnSync(
+    process.execPath,
+    [
+      "packages/embedded/scripts/contract.ts",
+      "--print-contract-ids",
+      ...(mutation === undefined ? [] : ["--test-source-mutation", ...mutation]),
+    ],
+    { cwd: resolve(import.meta.dirname, "../../../.."), encoding: "utf8" },
+  );
+  expect(result.stderr).toBe("");
+  expect(result.status).toBe(0);
+  return (JSON.parse(result.stdout) as { wire: string }).wire;
+};
+
+test.each([
+  {
+    name: "the admission chain law",
+    file: "packages/embedded/src/component/merge/admission.ts",
+    before: 'own?.counter === counter - 1n ? undefined : "actorChain"',
+    after: 'own?.counter === counter ? undefined : "actorChain"',
+  },
+  {
+    name: "the effect log",
+    file: "packages/embedded/src/component/merge/effect.ts",
+    before: "return this.#log(field, after).take(limit);",
+    after: "return this.#log(field, after).take(limit + 1);",
+  },
+  {
+    name: "the commit's rebase verdict",
+    file: "packages/embedded/src/component/commit.ts",
+    before: 'code: "EMBEDDED_REBASE",',
+    after: 'code: "EMBEDDED_REJECTED",',
+  },
+  {
+    name: "the restore epoch",
+    file: "packages/embedded/src/component/revision.ts",
+    before: "field ? field.epoch + 1 :",
+    after: "field ? field.epoch + 2 :",
+  },
+  {
+    name: "the push settlement",
+    file: "packages/embedded/src/server/push.ts",
+    before: 'if (code === "EMBEDDED_INADMISSIBLE") {',
+    after: 'if (code === "EMBEDDED_REJECTED") {',
+  },
+  {
+    name: "the causal height",
+    file: "packages/embedded/src/merge/clock.ts",
+    before: "return { height: maximum + 1n, dependencies };",
+    after: "return { height: maximum + 2n, dependencies };",
+  },
+  {
+    name: "a semantic law fixture verdict",
+    file: "protocol/merge/invalid/semantic/cross-reference-and-authoring.json",
+    before: '"code": "unknownDependency",',
+    after: '"code": "unknownReference",',
+  },
+])(
+  "$name rotates the hosted contract",
+  ({ file, before, after }) => {
+    expect(wireId([file, before, after])).not.toBe(wireId());
+  },
+  60_000,
+);
+
+test.each([
+  {
+    name: "an admission comment",
+    file: "packages/embedded/src/component/merge/admission.ts",
+    before: 'own?.counter === counter - 1n ? undefined : "actorChain"',
+    after: '/* control */ own?.counter === counter - 1n ? undefined : "actorChain"',
+  },
+  {
+    name: "law fixture whitespace",
+    file: "protocol/merge/invalid/semantic/cross-reference-and-authoring.json",
+    before: '"code": "unknownDependency",',
+    after: '"code":    "unknownDependency",',
+  },
+])(
+  "$name does not rotate the hosted contract",
+  ({ file, before, after }) => {
+    expect(wireId([file, before, after])).toBe(wireId());
+  },
+  60_000,
+);

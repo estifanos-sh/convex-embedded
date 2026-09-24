@@ -57,12 +57,60 @@ export type Scalar = {
   readonly operation: string;
 };
 
+/**
+ * The identities a slot names that must belong to its own container: a node, an element, or the
+ * placements and scalars anchoring a range's boundaries. A scalar belongs to its insert.
+ */
+const anchors = (slot: Slot): string[] => {
+  switch (slot.kind) {
+    case "node":
+      return [slot.node];
+    case "element":
+      return [slot.element];
+    case "sequenceRange":
+    case "textRange":
+      return [slot.from.anchor, slot.to.anchor].flatMap((anchor) =>
+        anchor === "start" || anchor === "end" ? [] : [anchor.split("/")[0] ?? anchor],
+      );
+    default:
+      return [];
+  }
+};
+
 type Coverage = ReadonlyMap<string, ReadonlySet<string>>;
+
+/**
+ * One end of a range: a stable gap beside a placement or scalar, named by its spelling, or the
+ * container's `start` or `end`.
+ */
+export interface SlotBoundary {
+  readonly affinity: "left" | "right";
+  readonly anchor: string;
+}
+
+/** One slot of a container a requirement names. */
+export type Slot =
+  | { readonly kind: "cell" }
+  | { readonly kind: "map"; readonly key: string }
+  | { readonly kind: "set"; readonly member: MergeScalar }
+  | { readonly kind: "node"; readonly node: string }
+  | { readonly kind: "element"; readonly element: string }
+  | {
+      readonly kind: "sequenceRange" | "textRange";
+      readonly from: SlotBoundary;
+      readonly to: SlotBoundary;
+    };
 type TextMark = Located<OperationOf<"textMarkAssign" | "textMarkRetract">>;
 type Placement = Located<OperationOf<"sequenceInsert" | "sequenceMove">> & {
   readonly anchor: string | null;
   readonly item: string;
 };
+/** A tree operation that holds no place: its node is gone, or the cycle law refused it. */
+export interface Discarded {
+  readonly operationId: string;
+  readonly reason: "structuralIdentityNotLive" | "treeCycle";
+}
+
 type TreePlacement = Located<OperationOf<"treeInsert" | "treeMove">> & {
   readonly node: string;
   readonly parent: string | null;
@@ -76,6 +124,16 @@ export const comparePriority = (left: Priority, right: Priority): number => {
   if (actor !== 0) return actor;
   if (left[2] !== right[2]) return left[2] < right[2] ? -1 : 1;
   return left[3] < right[3] ? -1 : left[3] > right[3] ? 1 : 0;
+};
+
+/** `actor:counter:ordinal` by actor, then counter and ordinal as numbers: identity-byte order. */
+const byIdentity = (left: string, right: string): number => {
+  const [la = "", lc = "0", lo = "0"] = left.split(":");
+  const [ra = "", rc = "0", ro = "0"] = right.split(":");
+  if (la !== ra) return la < ra ? -1 : 1;
+  const counter = BigInt(lc) - BigInt(rc);
+  if (counter !== 0n) return counter < 0n ? -1 : 1;
+  return Number(lo) - Number(ro);
 };
 
 const byBytes = (left: string, right: string): number =>
@@ -113,14 +171,19 @@ const scoped = (operations: readonly Located[], containerId: string): Located[] 
     ({ operation }) => "containerId" in operation && operation.containerId === containerId,
   );
 
-/** The diagnostic rendering used to compare scalars; equality is by these bytes, not by reference. */
+/**
+ * The rendering scalars are compared by; equality is by these bytes, not by reference. Strings and
+ * object keys are JSON-quoted so a delimiter inside one cannot read as structure: the rendering must
+ * be injective, or two distinct set members collapse into one.
+ */
 const scalarKey = (value: MergeScalar): string => {
   switch (value.type) {
     case "null":
       return "null";
     case "boolean":
+      return `boolean:${String(value.value)}`;
     case "string":
-      return `${value.type}:${String(value.value)}`;
+      return `string:${JSON.stringify(value.value)}`;
     case "integer":
       return `integer:${value.value}`;
     case "float":
@@ -132,7 +195,7 @@ const scalarKey = (value: MergeScalar): string => {
     case "array":
       return `array:[${value.items.map(scalarKey).join(",")}]`;
     case "object":
-      return `object:{${value.entries.map((e) => `${e.key}=${scalarKey(e.value)}`).join(",")}}`;
+      return `object:{${value.entries.map((e) => `${JSON.stringify(e.key)}=${scalarKey(e.value)}`).join(",")}}`;
   }
 };
 
@@ -143,6 +206,245 @@ const retractedIds = (operations: readonly Located[], coverage: Coverage): Set<s
   }
   return retracted;
 };
+
+const cellWinner = (operations: readonly Located[]) =>
+  maxByPriority(ofType(operations, "cellAssign"))?.operation;
+
+/** Each key's winning assignment, ascending by key bytes. */
+const mapWinners = (operations: readonly Located[], coverage: Coverage) => {
+  const retracted = retractedIds(operations, coverage);
+  const assigns = ofType(operations, "mapAssign").filter(
+    ({ operation }) => !retracted.has(operation.id),
+  );
+  const keys = [...new Set(assigns.map(({ operation }) => operation.key))].sort(byBytes);
+  return keys.flatMap((key) => {
+    const winner = maxByPriority(assigns.filter(({ operation }) => operation.key === key));
+    return winner === undefined ? [] : [winner.operation];
+  });
+};
+
+/**
+ * The rendered elements in order, and the placement currently positioning each element. An
+ * element is rendered only through its winning placement, so a placement that lost, or one whose
+ * element is retracted, renders nothing.
+ */
+const sequenceOrder = (operations: readonly Located[]) => {
+  const values = new Map(
+    ofType(operations, "sequenceInsert").map(({ operation }) => [
+      operation.elementId,
+      operation.value,
+    ]),
+  );
+  const placements: Placement[] = ofType(operations, "sequenceInsert", "sequenceMove").map(
+    (item) => ({
+      ...item,
+      anchor: item.operation.afterPositionId,
+      item: item.operation.elementId,
+    }),
+  );
+  const retracted = new Set(
+    ofType(operations, "sequenceRetract").map(({ operation }) => operation.elementId),
+  );
+  const winners = new Map<string, Placement>();
+  for (const placement of placements) {
+    if (!values.has(placement.item)) continue;
+    const previous = winners.get(placement.item);
+    if (previous === undefined || comparePriority(previous.priority, placement.priority) < 0) {
+      winners.set(placement.item, placement);
+    }
+  }
+  const byId = new Map(placements.map((placement) => [placement.operation.id, placement]));
+  // Every placement, superseded and retracted ones included, is a stable gap a position can
+  // name; only a winning placement of a live element renders.
+  const order = walk(
+    placements,
+    (placement) => placement.anchor,
+    (placement) => placement.operation.id,
+  );
+  const shown = new Set(
+    order.filter((id) => {
+      const placement = byId.get(id);
+      return (
+        placement !== undefined &&
+        winners.get(placement.item)?.operation.id === id &&
+        !retracted.has(placement.item)
+      );
+    }),
+  );
+  const elements = order.flatMap((id) => {
+    const item = shown.has(id) ? byId.get(id)?.item : undefined;
+    return item === undefined ? [] : [{ id: item, value: inserted(values, item) }];
+  });
+  return { elements, winners, order, shown };
+};
+
+/**
+ * The members between two boundaries of one ordering, in order; `undefined` when a boundary's
+ * anchor is not in the ordering or the range is inverted. `order` holds every gap-bearing member,
+ * shown or not, so a boundary beside a retracted or superseded member stays where it was.
+ */
+const between = (
+  order: readonly string[],
+  shown: ReadonlySet<string>,
+  from: SlotBoundary,
+  to: SlotBoundary,
+): string[] | undefined => {
+  const cut = ({ affinity, anchor }: SlotBoundary): number | undefined => {
+    if (anchor === "start") return 0;
+    if (anchor === "end") return order.length;
+    const at = order.indexOf(anchor);
+    if (at < 0) return undefined;
+    return affinity === "left" ? at + 1 : at;
+  };
+  const start = cut(from);
+  const end = cut(to);
+  if (start === undefined || end === undefined || start > end) return undefined;
+  return order.slice(start, end).filter((id) => shown.has(id));
+};
+
+/**
+ * A tree, with cycles broken by demoting the lowest-priority placement in the cycle.
+ *
+ * Concurrent moves can each be individually legal and jointly form a cycle, so one has to give
+ * way. The one that gives way is the weakest in the cycle, and it falls back to its own next-best
+ * placement rather than disappearing — a node never loses its content because two peers
+ * disagreed about where it belongs.
+ */
+const treeLayout = (operations: readonly Located[]) => {
+  const values = new Map(
+    ofType(operations, "treeInsert").map(({ operation }) => [operation.nodeId, operation.value]),
+  );
+  const candidates = new Map<string, TreePlacement[]>();
+  for (const item of ofType(operations, "treeInsert", "treeMove")) {
+    const { operation } = item;
+    const bucket = candidates.get(operation.nodeId) ?? [];
+    bucket.push({ ...item, node: operation.nodeId, parent: operation.parentNodeId });
+    candidates.set(operation.nodeId, bucket);
+  }
+  for (const bucket of candidates.values()) descending(bucket);
+  const retracted = new Set(
+    ofType(operations, "treeRetract").map(({ operation }) => operation.nodeId),
+  );
+
+  const selectedIndex = new Map([...candidates.keys()].map((node) => [node, 0]));
+  const selected = (node: string): TreePlacement | undefined =>
+    candidates.get(node)?.[selectedIndex.get(node) ?? 0];
+
+  for (;;) {
+    let cycle: string[] | undefined;
+    for (const start of candidates.keys()) {
+      const path: string[] = [];
+      const positions = new Map<string, number>();
+      let cursor: string | null = start;
+      while (cursor !== null && values.has(cursor)) {
+        const position = positions.get(cursor);
+        if (position !== undefined) {
+          cycle = path.slice(position);
+          break;
+        }
+        positions.set(cursor, path.length);
+        path.push(cursor);
+        cursor = selected(cursor)?.parent ?? null;
+      }
+      if (cycle !== undefined) break;
+    }
+    if (cycle === undefined) break;
+    let loser: { node: string; placement: TreePlacement } | undefined;
+    for (const node of cycle) {
+      const placement = selected(node);
+      if (placement === undefined) continue;
+      if (
+        loser === undefined ||
+        comparePriority(loser.placement.priority, placement.priority) > 0
+      ) {
+        loser = { node, placement };
+      }
+    }
+    if (loser === undefined) break;
+    selectedIndex.set(loser.node, (selectedIndex.get(loser.node) ?? 0) + 1);
+  }
+
+  const parents = new Map<string, string | null>();
+  for (const node of values.keys()) parents.set(node, selected(node)?.parent ?? null);
+
+  const children = (parent: string | null): string[] => {
+    const under = [...candidates.values()]
+      .flat()
+      .filter((placement) => placement.parent === parent);
+    const ordered = walk(
+      under,
+      (placement) => placement.operation.afterPositionId,
+      (placement) =>
+        selected(placement.node)?.operation.id === placement.operation.id &&
+        parents.get(placement.node) === parent
+          ? placement.node
+          : undefined,
+    );
+    if (parent === null) {
+      // A node whose every placement lost cycle-breaking has no parent left to hang from, so it
+      // stands at the root rather than vanishing with the placement that lost.
+      ordered.push(
+        ...[...values.keys()].filter((node) => selected(node) === undefined).sort(byBytes),
+      );
+    }
+    return ordered;
+  };
+
+  /** Retraction is inherited: a retracted node takes its descendants with it. */
+  const hidden = (node: string): boolean => {
+    const seen = new Set<string>();
+    let cursor: string | null = node;
+    while (cursor !== null && !seen.has(cursor)) {
+      if (retracted.has(cursor)) return true;
+      seen.add(cursor);
+      cursor = parents.get(cursor) ?? null;
+    }
+    return false;
+  };
+
+  const roots = forest(
+    children(null).filter((node) => !hidden(node)),
+    (node) => node,
+    (node) => children(node).filter((child) => !hidden(child)),
+    (node) => inserted(values, node),
+  );
+  const placements = new Map<string, string | undefined>();
+  const pending = [...roots];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    placements.set(node.id, selected(node.id)?.operation.id);
+    pending.push(...node.children);
+  }
+  // A move of a node that is retracted or was never introduced places nothing; a placement the
+  // cycle law refused lost its place, and its node renders at the next candidate instead.
+  const discarded: Discarded[] = [];
+  for (const [node, bucket] of candidates) {
+    if (!values.has(node) || retracted.has(node)) {
+      for (const { operation } of bucket) {
+        if (operation.type === "treeMove") {
+          discarded.push({ operationId: operation.id, reason: "structuralIdentityNotLive" });
+        }
+      }
+      continue;
+    }
+    for (const { operation } of bucket.slice(0, selectedIndex.get(node) ?? 0)) {
+      discarded.push({ operationId: operation.id, reason: "treeCycle" });
+    }
+  }
+  return { roots, placements, discarded };
+};
+
+/**
+ * Whether the insert that `identity` names was delivered into a container other than
+ * `containerId`. An element or node is its insert's identity, so one that belongs to another
+ * container can never be present in this one.
+ */
+const elsewhere = (operations: readonly Located[], identity: string, containerId: string) =>
+  operations.some(
+    ({ operation }) =>
+      operation.id === identity &&
+      "containerId" in operation &&
+      operation.containerId !== containerId,
+  );
 
 const valueReferencesAreActive = (value: MergeScalar, active: ReadonlySet<string>): boolean => {
   if (value.type === "container") return active.has(value.containerId);
@@ -191,19 +493,27 @@ const walk = <
     children.set(anchorOf(placement), bucket);
   }
   for (const bucket of children.values()) descending(bucket);
+  // Depth-first on an explicit stack: a text chains every scalar to the one before it, so the
+  // order is as deep as the text is long.
   const result: string[] = [];
   const visiting = new Set<string>();
-  const visit = (anchor: string | null): void => {
-    for (const placement of children.get(anchor) ?? []) {
-      if (visiting.has(placement.operation.id)) continue;
-      visiting.add(placement.operation.id);
-      const item = shown(placement);
-      if (item !== undefined) result.push(item);
-      visit(placement.operation.id);
-      visiting.delete(placement.operation.id);
+  const frames: Array<{ readonly id: string | null; readonly items: readonly P[]; index: number }> =
+    [{ id: null, items: children.get(null) ?? [], index: 0 }];
+  for (let top = frames.at(-1); top !== undefined; top = frames.at(-1)) {
+    const placement = top.items[top.index];
+    if (placement === undefined) {
+      frames.pop();
+      if (top.id !== null) visiting.delete(top.id);
+      continue;
     }
-  };
-  visit(null);
+    top.index += 1;
+    const id = placement.operation.id;
+    if (visiting.has(id)) continue;
+    visiting.add(id);
+    const item = shown(placement);
+    if (item !== undefined) result.push(item);
+    frames.push({ id, items: children.get(id) ?? [], index: 0 });
+  }
   return result;
 };
 
@@ -496,6 +806,99 @@ export class State {
   }
 
   /**
+   * The operations holding one slot in a delivery: the winning assignment of a cell or of one map
+   * key, every live add of one set member, or the placement positioning one tree node or sequence
+   * element. `undefined` when the container is inactive, the slot does not fit its kind, the slot
+   * names a node or element another container holds, or a rendered node has no placement left.
+   */
+  /**
+   * Every tree operation of an active container that holds no place, in identity order: a move
+   * of a node retracted or never introduced, and a placement the cycle law refused.
+   */
+  discarded(delivery: readonly string[]): readonly Discarded[] {
+    const delivered = this.visibleFrom(this.reachable(delivery));
+    const active = this.active(delivered);
+    const live = delivered.filter((item) => referencesAreActive(item.operation, active));
+    const discarded: Discarded[] = [];
+    for (const [containerId, kind] of this.#kinds(delivered)) {
+      if (kind !== "tree" || !active.has(containerId)) continue;
+      discarded.push(...treeLayout(scoped(live, containerId)).discarded);
+    }
+    return discarded.toSorted((left, right) => byIdentity(left.operationId, right.operationId));
+  }
+
+  holders(
+    delivery: readonly string[],
+    containerId: string,
+    slot: Slot,
+  ): readonly string[] | undefined {
+    const reached = this.reachable(delivery);
+    const all = this.reachedFrom(reached);
+    if (anchors(slot).some((identity) => elsewhere(all, identity, containerId))) return undefined;
+    const delivered = this.visibleFrom(reached);
+    const active = this.active(delivered);
+    if (!active.has(containerId)) return undefined;
+    const kind = this.#kinds(delivered).get(containerId);
+    const own = scoped(
+      delivered.filter((item) => referencesAreActive(item.operation, active)),
+      containerId,
+    );
+    switch (slot.kind) {
+      case "cell": {
+        if (kind !== "cell") return undefined;
+        const winner = cellWinner(own);
+        return winner === undefined ? [] : [winner.id];
+      }
+      case "map": {
+        if (kind !== "map") return undefined;
+        const winner = mapWinners(own, this.coverage).find(({ key }) => key === slot.key);
+        return winner === undefined ? [] : [winner.id];
+      }
+      case "set": {
+        if (kind !== "set") return undefined;
+        const retracted = retractedIds(own, this.coverage);
+        const member = scalarKey(slot.member);
+        return ofType(own, "setAdd")
+          .filter(
+            ({ operation }) =>
+              !retracted.has(operation.id) && scalarKey(operation.value) === member,
+          )
+          .map(({ operation }) => operation.id);
+      }
+      case "node": {
+        if (kind !== "tree") return undefined;
+        const { placements } = treeLayout(own);
+        if (!placements.has(slot.node)) return [];
+        const placement = placements.get(slot.node);
+        return placement === undefined ? undefined : [placement];
+      }
+      case "element": {
+        if (kind !== "sequence") return undefined;
+        const { elements, winners } = sequenceOrder(own);
+        const winner = winners.get(slot.element);
+        return winner !== undefined && elements.some(({ id }) => id === slot.element)
+          ? [winner.operation.id]
+          : [];
+      }
+      case "sequenceRange": {
+        if (kind !== "sequence") return undefined;
+        const { order, shown } = sequenceOrder(own);
+        return between(order, shown, slot.from, slot.to);
+      }
+      case "textRange": {
+        if (kind !== "text") return undefined;
+        const { topology, shown } = this.#scalars(scoped(all, containerId), own);
+        return between(
+          topology.map(({ id }) => id),
+          new Set(shown.map(({ id }) => id)),
+          slot.from,
+          slot.to,
+        );
+      }
+    }
+  }
+
+  /**
    * Root containers, plus every dynamic container whose owning publication actually materialized.
    *
    * Grown to a fixpoint because a container published inside another only becomes reachable once
@@ -528,12 +931,12 @@ export class State {
   ): Observed {
     switch (kind) {
       case "cell": {
-        const winner = maxByPriority(ofType(operations, "cellAssign"));
+        const winner = cellWinner(operations);
         return winner === undefined
           ? { observation: { kind, assigned: false }, owners: new Set() }
           : {
-              observation: { kind, assigned: true, value: winner.operation.value },
-              owners: new Set([winner.operation.id]),
+              observation: { kind, assigned: true, value: winner.value },
+              owners: new Set([winner.id]),
             };
       }
       case "count": {
@@ -563,15 +966,7 @@ export class State {
         };
       }
       case "map": {
-        const retracted = retractedIds(operations, coverage);
-        const assigns = ofType(operations, "mapAssign").filter(
-          ({ operation }) => !retracted.has(operation.id),
-        );
-        const keys = [...new Set(assigns.map(({ operation }) => operation.key))].sort(byBytes);
-        const winners = keys.flatMap((key) => {
-          const winner = maxByPriority(assigns.filter(({ operation }) => operation.key === key));
-          return winner === undefined ? [] : [winner.operation];
-        });
+        const winners = mapWinners(operations, coverage);
         return {
           observation: { kind, entries: winners.map(({ key, value }) => ({ key, value })) },
           owners: new Set(winners.map(({ id }) => id)),
@@ -585,39 +980,7 @@ export class State {
   }
 
   #sequence(operations: readonly Located[]): Observed {
-    const values = new Map(
-      ofType(operations, "sequenceInsert").map(({ operation }) => [
-        operation.elementId,
-        operation.value,
-      ]),
-    );
-    const placements: Placement[] = ofType(operations, "sequenceInsert", "sequenceMove").map(
-      (item) => ({
-        ...item,
-        anchor: item.operation.afterPositionId,
-        item: item.operation.elementId,
-      }),
-    );
-    const retracted = new Set(
-      ofType(operations, "sequenceRetract").map(({ operation }) => operation.elementId),
-    );
-    const winners = new Map<string, Placement>();
-    for (const placement of placements) {
-      if (!values.has(placement.item)) continue;
-      const previous = winners.get(placement.item);
-      if (previous === undefined || comparePriority(previous.priority, placement.priority) < 0) {
-        winners.set(placement.item, placement);
-      }
-    }
-    const elements = walk(
-      placements,
-      (placement) => placement.anchor,
-      (placement) =>
-        winners.get(placement.item)?.operation.id === placement.operation.id &&
-        !retracted.has(placement.item)
-          ? placement.item
-          : undefined,
-    ).map((id) => ({ id, value: inserted(values, id) }));
+    const { elements } = sequenceOrder(operations);
     // A rendered element's value is live, so its insert owns the containers the value names for
     // as long as the element is visible.
     return {
@@ -626,119 +989,9 @@ export class State {
     };
   }
 
-  /**
-   * A tree, with cycles broken by demoting the lowest-priority placement in the cycle.
-   *
-   * Concurrent moves can each be individually legal and jointly form a cycle, so one has to give
-   * way. The one that gives way is the weakest in the cycle, and it falls back to its own next-best
-   * placement rather than disappearing — a node never loses its content because two peers
-   * disagreed about where it belongs.
-   */
   #tree(operations: readonly Located[]): Observed {
-    const values = new Map(
-      ofType(operations, "treeInsert").map(({ operation }) => [operation.nodeId, operation.value]),
-    );
-    const candidates = new Map<string, TreePlacement[]>();
-    for (const item of ofType(operations, "treeInsert", "treeMove")) {
-      const { operation } = item;
-      const bucket = candidates.get(operation.nodeId) ?? [];
-      bucket.push({ ...item, node: operation.nodeId, parent: operation.parentNodeId });
-      candidates.set(operation.nodeId, bucket);
-    }
-    for (const bucket of candidates.values()) descending(bucket);
-    const retracted = new Set(
-      ofType(operations, "treeRetract").map(({ operation }) => operation.nodeId),
-    );
-
-    const selectedIndex = new Map([...candidates.keys()].map((node) => [node, 0]));
-    const selected = (node: string): TreePlacement | undefined =>
-      candidates.get(node)?.[selectedIndex.get(node) ?? 0];
-
-    for (;;) {
-      let cycle: string[] | undefined;
-      for (const start of candidates.keys()) {
-        const path: string[] = [];
-        const positions = new Map<string, number>();
-        let cursor: string | null = start;
-        while (cursor !== null && values.has(cursor)) {
-          const position = positions.get(cursor);
-          if (position !== undefined) {
-            cycle = path.slice(position);
-            break;
-          }
-          positions.set(cursor, path.length);
-          path.push(cursor);
-          cursor = selected(cursor)?.parent ?? null;
-        }
-        if (cycle !== undefined) break;
-      }
-      if (cycle === undefined) break;
-      let loser: { node: string; placement: TreePlacement } | undefined;
-      for (const node of cycle) {
-        const placement = selected(node);
-        if (placement === undefined) continue;
-        if (
-          loser === undefined ||
-          comparePriority(loser.placement.priority, placement.priority) > 0
-        ) {
-          loser = { node, placement };
-        }
-      }
-      if (loser === undefined) break;
-      selectedIndex.set(loser.node, (selectedIndex.get(loser.node) ?? 0) + 1);
-    }
-
-    const parents = new Map<string, string | null>();
-    for (const node of values.keys()) parents.set(node, selected(node)?.parent ?? null);
-
-    const children = (parent: string | null): string[] => {
-      const under = [...candidates.values()]
-        .flat()
-        .filter((placement) => placement.parent === parent);
-      const ordered = walk(
-        under,
-        (placement) => placement.operation.afterPositionId,
-        (placement) =>
-          selected(placement.node)?.operation.id === placement.operation.id &&
-          parents.get(placement.node) === parent
-            ? placement.node
-            : undefined,
-      );
-      if (parent === null) {
-        // A node whose every placement lost cycle-breaking has no parent left to hang from, so it
-        // stands at the root rather than vanishing with the placement that lost.
-        ordered.push(
-          ...[...values.keys()].filter((node) => selected(node) === undefined).sort(byBytes),
-        );
-      }
-      return ordered;
-    };
-
-    /** Retraction is inherited: a retracted node takes its descendants with it. */
-    const hidden = (node: string): boolean => {
-      const seen = new Set<string>();
-      let cursor: string | null = node;
-      while (cursor !== null && !seen.has(cursor)) {
-        if (retracted.has(cursor)) return true;
-        seen.add(cursor);
-        cursor = parents.get(cursor) ?? null;
-      }
-      return false;
-    };
-
-    const roots = forest(
-      children(null).filter((node) => !hidden(node)),
-      (node) => node,
-      (node) => children(node).filter((child) => !hidden(child)),
-      (node) => inserted(values, node),
-    );
-    const owners = new Set<string>();
-    const pending = [...roots];
-    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-      owners.add(node.id);
-      pending.push(...node.children);
-    }
-    return { observation: { kind: "tree", roots }, owners };
+    const { roots, placements } = treeLayout(operations);
+    return { observation: { kind: "tree", roots }, owners: new Set(placements.keys()) };
   }
 
   /**
@@ -750,9 +1003,12 @@ export class State {
    * the decision is made against the topology that author could see, never the one that exists
    * now.
    */
-  #text(all: readonly Located[], visible: readonly Located[]): Observation {
+  /**
+   * Every scalar in order, hidden and retracted ones included because they still anchor what was
+   * typed after them, and the ones a reader sees.
+   */
+  #scalars(all: readonly Located[], visible: readonly Located[]) {
     const topology = State.topology(all);
-    const index = new Map(topology.map(({ id }, at) => [id, at]));
     const retracted = new Set(
       ofType(visible, "textRetract").flatMap(({ operation }) => operation.scalarIds),
     );
@@ -760,6 +1016,12 @@ export class State {
     const shown = topology.filter(
       ({ id, contributor }) => contributors.has(contributor) && !retracted.has(id),
     );
+    return { topology, shown };
+  }
+
+  #text(all: readonly Located[], visible: readonly Located[]): Observation {
+    const { topology, shown } = this.#scalars(all, visible);
+    const index = new Map(topology.map(({ id }, at) => [id, at]));
 
     const winners = new Map<string, Map<string, TextMark>>();
     for (const mark of ofType(visible, "textMarkAssign", "textMarkRetract")) {
@@ -816,37 +1078,43 @@ export class State {
     const named = new Set(scalarIds);
     const known = this.dependencies(mark.group);
     let span: { readonly start: number; readonly end: number } | undefined;
+    // The span's boundaries are the scalars the author could see on either side of what it named,
+    // found by walking out from the named ends through what the author had retracted. A named end
+    // the author never held bounds nothing, so the mark covers only what it names.
     const resolved = (): { readonly start: number; readonly end: number } => {
       const authorOperations = this.authorView(mark);
       const authorRetracted = new Set(
         ofType(authorOperations, "textRetract").flatMap(({ operation }) => operation.scalarIds),
       );
-      const authorVisible = State.topology(authorOperations).filter(
-        ({ id }) => !authorRetracted.has(id),
-      );
-      const first = authorVisible.findIndex(({ id }) => id === scalarIds[0]);
-      const last = authorVisible.findIndex(({ id }) => id === scalarIds.at(-1));
-      const firstScalar = authorVisible[first];
-      const lastScalar = authorVisible[last];
-      if (firstScalar === undefined || lastScalar === undefined || last < first) {
-        throw new Error(`invalid text mark range ${mark.operation.id}`);
-      }
-      const at = (id: string): number => index.get(id) ?? -1;
-      const before = authorVisible[first - 1]?.id;
-      const after = authorVisible[last + 1]?.id;
+      const authorOrder = State.topology(authorOperations);
+      const first = authorOrder.findIndex(({ id }) => id === scalarIds[0]);
+      const last = authorOrder.findIndex(({ id }) => id === scalarIds.at(-1));
+      if (first < 0 || last < 0) return { start: 0, end: 0 };
+      const held = (at: number): string | undefined => {
+        const scalar = authorOrder[at];
+        return scalar === undefined || authorRetracted.has(scalar.id) ? undefined : scalar.id;
+      };
+      let before = first - 1;
+      while (before >= 0 && held(before) === undefined) before -= 1;
+      let after = last + 1;
+      while (after < authorOrder.length && held(after) === undefined) after += 1;
+      const at = (id: string | undefined): number =>
+        id === undefined ? -1 : (index.get(id) ?? -1);
+      const beforeId = held(before);
+      const afterId = held(after);
       return {
         start:
           affinity.start === "fixed"
-            ? at(firstScalar.id)
-            : before === undefined
+            ? at(scalarIds[0])
+            : beforeId === undefined
               ? 0
-              : at(before) + 1,
+              : at(beforeId) + 1,
         end:
           affinity.end === "fixed"
-            ? at(lastScalar.id) + 1
-            : after === undefined
+            ? at(scalarIds.at(-1)) + 1
+            : afterId === undefined
               ? topology.length
-              : at(after),
+              : at(afterId),
       };
     };
     return (scalar) => {

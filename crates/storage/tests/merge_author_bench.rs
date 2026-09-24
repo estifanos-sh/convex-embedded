@@ -345,7 +345,6 @@ fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
 /// text holds a thousand scalars or sixteen thousand: what grows with the text is read once per
 /// state, not once per operation.
 #[test]
-#[ignore = "commit grows with the text until the engine derives a text delivery's change from its operations (merge: Changes::since over the delivered groups) and renders a text once per state"]
 fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
     let measure = |chars: usize| {
         let store = store(&format!("merge-text-scale-{chars}.db"));
@@ -427,7 +426,6 @@ fn a_keystroke_and_a_page_cost_the_same_in_a_sixteen_times_longer_text() {
 /// Authoring, committing, and reading a keystroke must not grow with the number of groups the
 /// field holds: a document typed one scalar at a time is thousands of groups long.
 #[test]
-#[ignore = "commit grows with the text until the engine derives a text delivery's change from its operations (merge: Changes::since over the delivered groups)"]
 fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
     let measure = |groups: usize| {
         let store = store(&format!("merge-group-scale-{groups}.db"));
@@ -481,7 +479,7 @@ fn a_keystroke_costs_the_same_after_thirty_times_the_groups() {
 /// one paste, so the group is a few dozen bytes and authoring it costs the paste's length once,
 /// not once per scalar.
 #[test]
-#[ignore = "the group spells one scalar per 27 bytes until the wire encodes sorted scalars as runs (merge: encode::scalar_ids, wire::read_scalar_ids)"]
+#[ignore = "the delete group is one 160-byte run, but authoring it takes ~580 ms in release for a 20,000-scalar paste (gate: 200 ms)"]
 fn deleting_a_pasted_document_costs_one_run() {
     let store = store("merge-delete-paste.db");
     let text = text_field(&store);

@@ -56,6 +56,15 @@ impl RemoteMutationOutcome {
         }
     }
 
+    /// The law an inadmissible append broke, apart from the code that says it was one.
+    #[must_use]
+    pub const fn refusal(self) -> Option<storage::Refusal> {
+        match self {
+            Self::Rejected(crate::push::RejectionCode::Inadmissible(refusal)) => Some(refusal),
+            Self::Applied | Self::Conflict | Self::Rejected(_) => None,
+        }
+    }
+
     #[must_use]
     pub fn code(self) -> Option<&'static str> {
         match self {
@@ -170,6 +179,9 @@ impl Serialize for RemoteMutationSettlement {
         )?;
         if let Some(code) = self.outcome.code() {
             map.serialize_entry("code", code)?;
+        }
+        if let Some(refusal) = self.outcome.refusal() {
+            map.serialize_entry("refusal", refusal.code())?;
         }
         if let Some(cause) = &self.cause {
             map.serialize_entry("cause", cause)?;
@@ -528,5 +540,30 @@ mod tests {
         };
 
         assert_eq!(settlement.retained_revisions, [revision]);
+    }
+
+    #[test]
+    fn an_admission_refusal_reaches_the_host_as_its_typed_law() {
+        let settlement = |outcome| RemoteMutationSettlement {
+            mutation_id: "m".to_owned(),
+            function: "documents:write".to_owned(),
+            outcome,
+            cause: None,
+            retained_revisions: Vec::new(),
+            hosted_ms: 0,
+        };
+        let refused = serde_json::to_value(settlement(RemoteMutationOutcome::Rejected(
+            crate::push::RejectionCode::Inadmissible(storage::Refusal::RequirementNotHeld),
+        )))
+        .expect("settlement serializes");
+        assert_eq!(refused["outcome"], "rejected");
+        assert_eq!(refused["code"], "EMBEDDED_INADMISSIBLE");
+        assert_eq!(refused["refusal"], "requirementNotHeld");
+        let denied = serde_json::to_value(settlement(RemoteMutationOutcome::Rejected(
+            crate::push::RejectionCode::Rejected,
+        )))
+        .expect("settlement serializes");
+        assert_eq!(denied["code"], "EMBEDDED_REJECTED");
+        assert!(denied.get("refusal").is_none());
     }
 }

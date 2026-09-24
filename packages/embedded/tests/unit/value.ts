@@ -38,6 +38,13 @@ describe("frozen tree sharing", () => {
     expect(Value.check(tree)).toBe(tree);
     expect(Object.isFrozen(tree.rows[0])).toBe(true);
   });
+
+  test("a frozen view still rejects invalid nested values", () => {
+    const value = { [Value.view]: true, nested: { integer: 1n << 63n } };
+    Value.freeze(value);
+
+    expect(() => Value.check(value)).toThrow("value.nested.integer");
+  });
 });
 
 describe("normalized copies", () => {

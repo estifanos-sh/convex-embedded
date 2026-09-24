@@ -27,10 +27,6 @@ TEXT NOT NULL, \"sha256\" TEXT NOT NULL, \"intent_json\" TEXT NULL, \"status\" T
 NULL, \"append_cursor\" TEXT NULL, \"bytes\" BLOB NOT NULL, \"created_time_ms\" INTEGER NOT \
 NULL, PRIMARY KEY (\"identity_key\", \"table_name\", \"document_id\", \"field\", \"epoch\", \
 \"effect_id\") ) STRICT";
-pub(crate) const CREATE_EFFECTS_CURSOR_INDEX: &str = "\
-CREATE INDEX IF NOT EXISTS \"__embedded_merge_effects_cursor\" ON \
-\"__embedded_merge_effects\" (\"identity_key\", \"table_name\", \"document_id\", \"field\", \
-\"epoch\", \"append_cursor\")";
 pub(crate) const CREATE_CHECKPOINT: &str = "\
 CREATE TABLE IF NOT EXISTS \"__embedded_merge_checkpoint\" ( \"identity_key\" TEXT NOT NULL, \
 \"table_name\" TEXT NOT NULL, \"document_id\" TEXT NOT NULL, \"field\" TEXT NOT NULL, \

@@ -3,6 +3,7 @@ import type { GenericDataModel, GenericDatabaseWriter } from "convex/server";
 
 import type { mergeEffectValidator } from "../component/model";
 import { bytesHash, canonicalJson } from "../lib/hash";
+import { SEED_ACTOR } from "../merge/identity";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -17,8 +18,6 @@ import type { Capture } from "./capture";
 import type { MergeFields } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import type { MergeIntentWriter } from "../schema/field";
-
-const SEED_ACTOR = "73656564000000000000000000000001";
 
 function refused(message: string): ConvexError<{ code: string; message: string }> {
   return new ConvexError({ code: "EMBEDDED_MERGE_EFFECT", message });

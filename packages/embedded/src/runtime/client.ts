@@ -57,6 +57,7 @@ import {
   type ConnectionFrame,
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
+  type EmbeddedReplicationConnectionState,
 } from "./connection";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import type { FieldValue } from "../merge/binding";
@@ -238,6 +239,10 @@ export class EmbeddedClient {
     true,
   );
   private resetPromise: Promise<void> | undefined;
+  private reopening: Promise<void> | undefined;
+  // The uncertain commit's error, held against the closing and starting frames of the reopen so
+  // it stays visible until the reopened loop reports how the page resolved.
+  private uncertain: EmbeddedReplicationConnectionState | undefined;
   /** The client's own spans and every runtime span published through it. */
   protected readonly tracer: Trace = new Trace("client");
 
@@ -642,19 +647,23 @@ export class EmbeddedClient {
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
+    this.uncertain = undefined;
     this.apply({ local: { status: "closed" }, replication: { status: "closed" } });
     for (const watch of this.watches) watch.stop();
     // A runner whose open failed was never adopted, so nothing but this close reaches it.
     const { runner } = this.options;
     this.closePromise = (
       this.opened
-        ? this.started.then(
-            async ({ close }) => {
-              await Promise.allSettled(this.inflight);
-              await Promise.all([close(), this.hostedClient?.close()]);
-            },
-            () => runner?.close?.(),
-          )
+        ? // A reopen in flight replaces `started`; the store to close is the one it leaves open.
+          (this.reopening ?? Promise.resolve())
+            .then(() => this.started)
+            .then(
+              async ({ close }) => {
+                await Promise.allSettled(this.inflight);
+                await Promise.all([close(), this.hostedClient?.close()]);
+              },
+              () => runner?.close?.(),
+            )
         : Promise.resolve(runner?.close?.()).then(() => this.hostedClient?.close())
     ).catch(() => undefined);
     return this.closePromise;
@@ -673,7 +682,7 @@ export class EmbeddedClient {
   ): Promise<StopOnUpdate> {
     this.ensureOpen();
     this.watches.add(watch);
-    return this.started.then(async ({ runner }) => {
+    return this.current().then(async ({ runner }) => {
       const target = reference(query, runner.local.configured);
       const name = functionName(target);
       const route = await this.route(runner, name, args, "query");
@@ -769,6 +778,51 @@ export class EmbeddedClient {
       this.resetPromise = undefined;
     });
     return this.resetPromise;
+  }
+
+  /**
+   * Recovers from a page commit whose outcome the store could not report. The store is closed and
+   * reopened through the same source, which keeps its path and identity partition; the fresh
+   * store resolves the uncertain page against its durable receipt before replication resumes.
+   * Nothing is deleted: a reopen that fails leaves the store as it was and blocks replication.
+   */
+  private reopen(): void {
+    if (this.closed || this.reopening !== undefined || this.options.store === undefined) return;
+    this.uncertain = this.state.get().replication;
+    this.reopening = (async () => {
+      const watches = Array.from(this.watches);
+      try {
+        const state = await this.started;
+        await Promise.allSettled(this.inflight);
+        await Promise.all(watches.map((watch) => watch.detach()));
+        await state.close();
+        if (this.closed) return;
+        this.started = this.launch(this.openSetup);
+        await this.started;
+      } catch (error) {
+        this.uncertain = undefined;
+        if (this.closed) return;
+        this.apply({
+          local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" },
+          replication: {
+            error: connectionError(error, "EMBEDDED_RUNTIME", "Embedded store failed to reopen"),
+            status: "blocked",
+          },
+        });
+        return;
+      }
+      if (this.closed) return;
+      this.apply({ local: { persistence: "durable", status: "ready" } });
+      for (const watch of watches) watch.attach();
+    })().finally(() => {
+      this.reopening = undefined;
+    });
+  }
+
+  /** The client's state once any reopen in flight has finished. */
+  private async current(): Promise<ClientState> {
+    await this.reopening;
+    return await this.started;
   }
 
   private async launch(setup: LocalSetupAction | undefined): Promise<ClientState> {
@@ -908,6 +962,9 @@ export class EmbeddedClient {
           {
             terminal: (error) =>
               remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error),
+            ended: (error) => {
+              if (remoteCommitIndeterminate(error)) this.reopen();
+            },
           },
         );
       }
@@ -953,7 +1010,12 @@ export class EmbeddedClient {
   protected apply(frame: ConnectionFrame): void {
     const current = this.state.get();
     const local = frame.local ?? current.local;
-    const replication = frame.replication ?? current.replication;
+    let replication = frame.replication ?? current.replication;
+    if (this.uncertain !== undefined && frame.replication !== undefined) {
+      const { status } = frame.replication;
+      if (status === "closed" || status === "starting") replication = this.uncertain;
+      else this.uncertain = undefined;
+    }
     if (this.closed && (local.status !== "closed" || replication.status !== "closed")) return;
     const next = Object.freeze({
       local: Object.freeze(local),
@@ -977,7 +1039,7 @@ export class EmbeddedClient {
 
   private async runner(): Promise<Runner> {
     this.ensureOpen();
-    const { runner } = await this.started;
+    const { runner } = await this.current();
     return runner;
   }
 
@@ -1073,7 +1135,7 @@ export class EmbeddedClient {
   private refreshIdentity(generation: number): Promise<boolean> {
     if (this.acceptedAuthGeneration === generation) return Promise.resolve(true);
     if (this.identityRefresh?.generation === generation) return this.identityRefresh.promise;
-    const promise = this.started
+    const promise = this.current()
       .then(({ runner }) => this.refreshRunnerIdentity(runner, generation))
       .finally(() => {
         if (this.identityRefresh?.promise === promise) this.identityRefresh = undefined;
@@ -1100,7 +1162,7 @@ export class EmbeddedClient {
   }
 
   private async clearIdentity(generation: number): Promise<void> {
-    const { runner } = await this.started;
+    const { runner } = await this.current();
     if (generation !== this.authGeneration) return;
     await runner.identity.write(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
   }
@@ -1127,6 +1189,8 @@ class QueryWatch implements Watch<unknown> {
   private error: unknown;
   private readonly callbacks = new Set<() => void>();
   private subscription: Promise<StopOnUpdate> | undefined;
+  private detached = false;
+  private generation = 0;
 
   constructor(
     private readonly client: EmbeddedClient,
@@ -1135,12 +1199,7 @@ class QueryWatch implements Watch<unknown> {
   ) {}
 
   onUpdate(callback: () => void): () => void {
-    this.subscription ??= this.client
-      .subscribe(this, this.query, this.args, (value, error) => this.publish(value, error))
-      .catch((error: unknown) => {
-        this.publish(undefined, error);
-        return () => undefined;
-      });
+    this.subscription ??= this.open();
     this.callbacks.add(callback);
     let active = true;
     return () => {
@@ -1156,10 +1215,45 @@ class QueryWatch implements Watch<unknown> {
     return this.value;
   }
 
+  /**
+   * Takes the subscription off the runner that is about to close, keeping its listeners. Nothing
+   * is delivered until `attach` subscribes it on the runner the client reopened.
+   */
+  async detach(): Promise<void> {
+    const previous = this.subscription;
+    if (previous === undefined) return;
+    this.subscription = undefined;
+    this.detached = true;
+    this.generation += 1;
+    await previous.then((stop) => stop()).catch(() => undefined);
+  }
+
+  /** Subscribes a detached watch on the client's current runner. */
+  attach(): void {
+    if (!this.detached) return;
+    this.detached = false;
+    if (this.callbacks.size === 0) return;
+    this.subscription = this.open();
+  }
+
+  // Each subscription publishes under its own generation, so a runner that is closing cannot
+  // deliver a late result into the subscription that replaced it.
+  private open(): Promise<StopOnUpdate> {
+    const generation = ++this.generation;
+    const publish = (value: unknown, error: unknown) => {
+      if (generation === this.generation) this.publish(value, error);
+    };
+    return this.client.subscribe(this, this.query, this.args, publish).catch((error: unknown) => {
+      publish(undefined, error);
+      return () => undefined;
+    });
+  }
+
   /** Ends the subscription; a value that lands afterwards is not delivered. */
   stop(): void {
     const { subscription } = this;
     this.subscription = undefined;
+    this.generation += 1;
     this.callbacks.clear();
     void subscription?.then((stop) => stop());
   }

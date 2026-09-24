@@ -12,7 +12,7 @@ mod protocol;
 use std::{fs, path::PathBuf};
 
 use crate::protocol::{
-    CanonicalValue, Container, ContainerKind, Group, Manifest, Operation, Scenario,
+    fixtures, CanonicalValue, Container, ContainerKind, Group, Operation, Scenario,
 };
 
 fn corpus() -> PathBuf {
@@ -24,18 +24,12 @@ fn read(path: &str) -> Vec<u8> {
 }
 
 fn cases() -> Vec<(String, Scenario)> {
-    let manifest = Manifest::decode_json(&read("manifest.json")).expect("valid manifest");
-    assert!(
-        !manifest.cases.is_empty(),
-        "a corpus with no cases would make this differential vacuous"
-    );
-    manifest
-        .cases
-        .iter()
-        .map(|file| {
-            let scenario = Scenario::decode_json(&read(&file.path))
-                .unwrap_or_else(|error| panic!("invalid case {}: {error}", file.path));
-            (file.path.clone(), scenario)
+    fixtures("cases")
+        .into_iter()
+        .map(|path| {
+            let scenario = Scenario::decode_json(&read(&path))
+                .unwrap_or_else(|error| panic!("invalid case {path}: {error}"));
+            (path, scenario)
         })
         .collect()
 }

@@ -11,6 +11,8 @@ import { shape } from "../testkit/wire";
 import { queryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
+import { Summary } from "../../src/merge/summary";
+import { ACTOR, frame, operationId } from "../testkit/merge/requirement";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
 import { errorMessage } from "../../src/lib/error";
@@ -1222,6 +1224,10 @@ describe("server surface", () => {
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
     schemaDefinition: EmbeddedSchema = schema,
     merge?: Record<string, string[]>,
+    registered?: (embedded: ReturnType<typeof defineEmbedded>) => {
+      readonly mutation: Parameters<typeof fn.invoke>[0];
+      readonly args: Record<string, unknown>;
+    },
   ) => {
     const commit = protocol("commit");
     const replayComponent = componentApi({
@@ -1339,12 +1345,18 @@ describe("server surface", () => {
       },
     };
     const embedded = defineEmbedded({ component: replayComponent, schema: schemaDefinition });
-    const bump = embedded.replicated.mutation({
+    const target = registered?.(embedded) ?? {
+      mutation: embedded.replicated.mutation({
+        args: {},
+        ...(merge === undefined ? {} : { merge }),
+        handler: forged<(ctx: unknown) => Promise<unknown>>(handler),
+      }),
       args: {},
-      ...(merge === undefined ? {} : { merge }),
-      handler: forged<(ctx: unknown) => Promise<unknown>>(handler),
+    };
+    const result = await fn.invoke(target.mutation, ctx, {
+      ...target.args,
+      embeddedReplay: envelope,
     });
-    const result = await fn.invoke(bump, ctx, { embeddedReplay: envelope });
     return { result, patches, commits, materializes, rowId };
   };
 
@@ -1485,6 +1497,90 @@ describe("server surface", () => {
         new Uint8Array(effect.payload),
       );
     }
+  });
+
+  describe("a doc field's apply authorizes by the summary of the bytes it forwards", () => {
+    const encoder = new TextEncoder();
+    const update = frame(
+      ACTOR,
+      0n,
+      [],
+      [
+        { type: "containerCreate", kind: 5 },
+        {
+          type: "mapAssign",
+          address: null,
+          key: encoder.encode("body"),
+          value: { kind: "container", operationId: operationId(ACTOR, 0n, 0) },
+        },
+        {
+          type: "textInsert",
+          address: operationId(ACTOR, 0n, 0),
+          after: null,
+          text: encoder.encode("hi"),
+        },
+      ],
+    ).bytes;
+    const rowId = "roots:1";
+    const row = { _id: rowId, _creationTime: 1, owner: "o", doc: {}, text: "", count: 0, set: [] };
+    const replay = async (
+      authorize: (summary: Summary | undefined) => void,
+      bytes: Uint8Array = update,
+    ) => {
+      const seen: Array<Summary | undefined> = [];
+      const effect = await opaqueApplyEffect("roots", rowId, "doc", "doc", bytes);
+      const run = replayHarness(
+        [effect],
+        async () => null,
+        null,
+        [row],
+        [],
+        [],
+        opaqueRootSchema,
+        undefined,
+        (embedded) => ({
+          mutation: embedded.replicated.doc(forged<never>("roots"), "doc", {
+            authorize: (_ctx, _id, summary) => {
+              seen.push(summary);
+              authorize(summary);
+            },
+          }).docApply,
+          args: { id: rowId, update: bytes.slice().buffer },
+        }),
+      );
+      return { run, seen };
+    };
+
+    test("the summary it reads is the summary of the payload it commits", async () => {
+      const { run, seen } = await replay(() => undefined);
+      const { commits } = await run;
+      const committed = at(commits, 0, "request", "merge", 0, "payload");
+      expect(seen).toEqual([Summary.decode(bytes(committed))]);
+      expect(seen[0]?.containers.map(({ kind }) => kind)).toEqual(["map", "text"]);
+    });
+
+    test("a rule over the summary refuses before anything is committed", async () => {
+      const { run } = await replay((summary) => {
+        if (summary?.containers.some(({ kind }) => kind === "text")) throw new Error("no text");
+      });
+      await expect(run).rejects.toThrow("no text");
+    });
+
+    test("bytes with no bounded canonical summary never reach the rule", async () => {
+      const { run, seen } = await replay(() => undefined, Uint8Array.of(0, 0, 0, 9, 1, 2, 3));
+      await expect(run).rejects.toThrow("not a bounded canonical field update");
+      expect(seen).toEqual([]);
+    });
+
+    test("a client can pass the update, never a summary", () => {
+      const embedded = defineEmbedded({ component, schema: opaqueRootSchema });
+      const { docApply } = embedded.replicated.doc(forged<never>("roots"), "doc", {
+        authorize: () => undefined,
+      });
+      expect(Object.keys(fields(at(fn.args(docApply), "value")))).toEqual(
+        expect.not.arrayContaining(["summary"]),
+      );
+    });
   });
 
   test("materializes one row once for every read in a mutation transaction", async () => {
@@ -2746,6 +2842,39 @@ describe("server surface", () => {
         invokePush(embedded, ctx, mutationPushRequest("documents:write", {})),
       ).resolves.toEqual(settlement);
     }
+  });
+
+  test("returns the stored settlement when a retried failure is already settled", async () => {
+    const commit = protocol("commit");
+    const pushComponent = componentApi({
+      protocol: { commit, installation: {}, pull: componentPullReference },
+    });
+    const embedded = defineEmbedded({ component: pushComponent, schema });
+    const stored = {
+      mutationId: "mutation-1",
+      outcome: "conflict",
+      error: { code: "EMBEDDED_CONFLICT", reason: "witness" },
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      revisions: [],
+      merge: [],
+      authoritative: [],
+    };
+    const ctx = {
+      auth: { getUserIdentity: async () => null },
+      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
+      runMutation: async (reference: unknown) => {
+        if (reference === commit) {
+          throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement: stored });
+        }
+        throw new Error("the replay failed again");
+      },
+    };
+
+    await expect(
+      invokePush(embedded, ctx, mutationPushRequest("documents:write", {})),
+    ).resolves.toEqual(stored);
   });
 
   test("bounds a rejection reason and drops an empty one before committing it", async () => {

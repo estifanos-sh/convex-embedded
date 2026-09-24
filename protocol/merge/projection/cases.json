@@ -49,13 +49,14 @@
     },
     {
       "type": "generatedTree",
-      "name": "deep tree topology projects without consuming owner depth",
+      "name": "a deep tree renders to the field's depth and no deeper",
       "depth": 2048,
       "operationsPerGroup": 256,
       "expected": {
         "rootId": "generated:1:0",
-        "leafId": "generated:8:255",
-        "leafValue": "2047"
+        "leafId": "generated:1:6",
+        "leafValue": "6",
+        "renderedDepth": 7
       }
     }
   ]

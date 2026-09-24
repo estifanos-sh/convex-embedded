@@ -1,3 +1,4 @@
+use super::project::InertReason;
 use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
 use crate::{MergeFieldKind, StorageError};
 use merge::{
@@ -43,6 +44,14 @@ pub(crate) enum MergeValue {
 pub(crate) struct MergeObjectEntry {
     pub(crate) key: String,
     pub(crate) value: MergeValue,
+}
+
+/// One operation of the field that renders nothing, and why.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MergeReadInertEntry {
+    operation_id: MergeToken,
+    reason: InertReason,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -189,6 +198,13 @@ struct IdentityArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeArgs {
+    from: MergeToken,
+    to: MergeToken,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PositionCaptureArgs {
     index: String,
@@ -285,6 +301,12 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeMaterializedReadResult, StorageError> {
         let (kind, address, method, args) = request.into_parts()?;
         match (kind, method.as_str()) {
+            (_, "inert.list") => {
+                let args = decode_args::<ListArgs>(args)?;
+                MergeMaterializedReadResult::encode(
+                    &self.inert_list(&address, args.pagination_opts)?,
+                )
+            }
             (_, "activity") => {
                 decode_args::<EmptyArgs>(args)?;
                 let activity = self.activity(&address)?.map(|activity| match activity {
@@ -313,6 +335,14 @@ impl<'a> MergeMaterializedReader<'a> {
                 let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
                 MergeMaterializedReadResult::encode(&self.set_has(&address, &value)?)
             }
+            (ContainerKind::Set, "get") => {
+                let args = decode_args::<ValueArgs>(args)?;
+                let value = self.with_engine(|engine| self.input_value(engine, args.value))?;
+                let entry = self.set_get(&address, &value)?.map(|(operation_id, value)| {
+                    serde_json::json!({ "operationId": operation_id, "value": value })
+                });
+                MergeMaterializedReadResult::encode(&entry)
+            }
             (ContainerKind::Set, "list") => {
                 let args = decode_args::<ListArgs>(args)?;
                 MergeMaterializedReadResult::encode(&self.set_list(&address, args.pagination_opts)?)
@@ -336,6 +366,14 @@ impl<'a> MergeMaterializedReader<'a> {
                     args.position.as_ref(),
                     args.pagination_opts,
                 )?)
+            }
+            (ContainerKind::Sequence, "range") => {
+                let args = decode_args::<RangeArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.sequence_range(&address, &args)?)
+            }
+            (ContainerKind::Text, "range") => {
+                let args = decode_args::<RangeArgs>(args)?;
+                MergeMaterializedReadResult::encode(&self.text_range(&address, &args)?)
             }
             (ContainerKind::Tree, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
@@ -444,11 +482,35 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<bool, StorageError> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Set)?;
-            Ok(engine
+            engine
                 .materialized()
-                .set(container)
+                .set_contains(container, value)
+                .ok_or_else(|| read_error("set is not active"))
+        })
+    }
+
+    /// The member with the live add a requirement names it by, or `None` when no add is live.
+    pub(crate) fn set_get(
+        &self,
+        address: &MergeReadContainer,
+        member: &CanonicalValue,
+    ) -> Result<Option<(MergeToken, MergeValue)>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Set)?;
+            engine
+                .materialized()
+                .set_entry(container, member)
                 .ok_or_else(|| read_error("set is not active"))?
-                .contains(value))
+                .map(|entry| {
+                    Ok((
+                        self.operation_token(&required(
+                            entry.production_operation_id,
+                            &entry.operation_id,
+                        )?)?,
+                        self.value(engine, member.clone())?,
+                    ))
+                })
+                .transpose()
         })
     }
 
@@ -459,14 +521,24 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeReadPage<MergeValue>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Set)?;
-            let values = engine
-                .materialized()
-                .set(container)
-                .ok_or_else(|| read_error("set is not active"))?
-                .into_iter()
-                .map(|value| self.value(engine, value))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.page(&format!("{selector}:set.list"), values, pagination)
+            let materialized = engine.materialized();
+            let (length, _) = materialized
+                .set_page(container, 0, 0)
+                .ok_or_else(|| read_error("set is not active"))?;
+            self.window(
+                &format!("{selector}:set.list"),
+                length,
+                pagination,
+                |offset, limit| {
+                    let (_, values) = materialized
+                        .set_page(container, offset, limit)
+                        .ok_or_else(|| read_error("set is not active"))?;
+                    Ok(values
+                        .into_iter()
+                        .map(|value| self.value(engine, value))
+                        .collect())
+                },
+            )
         })
     }
 
@@ -479,13 +551,48 @@ impl<'a> MergeMaterializedReader<'a> {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Map)?;
             engine
                 .materialized()
-                .map(container)
+                .map_entry(container, key)
                 .ok_or_else(|| read_error("map is not active"))?
-                .into_iter()
-                .find(|entry| entry.key == key)
                 .map(|entry| self.map_entry(engine, entry).and_then(checked_result))
                 .transpose()
         })
+    }
+
+    /// Every inert operation of the field, a page at a time. Only the root names the field.
+    pub(crate) fn inert_list(
+        &self,
+        address: &MergeReadContainer,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadInertEntry>, StorageError> {
+        let MergeReadContainer::Root { .. } = address else {
+            return Err(read_error(
+                "inert operations are listed for the field's root",
+            ));
+        };
+        let entries = self
+            .field
+            .inert(self.root_kind)?
+            .into_iter()
+            .map(|(raw_identity, reason)| {
+                let bytes = IdentityTokenValue {
+                    kind: IdentityKind::Operation,
+                    field_lineage_key: self.scope.lineage_key,
+                    epoch: self.scope.epoch,
+                    raw_identity,
+                }
+                .encode()
+                .map_err(read_error)?
+                .to_vec();
+                Ok(MergeReadInertEntry {
+                    operation_id: MergeToken {
+                        key: IdentityTokenValue::key(&bytes),
+                        bytes,
+                    },
+                    reason,
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        self.page("root:inert.list", entries, pagination)
     }
 
     pub(crate) fn map_list(
@@ -495,14 +602,24 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeReadPage<MergeReadMapEntry>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Map)?;
-            let entries = engine
-                .materialized()
-                .map(container)
-                .ok_or_else(|| read_error("map is not active"))?
-                .into_iter()
-                .map(|entry| self.map_entry(engine, entry))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.page(&format!("{selector}:map.list"), entries, pagination)
+            let materialized = engine.materialized();
+            let (length, _) = materialized
+                .map_page(container, 0, 0)
+                .ok_or_else(|| read_error("map is not active"))?;
+            self.window(
+                &format!("{selector}:map.list"),
+                length,
+                pagination,
+                |offset, limit| {
+                    let (_, entries) = materialized
+                        .map_page(container, offset, limit)
+                        .ok_or_else(|| read_error("map is not active"))?;
+                    Ok(entries
+                        .into_iter()
+                        .map(|entry| self.map_entry(engine, entry))
+                        .collect())
+                },
+            )
         })
     }
 
@@ -517,12 +634,14 @@ impl<'a> MergeMaterializedReader<'a> {
         let wanted = wanted.map_err(read_error)?;
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
+            let element = engine
+                .names()
+                .operation(wanted.operation().as_bytes())
+                .unwrap_or_default();
             engine
                 .materialized()
-                .sequence(container)
+                .sequence_entry(container, element)
                 .ok_or_else(|| read_error("sequence is not active"))?
-                .into_iter()
-                .find(|entry| entry.production_element_id.as_ref() == Some(&wanted))
                 .map(|entry| self.sequence_entry(engine, entry).and_then(checked_result))
                 .transpose()
         })
@@ -546,20 +665,96 @@ impl<'a> MergeMaterializedReader<'a> {
                 PositionKind::Sequence,
                 position,
             )?;
-            let entries = engine
-                .materialized()
-                .sequence(container)
-                .ok_or_else(|| read_error("sequence is not active"))?
-                .into_iter()
-                .skip(start)
-                .map(|entry| self.sequence_entry(engine, entry))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.page(
+            let materialized = engine.materialized();
+            let (total, _) = materialized
+                .sequence_page(container, 0, 0)
+                .ok_or_else(|| read_error("sequence is not active"))?;
+            self.window(
                 &format!("{selector}:sequence.list:{position_selector}"),
-                entries,
+                total.saturating_sub(start),
                 pagination,
+                |offset, limit| {
+                    let (_, entries) = materialized
+                        .sequence_page(container, start + offset, limit)
+                        .ok_or_else(|| read_error("sequence is not active"))?;
+                    Ok(entries
+                        .into_iter()
+                        .map(|entry| self.sequence_entry(engine, entry))
+                        .collect())
+                },
             )
         })
+    }
+
+    /// The placements of the elements between two captured positions, in order: what a range
+    /// requirement observes. More than a page of members is refused rather than cut short.
+    fn sequence_range(
+        &self,
+        address: &MergeReadContainer,
+        range: &RangeArgs,
+    ) -> Result<Vec<MergeToken>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Sequence)?;
+            let (start, end) =
+                self.range_bounds(engine, address, container, PositionKind::Sequence, range)?;
+            engine
+                .materialized()
+                .sequence_page(container, start, end - start)
+                .ok_or_else(|| read_error("sequence is not active"))?
+                .1
+                .into_iter()
+                .map(|entry| {
+                    self.token(
+                        IdentityKind::Position,
+                        required(entry.production_position_id, &entry.position_id)?.operation(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The scalars shown between two captured positions, in order.
+    fn text_range(
+        &self,
+        address: &MergeReadContainer,
+        range: &RangeArgs,
+    ) -> Result<Vec<MergeReadScalarId>, StorageError> {
+        self.with_engine(|engine| {
+            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
+            let (start, end) =
+                self.range_bounds(engine, address, container, PositionKind::Text, range)?;
+            let scalars = engine
+                .materialized()
+                .text(container)
+                .ok_or_else(|| read_error("text is not active"))?;
+            scalars[start..end]
+                .iter()
+                .map(|scalar| {
+                    self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)
+                })
+                .collect()
+        })
+    }
+
+    fn range_bounds(
+        &self,
+        engine: &Engine,
+        address: &MergeReadContainer,
+        container: &str,
+        kind: PositionKind,
+        range: &RangeArgs,
+    ) -> Result<(usize, usize), StorageError> {
+        let at = |token| {
+            self.position_start(engine, address, container, (None, None), kind, Some(token))
+        };
+        let (start, end) = (at(&range.from)?, at(&range.to)?);
+        if start > end {
+            return Err(read_error("range boundaries are reversed"));
+        }
+        if end - start > merge::MAX_RANGE_MEMBERS {
+            return Err(read_error("range exceeds its member bound"));
+        }
+        Ok((start, end))
     }
 
     pub(crate) fn tree_get(
@@ -577,7 +772,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("tree is not active"))?;
             tree.get(&wanted)
                 .map(|entry| {
-                    self.tree_entry(engine, entry.clone())
+                    self.tree_entry(engine, entry.into_owned())
                         .and_then(checked_result)
                 })
                 .transpose()
@@ -639,7 +834,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 offset,
                 pagination.num_items,
                 tree.list(parent_name.as_deref(), start.saturating_add(offset))
-                    .map(|entry| self.tree_entry(engine, entry.clone())),
+                    .map(|entry| self.tree_entry(engine, entry.into_owned())),
             )
         })
     }
@@ -860,11 +1055,17 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<PositionAnchor, StorageError> {
         match position_kind {
             PositionKind::Sequence => {
-                let entries = engine
-                    .materialized()
-                    .sequence(container)
+                let materialized = engine.materialized();
+                let (length, _) = materialized
+                    .sequence_page(container, 0, 0)
                     .ok_or_else(|| read_error("sequence is not active"))?;
-                capture_anchor(&entries, index, affinity, |entry| {
+                capture_anchor(length, index, affinity, |at| {
+                    let (_, page) = materialized
+                        .sequence_page(container, at, 1)
+                        .ok_or_else(|| read_error("sequence is not active"))?;
+                    let entry = page
+                        .first()
+                        .ok_or_else(|| read_error("position capture index is invalid"))?;
                     let id = required(entry.production_position_id, &entry.position_id)?;
                     Ok(PositionAnchor::Position(*id.operation().as_bytes()))
                 })
@@ -874,7 +1075,8 @@ impl<'a> MergeMaterializedReader<'a> {
                     .materialized()
                     .plain_text(container)
                     .ok_or_else(|| read_error("text is not active"))?;
-                capture_anchor(&entries, index, affinity, |entry| {
+                capture_anchor(entries.len(), index, affinity, |at| {
+                    let entry = &entries[at];
                     let id = required(entry.production_scalar_id, &entry.scalar_id)?;
                     let mut bytes = [0; 27];
                     bytes[..25].copy_from_slice(id.operation_id.as_bytes());
@@ -899,7 +1101,8 @@ impl<'a> MergeMaterializedReader<'a> {
                     .into_iter()
                     .filter(|entry| entry.production_parent_node_id.as_ref() == parent_id)
                     .collect::<Vec<_>>();
-                capture_anchor(&entries, index, affinity, |entry| {
+                capture_anchor(entries.len(), index, affinity, |at| {
+                    let entry = &entries[at];
                     let id = required(entry.production_position_id, &entry.position_id)?;
                     Ok(PositionAnchor::Position(*id.operation().as_bytes()))
                 })
@@ -1233,17 +1436,31 @@ impl<'a> MergeMaterializedReader<'a> {
         values: Vec<T>,
         pagination: MergeReadPagination,
     ) -> Result<MergeReadPage<T>, StorageError> {
+        self.window(selector, values.len(), pagination, |offset, _| {
+            Ok(values.into_iter().skip(offset).map(Ok).collect())
+        })
+    }
+
+    /// A page over `length` items where `fetch` yields only the `limit` items from `offset`, so a
+    /// container is never cloned whole to return one page of it.
+    fn window<T: BindingResult>(
+        &self,
+        selector: &str,
+        length: usize,
+        pagination: MergeReadPagination,
+        fetch: impl FnOnce(usize, usize) -> Result<Vec<Result<T, StorageError>>, StorageError>,
+    ) -> Result<MergeReadPage<T>, StorageError> {
         if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
             return Err(read_error("page item bound is invalid"));
         }
-        let length = values.len();
         let offset = self.page_offset(selector, pagination.cursor, length)?;
+        let items = fetch(offset, pagination.num_items)?;
         self.page_from(
             selector,
             length,
             offset,
             pagination.num_items,
-            values.into_iter().skip(offset).map(Ok),
+            items.into_iter(),
         )
     }
 
@@ -1411,6 +1628,14 @@ impl BindingResult for MergeValue {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+impl BindingResult for MergeReadInertEntry {
+    fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
+        push_identity(output, &self.operation_id, 25)?;
+        output.push(self.reason as u8);
         Ok(())
     }
 }
@@ -1615,22 +1840,24 @@ fn capture_affinity(value: &str) -> Result<PositionAffinity, StorageError> {
     }
 }
 
-fn capture_anchor<T>(
-    entries: &[T],
+/// The anchor a capture at `index` names in an order of `length` entries, reading only the one
+/// entry beside the gap.
+fn capture_anchor(
+    length: usize,
     index: u64,
     affinity: PositionAffinity,
-    anchor: impl FnOnce(&T) -> Result<PositionAnchor, StorageError>,
+    anchor: impl FnOnce(usize) -> Result<PositionAnchor, StorageError>,
 ) -> Result<PositionAnchor, StorageError> {
     let index =
         usize::try_from(index).map_err(|_| read_error("position capture index is invalid"))?;
-    if index > entries.len() {
+    if index > length {
         return Err(read_error("position capture index is invalid"));
     }
     match affinity {
         PositionAffinity::Left if index == 0 => Ok(PositionAnchor::Start),
-        PositionAffinity::Left => anchor(&entries[index - 1]),
-        PositionAffinity::Right if index == entries.len() => Ok(PositionAnchor::End),
-        PositionAffinity::Right => anchor(&entries[index]),
+        PositionAffinity::Left => anchor(index - 1),
+        PositionAffinity::Right if index == length => Ok(PositionAnchor::End),
+        PositionAffinity::Right => anchor(index),
     }
 }
 

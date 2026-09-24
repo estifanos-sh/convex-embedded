@@ -18,6 +18,10 @@ type Empty = Record<never, never>;
 type Paged = { paginationOpts: binding.PaginationOpts };
 type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: binding.Position<S, K> };
 type Capture = { index: bigint; affinity: "left" | "right" };
+type Range<S, K extends "sequence" | "text"> = {
+  from: binding.Position<S, K>;
+  to: binding.Position<S, K>;
+};
 type Activity = "active" | "dormant" | null;
 type TextScalar<S> = { id: binding.ScalarId<S>; value: string };
 type TextMark<S> = {
@@ -32,6 +36,7 @@ interface Kinds<S> {
   cell: { get: Read<Empty, binding.CellEntry<S, Value<S>> | null> };
   count: { get: Read<Empty, bigint> };
   set: {
+    get: Read<{ value: Value<S> }, binding.SetEntry<S, Value<S>> | null>;
     has: Read<{ value: Value<S> }, boolean>;
     list: Read<Paged, binding.Page<Value<S>>>;
   };
@@ -43,6 +48,7 @@ interface Kinds<S> {
     get: Read<{ id: binding.ElementId<S> }, binding.SequenceEntry<S, Value<S>> | null>;
     list: Read<Paged & Placed<S, "sequence">, binding.Page<binding.SequenceEntry<S, Value<S>>>>;
     "position.capture": Read<Capture, binding.Position<S, "sequence">>;
+    range: Read<Range<S, "sequence">, readonly binding.Identity<S, "position:sequence">[]>;
   };
   tree: {
     get: Read<{ id: binding.NodeId<S> }, binding.TreeEntry<S, Value<S>> | null>;
@@ -60,12 +66,14 @@ interface Kinds<S> {
     list: Read<Paged & Placed<S, "text">, binding.Page<TextRun<S>>>;
     "position.capture": Read<Capture, binding.Position<S, "text">>;
     "mark.list": Read<{ scalarId: binding.ScalarSelector<S> } & Paged, binding.Page<TextMark<S>>>;
+    range: Read<Range<S, "text">, readonly binding.ScalarId<S>[]>;
   };
 }
-interface Common {
+interface Common<S> {
   activity: Read<Empty, Activity>;
+  "inert.list": Read<Paged, binding.Page<binding.InertEntry<S>>>;
 }
-type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common;
+type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
 export type Args<S, K extends ContainerKind, M extends Method<K>> =
   Methods<S, K>[M] extends Read<infer A, unknown> ? A : never;
@@ -501,13 +509,34 @@ export const Changes = {
   },
 };
 
+const INERT_REASON_LIST: readonly binding.InertReason[] = [
+  "unknownReference",
+  "ownershipCycle",
+  "limitExceeded",
+  "targetNotLive",
+  "structuralIdentityNotLive",
+  "treeCycle",
+];
+const INERT_REASONS: ReadonlyMap<string, binding.InertReason> = new Map(
+  INERT_REASON_LIST.map((reason) => [reason, reason]),
+);
+const inertEntry = <S>(input: unknown): binding.InertEntry<S> => {
+  const object = fields(input, "inert entry");
+  const reason = string(object.reason, "inert reason");
+  return Object.freeze({
+    operationId: Identity.decode<S, "operation">(object.operationId),
+    reason: INERT_REASONS.get(reason) ?? invalid("inert reason"),
+  });
+};
+
 const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> } } => {
-  const shared = { activity };
+  const shared = { activity, "inert.list": page(inertEntry<S>) };
   const position = { "position.capture": Identity.decode<S, never> };
   return {
     cell: { get: nullable(cellEntry<S>), ...shared },
     count: { get: (input) => integer(input, "count"), ...shared },
     set: {
+      get: nullable(cellEntry<S>),
       has: (input) => boolean(input, "membership"),
       list: page(FieldValue.decode<S>),
       ...shared,
@@ -516,6 +545,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
     sequence: {
       get: nullable(sequenceEntry<S>),
       list: page(sequenceEntry<S>),
+      range: list((input) => Identity.decode<S, "position:sequence">(input), "range members"),
       ...position,
       ...shared,
     },
@@ -530,6 +560,7 @@ const results = <S>(): { [K in ContainerKind]: { [M in Method<K>]: Decoder<Resul
       list: page(textRun<S>),
       ...position,
       "mark.list": page(textMark<S>),
+      range: list((input) => ScalarId.decode<S>(input), "range members"),
       ...shared,
     },
   };
@@ -561,6 +592,9 @@ const argument = (name: string, value: unknown): Json => {
       return record(value)?.scalarOffset === undefined
         ? Identity.encode(value)
         : { ...Identity.encode(value), ...selector(value) };
+    case "from":
+    case "to":
+      return Identity.encode(value);
     case "position":
     case "parentNodeId":
       return value === null ? null : Identity.encode(value);

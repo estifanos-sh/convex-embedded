@@ -262,7 +262,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         .catch(async (error: unknown) => {
           const failure = replayFailureOf(error, false);
           if (!failure) throw error;
-          throw replayFailure(failure.code, failure.targets, failure.reason);
+          throw replayFailure(failure.code, failure.targets, failure.reason, failure.refusal);
         });
       return withCarriedEffectRows(replay.merge, committed);
     },

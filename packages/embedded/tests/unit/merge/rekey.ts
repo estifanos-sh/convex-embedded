@@ -44,11 +44,11 @@ function checkpoint(frames: Uint8Array[]): Uint8Array<ArrayBuffer> {
 }
 
 test("a rekeyed checkpoint imports at the new epoch with the heights the origin placed", () => {
-  const first = frame(3n, 1, 1n, []);
-  const second = frame(3n, 2, 1n, [{ actor: actor(1), counter: 1n, height: 1n }]);
-  const third = frame(3n, 1, 2n, [
-    { actor: actor(1), counter: 1n, height: 1n },
-    { actor: actor(2), counter: 1n, height: 2n },
+  const first = frame(3n, 1, 0n, []);
+  const second = frame(3n, 2, 0n, [{ actor: actor(1), counter: 0n, height: 1n }]);
+  const third = frame(3n, 1, 1n, [
+    { actor: actor(1), counter: 0n, height: 1n },
+    { actor: actor(2), counter: 0n, height: 2n },
   ]);
   const origin = new FieldEngine();
   origin.import(checkpoint([first, second, third]).buffer);
@@ -57,7 +57,9 @@ test("a rekeyed checkpoint imports at the new epoch with the heights the origin 
   const restored = new FieldEngine();
   restored.import(carried.buffer);
 
-  expect(restored.groupHeights()).toEqual(origin.groupHeights());
+  const heights = (engine: FieldEngine) =>
+    engine.groupHeights().map(({ groupId, height }) => ({ groupId, height }));
+  expect(heights(restored)).toEqual(heights(origin));
   const clock = (engine: FieldEngine): { epoch: string; root: string } => {
     const { epoch, root } = JSON.parse(new TextDecoder().decode(engine.exportClock()));
     return { epoch, root };

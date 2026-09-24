@@ -12,10 +12,9 @@
 //! guard over published contexts, which is component-side; here both the author and the resolver
 //! are the same local engine, so what the root has to identify is which applied set the author saw.
 
-use std::{
-    cell::OnceCell,
-    collections::{BTreeMap, HashMap},
-};
+use std::cell::OnceCell;
+
+use imbl::{HashMap, OrdMap};
 
 use crate::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
 
@@ -24,6 +23,9 @@ use crate::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, Causal
 pub(super) struct Context {
     /// The author had applied exactly what this engine has applied.
     pub(super) prefix_closed: bool,
+    /// How many groups the clock had applied when this was resolved: a sibling promoted since
+    /// invalidates the full-prefix shortcut.
+    pub(super) applied: usize,
     /// The greatest terminal height among the leaves.
     pub(super) maximum_height: u64,
 }
@@ -31,7 +33,7 @@ pub(super) struct Context {
 #[derive(Clone)]
 pub(super) struct ContextClock {
     scope: CausalScope,
-    leaves: BTreeMap<[u8; 16], ActorClockLeaf>,
+    leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
     /// Derived from `leaves` when first asked for: a root is 129 hashes, and a clock that only
@@ -50,7 +52,7 @@ impl ContextClock {
         };
         Self {
             scope,
-            leaves: BTreeMap::new(),
+            leaves: OrdMap::new(),
             heights: HashMap::new(),
             root: OnceCell::new(),
             usable: true,
@@ -73,7 +75,7 @@ impl ContextClock {
         if !self.usable {
             return None;
         }
-        let mut leaves = BTreeMap::new();
+        let mut leaves = OrdMap::new();
         for leaf in claimed {
             if self.heights.get(&(leaf.actor, leaf.through_counter)) != Some(&leaf.terminal_height)
                 || leaves.insert(leaf.actor, *leaf).is_some()
@@ -94,6 +96,7 @@ impl ContextClock {
         }
         Some(Context {
             prefix_closed,
+            applied: self.heights.len(),
             maximum_height: leaves
                 .values()
                 .map(|leaf| leaf.terminal_height)
@@ -142,7 +145,7 @@ pub fn empty_context_root(epoch: u64) -> [u8; 32] {
     ContextClock::new(epoch).current_root()
 }
 
-fn digest(scope: &CausalScope, leaves: &BTreeMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {
+fn digest(scope: &CausalScope, leaves: &OrdMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {
     let leaves: Vec<ActorClockLeaf> = leaves.values().copied().collect();
     let clock = actor_clock_root(&leaves).expect("a map keyed by actor cannot repeat one");
     context_digest(scope, &clock)

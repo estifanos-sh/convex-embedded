@@ -115,6 +115,26 @@ export interface MapEntry<S, V> {
   operationId: OperationId<S>;
   value: V;
 }
+/** Why an operation of a field renders nothing; `field.inert.list` names each one. */
+export type InertReason =
+  | "unknownReference"
+  | "ownershipCycle"
+  | "limitExceeded"
+  | "targetNotLive"
+  | "structuralIdentityNotLive"
+  | "treeCycle";
+/**
+ * One operation of a field that renders nothing, and why. For a reference the render could not
+ * follow, `operationId` is the operation the reference names; for an edit whose container a
+ * concurrent group retired, or a tree operation that holds no place, it is that operation. A
+ * `treeCycle` entry is a placement the cycle law discarded; its node still renders elsewhere.
+ *
+ * @typeParam S The field scope.
+ */
+export interface InertEntry<S> {
+  readonly operationId: OperationId<S>;
+  readonly reason: InertReason;
+}
 /**
  * Materialized value and winning operation for one cell.
  *
@@ -122,6 +142,127 @@ export interface MapEntry<S, V> {
  * @typeParam V The materialized value type.
  */
 export interface CellEntry<S, V> {
+  operationId: OperationId<S>;
+  value: V;
+}
+/**
+ * What one read established about a cell, a map key, a set member, or the placement of a tree node
+ * or a sequence element: the contribution that held it, or `null` when nothing did. A plan requires
+ * it with `group.require(observation, "operation")`, so the group is admitted only while that exact
+ * contribution still holds the slot.
+ *
+ * @typeParam S The field scope.
+ */
+export type Observation<S> = PointObservation<S> | RangeObservation<S>;
+/** An observation of one slot, required by `"operation"`. @typeParam S The field scope. */
+export type PointObservation<S> =
+  | CellObservation<S>
+  | MapObservation<S>
+  | SetObservation<S>
+  | TreeObservation<S>
+  | SequenceObservation<S>;
+/**
+ * An observation of every member between two captured positions, required by `"members"`: the
+ * group is admitted only while exactly those members, in that order, sit between the two gaps. An
+ * insertion landing between them, or a member retracted, moved out, moved in, or reordered, breaks
+ * it; an edit outside either gap does not.
+ *
+ * @typeParam S The field scope.
+ */
+export type RangeObservation<S> = SequenceRangeObservation<S> | TextRangeObservation<S>;
+/** An observed cell. @typeParam S The field scope. */
+export interface CellObservation<S> {
+  readonly kind: "cell";
+  /** The observed cell; `null` is the field's root. */
+  readonly target: ContainerRef<S, "cell"> | null;
+  readonly operationId: OperationId<S> | null;
+}
+/** An observed map key. @typeParam S The field scope. */
+export interface MapObservation<S> {
+  readonly kind: "map";
+  /** The observed map; `null` is the field's root. */
+  readonly target: ContainerRef<S, "map"> | null;
+  readonly key: string;
+  readonly operationId: OperationId<S> | null;
+}
+/** An observed set member. @typeParam S The field scope. */
+export interface SetObservation<S> {
+  readonly kind: "set";
+  /** The observed set; `null` is the field's root. */
+  readonly target: ContainerRef<S, "set"> | null;
+  readonly member: FieldValue<S>;
+  /** One live add of the member; the requirement holds while that add stays live. */
+  readonly operationId: OperationId<S> | null;
+}
+/** An observed tree node. @typeParam S The field scope. */
+export interface TreeObservation<S> {
+  readonly kind: "tree";
+  /** The observed tree; `null` is the field's root. */
+  readonly target: ContainerRef<S, "tree"> | null;
+  readonly node: NodeId<S>;
+  /** The placement positioning the node, as a read reports it; `null` when it is absent. */
+  readonly positionId: Identity<S, "position:tree"> | null;
+}
+/** An observed sequence element. @typeParam S The field scope. */
+export interface SequenceObservation<S> {
+  readonly kind: "sequence";
+  /** The observed sequence; `null` is the field's root. */
+  readonly target: ContainerRef<S, "sequence"> | null;
+  readonly element: ElementId<S>;
+  /** The placement positioning the element, as a read reports it; `null` when it is absent. */
+  readonly positionId: Identity<S, "position:sequence"> | null;
+}
+/** An observed range of a sequence. @typeParam S The field scope. */
+export interface SequenceRangeObservation<S> {
+  readonly kind: "sequenceRange";
+  /** The observed sequence; `null` is the field's root. */
+  readonly target: ContainerRef<S, "sequence"> | null;
+  readonly from: Position<S, "sequence">;
+  readonly to: Position<S, "sequence">;
+  /** The placements of the elements between the two gaps, in order. */
+  readonly members: readonly Identity<S, "position:sequence">[];
+}
+/** An observed range of a text. @typeParam S The field scope. */
+export interface TextRangeObservation<S> {
+  readonly kind: "textRange";
+  /** The observed text; `null` is the field's root. */
+  readonly target: ContainerRef<S, "text"> | null;
+  readonly from: Position<S, "text">;
+  readonly to: Position<S, "text">;
+  /** The scalars shown between the two gaps, in order. */
+  readonly members: readonly ScalarId<S>[];
+}
+/**
+ * The slot `field.observation.get` reads: a cell, one key of a map, one member of a set, one node
+ * of a tree, one element of a sequence, or the members of a sequence or text between two captured
+ * positions. `null` is the root. A range holds at most a page, sixty-four members; a wider range
+ * is refused when observed rather than cut short.
+ */
+export type ObservationSelector<S> =
+  | { readonly cell: ContainerRef<S, "cell"> | null }
+  | { readonly map: ContainerRef<S, "map"> | null; readonly key: string }
+  | { readonly set: ContainerRef<S, "set"> | null; readonly member: FieldValue<S> }
+  | { readonly tree: ContainerRef<S, "tree"> | null; readonly node: NodeId<S> }
+  | { readonly sequence: ContainerRef<S, "sequence"> | null; readonly element: ElementId<S> }
+  | {
+      readonly sequence: ContainerRef<S, "sequence"> | null;
+      readonly range: {
+        readonly from: Position<S, "sequence">;
+        readonly to: Position<S, "sequence">;
+      };
+    }
+  | {
+      readonly text: ContainerRef<S, "text"> | null;
+      readonly range: { readonly from: Position<S, "text">; readonly to: Position<S, "text"> };
+    };
+/**
+ * A present set member with the live add a requirement names it by: the least by operation bytes,
+ * so every replica holding the same adds names the same one.
+ *
+ * @typeParam S The field scope.
+ * @typeParam V The materialized value type.
+ */
+export interface SetEntry<S, V> {
   operationId: OperationId<S>;
   value: V;
 }

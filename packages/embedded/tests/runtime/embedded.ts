@@ -1214,6 +1214,87 @@ describe("runtime", () => {
     ]);
   });
 
+  test.each([
+    { mode: "ignore", observed: [] },
+    { mode: "get", observed: ["title"] },
+    { mode: "has", observed: ["title"] },
+    { mode: "descriptor", observed: ["title"] },
+    { mode: "row", observed: ["body", "title"] },
+    { mode: "nested", observed: ["body", "title"] },
+  ] as const)("frozen row snapshots preserve $mode merge reads", async ({ mode, observed }) => {
+    const mergeSchema = defineSchema({
+      docs: defineTable({ body: e.text(), title: e.text(), label: v.string() }),
+    });
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
+    const docs = {
+      seed: mergeMutation({
+        args: {},
+        handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title", label: "plain" }),
+      }),
+      read: mergeMutation({
+        args: { id: v.id("docs") },
+        handler: async (ctx, { id }) => {
+          const document = await ctx.db.get(id);
+          if (document === null) throw new Error("missing document");
+          switch (mode) {
+            case "ignore":
+              return document.label;
+            case "get":
+              return document.title;
+            case "has":
+              return "title" in document;
+            case "descriptor":
+              return Object.getOwnPropertyDescriptor(document, "title") !== undefined;
+            case "row":
+              return document;
+            case "nested":
+              return Object.freeze({ rows: Object.freeze([document]) });
+          }
+        },
+      }),
+    };
+    const store = new FakeStorage();
+    const runner = new LocalRunner({ docs }, store, embedded(mergeSchema).store);
+    const id = text(await runner.mutation("docs:seed", {}));
+    Value.freeze(await store.doc.read("docs", id));
+    store.setMergeCursor("docs", id, "body", "body:1");
+    store.setMergeCursor("docs", id, "title", "title:1");
+    const mutationId = `mutation:frozen-merge-read:${mode}`;
+    await store.mutation.write({ args: "test", mutationId, name: "docs:read" });
+    const result = await runner.mutation(
+      "docs:read",
+      { id },
+      {
+        mutationIsFresh: true,
+        mutationId,
+        pushCall: { fn: "documents:read", rngSeed: mutationId },
+      },
+    );
+    const point = rows(at(store.pushEnvelopes.at(-1), "reads")).find(
+      (read) => at(read, "kind") === "point",
+    );
+    expect(at(point, "merge")).toEqual(
+      observed.map((field) => ({ field, epoch: 0, cursor: `${field}:1` })),
+    );
+    expect(structuredClone(result)).toEqual(result);
+    const channel = new MessageChannel();
+    const received = new Promise((resolve) => {
+      channel.port2.onmessage = (event) => resolve(event.data);
+    });
+    channel.port1.postMessage(result);
+    expect(await received).toEqual(result);
+    channel.port1.close();
+    channel.port2.close();
+    if (mode === "row") {
+      expect(Object.isFrozen(result)).toBe(true);
+    } else if (mode === "nested") {
+      expect(Object.isFrozen(result)).toBe(true);
+      expect(Object.isFrozen(at(result, "rows"))).toBe(true);
+      expect(Object.isFrozen(at(result, "rows", 0))).toBe(true);
+    }
+  });
+
   test("seeds every entropy source from one stream on the local push path", async () => {
     const entropySchema = defineSchema({ notes: defineTable({ body: v.string() }) });
     type EntropyModel = DataModelFromSchemaDefinition<typeof entropySchema>;

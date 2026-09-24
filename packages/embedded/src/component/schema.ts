@@ -96,7 +96,29 @@ export default defineSchema({
     groupId: v.string(),
     effectId: v.string(),
     height: v.int64(),
-  }).index("by_fieldid_and_epoch_and_groupid", ["fieldId", "epoch", "groupId"]),
+    /** Its effect's place in the log; absent for a group a restore placed before every effect. */
+    appendCursor: v.optional(v.commitTs()),
+    /**
+     * What admission reads of each operation — type and the structure it names, never a value —
+     * so judging a group that names this one reads this row rather than its effect's payload.
+     */
+    operations: v.optional(
+      v.array(
+        v.object({
+          type: v.string(),
+          containerId: v.optional(v.string()),
+          kind: v.optional(v.string()),
+          parentNodeId: v.optional(v.union(v.string(), v.null())),
+          scalars: v.optional(v.number()),
+          depth: v.optional(v.number()),
+        }),
+      ),
+    ),
+    /** The hex SHA-256 of the group's frame, so a replay compares bytes without reading them. */
+    digest: v.optional(v.string()),
+  })
+    .index("by_fieldid_and_epoch_and_groupid", ["fieldId", "epoch", "groupId"])
+    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor"]),
 
   checkpoints: defineTable({
     fieldId: v.id("fields"),

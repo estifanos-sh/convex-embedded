@@ -134,7 +134,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               replayId: string;
               replicaId: string;
               runtime: {
-                contractId: "sha256:2f79e8b2f69ed90d266ac381cd00af567f44570eff8b56675d8411c0c99d35d7";
+                contractId: "sha256:2cf00d215c2af643b9c5f9dfae84796f5d361b261396c4789bc6d638c6bfb8cf";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -209,7 +209,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:2f79e8b2f69ed90d266ac381cd00af567f44570eff8b56675d8411c0c99d35d7";
+                contractId: "sha256:2cf00d215c2af643b9c5f9dfae84796f5d361b261396c4789bc6d638c6bfb8cf";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -232,10 +232,50 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     uploads: Array<{ ordinal: number; url: string }>;
                   }
                 | {
-                    error: {
-                      code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
-                      reason?: string;
-                    };
+                    error:
+                      | {
+                          code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+                          reason?: string;
+                        }
+                      | {
+                          code: "EMBEDDED_INADMISSIBLE";
+                          refusal:
+                            | "actorChain"
+                            | "actorMismatch"
+                            | "authorTreeCycle"
+                            | "containerKindMismatch"
+                            | "contextMismatch"
+                            | "crossActorVisibility"
+                            | "crossContainerReference"
+                            | "declaredLengthMismatch"
+                            | "dependencyCycle"
+                            | "duplicateIdentity"
+                            | "emptyGroup"
+                            | "foreignEpoch"
+                            | "intentMismatch"
+                            | "invalidTextMarkRange"
+                            | "invalidUtf8"
+                            | "limitExceeded"
+                            | "mixedVisibilityGroup"
+                            | "nonCanonical"
+                            | "noncausalReference"
+                            | "ownerNotUnique"
+                            | "ownershipCycle"
+                            | "referenceKindMismatch"
+                            | "requirementNotHeld"
+                            | "scalarOffsetOverflow"
+                            | "scalarOutOfRange"
+                            | "selfDependency"
+                            | "structuralIdentityNotLive"
+                            | "targetNotLive"
+                            | "trailingBytes"
+                            | "truncated"
+                            | "unadmitted"
+                            | "unknownDependency"
+                            | "unknownReference"
+                            | "unknownTag"
+                            | "zeroActor";
+                        };
                     inserts: Array<{
                       id: string;
                       ordinal: number;
@@ -336,10 +376,50 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          error: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
-            reason?: string;
-          };
+          error:
+            | {
+                code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+                reason?: string;
+              }
+            | {
+                code: "EMBEDDED_INADMISSIBLE";
+                refusal:
+                  | "actorChain"
+                  | "actorMismatch"
+                  | "authorTreeCycle"
+                  | "containerKindMismatch"
+                  | "contextMismatch"
+                  | "crossActorVisibility"
+                  | "crossContainerReference"
+                  | "declaredLengthMismatch"
+                  | "dependencyCycle"
+                  | "duplicateIdentity"
+                  | "emptyGroup"
+                  | "foreignEpoch"
+                  | "intentMismatch"
+                  | "invalidTextMarkRange"
+                  | "invalidUtf8"
+                  | "limitExceeded"
+                  | "mixedVisibilityGroup"
+                  | "nonCanonical"
+                  | "noncausalReference"
+                  | "ownerNotUnique"
+                  | "ownershipCycle"
+                  | "referenceKindMismatch"
+                  | "requirementNotHeld"
+                  | "scalarOffsetOverflow"
+                  | "scalarOutOfRange"
+                  | "selfDependency"
+                  | "structuralIdentityNotLive"
+                  | "targetNotLive"
+                  | "trailingBytes"
+                  | "truncated"
+                  | "unadmitted"
+                  | "unknownDependency"
+                  | "unknownReference"
+                  | "unknownTag"
+                  | "zeroActor";
+              };
           inserts: Array<{ id: string; ordinal: number; table: string }>;
           merge: Array<{
             effectId: string;
@@ -420,7 +500,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:2f79e8b2f69ed90d266ac381cd00af567f44570eff8b56675d8411c0c99d35d7";
+          contractId: "sha256:2cf00d215c2af643b9c5f9dfae84796f5d361b261396c4789bc6d638c6bfb8cf";
           moduleGraphHash: string;
           schemaHash: string;
         };

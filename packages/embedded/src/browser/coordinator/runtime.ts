@@ -81,6 +81,7 @@ export class Coordinator {
   private control: Peer | undefined;
   private inbox: Peer | undefined;
   private promotion: Promise<void> | undefined;
+  private reopening: Promise<void> | undefined;
   private closing: Promise<void> | undefined;
   private closeRequestId: number | undefined;
 
@@ -450,7 +451,9 @@ export class Coordinator {
         await leader.close();
         return;
       }
-      this.state = { kind: "leader", leader };
+      const current = leader;
+      this.state = { kind: "leader", leader: current };
+      runtime.reopen = () => this.reopen(current);
       this.control?.send({ op: "lead", term });
       leader.attach(this.runner);
       this.started(runtime.runner.local.configured);
@@ -472,6 +475,29 @@ export class Coordinator {
     } finally {
       if (this.state.kind !== "leader") this.promotion = undefined;
     }
+  }
+
+  /**
+   * Replaces a leader whose store could not report a page commit's outcome. Closing it fences its
+   * term; the promotion that follows reopens the same storage path under a higher durable fence,
+   * resolves the page against its receipt, and replays the requests and watches the page holds.
+   * A reopen that fails ends the runtime the way an abandoned store does; nothing is deleted.
+   */
+  private reopen(leader: Leader): void {
+    if (this.closing || this.reopening !== undefined) return;
+    if (this.state.kind !== "leader" || this.state.leader !== leader) return;
+    this.reopening = (async () => {
+      this.state = { kind: "promoting" };
+      this.promotion = undefined;
+      await leader.close();
+      await this.promote();
+    })()
+      .catch((error: unknown) =>
+        this.dead(error instanceof Error ? error : new Error(String(error))),
+      )
+      .finally(() => {
+        this.reopening = undefined;
+      });
   }
 
   private dead(error: Error): void {

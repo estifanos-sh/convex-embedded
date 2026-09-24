@@ -757,9 +757,14 @@ impl PullLane {
         };
         let subscription = pending.subscription.clone();
         let future = match pending.write {
-            RemoteWrite::Page(page, receipt) => session
-                .store
-                .queue_write(move |store| store.remote().page().receipt().write(&page, &receipt)),
+            RemoteWrite::Page(page, receipt) => session.store.queue_write(move |store| {
+                store
+                    .remote()
+                    .page()
+                    .attempt()
+                    .write(&page.subscription, &receipt.page_id)?;
+                store.remote().page().receipt().write(&page, &receipt)
+            }),
             RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
                 store.remote().subscription().delete(&subscription, now_ms)
             }),

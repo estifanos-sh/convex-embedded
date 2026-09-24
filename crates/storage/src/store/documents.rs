@@ -707,7 +707,7 @@ impl Txn<'_> {
         let bytes = restore_carried(bytes, epoch)?;
         let hash = hex(&Sha256::digest(&bytes));
         let mut doc = MergeField::default();
-        doc.admit_checkpoint(&bytes)?;
+        doc.admit_checkpoint(restore.kind, &bytes)?;
         let checkpoint = crate::types::MergeCheckpoint {
             table: restore.row.table.clone(),
             row_id: restore.row.document_id.clone(),

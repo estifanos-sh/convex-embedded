@@ -42,7 +42,7 @@ pub(crate) fn hydrate_field(
             ));
         }
         bytes = checkpoint.bytes.len();
-        field.admit_checkpoint(&checkpoint.bytes)?;
+        field.admit_checkpoint(manifest.kind, &checkpoint.bytes)?;
     }
 
     let mut imported_pending = false;
@@ -90,7 +90,7 @@ pub(crate) fn hydrate_field(
                 "merge hydration exceeds its byte bound".to_owned(),
             ));
         }
-        field.admit_hydrated(&effect.payload)?;
+        field.admit_hydrated(manifest.kind, &effect.payload)?;
     }
     Ok(field)
 }
@@ -131,20 +131,41 @@ fn canonical(value: &JsonValue) -> CanonicalValue {
     }
 }
 
+/// The scalars one insertion may hold: its last scalar's offset is a `u16` of at most 32,767.
+const MAX_INSERTED_SCALARS: usize = 32_768;
+
+/// A text seed as consecutive insertions of the seed group, each anchored after the last scalar of
+/// the one before, so a text longer than one insertion may hold is still one canonical seed.
+fn text_seed(text: &str) -> Vec<AuthoredOperation> {
+    let scalars: Vec<char> = text.chars().collect();
+    let mut operations = Vec::new();
+    let mut after = None;
+    for (ordinal, run) in scalars.chunks(MAX_INSERTED_SCALARS).enumerate() {
+        operations.push(AuthoredOperation::TextInsert {
+            container: None,
+            after,
+            text: run.iter().collect(),
+        });
+        let mut last = [0_u8; 27];
+        last[..16].copy_from_slice(&SEED_ACTOR);
+        last[24] = u8::try_from(ordinal).unwrap_or(u8::MAX);
+        last[25..].copy_from_slice(
+            &u16::try_from(run.len() - 1)
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
+        after = Some(last);
+    }
+    operations
+}
+
 /// The operations that seed a field with the plain value it held before it became collaborative.
 fn seed_operations(
     kind: MergeFieldKind,
     seed: &JsonValue,
 ) -> Result<Vec<AuthoredOperation>, StorageError> {
     Ok(match kind {
-        MergeFieldKind::Text => match seed.as_str().filter(|text| !text.is_empty()) {
-            None => Vec::new(),
-            Some(text) => vec![AuthoredOperation::TextInsert {
-                container: None,
-                after: None,
-                text: text.to_owned(),
-            }],
-        },
+        MergeFieldKind::Text => seed.as_str().map_or_else(Vec::new, text_seed),
         MergeFieldKind::Count => match seed.as_f64().filter(|value| *value != 0.0) {
             None => Vec::new(),
             Some(value) => vec![AuthoredOperation::CountAdd {
@@ -252,7 +273,6 @@ fn text_splice(
     delete: i64,
     insert: &str,
 ) -> Result<Vec<AuthoredOperation>, StorageError> {
-    let scalars = field.text_scalars()?;
     let index = usize::try_from(index).map_err(|_| StorageError::Decode {
         expected: "nonnegative text splice index",
         index: 0,
@@ -263,7 +283,9 @@ fn text_splice(
         index: 0,
         got: delete.to_string(),
     })?;
-    if index > scalars.len() || index.saturating_add(delete) > scalars.len() {
+    let anchored = usize::from(index > 0);
+    let (length, scalars) = field.text_span(index - anchored, anchored + delete)?;
+    if index > length || index.saturating_add(delete) > length {
         return Err(StorageError::Unsatisfiable(
             "text splice runs past the end of the field".to_owned(),
         ));
@@ -273,13 +295,13 @@ fn text_splice(
     if delete > 0 {
         operations.push(AuthoredOperation::TextRetract {
             container: None,
-            scalars: scalars[index..index + delete].to_vec(),
+            scalars: scalars[anchored..].to_vec(),
         });
     }
     if !insert.is_empty() {
         // Anchored to the scalar the insertion follows, so concurrent edits elsewhere in the text
         // cannot move where this one lands.
-        let after = index.checked_sub(1).map(|at| scalars[at]);
+        let after = (anchored == 1).then(|| scalars[0]);
         operations.push(AuthoredOperation::TextInsert {
             container: None,
             after,
@@ -349,7 +371,7 @@ pub(crate) fn apply_repository_intent(
             // than by this store. It is admitted as it stands: re-authoring it would mint a second
             // identity for operations that already have one, which is the divergence no merge heals.
             if let MergeOperation::FieldMerge { update } = operation {
-                field.admit_update(kind, update)?;
+                field.admit(kind, update)?;
                 return Ok(Some(update.clone()));
             }
             let operations = field_operations(field, kind, operation)?;
@@ -477,13 +499,9 @@ pub(crate) fn update_change_origin(
 ///
 /// A complete group is structurally distinct from a length-delimited container.
 pub(crate) fn update_frames(update: &[u8]) -> Result<Vec<&[u8]>, StorageError> {
-    if merge::decode_group_id(update).is_ok() {
-        return Ok(vec![update]);
-    }
-    Ok(merge::checkpoint::Checkpoint::decode(update)
-        .map_err(|error| StorageError::Unsatisfiable(format!("merge update {error}")))?
-        .frames()
-        .to_vec())
+    Ok(merge::Update::decode(update)
+        .map_err(|error| StorageError::Inadmissible(error.refusal()))?
+        .frames())
 }
 
 pub(crate) fn merge_doc_value(
@@ -554,6 +572,32 @@ mod field_tests {
 
     fn value(field: &MergeField, kind: MergeFieldKind) -> JsonValue {
         merge_doc_value(field, kind).expect("materialize field value")
+    }
+
+    #[test]
+    fn a_text_seed_longer_than_one_insertion_seeds_the_whole_text() {
+        let text: String = "é".repeat(70_000) + "end";
+        let mut field = MergeField::default();
+        let update = apply_repository_intent(
+            &mut field,
+            MergeFieldKind::Text,
+            &hex(&SEED_ACTOR),
+            0,
+            None,
+            &MergeRepositoryIntentKind::Initializer {
+                value: JsonValue::from(text.clone()),
+            },
+        )
+        .expect("seed a long text")
+        .expect("a seed writes a group");
+        assert_eq!(
+            value(&field, MergeFieldKind::Text),
+            JsonValue::from(text.clone())
+        );
+        let mut peer = MergeField::default();
+        peer.admit(MergeFieldKind::Text, &update)
+            .expect("a peer admits the seed");
+        assert_eq!(value(&peer, MergeFieldKind::Text), JsonValue::from(text));
     }
 
     #[test]
@@ -681,7 +725,9 @@ mod field_tests {
         // What a peer receiving only the pushed bytes would hold. The seed is authored under the
         // reserved actor as its own group, so a caller handed one frame cannot reconstruct it.
         let mut received = MergeField::default();
-        received.admit(&returned).expect("admit the pushed frame");
+        received
+            .admit(MergeFieldKind::Text, &returned)
+            .expect("admit the pushed frame");
         assert_eq!(
             value(&received, MergeFieldKind::Text),
             value(&authored, MergeFieldKind::Text),
@@ -792,7 +838,9 @@ mod field_tests {
         )
         .expect("apply text splice");
         let once = value(&field, MergeFieldKind::Text);
-        field.admit(&frame).expect("re-admit the field's own group");
+        field
+            .admit(MergeFieldKind::Text, &frame)
+            .expect("re-admit the field's own group");
         assert_eq!(value(&field, MergeFieldKind::Text), once);
     }
 
@@ -819,7 +867,7 @@ mod field_tests {
         .expect("author foreign group")
         .expect("foreign operation writes a group");
 
-        assert!(field.admit(&frame).is_err());
+        assert!(field.admit(MergeFieldKind::Text, &frame).is_err());
         assert_eq!(
             value(&field, MergeFieldKind::Text),
             JsonValue::from("local")
@@ -844,8 +892,11 @@ mod field_tests {
             splice(0, 0, "right"),
         )
         .expect("author on the right");
-        left.admit(&from_right).expect("merge right into left");
-        right.admit(&from_left).expect("merge left into right");
+        left.admit(MergeFieldKind::Text, &from_right)
+            .expect("merge right into left");
+        right
+            .admit(MergeFieldKind::Text, &from_left)
+            .expect("merge left into right");
         assert_eq!(
             value(&left, MergeFieldKind::Text),
             value(&right, MergeFieldKind::Text),
@@ -872,10 +923,14 @@ mod field_tests {
             splice(3, 0, "two"),
         )
         .expect("author two");
-        first.admit(&one).expect("admit one");
-        first.admit(&two).expect("admit two");
-        second.admit(&two).expect("admit two first");
-        second.admit(&one).expect("admit one second");
+        first.admit(MergeFieldKind::Text, &one).expect("admit one");
+        first.admit(MergeFieldKind::Text, &two).expect("admit two");
+        second
+            .admit(MergeFieldKind::Text, &two)
+            .expect("admit two first");
+        second
+            .admit(MergeFieldKind::Text, &one)
+            .expect("admit one second");
         assert_eq!(
             value(&first, MergeFieldKind::Text),
             value(&second, MergeFieldKind::Text)

@@ -60,7 +60,10 @@
         }
       ],
       "expected": {
-        "code": "emptyGroup"
+        "code": "emptyGroup",
+        "verdict": {
+          "refused": "emptyGroup"
+        }
       }
     },
     {
@@ -139,7 +142,10 @@
         }
       ],
       "expected": {
-        "code": "mixedVisibilityGroup"
+        "code": "mixedVisibilityGroup",
+        "verdict": {
+          "refused": "mixedVisibilityGroup"
+        }
       }
     },
     {
@@ -212,7 +218,10 @@
         }
       ],
       "expected": {
-        "code": "selfDependency"
+        "code": "selfDependency",
+        "verdict": {
+          "refused": "selfDependency"
+        }
       }
     },
     {
@@ -321,7 +330,10 @@
         }
       ],
       "expected": {
-        "code": "dependencyCycle"
+        "code": "dependencyCycle",
+        "verdict": {
+          "refused": "dependencyCycle"
+        }
       }
     },
     {
@@ -424,7 +436,10 @@
         }
       ],
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -509,7 +524,10 @@
         }
       ],
       "expected": {
-        "code": "unknownReference"
+        "code": "unknownReference",
+        "verdict": {
+          "refused": "unknownReference"
+        }
       }
     },
     {
@@ -612,7 +630,10 @@
         }
       ],
       "expected": {
-        "code": "noncausalReference"
+        "code": "noncausalReference",
+        "verdict": {
+          "refused": "noncausalReference"
+        }
       }
     }
   ]

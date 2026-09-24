@@ -17,6 +17,8 @@ interface ReplicationOptions {
   paused?: () => boolean;
   fresh?: () => boolean;
   terminal?: (error: unknown) => boolean;
+  /** Called once the loop has stopped on a terminal error, after that error was reported. */
+  ended?: (error: unknown) => void;
   lifecycle?: { active: () => void; settled: () => void };
 }
 
@@ -227,6 +229,7 @@ export class Replication {
           this.state = "stopped";
           this.frame(this.failed(error));
           this.runner.trace.close(live, error);
+          this.options.ended?.(error);
           return;
         }
         if (this.paused()) {
@@ -326,6 +329,7 @@ function tickEvents(tick: RemoteTick, live: Live): void {
       ...(settlement.outcome === "applied"
         ? {}
         : { code: settlement.code, cause: settlement.cause?.message }),
+      ...("refusal" in settlement ? { refusal: settlement.refusal } : {}),
     });
   }
 }

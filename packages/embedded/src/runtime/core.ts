@@ -1,7 +1,7 @@
 import type { Ids } from "./doc";
 import type { RuntimeStorageWriter, StoreSchema } from "../storage/types";
 import type { RunnerMode } from "../storage/setup";
-import { withEntropy } from "../lib/entropy";
+import { Entropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
 import type { UploadUrl } from "./file";
@@ -47,7 +47,6 @@ export class Core {
   readonly trace: Trace;
   readonly defer: (run: () => void) => void;
   private queued: Promise<void> | null = null;
-  private span: Promise<void> | null = null;
   // The store clock read once and advanced by the timer, so schedule times stay monotonic.
   private readonly anchor: { absolute: number; timer: number };
 
@@ -97,19 +96,11 @@ export class Core {
     return run;
   }
 
-  async entropy<T>(time: number, seed: string, run: () => T | Promise<T>): Promise<T> {
-    let release!: () => void;
-    const span = new Promise<void>((resolve) => (release = resolve));
-    this.span = span;
-    try {
-      return await withEntropy(time, seed, run);
-    } finally {
-      release();
-      if (this.span === span) this.span = null;
-    }
+  entropy<T>(time: number, seed: string, run: () => T | Promise<T>): Promise<T> {
+    return Entropy.process.run(time, seed, run);
   }
 
-  async settle(): Promise<void> {
-    while (this.span) await this.span;
+  settle(): Promise<void> {
+    return Entropy.process.settle();
   }
 }

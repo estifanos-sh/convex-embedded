@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use merge::{protocol::ContainerKind, AuthorSource, AuthorTree, RawPosition, RawScalar};
+use merge::{
+    protocol::ContainerKind, AuthorSequence, AuthorSource, AuthorText, AuthorTree, RawPosition,
+};
 
 #[derive(Default)]
 pub(crate) struct Observed {
@@ -15,13 +17,17 @@ impl AuthorSource for Observed {
         self.kinds.get(container).copied()
     }
 
-    fn scalars(&self, _: &str) -> Option<Vec<(RawScalar, bool)>> {
+    fn scalars(&self, _: &str) -> Option<AuthorText> {
         None
     }
 
-    fn sequence(&self, container: &str) -> Option<Vec<(RawPosition, RawPosition)>> {
+    fn sequence(&self, container: &str) -> Option<AuthorSequence> {
         let elements = self.sequences.get(container)?;
-        Some(elements.iter().map(|at| (*at, *at)).collect())
+        Some(AuthorSequence {
+            order: elements.clone(),
+            placements: elements.iter().map(|at| (*at, *at)).collect(),
+            current: elements.iter().map(|at| (*at, *at)).collect(),
+        })
     }
 
     fn tree(&self, _: &str) -> Option<AuthorTree> {

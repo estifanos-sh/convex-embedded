@@ -538,7 +538,7 @@ mod authoring {
     /// whole path a real frame takes: authored, encoded, decoded, then evaluated by the engine.
     #[test]
     fn a_published_container_materializes_after_a_round_trip_through_the_wire() {
-        let container = "11111111111111111111111111111111:7:0".to_owned();
+        let container = "11111111111111111111111111111111:0:0".to_owned();
         let operations = vec![
             AuthoredOperation::ContainerCreate { kind: 5 },
             AuthoredOperation::MapAssign {
@@ -550,7 +550,11 @@ mod authoring {
                 },
             },
         ];
-        let frame = encode_group(&header(), &operations).expect("encodes");
+        let first = GroupHeader {
+            counter: 0,
+            ..header()
+        };
+        let frame = encode_group(&first, &operations).expect("encodes");
         let decoded = decode_group(&frame).expect("decodes");
         // The header's context root is a placeholder no clock resolves; the round trip is about
         // ownership, so the root is taken as already verified.

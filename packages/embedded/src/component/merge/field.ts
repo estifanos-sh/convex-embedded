@@ -49,6 +49,20 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return fields.length > MAX_MERGE_FIELDS_PER_ROW ? undefined : fields;
   }
 
+  /** Whether the field holds any causal state in its epoch: a checkpoint, or one placed group. */
+  async occupied(field: Field): Promise<boolean> {
+    const [checkpoint, group] = await Promise.all([
+      this.checkpoint(field),
+      this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", field.epoch),
+        )
+        .first(),
+    ]);
+    return checkpoint !== undefined || group !== null;
+  }
+
   /** The checkpoint furthest along the field's epoch, or `undefined` before its first fold. */
   async checkpoint(field: Field): Promise<Checkpoint | undefined> {
     const [checkpoint] = await this.ctx.db
@@ -82,17 +96,19 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
    */
   async fold(
     field: Field,
-    due: (base: { checkpointBytes: number; tail: number; tailBytes: number }) => boolean = () =>
-      true,
+    due?: (base: { checkpointBytes: number; tail: number; tailBytes: number }) => boolean,
   ) {
     const checkpoint = await this.checkpoint(field);
-    const [chunks, tail] = await Promise.all([
+    const chunks = async () =>
       checkpoint === undefined
         ? []
-        : new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS),
+        : await new Blobs(this.ctx).chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS);
+    // Due-ness is decided from the checkpoint row's size, so a fold that is not due reads the tail
+    // alone; a fold that always imports reads the chunks and the tail in one round.
+    const [eager, tail] = await Promise.all([
+      due === undefined ? chunks() : undefined,
       new Effects(this.ctx).tail(field, checkpoint?.throughCursor, MAX_SOURCE_EFFECTS + 1),
     ]);
-    if (chunks === undefined) throw new Error("merge field checkpoint exceeds its bounded source.");
     if (tail.length > MAX_SOURCE_EFFECTS) {
       throw new Error("merge field tail exceeds its bounded source.");
     }
@@ -101,14 +117,18 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     const bytes = checkpointBytes + tailBytes;
     if (bytes > MAX_SOURCE_BYTES) throw new Error("merge field bytes exceed its bounded source.");
     const engine = new FieldEngine();
-    const imported = due({ checkpointBytes, tail: tail.length, tailBytes });
+    const imported = due?.({ checkpointBytes, tail: tail.length, tailBytes }) ?? true;
     if (imported) {
-      if (checkpoint !== undefined) {
-        engine.importCheckpoint(Blobs.join(chunks), checkpoint.clock);
+      const source = eager ?? (await chunks());
+      if (source === undefined) {
+        throw new Error("merge field checkpoint exceeds its bounded source.");
       }
-      for (const effect of tail) engine.import(effect.bytes);
+      if (checkpoint !== undefined) engine.importCheckpoint(Blobs.join(source), checkpoint.clock);
+      for (const effect of tail) engine.replay(effect.bytes);
     }
-    const last = tail.at(-1);
+    // An effect this transaction appended holds the commit-timestamp placeholder until commit: it
+    // is part of the field the next effect stands on, but no cursor a checkpoint may record.
+    const last = tail.findLast((effect) => typeof effect.appendCursor === "bigint");
     const through = last === undefined ? checkpoint?.throughCursor : Effects.cursor(last);
     return { engine, imported, checkpoint, tail: tail.length, bytes, through };
   }

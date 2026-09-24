@@ -266,16 +266,45 @@ impl SetState {
         json!({ "kind": "set", "values": self.values() })
     }
 
+    pub(super) fn entry(
+        &self,
+        member: &super::CanonicalValue,
+    ) -> Option<super::MaterializedSetEntry> {
+        let winner = self
+            .live
+            .get(&canonical_key(member))?
+            .iter()
+            .filter_map(|id| self.adds.get(id))
+            .min_by_key(|op| op.production_id().map(|id| *id.as_bytes()))?;
+        Some(super::MaterializedSetEntry {
+            operation_id: winner.id().to_owned(),
+            production_operation_id: winner.production_id(),
+        })
+    }
+
+    pub(super) fn contains(&self, member: &super::CanonicalValue) -> bool {
+        self.live.contains_key(&canonical_key(member))
+    }
+
     pub(super) fn values(&self) -> Vec<super::CanonicalValue> {
+        self.members().cloned().collect()
+    }
+
+    /// The count of members and the `limit` members from `offset`, cloning only those.
+    pub(super) fn page(&self, offset: usize, limit: usize) -> (usize, Vec<super::CanonicalValue>) {
+        let page = self.members().skip(offset).take(limit).cloned().collect();
+        (self.members().count(), page)
+    }
+
+    fn members(&self) -> impl Iterator<Item = &super::CanonicalValue> {
         self.live
             .values()
             .filter_map(|ids| ids.iter().next())
             .filter_map(|id| self.adds.get(id))
             .filter_map(|op| match op.operation() {
-                Operation::SetAdd { value, .. } => Some(value.clone()),
+                Operation::SetAdd { value, .. } => Some(value),
                 _ => None,
             })
-            .collect()
     }
 }
 
@@ -478,18 +507,46 @@ impl MapState {
     pub(super) fn entries(&self) -> Vec<MaterializedMapEntry> {
         self.keys
             .iter()
-            .filter_map(|(key, entry)| {
-                let (_, op) = entry.live.last_key_value()?;
-                let Operation::MapAssign { value, .. } = op.operation() else {
-                    return None;
-                };
-                Some(MaterializedMapEntry {
-                    key: key.clone(),
-                    operation_id: op.id().to_owned(),
-                    production_operation_id: op.production_id(),
-                    value: value.clone(),
-                })
-            })
+            .filter_map(|(key, entry)| map_entry(key, entry))
             .collect()
     }
+
+    /// The count of rendered keys and the `limit` entries from `offset`, cloning only those.
+    pub(super) fn page(&self, offset: usize, limit: usize) -> (usize, Vec<MaterializedMapEntry>) {
+        let rendered = || {
+            self.keys
+                .iter()
+                .filter(|(_, entry)| map_winner(entry).is_some())
+        };
+        let page = rendered()
+            .skip(offset)
+            .take(limit)
+            .filter_map(|(key, entry)| map_entry(key, entry))
+            .collect();
+        (rendered().count(), page)
+    }
+
+    pub(super) fn entry(&self, key: &str) -> Option<MaterializedMapEntry> {
+        self.keys
+            .get_key_value(key)
+            .and_then(|(key, entry)| map_entry(key, entry))
+    }
+}
+
+fn map_winner(entry: &KeyEntry) -> Option<(&OpRef, &super::CanonicalValue)> {
+    let (_, op) = entry.live.last_key_value()?;
+    let Operation::MapAssign { value, .. } = op.operation() else {
+        return None;
+    };
+    Some((op, value))
+}
+
+fn map_entry(key: &str, entry: &KeyEntry) -> Option<MaterializedMapEntry> {
+    let (op, value) = map_winner(entry)?;
+    Some(MaterializedMapEntry {
+        key: key.to_owned(),
+        operation_id: op.id().to_owned(),
+        production_operation_id: op.production_id(),
+        value: value.clone(),
+    })
 }

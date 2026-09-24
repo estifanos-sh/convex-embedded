@@ -751,6 +751,54 @@ describe("the resident actor's observer", () => {
   });
 });
 
+describe("a settlement's three decisions", () => {
+  test("an admission refusal settles rejected with its typed law, apart from a domain rejection", () => {
+    const spans: Span[] = [];
+    const state = workerState({ settled: [], spans });
+
+    state.remote.observe(
+      tick({
+        settlements: [
+          {
+            functionName: "documents:write",
+            mutationId: "refused",
+            outcome: "rejected",
+            code: "EMBEDDED_INADMISSIBLE",
+            refusal: "requirementNotHeld",
+            retainedRevisions: [],
+          },
+          {
+            functionName: "documents:write",
+            mutationId: "denied",
+            outcome: "rejected",
+            code: "EMBEDDED_REJECTED",
+            retainedRevisions: [],
+          },
+        ],
+      }),
+      0,
+    );
+
+    const events = spans.at(-1)?.events ?? [];
+    expect(events).toMatchObject([
+      {
+        attributes: {
+          mutation: "refused",
+          outcome: "rejected",
+          code: "EMBEDDED_INADMISSIBLE",
+          refusal: "requirementNotHeld",
+        },
+        name: "settled",
+      },
+      {
+        attributes: { mutation: "denied", outcome: "rejected", code: "EMBEDDED_REJECTED" },
+        name: "settled",
+      },
+    ]);
+    expect(events[1]?.attributes).not.toHaveProperty("refusal");
+  });
+});
+
 function loopRunner(): Runner {
   return new FakeRunner({
     invalidate: () => undefined,
@@ -1301,7 +1349,7 @@ describe("the browser loop over the shared remote schedule", () => {
     state.remote.stop();
   });
 
-  test("stops pulling when a remote page commit needs fresh-store recovery", async () => {
+  test("stops pulling and asks its owner to reopen when a page commit is indeterminate", async () => {
     const frames: ConnectionFrame[] = [];
     let pulls = 0;
     const state = workerState({
@@ -1311,11 +1359,14 @@ describe("the browser loop over the shared remote schedule", () => {
         throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
       },
     });
+    const reopened: unknown[] = [];
+    state.reopen = (error) => reopened.push(error);
 
     state.remote.loop();
     await vi.waitFor(() => expect(state.remote.control?.state).toBe("stopped"));
 
     expect(pulls).toBe(1);
+    expect(reopened).toHaveLength(1);
     expect(frames).toContainEqual({
       replication: {
         error: {
@@ -1433,10 +1484,12 @@ test("a restart keeps the adopted configuration, so a different one is still ref
   }
 });
 
-test("a resident actor with an indeterminate commit does not restart on the same store", async () => {
+test("a resident actor with an indeterminate commit asks its owner to reopen, not restart", async () => {
   const ingress = new RecordingIngress();
   const starts: RemoteStartOptions[] = [];
   const state = restartableState(ingress, starts);
+  const reopened: unknown[] = [];
+  state.reopen = (error) => reopened.push(error);
   fields(at(state.store, "binding")).remoteRun = async () => {
     throw new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] page commit failed");
   };
@@ -1446,6 +1499,7 @@ test("a resident actor with an indeterminate commit does not restart on the same
 
   expect(starts).toHaveLength(1);
   expect(state.remote.retrying).toBe(false);
+  expect(reopened).toHaveLength(1);
   await state.remote.close();
 });
 

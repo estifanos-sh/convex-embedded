@@ -268,6 +268,46 @@ describe("worker runner death surfacing", () => {
     });
   });
 
+  test("an indeterminate remote commit ends the generation without a lifecycle retry", async () => {
+    const worker = fakeWorker();
+    const { held, opened, runner } = runnerOver(worker, {
+      remote: { url: "https://fixture.convex.cloud" },
+    });
+    await settled();
+    worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
+    await opened;
+
+    worker.emit("message", {
+      data: {
+        frame: {
+          replication: {
+            error: {
+              code: "EMBEDDED_COMMIT_INDETERMINATE",
+              message: "the remote page may have committed",
+            },
+            status: "error",
+          },
+        },
+        op: "connection",
+      },
+    });
+    await settled();
+
+    expect(worker.terminated).toBe(true);
+    expect(held()).toBe(false);
+    await expect(runner.query("documents:read", {})).rejects.toMatchObject({
+      code: "EMBEDDED_COMMIT_INDETERMINATE",
+    });
+    runner.suspend();
+    await runner.resume();
+    await expect(runner.open(undefined)).rejects.toMatchObject({
+      code: "EMBEDDED_COMMIT_INDETERMINATE",
+    });
+    expect(worker.requests.filter((request) => request.op === "init")).toHaveLength(1);
+    expect(worker.requests.filter((request) => request.op === "close")).toHaveLength(0);
+    await runner.close();
+  });
+
   test("terminates synchronously during page teardown", async () => {
     const worker = fakeWorker();
     const { opened, runner } = runnerOver(worker);

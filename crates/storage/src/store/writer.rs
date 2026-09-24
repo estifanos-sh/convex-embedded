@@ -30,20 +30,37 @@ impl Txn<'_> {
             .transpose()
     }
 
-    /// Make the reserved writer state of a field durable, in the caller's transaction. Called
-    /// when a locally authored effect on the field is appended, so no counter a persisted effect
-    /// carries is reused after a restart.
+    /// Advance a field's writer past a locally authored group as its effect is appended, in the
+    /// caller's transaction. Reservation never advances the counter by itself: a group whose
+    /// effect never lands, because its mutation was refused or abandoned, spends no counter, so
+    /// the next group still names its predecessor and the actor chain stays unbroken.
     pub(super) fn merge_writer_state_persist(
         &self,
         at: &FieldAt<'_>,
         epoch: i64,
+        payload: &[u8],
     ) -> Result<(), StorageError> {
         let key = MergeWriterState::key(&self.identity_key.read(), at, epoch);
-        let reserved = self.store().merge_writer_reserved.lock().get(&key).cloned();
-        let Some(state) = reserved else {
+        let Some(mut state) = self.merge_writer_state_read(at, epoch)? else {
             return Ok(());
         };
-        self.write_bootstrap(&key, &state.encode())
+        let Ok(group) = merge::decode_group(payload) else {
+            return Ok(());
+        };
+        if group.actor_id != hex(&state.actor) {
+            return Ok(());
+        }
+        let counter = group
+            .counter
+            .parse::<u64>()
+            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        if state.next_counter.is_some_and(|next| next > counter) {
+            return Ok(());
+        }
+        state.next_counter = counter.checked_add(1);
+        self.write_bootstrap(&key, &state.encode())?;
+        self.merge_writer_state_stage(key, state);
+        Ok(())
     }
 
     pub(super) fn merge_writer_state_write(
@@ -100,22 +117,24 @@ impl Txn<'_> {
         kind: crate::types::MergeFieldKind,
     ) -> Result<MergeWriterReservation, StorageError> {
         let manifest = self.ensure_merge_manifest_for(at, kind)?;
-        let mut state = match self.merge_writer_state_read(at, manifest.epoch)? {
+        let state = match self.merge_writer_state_read(at, manifest.epoch)? {
             Some(state) => state,
-            None => MergeWriterState {
-                actor: MergeWriterState::actor()?,
-                next_counter: Some(0),
-            },
+            None => {
+                let state = MergeWriterState {
+                    actor: MergeWriterState::actor()?,
+                    next_counter: Some(0),
+                };
+                self.merge_writer_state_stage(
+                    MergeWriterState::key(&self.identity_key.read(), at, manifest.epoch),
+                    state.clone(),
+                );
+                state
+            }
         };
         let counter = state.next_counter.ok_or_else(|| {
             StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())
         })?;
-        state.next_counter = counter.checked_add(1);
         let actor_id = hex(&state.actor);
-        self.merge_writer_state_stage(
-            MergeWriterState::key(&self.identity_key.read(), at, manifest.epoch),
-            state,
-        );
         Ok(MergeWriterReservation {
             actor_id,
             counter,

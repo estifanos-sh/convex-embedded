@@ -1,11 +1,15 @@
 import type { PaginationOptions } from "convex/server";
+import { ConvexError } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
 import { bytesHash, hashValue } from "../lib/hash";
+import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
+import type { Frame } from "../merge/frame";
 import { Blobs } from "./blob";
 import { Effects } from "./merge/effect";
 import { FieldEngine, Update, type MergeKind } from "./merge/engine";
 import { Fields } from "./merge/field";
+import { Known } from "./merge/history";
 import schema from "./schema";
 import { MAX_MERGE_FIELDS_PER_ROW, type Doc, type MutationCtx, type QueryCtx } from "./server";
 import { read as readTime } from "./time";
@@ -133,8 +137,24 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       const prior = await fields.epoch(address);
       const epoch = field ? field.epoch + 1 : prior === undefined ? 0 : prior + 1;
       await fields.lineage(address, epoch);
-      const bytes =
-        kept.byteLength > 0 ? Update.rekey(new Uint8Array(kept), BigInt(epoch)).buffer : kept;
+      const admitted = await this.#admitted(field, kept);
+      const engine = new FieldEngine();
+      if (kept.byteLength > 0) {
+        typed(() =>
+          engine.import(Update.rekey(new Uint8Array(kept), BigInt(epoch)).buffer, link.kind),
+        );
+      }
+      const placed = engine.groupHeights();
+      if (placed.length !== admitted.size) throw inadmissible("unknownDependency");
+      for (const { groupId, height } of placed) {
+        if (admitted.get(groupId) !== height) throw inadmissible("contextMismatch");
+      }
+      // The checkpoint is the engine's own: a snapshot naming one group twice holds it once.
+      const snapshot = engine.snapshot();
+      if (kept.byteLength > 0 && snapshot === null) {
+        throw new Error("merge revision snapshot exceeds the checkpoint bound.");
+      }
+      const bytes = snapshot?.buffer ?? new ArrayBuffer(0);
       const hash = await bytesHash(bytes);
       if (field) {
         await this.ctx.db.patch("fields", field._id, {
@@ -144,8 +164,6 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
         });
         field = { ...field, epoch, detached: false };
       } else field = await fields.create(address, link.kind, epoch);
-      const engine = new FieldEngine();
-      if (bytes.byteLength > 0) engine.import(bytes);
       const blobId = await blobs.write(await Blobs.split(bytes), hash);
       if (blobId === null) throw new Error("Revision blob is unavailable.");
       await fields.checkpointWrite(field, {
@@ -178,6 +196,38 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     return await this.#value({ ...target, status: "active", parentRevId });
   }
 
+  /**
+   * The admitted height of every group `kept` holds, proven against this field's own group rows:
+   * one epoch, and each frame byte-identical to a group the field admitted there. A snapshot is
+   * carried by whoever created the revision, so its bytes alone prove nothing.
+   */
+  async #admitted(
+    field: Doc<"fields"> | null,
+    kept: ArrayBuffer,
+  ): Promise<ReadonlyMap<string, bigint>> {
+    const admitted = new Map<string, bigint>();
+    if (kept.byteLength === 0) return admitted;
+    const frames: readonly Frame[] = typed(() =>
+      Update.frames(Update.decode(new Uint8Array(kept))),
+    );
+    const epochs = new Set(frames.map((frame) => frame.epoch));
+    if (epochs.size > 1) throw inadmissible("foreignEpoch");
+    for (const frame of frames) {
+      if (field === null) throw inadmissible("unadmitted");
+      const row = await this.ctx.db
+        .query("groups")
+        .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+          q.eq("fieldId", field._id).eq("epoch", Number(frame.epoch)).eq("groupId", frame.group.id),
+        )
+        .unique();
+      // A row written before digests were recorded cannot vouch for bytes; the store is rebuilt.
+      if (row === null || row.digest === undefined) throw inadmissible("unadmitted");
+      if (row.digest !== Known.of(frame).digest) throw inadmissible("duplicateIdentity");
+      admitted.set(frame.group.id, row.height);
+    }
+    return admitted;
+  }
+
   /** Delete a retained revision and up to `numItems` rows of its snapshots. */
   async remove(
     this: Revisions<MutationCtx>,
@@ -207,7 +257,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       if (!link) return { deleted, isDone: true };
       const released = await blobs.remove(link.blobId, link._id, limit - deleted);
       deleted += released.deleted;
-      if (!released.isDone) return { deleted, isDone: false };
+      if (!released.isDone || deleted >= limit) return { deleted, isDone: false };
       await this.ctx.db.delete("snapshots", link._id);
       deleted += 1;
     }
@@ -295,5 +345,20 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
       .query("revisions")
       .withIndex("by_table_and_rowid_and_createdat", (q) => q.eq("table", table).eq("rowId", rowId))
       .order("desc");
+  }
+}
+
+function inadmissible(refusal: AdmissionCode): ConvexError<{ code: string; refusal: string }> {
+  return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
+}
+
+/** `run`'s value, with a codec or admission refusal it throws raised as a typed inadmissible one. */
+function typed<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    const code = ADMISSION_CODES.find((known) => error instanceof Refusal && known === error.code);
+    if (code === undefined) throw error;
+    throw inadmissible(code);
   }
 }

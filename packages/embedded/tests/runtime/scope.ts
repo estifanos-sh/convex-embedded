@@ -134,12 +134,24 @@ interface TurnCost {
 
 async function turnCost(
   watcherCount: number,
-  options: { hosted?: boolean } = {},
+  options: { hosted?: boolean; mapped?: boolean } = {},
 ): Promise<TurnCost> {
   const path = temporaryPath("scope");
   const { store, calls } = await openCountedStore(path);
   try {
     await store.setup(runtimeSchema);
+    if (options.mapped === true) {
+      for (let index = 0; index < watcherCount; index += 1) {
+        await store.id.write({
+          table: "messages",
+          localId: localIdForIndex("messages", index),
+          mapping: "mapped",
+          convexId: `hosted${index}`,
+          createdTime: 1,
+          updatedTime: 1,
+        });
+      }
+    }
     const { events, runner } = runnerWithEvents(store);
     const stops = Array.from({ length: watcherCount }, (_unused, index) =>
       options.hosted === true
@@ -195,15 +207,77 @@ describe("local-only watch scope", () => {
     expect(large.total).toBeLessThan(small.total * 8);
   });
 
-  test("publishes one remote scope per turn rather than one per watcher rerun", async () => {
-    const watcherCount = 32;
-    const cost = await turnCost(watcherCount, { hosted: true });
+  test("a local turn re-describes no watcher whose subscription it cannot change", async () => {
+    // Each descriptor resolves its `v.id` argument through the id map, so id reads count the
+    // descriptors formed. A local commit changes no id mapping and no identity, so a turn that
+    // reruns watchers must not re-describe the ones it left unchanged: the cost of a keystroke
+    // cannot grow with how many hosted queries are open.
+    const small = await turnCost(8, { hosted: true, mapped: true });
+    const large = await turnCost(32, { hosted: true, mapped: true });
+    expect(small.idRead).toBeLessThanOrEqual(1);
+    expect(large.idRead).toBeLessThanOrEqual(1);
+  });
 
-    // Each subscription descriptor resolves its `v.id` argument through the id map, so the id
-    // reads count the descriptors formed. A bounded number of passes over the watchers costs a
-    // small multiple of W; republishing the whole scope once per watcher rerun costs W * W.
-    expect(cost.idRead).toBeGreaterThan(0);
-    expect(cost.idRead).toBeLessThan(watcherCount * 8);
+  test("publishes a subscription once its id is mapped, whichever change follows", async () => {
+    const path = temporaryPath("scope-mapping");
+    const inner = await nativeModule().Store.open(path, undefined, undefined);
+    const published: Array<{ subscriptions: Array<{ args: { id: string } }> }> = [];
+    const remote = inner.remote();
+    Object.defineProperty(remote, "scopeWrite", {
+      configurable: true,
+      value: (json: string): Promise<void> => {
+        published.push(JSON.parse(json) as (typeof published)[number]);
+        return Promise.resolve();
+      },
+      writable: true,
+    });
+    Object.defineProperty(inner, "remote", {
+      configurable: true,
+      value: () => remote,
+      writable: true,
+    });
+    const store = new Store(new NativeStore(inner));
+    const ids = () => published.at(-1)?.subscriptions.map((entry) => entry.args.id) ?? [];
+    const map = (convexId: string) =>
+      store.id.write({
+        table: "messages",
+        localId: localIdForIndex("messages", 0),
+        mapping: "mapped",
+        convexId,
+        createdTime: 1,
+        updatedTime: 1,
+      });
+    try {
+      await store.setup(runtimeSchema);
+      const { runner } = runnerWithEvents(store);
+      const stop = runner.watch(
+        countFor,
+        { channel: "c0", id: localIdForIndex("messages", 0) },
+        () => undefined,
+        () => undefined,
+        { remoteScope: () => true },
+      );
+      const calls = new Map<string, number>();
+      await drain(calls);
+      expect(ids()).toEqual([]);
+
+      // A push acknowledgement maps the id without any change reaching the watchers; the next
+      // local turn must still carry the subscription to the deployment.
+      await map("hosted0");
+      await runner.mutation(send, { channel: "c0", body: "after-ack" });
+      for (let attempt = 0; attempt < 50 && ids().length === 0; attempt += 1) await tick();
+      expect(ids()).toEqual(["hosted0"]);
+
+      // A remote change may remap an id already published; the scope follows it.
+      await map("hosted1");
+      runner.invalidate(["messages"], "remote");
+      for (let attempt = 0; attempt < 50 && ids()[0] !== "hosted1"; attempt += 1) await tick();
+      expect(ids()).toEqual(["hosted1"]);
+      stop();
+    } finally {
+      await store.close();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+    }
   });
 
   test("replays the same scope after an actor start while a publish is in flight", async () => {

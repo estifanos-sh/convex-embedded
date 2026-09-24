@@ -3,13 +3,13 @@ use crate::sql;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
     count, remote_cursor_key_encode, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
-    OriginKind, RemoteMember, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
-    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
-    RowHead, StorageError, Txn, Value, REMOTE_PUSH_ENVELOPE_PREFIX,
-    REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    OriginKind, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn, Value,
+    REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
 
-scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt }
+scoped! { Remote, Cursor, Subscription, Member, Envelope, Replay, Pending, Settlement, RemoteDoc, ProjectionHead, RemotePage, PageReceipt, PageAttempt, UnresolvedAttempt }
 
 subviews!(Remote {
     cursor: Cursor,
@@ -25,7 +25,12 @@ subviews!(Remote {
 });
 
 subviews!(RemotePage {
-    receipt: PageReceipt
+    receipt: PageReceipt,
+    attempt: PageAttempt,
+});
+
+subviews!(PageAttempt {
+    unresolved: UnresolvedAttempt,
 });
 
 impl Remote<'_> {
@@ -125,6 +130,10 @@ impl Subscription<'_> {
                     sql::replication::DELETE_REMOTE_PAGE_RECEIPT,
                     vec![text_value(txn.identity_key), text_value(subscription)],
                 )?;
+                txn.driver.execute(
+                    sql::replication::DELETE_REMOTE_PAGE_ATTEMPT,
+                    vec![text_value(txn.identity_key), text_value(subscription)],
+                )?;
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted,
@@ -171,6 +180,38 @@ impl Envelope<'_> {
 }
 
 impl Txn<'_> {
+    fn page_receipt_read(
+        &self,
+        subscription: &str,
+    ) -> Result<Option<RemotePageReceipt>, StorageError> {
+        let receipt = self.driver.run_row(
+            sql::replication::READ_REMOTE_PAGE_RECEIPT,
+            vec![text_value(self.identity_key), text_value(subscription)],
+            |row| {
+                Ok(RemotePageReceipt {
+                    page_id: row.text(0)?,
+                })
+            },
+        )?;
+        if let Some(receipt) = &receipt {
+            receipt.decode().map_err(|_| {
+                StorageError::IncompatibleStore("invalid remote page receipt".to_owned())
+            })?;
+        }
+        Ok(receipt)
+    }
+
+    fn page_attempt_read(
+        &self,
+        subscription: &str,
+    ) -> Result<Option<RemotePageAttempt>, StorageError> {
+        self.driver.run_row(
+            sql::replication::READ_REMOTE_PAGE_ATTEMPT,
+            vec![text_value(self.identity_key), text_value(subscription)],
+            RemotePageAttempt::decode_row,
+        )
+    }
+
     /// The oldest `num_items` queued push envelopes, each passed through `read` as stored.
     fn push_envelopes(
         &self,
@@ -405,6 +446,28 @@ impl RemotePage<'_> {
             }
             txn.validate_remote_pull(pull)?;
             let result = txn.atomic(|| {
+                if let Some(receipt) = receipt {
+                    let attempt = txn.page_attempt_read(&pull.subscription)?.ok_or_else(|| {
+                        StorageError::Unsatisfiable(
+                            "remote page receipt has no durable attempt".to_owned(),
+                        )
+                    })?;
+                    if attempt.page_id != receipt.page_id {
+                        return Err(StorageError::Unsatisfiable(
+                            "remote page receipt does not match durable attempt".to_owned(),
+                        ));
+                    }
+                    if attempt.opened_by != txn.store().open_id {
+                        return Err(StorageError::Unsatisfiable(
+                            "remote page attempt belongs to a previous store instance".to_owned(),
+                        ));
+                    }
+                    if attempt.ready_to_repull {
+                        return Err(StorageError::Unsatisfiable(
+                            "remote page attempt requires a newly staged page".to_owned(),
+                        ));
+                    }
+                }
                 let result = txn.remote_page_write(pull)?;
                 if let Some(receipt) = receipt {
                     txn.driver.execute(
@@ -420,6 +483,10 @@ impl RemotePage<'_> {
                         sql::replication::DELETE_REMOTE_PAGE_RECEIPT,
                         vec![text_value(txn.identity_key), text_value(&pull.subscription)],
                     )?;
+                    txn.driver.execute(
+                        sql::replication::DELETE_REMOTE_PAGE_ATTEMPT,
+                        vec![text_value(txn.identity_key), text_value(&pull.subscription)],
+                    )?;
                 }
                 Ok(result)
             })?;
@@ -433,23 +500,7 @@ impl RemotePage<'_> {
 
 impl PageReceipt<'_> {
     pub fn read(&self, subscription: &str) -> Result<Option<RemotePageReceipt>, StorageError> {
-        self.store.read(|txn| {
-            let receipt = txn.driver.run_row(
-                sql::replication::READ_REMOTE_PAGE_RECEIPT,
-                vec![text_value(txn.identity_key), text_value(subscription)],
-                |row| {
-                    Ok(RemotePageReceipt {
-                        page_id: row.text(0)?,
-                    })
-                },
-            )?;
-            if let Some(receipt) = &receipt {
-                receipt.decode().map_err(|_| {
-                    StorageError::IncompatibleStore("invalid remote page receipt".to_owned())
-                })?;
-            }
-            Ok(receipt)
-        })
+        self.store.read(|txn| txn.page_receipt_read(subscription))
     }
 
     pub fn write(
@@ -458,5 +509,166 @@ impl PageReceipt<'_> {
         receipt: &RemotePageReceipt,
     ) -> Result<RemotePageWriteResult, StorageError> {
         RemotePage { store: self.store }.apply(pull, Some(receipt))
+    }
+}
+
+impl PageAttempt<'_> {
+    pub fn read(&self, subscription: &str) -> Result<Option<RemotePageAttempt>, StorageError> {
+        self.store.read(|txn| txn.page_attempt_read(subscription))
+    }
+
+    pub fn list(
+        &self,
+        after: &str,
+        num_items: usize,
+    ) -> Result<Vec<RemotePageAttempt>, StorageError> {
+        if !(1..=64).contains(&num_items) {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt list requires 1 to 64 items".to_owned(),
+            ));
+        }
+        self.store.read(|txn| {
+            let mut attempts = Vec::new();
+            txn.driver.run_rows(
+                sql::replication::READ_REMOTE_PAGE_ATTEMPTS,
+                vec![
+                    text_value(txn.identity_key),
+                    text_value(after),
+                    Value::from_i64(num_items as i64),
+                ],
+                |row| {
+                    attempts.push(RemotePageAttempt::decode_row(row)?);
+                    Ok(())
+                },
+            )?;
+            Ok(attempts)
+        })
+    }
+
+    pub fn write(
+        &self,
+        subscription: &str,
+        page_id: &str,
+    ) -> Result<RemotePageAttempt, StorageError> {
+        self.store.read(|txn| {
+            RemotePageAttempt {
+                subscription: subscription.to_owned(),
+                page_id: page_id.to_owned(),
+                previous_page_id: None,
+                opened_by: txn.store().open_id,
+                ready_to_repull: false,
+            }
+            .decode()?;
+            txn.atomic(|| {
+                let previous = txn
+                    .page_receipt_read(subscription)?
+                    .map(|receipt| receipt.page_id);
+                if let Some(existing) = txn.page_attempt_read(subscription)? {
+                    if existing.page_id == page_id {
+                        if existing.opened_by == txn.store().open_id {
+                            if !existing.ready_to_repull {
+                                return Ok(existing);
+                            }
+                        } else {
+                            return Err(StorageError::Unsatisfiable(
+                                "remote page attempt belongs to a previous store instance"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                    if previous.as_deref() != Some(existing.page_id.as_str())
+                        && !(existing.ready_to_repull
+                            && existing.opened_by == txn.store().open_id
+                            && previous == existing.previous_page_id)
+                    {
+                        return Err(StorageError::Unsatisfiable(
+                            "remote page attempt is unresolved".to_owned(),
+                        ));
+                    }
+                }
+                let attempt = RemotePageAttempt {
+                    subscription: subscription.to_owned(),
+                    page_id: page_id.to_owned(),
+                    previous_page_id: previous,
+                    opened_by: txn.store().open_id,
+                    ready_to_repull: false,
+                };
+                attempt.decode()?;
+                txn.driver.execute(
+                    sql::replication::WRITE_REMOTE_PAGE_ATTEMPT,
+                    vec![
+                        text_value(txn.identity_key),
+                        text_value(subscription),
+                        text_value(page_id),
+                        attempt
+                            .previous_page_id
+                            .as_deref()
+                            .map_or(Value::Null, text_value),
+                        Value::Blob(attempt.opened_by.to_vec()),
+                    ],
+                )?;
+                Ok(attempt)
+            })
+        })
+    }
+
+    pub fn resolve(
+        &self,
+        subscription: &str,
+    ) -> Result<Option<RemotePageAttemptResolution>, StorageError> {
+        self.store.read(|txn| {
+            txn.atomic(|| {
+                let Some(attempt) = txn.page_attempt_read(subscription)? else {
+                    return Ok(None);
+                };
+                if attempt.opened_by == txn.store().open_id {
+                    return Err(StorageError::Unsatisfiable(
+                        "remote page attempt requires a fresh store instance to resolve".to_owned(),
+                    ));
+                }
+                let receipt = txn
+                    .page_receipt_read(subscription)?
+                    .map(|receipt| receipt.page_id);
+                let resolution = if receipt.as_deref() == Some(attempt.page_id.as_str()) {
+                    RemotePageAttemptResolution::Applied
+                } else if receipt == attempt.previous_page_id {
+                    RemotePageAttemptResolution::NotApplied
+                } else {
+                    return Err(StorageError::IncompatibleStore(
+                        "remote page attempt receipt differs from both attempted and previous page"
+                            .to_owned(),
+                    ));
+                };
+                if resolution == RemotePageAttemptResolution::Applied {
+                    txn.driver.execute(
+                        sql::replication::DELETE_REMOTE_PAGE_ATTEMPT,
+                        vec![text_value(txn.identity_key), text_value(subscription)],
+                    )?;
+                } else {
+                    txn.driver.execute(
+                        sql::replication::READY_REMOTE_PAGE_ATTEMPT,
+                        vec![
+                            Value::Blob(txn.store().open_id.to_vec()),
+                            text_value(txn.identity_key),
+                            text_value(subscription),
+                        ],
+                    )?;
+                }
+                Ok(Some(resolution))
+            })
+        })
+    }
+}
+
+impl UnresolvedAttempt<'_> {
+    pub fn read(&self) -> Result<Option<RemotePageAttempt>, StorageError> {
+        self.store.read(|txn| {
+            let attempt = txn.driver.run_row(
+                sql::replication::READ_UNRESOLVED_REMOTE_PAGE_ATTEMPT,
+                vec![text_value(txn.identity_key)],
+                RemotePageAttempt::decode_row,
+            )?;
+            Ok(attempt)
+        })
     }
 }

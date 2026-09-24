@@ -59,6 +59,7 @@ impl EmbeddedStore {
         };
         let store = Self {
             instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
+            open_id: *uuid::Uuid::new_v4().as_bytes(),
             driver,
             identity_key: Guarded::new(identity_key.to_owned()),
             selector_key: selector_key.to_owned(),
@@ -84,7 +85,6 @@ impl EmbeddedStore {
             hydrated_field_staged: Guarded::new(Vec::new()),
             change_baseline_cache: Guarded::new(None),
             change_baseline_active: Guarded::new(FxHashMap::default()),
-            hydrations: std::sync::atomic::AtomicUsize::new(0),
             candidate_seed_source: Guarded::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),
         };

@@ -9,12 +9,9 @@
  */
 
 import type * as auth from "../auth.js";
-import type * as client from "../client.js";
 import type * as contract from "../contract.js";
-import type * as merge from "../merge.js";
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
-import type * as file from "../file.js";
 import type * as hosted from "../hosted.js";
 import type * as invalid from "../invalid.js";
 import type * as migrations from "../migrations.js";
@@ -34,12 +31,9 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
-  client: typeof client;
   contract: typeof contract;
-  merge: typeof merge;
   documents: typeof documents;
   embedded: typeof embedded;
-  file: typeof file;
   hosted: typeof hosted;
   invalid: typeof invalid;
   migrations: typeof migrations;

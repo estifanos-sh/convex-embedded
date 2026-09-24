@@ -98,6 +98,52 @@ fn a_pull_adopts_rows_at_a_fixed_cost_whether_cold_warm_or_changed() {
     }
 }
 
+#[test]
+#[ignore = "manual page attempt transaction comparison"]
+fn page_attempt_staging_cost_at_one_and_four_page_units() {
+    const SAMPLES: usize = 8;
+    for rows_per_page in [64, 256] {
+        for staged in [false, true] {
+            let path = tmp_path(&format!(
+                "remote-page-attempt-bench-{rows_per_page}-{staged}.db"
+            ));
+            let store =
+                EmbeddedStore::open(path.to_str().expect("utf-8 path"), "", "").expect("open");
+            store.setup(&schema()).expect("setup");
+            let started = Instant::now();
+            for index in 0..SAMPLES {
+                let mut pull = page(index, 1.0);
+                pull.members.truncate(rows_per_page);
+                pull.projections.truncate(rows_per_page);
+                if staged {
+                    let receipt = RemotePageReceipt {
+                        page_id: format!("{index:064x}"),
+                    };
+                    store
+                        .remote()
+                        .page()
+                        .attempt()
+                        .write(&pull.subscription, &receipt.page_id)
+                        .expect("stage");
+                    store
+                        .remote()
+                        .page()
+                        .receipt()
+                        .write(&pull, &receipt)
+                        .expect("apply");
+                } else {
+                    store.remote().page().write(&pull).expect("apply");
+                }
+            }
+            println!(
+                "rows_per_page={rows_per_page} staged={staged} pages={SAMPLES} transactions={} elapsed_us={}",
+                SAMPLES * if staged { 2 } else { 1 },
+                started.elapsed().as_micros()
+            );
+        }
+    }
+}
+
 mod rows {
     use std::sync::Arc;
 
@@ -259,6 +305,6 @@ fn a_page_write_leaves_the_same_rows() {
     println!("rows digest: {digest}");
     assert_eq!(
         digest,
-        "33d29b6f35a01b2492494852d9e35d319b6b1115235c82b9623d453811c8d1da"
+        "f8e00d8b310b60c53a9119a04f779997338268ed732780534ff54ab32d51a5dc"
     );
 }

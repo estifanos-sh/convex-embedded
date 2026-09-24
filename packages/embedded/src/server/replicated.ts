@@ -17,6 +17,7 @@ import {
 } from "convex/server";
 import { v, type GenericId, type GenericValidator, type PropertyValidators } from "convex/values";
 
+import { Summary } from "../merge/summary";
 import { docField, type DocFieldCapability } from "../schema/document";
 import type { MergeIntentWriter } from "../schema/field";
 import type { Embedded } from "./define";
@@ -72,7 +73,7 @@ type Builder<
 type DocAuthorize<
   DataModel extends GenericDataModel,
   Table extends TableNamesInDataModel<DataModel>,
-> = (ctx: GenericQueryCtx<DataModel>, id: GenericId<Table>) => unknown;
+> = (ctx: GenericQueryCtx<DataModel>, id: GenericId<Table>, summary?: Summary) => unknown;
 
 type EmbeddedDocFunctions<
   DataModel extends GenericDataModel,
@@ -113,7 +114,9 @@ export class Replicated<DataModel extends GenericDataModel> {
    * The two functions that serve one collaborative document field, ready to export from a
    * module: the capability query an open handle holds live, named after the field, and the
    * mutation that applies the handle's updates, named `<field>Apply`. `authorize` runs for
-   * both, against the row's plain columns, and throws to refuse.
+   * both, against the row's plain columns, and throws to refuse. On `<field>Apply` it also
+   * receives the update's {@link Summary}, decoded from the very bytes that are then forwarded,
+   * so a finer rule reads what will be admitted rather than what the client says.
    *
    * @example
    * ```ts
@@ -160,7 +163,13 @@ export class Replicated<DataModel extends GenericDataModel> {
         args: { id: v.id(table), update: v.bytes() },
         returns: v.null(),
         handler: async (ctx, args) => {
-          await authorize(ctx, args.id);
+          const summary = Summary.decode(args.update);
+          if (summary === undefined) {
+            throw new Error(
+              `${table}.${field}: the update is not a bounded canonical field update.`,
+            );
+          }
+          await authorize(ctx, args.id, summary);
           await ctx.db.field.merge(table, args.id, field, { update: args.update });
           return null;
         },

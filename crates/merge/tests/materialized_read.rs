@@ -870,15 +870,9 @@ fn assert_text_mark_list(scalars: &[merge::engine::MaterializedTextScalar], read
 
 #[test]
 fn every_registered_tree_cycle_keeps_a_real_selected_placement() {
-    let manifest: Value = serde_json::from_slice(&read("manifest.json")).expect("manifest JSON");
-    let paths = manifest["cases"].as_array().expect("case manifest");
     let mut checked = 0;
-    for path in paths {
-        let path = path["path"].as_str().expect("case path");
-        if !path.starts_with("cases/tree/") {
-            continue;
-        }
-        let scenario = Scenario::decode_json(&read(path)).expect("registered tree scenario");
+    for path in protocol::fixtures("cases/tree") {
+        let scenario = Scenario::decode_json(&read(&path)).expect("tree scenario");
         let tree_ids: Vec<_> = scenario
             .containers
             .iter()

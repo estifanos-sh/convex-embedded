@@ -1,8 +1,8 @@
 import { commitTsPlaceholder } from "../../src/runtime/value";
-import { Update } from "../../src/merge/frame";
+import { Frame, Update } from "../../src/merge/frame";
+import { Known } from "../../src/component/merge/history";
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { convexToJson, type Value } from "convex/values";
 
 /**
  * The fake engine reports what it was fed, so a materialization assertion states exactly which
@@ -16,35 +16,80 @@ const engines = vi.hoisted(() => {
   const created: string[] = [];
   /** The clock each checkpoint import was handed, `undefined` for a checkpoint folded without one. */
   const clocks: unknown[] = [];
+  /**
+   * The real engine each fake shadows, so a structural placement is judged by the product's
+   * admission: bytes a plumbing test invents never decode, and only real frames reach it.
+   */
+  const real: {
+    engine?: new () => {
+      admit: Function;
+      replay: Function;
+      import: Function;
+      groupHeights: () => unknown[];
+      snapshot: () => Uint8Array | null;
+    };
+  } = {};
   function FieldEngine() {
     created.push("field");
     let sources = 0;
     let bytes = 0;
+    const inner = real.engine === undefined ? undefined : new real.engine();
+    const shadow = (feed: () => void) => {
+      try {
+        feed();
+      } catch {
+        // A plumbing test's invented bytes are no group; the shadow holds only real frames.
+      }
+    };
+    let author = "mock";
     return {
       import(source: ArrayBuffer) {
         sources += 1;
         bytes += source.byteLength;
+        shadow(() => inner?.import(source));
+      },
+      replay(source: ArrayBuffer) {
+        sources += 1;
+        bytes += source.byteLength;
+        shadow(() => inner?.replay(source));
       },
       importCheckpoint(source: ArrayBuffer, clock: unknown) {
         clocks.push(clock);
         sources += 1;
         bytes += source.byteLength;
+        shadow(() => inner?.replay(source));
       },
       exportClock: () => EMPTY_CLOCK,
-      verify: async () => "admitted",
-      placed: () => ({ groupId: `mock:${created.length}:${sources}`, height: 1n }),
-      groupHeights: () => [],
-      snapshot: () => new Uint8Array([sources, bytes]),
+      // A placed group's id is its author's actor and a counter, as the wire spells it.
+      verify: async (request: { actorId: string }) => {
+        author = request.actorId;
+        return "admitted";
+      },
+      admit: (...args: unknown[]) => inner?.admit(...args),
+      placed: () => {
+        const groupId = `${author}:${created.length}${sources}`;
+        const known = { id: groupId, actorId: author, counter: "0", operations: [], digest: "" };
+        return { groupId, height: 1n, known };
+      },
+      groupHeights: () => inner?.groupHeights() ?? [],
+      snapshot: () => inner?.snapshot() ?? new Uint8Array([sources, bytes]),
       materialize: () => ({ sources, bytes }),
     };
   }
-  return { created, clocks, FieldEngine };
+  return { created, clocks, real, FieldEngine };
 });
 
-vi.mock("../../src/component/merge/engine", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/component/merge/engine")>()),
-  FieldEngine: engines.FieldEngine,
-}));
+vi.mock("../../src/component/merge/engine", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../src/component/merge/engine")>();
+  engines.real.engine = original.FieldEngine;
+  return {
+    ...original,
+    FieldEngine: Object.assign(engines.FieldEngine, {
+      stateless: original.FieldEngine.stateless,
+      carries: original.FieldEngine.carries,
+    }),
+  };
+});
 
 import { Fields } from "../../src/component/merge/field";
 import {
@@ -53,7 +98,6 @@ import {
   remove as revisionRemove,
   restore as revisionRestore,
 } from "../../src/component/rev";
-import schema from "../../src/component/schema";
 import type { MutationCtx } from "../../src/component/server";
 import {
   causalRead,
@@ -66,244 +110,24 @@ import {
   pull,
 } from "../../src/component/protocol";
 import { GroupAuthor } from "../testkit/merge/author";
+import { database, EMPTY_CLOCK, type Row } from "../testkit/database";
+import {
+  commitContext,
+  commitRequest,
+  transactionMeta,
+  type CommitEffect,
+} from "../testkit/commit";
 import { path } from "../testkit/component";
 import * as fn from "../testkit/registered";
-import { at, bytes as buffer, first, forged, pluck, rows as listed, text } from "../testkit/value";
+import { at, bytes as buffer, first, forged, pluck, text } from "../testkit/value";
 import { Context } from "../../src/merge/clock";
-import { unhex } from "../../src/merge/identity";
+import type { Requirement } from "../../src/merge/requirement";
+import { SEED_ACTOR, unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 
 type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
-type Row = Record<string, unknown> & { _id: string };
-type BoundOperator = "gt" | "gte" | "lt" | "lte";
-type Bound = { name: string; operator: BoundOperator; value: unknown };
-type Range = { eq: (name: string, value: unknown) => Range } & {
-  [K in BoundOperator]: (name: string, value: unknown) => Range;
-};
-// Convex sorts a missing indexed field below every present value.
-function rank(left: unknown, right: unknown) {
-  if (left === right) return 0;
-  if (left === undefined) return -1;
-  if (right === undefined) return 1;
-  if (typeof left === "bigint" && typeof right === "bigint") return left < right ? -1 : 1;
-  if (typeof left === "number" && typeof right === "number") return left < right ? -1 : 1;
-  if (typeof left === "string" && typeof right === "string") return left < right ? -1 : 1;
-  throw new Error(`rank cannot order ${typeof left} against ${typeof right}`);
-}
-
-function within(value: unknown, bound: Bound) {
-  const order = rank(value, bound.value);
-  if (bound.operator === "gt") return order > 0;
-  if (bound.operator === "gte") return order >= 0;
-  if (bound.operator === "lt") return order < 0;
-  return order <= 0;
-}
-
-// Index constraints are positional in Convex, so the fake rejects a range that skips or reorders the
-// indexed fields instead of silently ignoring the scope a handler asked for.
-function constraints(table: string, index: string, range?: (q: unknown) => unknown) {
-  const definition = listed(at(schema.tables, table, "indexes")).find(
-    (entry) => at(entry, "indexDescriptor") === index,
-  );
-  if (!definition) throw new Error(`Unknown index ${table}.${index}`);
-  const indexed = listed(at(definition, "fields")).map(text);
-  const values: Array<[string, unknown]> = [];
-  const bounds: Bound[] = [];
-  // A bound applies to the one field after the equality prefix and closes the prefix.
-  const bound = (operator: BoundOperator) => (name: string, value: unknown) => {
-    if (indexed[values.length] !== name)
-      throw new Error(`Index ${table}.${index} cannot bound ${name}.`);
-    bounds.push({ name, operator, value });
-    return q;
-  };
-  const q: Range = {
-    eq: (name, value) => {
-      if (bounds.length > 0)
-        throw new Error(`Index ${table}.${index} cannot constrain ${name} after a bound.`);
-      if (indexed[values.length] !== name)
-        throw new Error(`Index ${table}.${index} cannot constrain ${name}.`);
-      values.push([name, value]);
-      return q;
-    },
-    gt: bound("gt"),
-    gte: bound("gte"),
-    lt: bound("lt"),
-    lte: bound("lte"),
-  };
-  range?.(q);
-  return { fields: indexed, values, bounds };
-}
-
-function ordered(rows: Row[], fields: string[]) {
-  return [...rows].sort((left, right) => {
-    for (const field of fields) {
-      const order = rank(left[field], right[field]);
-      if (order !== 0) return order;
-    }
-    return 0;
-  });
-}
-
-type DatabaseOptions = {
-  beforeFieldsTake?: (rowId: string) => Promise<void> | void;
-  transactionBytes?: number;
-};
-
-const databaseTextEncoder = new TextEncoder();
-/** The clock a checkpoint folded from nothing carries, as the fake engine exports it. */
-const EMPTY_CLOCK = databaseTextEncoder.encode(
-  JSON.stringify({ epoch: "0", usable: true, root: "", leaves: [], heights: [] }),
-).buffer;
-
-function databaseRowBytes(row: Row): number {
-  const { bytes, ...metadata } = row;
-  return (
-    (bytes instanceof ArrayBuffer ? bytes.byteLength : 0) +
-    databaseTextEncoder.encode(JSON.stringify(convexToJson(forged<Value>(metadata)))).byteLength
-  );
-}
-
-function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
-  const tables = new Map<string, Row[]>();
-  for (const [table, rows] of Object.entries(seed)) {
-    tables.set(
-      table,
-      rows.map((row) => (table === "checkpoints" ? { clock: EMPTY_CLOCK, ...row } : row)),
-    );
-  }
-  const deleted: Array<{ table: string; id: string }> = [];
-  const inserted: Array<{ table: string; value: Record<string, unknown> }> = [];
-  const patched: Array<{ table: string; id: string; value: Record<string, unknown> }> = [];
-  let sequence = 0;
-  let transactionBytes = 0;
-  const queried = new Map<string, number>();
-  // Every write in one fake transaction resolves `db.vars.commitTs` to the same timestamp; a test
-  // that commits again calls `beginCommit` so the next writes land later in the log.
-  let commitTs = 1_000n;
-  const resolved = (value: Record<string, unknown>) =>
-    Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [
-        key,
-        entry === commitTsPlaceholder ? commitTs : entry,
-      ]),
-    );
-  const charge = (values: Row[]) => {
-    if (options.transactionBytes === undefined) return;
-    transactionBytes += values.reduce((total, row) => total + databaseRowBytes(row), 0);
-    if (transactionBytes > options.transactionBytes)
-      throw new Error("Simulated transaction byte limit.");
-  };
-  const rows = (table: string) => {
-    const values = tables.get(table) ?? [];
-    tables.set(table, values);
-    return values;
-  };
-  // Reads hand back copies: a Convex handler never sees a later patch through a row it already read.
-  const copy = (row?: Row) => (row ? { ...row } : null);
-  const db = {
-    get: async (tableOrId: string, id?: string) => {
-      if (id !== undefined) return copy(rows(tableOrId).find((row) => row._id === id));
-      for (const values of tables.values()) {
-        const row = values.find((value) => value._id === tableOrId);
-        if (row) return copy(row);
-      }
-      return null;
-    },
-    insert: async (table: string, value: Record<string, unknown>) => {
-      sequence += 1;
-      const _id = `${table}:${sequence}`;
-      rows(table).push({ ...resolved(value), _id, _creationTime: sequence });
-      inserted.push({ table, value });
-      return _id;
-    },
-    patch: async (table: string, id: string, value: Record<string, unknown>) => {
-      const row = rows(table).find((entry) => entry._id === id);
-      if (!row) throw new Error(`Missing ${table} row ${id}.`);
-      Object.assign(row, resolved(value));
-      patched.push({ table, id, value });
-    },
-    delete: async (table: string, id: string) => {
-      const values = rows(table);
-      const index = values.findIndex((row) => row._id === id);
-      if (index >= 0) values.splice(index, 1);
-      deleted.push({ table, id });
-    },
-    query: (table: string) => ({
-      withIndex: (index: string, range?: (q: unknown) => unknown) => {
-        queried.set(table, (queried.get(table) ?? 0) + 1);
-        const { fields, values, bounds } = constraints(table, index, range);
-        const matched = ordered(
-          rows(table).filter(
-            (row) =>
-              values.every(([name, value]) => row[name] === value) &&
-              bounds.every((entry) => within(row[entry.name], entry)),
-          ),
-          fields,
-        );
-        let selection = matched;
-        const page = {
-          order: (direction: string) => {
-            selection = direction === "desc" ? [...matched].reverse() : matched;
-            return page;
-          },
-          take: async (limit: number) => {
-            if (
-              table === "fields" &&
-              index === "by_table_and_rowid_and_field" &&
-              typeof values[1]?.[1] === "string"
-            ) {
-              await options.beforeFieldsTake?.(values[1][1]);
-            }
-            const page = selection.slice(0, limit);
-            charge(page);
-            return page.map((row) => ({ ...row }));
-          },
-          [Symbol.asyncIterator]: async function* () {
-            for (const row of selection) {
-              charge([row]);
-              yield { ...row };
-            }
-          },
-          collect: async () => {
-            charge(selection);
-            return selection.map((row) => ({ ...row }));
-          },
-          first: async () => copy(selection[0]),
-          unique: async () => {
-            if (selection.length > 1) throw new Error(`Multiple ${table} rows matched ${index}.`);
-            return copy(selection[0]);
-          },
-        };
-        return page;
-      },
-    }),
-  };
-  return {
-    db,
-    deleted,
-    inserted,
-    patched,
-    queries: (table: string) => queried.get(table) ?? 0,
-    beginCommit: () => {
-      commitTs += 1n;
-    },
-    commitTs: () => commitTs,
-    table: (name: string) => rows(name),
-    transaction: async <T>(run: () => Promise<T>): Promise<T> => {
-      const before = structuredClone(tables);
-      try {
-        return await run();
-      } catch (error) {
-        tables.clear();
-        for (const [name, values] of before) tables.set(name, values);
-        throw error;
-      }
-    },
-  };
-}
-
 function blobRow(blob: string | Blob): Row {
   const value = typeof blob === "string" ? { _id: blob } : blob;
   return {
@@ -448,6 +272,47 @@ describe("merge maintenance", () => {
     ).resolves.toEqual({ deleted: 0, isDone: true });
   });
 
+  test("a revision removal spends at most numItems units per call once its row is gone", async () => {
+    const bytes = new Uint8Array([1, 2, 3]).buffer;
+    const store = database({
+      revisions: [
+        {
+          _id: "revisions:1",
+          revId: "revision:1",
+          groupId: "group:1",
+          table: "documents",
+          rowId: "documents:1",
+          origin: "savepoint",
+          status: "retained",
+          deleted: false,
+          createdAt: 1,
+        },
+      ],
+      snapshots: [
+        {
+          _id: "revisionMerge:1",
+          revId: "revision:1",
+          field: "body",
+          kind: "doc",
+          blobId: "blob:1",
+        },
+      ],
+      blobs: [blobRow({ _id: "blob:1", bytes: 3, chunks: 1 })],
+      chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash: "hash:blob:1" }],
+    });
+    const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
+    const calls: Array<{ deleted: number; isDone: boolean }> = [];
+    for (let call = 0; call < 8; call += 1) {
+      const result = await fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 1 });
+      calls.push(result);
+      if (result.isDone) break;
+    }
+    expect(calls.at(-1)?.isDone).toBe(true);
+    for (const later of calls.slice(1)) expect(later.deleted).toBeLessThanOrEqual(1);
+    expect(store.table("snapshots")).toEqual([]);
+    expect(store.table("chunks")).toEqual([]);
+  });
+
   test("bounds the revision lineage walk instead of scanning every ancestor", async () => {
     const base = {
       groupId: "group:1",
@@ -534,7 +399,7 @@ describe("merge maintenance", () => {
 
   test("restore advances the field epoch and removes nothing from the superseded one", async () => {
     const kept = (
-      await structuralEffect({ effectId: "kept", actorId: "aa".repeat(16), counter: 1n, epoch: 1n })
+      await structuralEffect({ effectId: "kept", actorId: "aa".repeat(16), counter: 0n, epoch: 1n })
     ).payload;
     const bytes = checkpointOf(kept);
     const hash = await bytesHash(bytes);
@@ -576,6 +441,18 @@ describe("merge maintenance", () => {
       ],
       blobs: [{ _id: "blob:1", hash, bytes: bytes.byteLength, chunks: 1, state: "ready" }],
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash }],
+      // A restore republishes only groups the field admitted: the kept group's own admission.
+      groups: [
+        {
+          _id: "groups:1",
+          fieldId: "field:1",
+          epoch: 1,
+          groupId: `${"aa".repeat(16)}:0`,
+          effectId: "kept",
+          height: 1n,
+          digest: Known.of(Frame.decode(new Uint8Array(kept))).digest,
+        },
+      ],
     });
 
     await expect(
@@ -624,6 +501,16 @@ describe("merge maintenance", () => {
           createdAt: expect.any(Number),
           updatedAt: expect.any(Number),
         },
+      },
+      // The restored group is indexed in the new epoch, so a later restore can prove it too.
+      {
+        table: "groups",
+        value: expect.objectContaining({
+          fieldId: "field:1",
+          epoch: 2,
+          groupId: `${"aa".repeat(16)}:0`,
+          height: 1n,
+        }),
       },
     ]);
     expect(store.deleted).toEqual([]);
@@ -1069,20 +956,6 @@ function materializeBody(store: ReturnType<typeof database>) {
   return materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]);
 }
 
-const SEED_ACTOR = "73656564000000000000000000000001";
-
-type CommitEffect = {
-  effectId: string;
-  actorId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: "text" | "count" | "set" | "doc";
-  payload: ArrayBuffer;
-  hash: string;
-  intent: unknown;
-};
-
 async function commitEffect(input: {
   effectId: string;
   field: string;
@@ -1115,6 +988,7 @@ async function structuralEffect(input: {
   epoch?: bigint;
   context?: Array<{ actorId: string; counter: bigint; height: bigint }>;
   field?: string;
+  requirements?: readonly Requirement[];
 }): Promise<CommitEffect> {
   const epoch = input.epoch ?? 0n;
   const context = (input.context ?? []).map((leaf) => ({
@@ -1131,6 +1005,7 @@ async function structuralEffect(input: {
       epoch,
       authorContextRoot: unhex(new Context(context).root(epoch)),
       authorContext: context,
+      requirements: input.requirements,
     },
     "map",
   );
@@ -1148,53 +1023,6 @@ async function structuralEffect(input: {
     payload,
     hash,
     intent: { op: "merge", updateHash: hash },
-  };
-}
-
-function commitRequest(merge: CommitEffect[], witnesses: unknown[] = []) {
-  return {
-    kind: "apply",
-    replicaId: "00000000000000000000000000000001",
-    commitSeq: 1n,
-    consumedSeq: 0n,
-    replayId: "replay:1",
-    fingerprint: "fingerprint:1",
-    logicalFingerprint: "logical:1",
-    tokenHash: "token:1",
-    runtime: {
-      schemaHash: "schema:1",
-      moduleGraphHash: "modules:1",
-      contractId: CURRENT_WIRE_CONTRACT_ID,
-    },
-    verification: { kind: "ready", witnesses },
-    settlement: {
-      mutationId: "mutation:1",
-      inserts: [],
-      schedules: [],
-      uploads: [],
-      revisions: [],
-      outcome: "applied",
-      result: null,
-    },
-    changes: [],
-    merge,
-    files: [],
-  };
-}
-
-// `db.vars.commitTs` is the real unresolved placeholder a Convex mutation hands a handler, not a
-// number: a fixture that substitutes a number hides every misuse that stringifies it.
-function transactionMeta(bytesWritten: number) {
-  return {
-    getTransactionMetrics: async () => ({ bytesWritten: { remaining: bytesWritten, used: 0 } }),
-  };
-}
-
-function commitContext(store = database({})) {
-  return {
-    db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
-    meta: transactionMeta(8 * 1024 * 1024),
-    scheduler: { runAfter: async () => undefined },
   };
 }
 
@@ -1424,6 +1252,99 @@ describe("merge verification engine", () => {
     ]);
   });
 
+  test.each([
+    ["places", true],
+    ["refuses", false],
+  ] as const)(
+    "%s a structural update by its requirement, judged once on the folded field",
+    async (_verdict, holding) => {
+      const store = database({});
+      const ctx = commitContext(store);
+      const writer = "00000000000000000000000000000042";
+      await fn.invoke(commit, ctx, {
+        request: commitRequest([
+          await structuralEffect({ effectId: "effect:k0", actorId: writer, counter: 0n }),
+        ]),
+      });
+      store.beginCommit();
+      engines.created.length = 0;
+      const assigned = new Uint8Array(25);
+      assigned.set(unhex(writer));
+      const effect = await structuralEffect({
+        effectId: "effect:required",
+        actorId: "00000000000000000000000000000043",
+        counter: 0n,
+        context: [{ actorId: writer, counter: 0n, height: 1n }],
+        requirements: [
+          {
+            address: null,
+            selector: { kind: "map", key: "k0" },
+            holds: "operation",
+            operation: holding ? assigned : null,
+          },
+        ],
+      });
+      const committed = fn.invoke(commit, ctx, { request: commitRequest([effect], [], 2) });
+      if (holding) {
+        await committed;
+        expect(store.table("groups")).toHaveLength(2);
+      } else {
+        await expect(committed).rejects.toSatisfy(
+          (error: unknown) =>
+            error instanceof ConvexError &&
+            at(error.data, "code") === "EMBEDDED_INADMISSIBLE" &&
+            at(error.data, "refusal") === "requirementNotHeld",
+        );
+        expect(store.table("groups")).toHaveLength(1);
+      }
+      expect(engines.created).toEqual(["field"]);
+    },
+  );
+
+  test("replays an accepted push by its settlement after its requirement stops holding", async () => {
+    const store = database({});
+    const ctx = commitContext(store);
+    const request = commitRequest([
+      await structuralEffect({
+        effectId: "effect:replayed",
+        actorId: "00000000000000000000000000000043",
+        counter: 0n,
+        requirements: [
+          {
+            address: null,
+            selector: { kind: "map", key: "k0" },
+            holds: "operation",
+            operation: null,
+          },
+        ],
+      }),
+    ]);
+    await fn.invoke(commit, ctx, { request });
+    store.beginCommit();
+    await fn.invoke(commit, ctx, {
+      request: {
+        ...commitRequest(
+          [
+            await structuralEffect({
+              effectId: "effect:k0",
+              actorId: "00000000000000000000000000000044",
+              counter: 0n,
+            }),
+          ],
+          [],
+          2,
+        ),
+        replicaId: "00000000000000000000000000000002",
+      },
+    });
+    const replayed = await fn.invoke(commit, ctx, { request }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof ConvexError ? at(error.data, "code") : error),
+    );
+    expect(replayed).toBe("EMBEDDED_DUPLICATE");
+    expect(store.table("groups")).toHaveLength(2);
+  });
+
   test("defers a structural update standing on a group the field has not applied", async () => {
     const store = database({});
     const effect = await structuralEffect({
@@ -1439,6 +1360,40 @@ describe("merge verification engine", () => {
         error instanceof ConvexError && at(error.data, "code") === "EMBEDDED_REBASE",
     );
     expect(store.table("groups")).toEqual([]);
+  });
+
+  test("types every structural append refusal instead of describing it", async () => {
+    const actorId = "00000000000000000000000000000042";
+    const refusal = async (effect: CommitEffect) => {
+      const store = database({});
+      const error = await fn
+        .invoke(commit, commitContext(store), { request: commitRequest([effect]) })
+        .then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+      expect(store.table("groups")).toEqual([]);
+      return error instanceof ConvexError
+        ? { code: at(error.data, "code"), refusal: at(error.data, "refusal") }
+        : { thrown: String(error) };
+    };
+    const valid = await structuralEffect({ effectId: "effect:typed", actorId, counter: 0n });
+    const truncated = new Uint8Array(valid.payload).slice(0, 40).buffer;
+    expect(
+      await refusal({
+        ...valid,
+        payload: truncated,
+        hash: await bytesHash(truncated),
+        intent: { op: "merge", updateHash: await bytesHash(truncated) },
+      }),
+    ).toEqual({ code: "EMBEDDED_INADMISSIBLE", refusal: "truncated" });
+    expect(
+      await refusal({ ...valid, intent: { op: "merge", updateHash: "0".repeat(64) } }),
+    ).toEqual({ code: "EMBEDDED_INADMISSIBLE", refusal: "intentMismatch" });
+    expect(await refusal({ ...valid, actorId: "00000000000000000000000000000043" })).toEqual({
+      code: "EMBEDDED_INADMISSIBLE",
+      refusal: "actorMismatch",
+    });
   });
 
   test("refuses a structural update whose context claims a height the field did not place", async () => {
@@ -1477,7 +1432,10 @@ describe("merge verification engine", () => {
           },
         },
       }),
-    ).rejects.toThrow("context does not resolve");
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof ConvexError && at(error.data, "refusal") === "contextMismatch",
+    );
   });
 
   test("places a structural update above the groups it stands on and pages it after them", async () => {
@@ -1890,7 +1848,7 @@ describe("merge fold", () => {
         .slice(seeded)
         .map((clock) => JSON.parse(new TextDecoder().decode(buffer(clock)))),
       "the seeded checkpoint's clock was restored",
-    ).toEqual([{ epoch: "0", usable: true, root: "", leaves: [], heights: [] }]);
+    ).toEqual([{ epoch: "0", usable: true, root: "", leaves: [], withheld: [] }]);
     const stored = folded?.clock;
     expect(stored).toBeInstanceOf(ArrayBuffer);
     expect(JSON.parse(new TextDecoder().decode(buffer(stored)))).toEqual({
@@ -1898,7 +1856,7 @@ describe("merge fold", () => {
       usable: true,
       root: "",
       leaves: [],
-      heights: [],
+      withheld: [],
     });
   });
 

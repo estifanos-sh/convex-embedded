@@ -63,7 +63,7 @@ async function readBody(field: EditorField) {
         return undefined;
       }
     },
-    (value) => value !== undefined,
+    (value) => value !== undefined && value.state.tree !== null,
     "materialized editor body",
     15_000,
   );
@@ -77,14 +77,15 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
     mkdtemp(join(tmpdir(), "embedded-editor-right-")),
   ]);
   const [left, right] = await Promise.all(directories.map(openRemoteClient));
-  let id: Id<"documents"> | undefined;
+  const watches = [left, right].map((client) =>
+    client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined),
+  );
   try {
-    const created = await left.mutation(api.documents.write, {
+    await left.mutation(api.documents.write, {
       slug,
       title: "editor concurrency",
       updatedAt: readTime(),
     });
-    id = created._id;
     const [leftDocument, rightDocument] = await Promise.all(
       [left, right].map((client) =>
         waitUntil(
@@ -162,8 +163,10 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
       await Promise.all([leftField.close(), rightField.close()]);
     }
   } finally {
+    for (const stop of watches) stop();
     await Promise.all([left.close(), right.close()]);
-    if (id) await hosted.mutation(api.documents.del, { id });
+    const seeded = (await hosted.query(api.documents.read, { slug }))[0];
+    if (seeded) await hosted.mutation(api.documents.del, { id: seeded._id });
     await Promise.all(
       directories.map((directory) => rm(directory, { recursive: true, force: true })),
     );

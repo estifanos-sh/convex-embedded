@@ -129,9 +129,7 @@ const readAddress = (reader: ByteReader): Uint8Array | null => {
     return null;
   }
   if (marker !== 0x01) refuse("unknownTag");
-  const containerId = reader.take(OPERATION_ID_BYTES);
-  if (containerId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
-  return containerId;
+  return identity(reader, OPERATION_ID_BYTES);
 };
 
 /** An absent-or-present marker: anything but the two spellings is not a third meaning. */
@@ -142,7 +140,32 @@ const readOptional = <T>(reader: ByteReader, read: () => T): T | null => {
   return read();
 };
 
-const readString = (reader: ByteReader): Uint8Array => reader.take(reader.vu32());
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** Unicode scalars in UTF-8 bytes already validated: every byte that is not a continuation. */
+const scalarCount = (bytes: Uint8Array): number => {
+  let count = 0;
+  for (const byte of bytes) if ((byte & 0xc0) !== 0x80) count += 1;
+  return count;
+};
+
+/** An identity whose actor is never the reserved all-zero actor. */
+const identity = (reader: ByteReader, width: number): Uint8Array => {
+  const bytes = reader.take(width);
+  if (bytes.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
+  return bytes;
+};
+
+/** Checked as it is read, so a bad string is refused where it sits rather than by a later error. */
+const readString = (reader: ByteReader): Uint8Array => {
+  const bytes = reader.take(reader.vu32());
+  try {
+    utf8.decode(bytes);
+  } catch {
+    refuse("invalidUtf8");
+  }
+  return bytes;
+};
 
 /**
  * A nonempty list of scalar runs, each `operation || offset || count`, expanded to the scalar
@@ -164,8 +187,7 @@ const readScalarIds = (reader: ByteReader): Uint8Array[] => {
   let previous: Uint8Array | undefined;
   let previousEnd = 0;
   for (let index = 0; index < runs; index += 1) {
-    const operation = reader.take(OPERATION_ID_BYTES);
-    if (operation.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
+    const operation = identity(reader, OPERATION_ID_BYTES);
     const offset = (reader.byte() << 8) + reader.byte();
     const count = reader.vu32();
     if (count === 0) refuse("nonCanonical");
@@ -206,8 +228,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
       return { type, kind };
     }
     case "groupVisibilityAssign": {
-      const groupId = reader.take(GROUP_ID_BYTES);
-      if (groupId.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
+      const groupId = identity(reader, GROUP_ID_BYTES);
       const visible = reader.byte();
       if (visible > 0x01) refuse("nonCanonical");
       return { type, groupId, visible: visible === 0x01 };
@@ -217,7 +238,7 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
   }
 
   const address = readAddress(reader);
-  const operationId = (): Uint8Array => reader.take(OPERATION_ID_BYTES);
+  const operationId = (): Uint8Array => identity(reader, OPERATION_ID_BYTES);
 
   switch (type) {
     case "cellAssign":
@@ -243,9 +264,20 @@ const readPayload = (reader: ByteReader, type: OperationType): AuthoredOperation
     case "sequenceRetract":
       return { type, address, elementId: operationId() };
     case "textInsert": {
-      const after = readOptional(reader, () => reader.take(SCALAR_ID_BYTES));
+      const after = readOptional(reader, () => {
+        const scalar = identity(reader, SCALAR_ID_BYTES);
+        if (
+          ((scalar[OPERATION_ID_BYTES] << 8) | scalar[OPERATION_ID_BYTES + 1]) >
+          MAX_SCALAR_OFFSET
+        ) {
+          refuse("scalarOffsetOverflow");
+        }
+        return scalar;
+      });
       const text = readString(reader);
       if (text.length === 0) refuse("nonCanonical");
+      // Every scalar of an insertion must be addressable by a 16-bit offset.
+      if (scalarCount(text) > MAX_SCALAR_OFFSET + 1) refuse("limitExceeded");
       return { type, address, after, text };
     }
     case "textRetract":

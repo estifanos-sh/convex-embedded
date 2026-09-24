@@ -7,6 +7,7 @@ import {
   storageError,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
+import { connectionError } from "../../src/runtime/connection";
 
 test("preserves typed embedded codes across the browser worker boundary", () => {
   const source = new EmbeddedError(
@@ -59,4 +60,19 @@ test("recognizes only the typed remote commit uncertainty category", () => {
     ),
   ).toBe(false);
   expect(remoteCommitIndeterminate(new EmbeddedError("EMBEDDED_STORAGE"))).toBe(false);
+});
+
+test("connection frames do not promote diagnostic suffixes into terminal codes", () => {
+  expect(
+    connectionError(
+      new Error("server rejected: [convex-embedded:EMBEDDED_COMMIT_INDETERMINATE]"),
+      "EMBEDDED_REPLICATION",
+    ).code,
+  ).toBe("EMBEDDED_REPLICATION");
+  expect(
+    connectionError(
+      new Error("[convex-embedded:EMBEDDED_COMMIT_INDETERMINATE] commit failed"),
+      "EMBEDDED_REPLICATION",
+    ).code,
+  ).toBe("EMBEDDED_COMMIT_INDETERMINATE");
 });

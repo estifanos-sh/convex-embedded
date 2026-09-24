@@ -9,18 +9,20 @@
 //! that could disagree with them.
 
 use std::cell::{Ref, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
+
+use imbl::{HashSet as PersistentSet, Vector as PersistentVector};
 
 use merge::{
     decode_group, encode_group,
     protocol::{ContainerKind, Group, Operation as ProtocolOperation},
-    AuthoredOperation, Engine, GroupHeader,
+    AuthoredOperation, Engine, GroupHeader, Refusal,
 };
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::error::StorageError;
-use crate::field::project::project_container;
+use crate::field::project::{project, project_container, InertReason};
 use crate::types::MergeFieldKind;
 
 /// The reserved actor for the deterministic seed group.
@@ -110,26 +112,40 @@ impl MergeField {
         self.held_frame_matches(&group.id, frame)
     }
 
-    /// Admit one canonical frame.
+    /// Admit one update — a frame, or a container of them — into this field as `kind`.
     ///
     /// A repeat of a group already held is dropped rather than applied twice — the same group
     /// delivered twice is one contribution, and counting it twice is exactly the defect an
     /// idempotent merge exists to prevent.
-    /// Admit one canonical frame, or a container of them.
-    pub(crate) fn admit(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
-        if decode_group(bytes).is_ok() {
-            return self.admit_frame(bytes, false);
-        }
-        self.admit_container(bytes, false)
+    pub(crate) fn admit(&mut self, kind: MergeFieldKind, bytes: &[u8]) -> Result<(), StorageError> {
+        self.admit_update(kind, bytes, false)
+    }
+
+    /// Admit one frame of an update whose `later` frames follow it, so a group naming one of them
+    /// is judged as the cycle it is.
+    pub(crate) fn admit_among(
+        &mut self,
+        kind: MergeFieldKind,
+        frame: &[u8],
+        later: &[&[u8]],
+    ) -> Result<(), StorageError> {
+        let group = decode_group(frame).map_err(|error| codec(&error))?;
+        let later = later
+            .iter()
+            .filter_map(|frame| decode_group(frame).ok())
+            .map(|group| group.id)
+            .collect();
+        self.admit_frame(kind, &group, frame, false, &later)
     }
 
     /// Admit frames this replica already held — a hydration from its own store — whose context
     /// roots were verified when they were first admitted or by the deployment that folded them.
-    pub(crate) fn admit_hydrated(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
-        if decode_group(bytes).is_ok() {
-            return self.admit_frame(bytes, true);
-        }
-        self.admit_container(bytes, true)
+    pub(crate) fn admit_hydrated(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.admit_update(kind, bytes, true)
     }
 
     fn established_epoch(&self) -> Option<&str> {
@@ -139,9 +155,7 @@ impl MergeField {
     fn validate_epoch(&self, group: &Group) -> Result<(), StorageError> {
         if let Some(epoch) = self.established_epoch() {
             if group.epoch != epoch {
-                return Err(StorageError::Unsatisfiable(
-                    "CRDT group wire epoch does not match the field wire epoch".to_owned(),
-                ));
+                return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
             }
         }
         Ok(())
@@ -154,9 +168,7 @@ impl MergeField {
         if self.frames.get(index).is_some_and(|held| held == frame) {
             return Ok(true);
         }
-        Err(StorageError::Unsatisfiable(
-            "CRDT group ID was reused with different canonical bytes".to_owned(),
-        ))
+        Err(StorageError::Inadmissible(Refusal::DuplicateIdentity))
     }
 
     pub(crate) fn authoring_epoch(&self, fallback: u64) -> Result<u64, StorageError> {
@@ -167,32 +179,100 @@ impl MergeField {
         })
     }
 
-    fn admit_frame(&mut self, frame: &[u8], trusted: bool) -> Result<(), StorageError> {
-        let group = decode_group(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
-        })?;
-        self.validate_epoch(&group)?;
+    /// One update, all of it or none: a later frame refused leaves no earlier frame of the same
+    /// update held.
+    fn admit_update(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+        trusted: bool,
+    ) -> Result<(), StorageError> {
+        let update = merge::Update::decode(bytes).map_err(|error| codec(&error))?;
+        let frames = update.frames();
+        let groups = frames
+            .iter()
+            .map(|frame| decode_group(frame).map_err(|error| codec(&error)))
+            .collect::<Result<Vec<_>, _>>()?;
+        if groups.windows(2).any(|pair| pair[0].epoch != pair[1].epoch) {
+            return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
+        }
+        if let [group] = groups.as_slice() {
+            return self.admit_frame(kind, group, frames[0], trusted, &HashSet::new());
+        }
+        let held = self.groups.len();
+        if held > 0 {
+            self.materialized(kind)?;
+        }
+        let engine = self
+            .engine
+            .borrow()
+            .as_ref()
+            .map(|(_, engine)| engine.clone());
+        for (at, group) in groups.iter().enumerate() {
+            let later: HashSet<String> = groups[at + 1..]
+                .iter()
+                .map(|later| later.id.clone())
+                .collect();
+            if let Err(error) = self.admit_frame(kind, group, frames[at], trusted, &later) {
+                self.truncate(held);
+                if let Some(engine) = engine {
+                    *self.engine.borrow_mut() = Some((kind, engine));
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget every group held at or after `held`, as a refused update leaves the field.
+    fn truncate(&mut self, held: usize) {
+        for group in self.groups.drain(held..) {
+            self.delivered.remove(&group.id);
+            if let (Some(counters), Ok(counter)) =
+                (&mut self.counters, group.counter.parse::<u64>())
+            {
+                if let Some(held) = counters.get_mut(&group.actor_id) {
+                    held.retain(|at| *at != counter);
+                }
+            }
+        }
+        self.frames.truncate(held);
+        self.unverified.get_mut().retain(|at| *at < held);
+        *self.history.get_mut() = None;
+    }
+
+    fn admit_frame(
+        &mut self,
+        kind: MergeFieldKind,
+        group: &Group,
+        frame: &[u8],
+        trusted: bool,
+        later: &HashSet<String>,
+    ) -> Result<(), StorageError> {
+        self.validate_epoch(group)?;
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
-        let cache = self.engine.get_mut();
-        let mut verified = trusted;
         if self.groups.is_empty() {
-            *cache = None;
-        } else if let Some((_, engine)) = cache.as_mut() {
-            // A group the engine refuses leaves it half-extended, so the cache is dropped and the
-            // next read rebuilds from the groups, which stay the record of what this field holds.
-            let delivered = if trusted {
-                engine.deliver_trusted(&group)
-            } else {
-                engine.deliver(&group)
-            };
-            if delivered.is_err() {
-                *cache = None;
-            } else {
-                verified |= engine.applied(&group.id);
-            }
+            let engine = Engine::new(&group.epoch, &[root_container(kind)])
+                .map_err(|error| engine_error(&error))?;
+            *self.engine.get_mut() = Some((kind, engine));
+        } else {
+            self.materialized(kind)?;
         }
+        let verified = {
+            let mut slot = self.engine.borrow_mut();
+            let Some((_, engine)) = slot.as_mut() else {
+                return Err(StorageError::Unsatisfiable(
+                    "merge field engine is not installed".to_owned(),
+                ));
+            };
+            engine.deliver_in(group, trusted, later);
+            if let Some(refusal) = engine.refusal(&group.id) {
+                return Err(StorageError::Inadmissible(refusal));
+            }
+            trusted || engine.applied(&group.id)
+        };
         if !verified {
             self.unverified.get_mut().insert(self.groups.len());
         }
@@ -213,7 +293,7 @@ impl MergeField {
             (counters, Err(_)) => *counters = None,
             (None, Ok(_)) => {}
         }
-        self.groups.push(group);
+        self.groups.push(group.clone());
         self.frames.push(frame.to_vec());
         Ok(())
     }
@@ -311,7 +391,8 @@ impl MergeField {
         let frame = encode_group(&header, operations).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
         })?;
-        self.admit(&frame)?;
+        self.validate_group(kind, &frame)?;
+        self.admit(kind, &frame)?;
         Ok(frame)
     }
 
@@ -388,44 +469,14 @@ impl MergeField {
     }
 
     /// Admit a checkpoint: frames the deployment folded and verified.
-    pub(crate) fn admit_checkpoint(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
-        self.admit_container(bytes, true)
-    }
-
-    fn admit_container(&mut self, bytes: &[u8], trusted: bool) -> Result<(), StorageError> {
-        let mut frames = Vec::new();
-        let mut by_id = BTreeMap::new();
-        let mut epoch = self.established_epoch().map(str::to_owned);
-        let checkpoint = merge::checkpoint::Checkpoint::decode(bytes)
+    pub(crate) fn admit_checkpoint(
+        &mut self,
+        kind: MergeFieldKind,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        merge::checkpoint::Checkpoint::decode(bytes)
             .map_err(|error| StorageError::Unsatisfiable(format!("CRDT {error}")))?;
-        for frame in checkpoint.frames() {
-            let frame = *frame;
-            let group = decode_group(frame).map_err(|error| {
-                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
-            })?;
-            match &epoch {
-                Some(held) if held != &group.epoch => {
-                    return Err(StorageError::Unsatisfiable(
-                        "CRDT group wire epoch does not match the field wire epoch".to_owned(),
-                    ));
-                }
-                Some(_) => {}
-                None => epoch = Some(group.epoch),
-            }
-            self.held_frame_matches(&group.id, frame)?;
-            if let Some(held) = by_id.insert(group.id, frame) {
-                if held != frame {
-                    return Err(StorageError::Unsatisfiable(
-                        "CRDT group ID was reused with different canonical bytes".to_owned(),
-                    ));
-                }
-            }
-            frames.push(frame);
-        }
-        for frame in frames {
-            self.admit_frame(frame, trusted)?;
-        }
-        Ok(())
+        self.admit_update(kind, bytes, true)
     }
 
     /// This field read as one container kind, through the engine it keeps materialized.
@@ -534,74 +585,59 @@ impl MergeField {
         if self.held_frame_matches(&group.id, frame)? {
             return Ok(());
         }
-        if self.groups.is_empty() {
-            let mut candidate = Engine::new(&group.epoch, &[root_container(kind)])
-                .map_err(|error| engine_error(&error))?;
-            return candidate
-                .deliver(&group)
-                .map_err(|error| engine_error(&error));
-        }
-        self.with_materialized_engine(kind, |engine| {
-            let mut candidate = engine.clone();
+        let judge = |mut candidate: Engine| {
+            authorable(&candidate, &group)?;
             candidate
                 .deliver(&group)
                 .map_err(|error| engine_error(&error))?;
-            Ok(())
-        })
-    }
-
-    /// Admit an update authored elsewhere, as a field of `kind`. The root check runs before any
-    /// frame is admitted; a refused frame leaves this field half-extended, so a caller that may
-    /// keep the field on failure admits a fork.
-    pub(crate) fn admit_update(
-        &mut self,
-        kind: MergeFieldKind,
-        bytes: &[u8],
-    ) -> Result<(), StorageError> {
-        let root = root_container(kind).kind;
-        for frame in crate::field::update_frames(bytes)? {
-            let group = decode_group(frame).map_err(|error| {
-                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
-            })?;
-            if group.operations.iter().any(|operation| {
-                operation.container_id() == Some(ROOT) && operation.target_kind() != Some(root)
-            }) {
-                return Err(StorageError::Unsatisfiable(
-                    "CRDT update root does not match the field kind".to_owned(),
-                ));
-            }
+            candidate
+                .refusal(&group.id)
+                .map_or(Ok(()), |refusal| Err(StorageError::Inadmissible(refusal)))
+        };
+        if self.groups.is_empty() {
+            return judge(
+                Engine::new(&group.epoch, &[root_container(kind)])
+                    .map_err(|error| engine_error(&error))?,
+            );
         }
-        self.admit(bytes)?;
-        self.materialize(kind)
+        self.with_materialized_engine(kind, |engine| judge(engine.clone()))
     }
 
-    /// The scalar identities of this field's text, in visible order.
+    /// The text's visible length and the identities of up to `count` scalars from `start`.
     ///
     /// An index-addressed edit — "splice at 3" — has to become a causal anchor before it can be
     /// authored, because an index means something different on every replica within one round trip.
-    /// This is where that translation gets its input.
-    pub(crate) fn text_scalars(&self) -> Result<Vec<[u8; 27]>, StorageError> {
+    /// Each scalar is found by rank, so the translation costs the edit, not the text.
+    pub(crate) fn text_span(
+        &self,
+        start: usize,
+        count: usize,
+    ) -> Result<(usize, Vec<[u8; 27]>), StorageError> {
         if self.groups.is_empty() {
-            return Ok(Vec::new());
+            return Ok((0, Vec::new()));
         }
         self.with_materialized_engine(MergeFieldKind::Text, |engine| {
-            engine
-                .materialized()
-                .plain_text(ROOT)
-                .unwrap_or_default()
-                .iter()
-                .map(|scalar| {
-                    let id = scalar.production_scalar_id.ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "CRDT text scalar has no production identity".to_owned(),
-                        )
-                    })?;
+            let length = engine.materialized().text_length(ROOT).unwrap_or(0);
+            let end = start.saturating_add(count).min(length);
+            let ids = (start..end)
+                .map(|index| {
+                    let id = engine
+                        .materialized()
+                        .text_scalar_at(ROOT, index)
+                        .flatten()
+                        .and_then(|scalar| scalar.production_scalar_id)
+                        .ok_or_else(|| {
+                            StorageError::Unsatisfiable(
+                                "CRDT text scalar has no production identity".to_owned(),
+                            )
+                        })?;
                     let mut raw = [0; 27];
                     raw[..25].copy_from_slice(id.operation_id.as_bytes());
                     raw[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
                     Ok(raw)
                 })
-                .collect()
+                .collect::<Result<_, StorageError>>()?;
+            Ok((length, ids))
         })
     }
 
@@ -620,6 +656,59 @@ impl MergeField {
                     StorageError::Unsatisfiable("CRDT count exceeds its exact range".to_owned())
                 })
         })
+    }
+
+    /// Every operation of this field that renders nothing, with why: references a render could not
+    /// follow, edits whose container a concurrent group retired, and tree operations that hold no
+    /// place. Sorted by identity bytes, then
+    /// reason, so the device and the component list one field the same way.
+    pub(crate) fn inert(
+        &self,
+        kind: MergeFieldKind,
+    ) -> Result<Vec<([u8; 25], InertReason)>, StorageError> {
+        if self.groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let engine = self.materialized(kind)?;
+        let mut inert: Vec<([u8; 25], InertReason)> = engine
+            .materialized()
+            .dormant()
+            .iter()
+            .map(|operation| (*operation.as_bytes(), InertReason::TargetNotLive))
+            .collect();
+        inert.extend(
+            engine
+                .materialized()
+                .discarded()
+                .into_iter()
+                .filter_map(|entry| {
+                    let reason = match entry.reason {
+                        merge::engine::Discard::StructuralIdentityNotLive => {
+                            InertReason::StructuralIdentityNotLive
+                        }
+                        merge::engine::Discard::TreeCycle => InertReason::TreeCycle,
+                    };
+                    entry
+                        .production_operation_id
+                        .map(|operation| (*operation.as_bytes(), reason))
+                }),
+        );
+        let observed = engine.observe();
+        drop(engine);
+        if observed.get(ROOT).is_some() {
+            for reference in project(&observed, ROOT)?.inert {
+                let raw = merge::raw_position(&reference.container_id).ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "an inert reference names no wire identity".to_owned(),
+                    )
+                })?;
+                inert.push((raw, reference.reason));
+            }
+        }
+        super::project::drop_json_iteratively(observed);
+        inert.sort_unstable();
+        inert.dedup();
+        Ok(inert)
     }
 
     pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
@@ -644,12 +733,15 @@ impl MergeField {
 pub(crate) struct AuthorHistory {
     kinds: BTreeMap<String, ContainerKind>,
     sequences: BTreeMap<String, Vec<String>>,
-    scalars: BTreeMap<String, Vec<merge::RawScalar>>,
-    retracted: BTreeSet<merge::RawScalar>,
+    scalars: BTreeMap<String, PersistentVector<merge::RawScalar>>,
+    retracted: PersistentSet<merge::RawScalar>,
     tree_nodes: BTreeMap<String, BTreeSet<String>>,
     tree_orders: BTreeMap<(String, Option<String>), Vec<String>>,
     /// The element or node each sequence and tree placement stands for.
     placements: BTreeMap<String, String>,
+    /// The placement that currently holds each element or node; the ones it left stay in the
+    /// orders as gaps an author may still anchor to.
+    current: BTreeMap<String, String>,
 }
 
 impl AuthorHistory {
@@ -658,10 +750,11 @@ impl AuthorHistory {
             kinds: BTreeMap::new(),
             sequences: BTreeMap::new(),
             scalars: BTreeMap::new(),
-            retracted: BTreeSet::new(),
+            retracted: PersistentSet::new(),
             tree_nodes: BTreeMap::new(),
             tree_orders: BTreeMap::new(),
             placements: BTreeMap::new(),
+            current: BTreeMap::new(),
         };
         for group in groups {
             for operation in &group.operations {
@@ -691,9 +784,9 @@ impl AuthorHistory {
                 ..
             } => {
                 let order = self.sequences.entry(container_id.clone()).or_default();
-                order.retain(|placement| self.placements.get(placement) != Some(element_id));
                 historical_place(order, id, after_position_id.as_deref());
                 self.placements.insert(id.clone(), element_id.clone());
+                self.current.insert(element_id.clone(), id.clone());
             }
             ProtocolOperation::TextInsert {
                 id,
@@ -714,7 +807,9 @@ impl AuthorHistory {
                     .chars()
                     .enumerate()
                     .filter_map(|(offset, _)| merge::raw_scalar_at(&operation, offset));
-                entry.splice(index..index, inserted);
+                let tail = entry.split_off(index);
+                entry.append(inserted.collect());
+                entry.append(tail);
             }
             ProtocolOperation::TextRetract { scalar_ids, .. } => {
                 self.retracted.extend(
@@ -743,11 +838,6 @@ impl AuthorHistory {
                     .entry(container_id.clone())
                     .or_default()
                     .insert(node_id.clone());
-                for ((candidate_container, _), order) in &mut self.tree_orders {
-                    if candidate_container == container_id {
-                        order.retain(|placement| self.placements.get(placement) != Some(node_id));
-                    }
-                }
                 historical_place(
                     self.tree_orders
                         .entry((container_id.clone(), parent_node_id.clone()))
@@ -756,6 +846,7 @@ impl AuthorHistory {
                     after_position_id.as_deref(),
                 );
                 self.placements.insert(id.clone(), node_id.clone());
+                self.current.insert(node_id.clone(), id.clone());
             }
             _ => {}
         }
@@ -767,24 +858,24 @@ impl merge::AuthorSource for AuthorHistory {
         self.kinds.get(container).copied()
     }
 
-    fn scalars(&self, container: &str) -> Option<Vec<(merge::RawScalar, bool)>> {
-        Some(
-            self.scalars
-                .get(container)?
-                .iter()
-                .map(|scalar| (*scalar, !self.retracted.contains(scalar)))
-                .collect(),
-        )
+    fn scalars(&self, container: &str) -> Option<merge::AuthorText> {
+        Some(merge::AuthorText {
+            scalars: self.scalars.get(container)?.clone(),
+            retracted: self.retracted.clone(),
+        })
     }
 
-    fn sequence(&self, container: &str) -> Option<Vec<(merge::RawPosition, merge::RawPosition)>> {
-        let placements = self.sequences.get(container)?;
-        Some(
-            placements
-                .iter()
-                .filter_map(|placement| self.placed(placement))
-                .collect(),
-        )
+    fn sequence(&self, container: &str) -> Option<merge::AuthorSequence> {
+        let order = self.sequences.get(container)?;
+        let placed: Vec<_> = order
+            .iter()
+            .filter_map(|placement| self.placed(placement))
+            .collect();
+        Some(merge::AuthorSequence {
+            order: placed.iter().map(|(placement, _)| *placement).collect(),
+            current: self.holding(order),
+            placements: placed.into_iter().collect(),
+        })
     }
 
     fn tree(&self, container: &str) -> Option<merge::AuthorTree> {
@@ -814,12 +905,38 @@ impl merge::AuthorSource for AuthorHistory {
                 .filter(|((candidate, _), _)| candidate == container)
                 .flat_map(|(_, order)| order.iter().filter_map(|placement| self.placed(placement)))
                 .collect(),
+            current: self.holding(
+                self.tree_orders
+                    .iter()
+                    .filter(|((candidate, _), _)| candidate == container)
+                    .flat_map(|(_, order)| order),
+            ),
             children,
         })
     }
 }
 
 impl AuthorHistory {
+    /// Each element's current placement, among the placements named.
+    fn holding<'a>(
+        &self,
+        placements: impl IntoIterator<Item = &'a String>,
+    ) -> std::collections::HashMap<merge::RawPosition, merge::RawPosition> {
+        placements
+            .into_iter()
+            .filter(|placement| {
+                self.placements
+                    .get(*placement)
+                    .and_then(|element| self.current.get(element))
+                    == Some(*placement)
+            })
+            .filter_map(|placement| {
+                let (placement, element) = self.placed(placement)?;
+                Some((element, placement))
+            })
+            .collect()
+    }
+
     fn placed(&self, placement: &str) -> Option<(merge::RawPosition, merge::RawPosition)> {
         Some((
             merge::raw_position(placement)?,
@@ -847,6 +964,36 @@ fn root_container(kind: MergeFieldKind) -> merge::protocol::Container {
             MergeFieldKind::Doc => ContainerKind::Map,
         },
     }
+}
+
+/// An author writes only into containers that render in the field it holds, or that its own
+/// group creates. Admission does not ask this of a received group, whose author's view is not this
+/// replica's: rendering holds such an edit inert instead.
+fn authorable(engine: &Engine, group: &Group) -> Result<(), StorageError> {
+    let created: HashSet<&str> = group
+        .operations
+        .iter()
+        .filter(|operation| matches!(operation, ProtocolOperation::ContainerCreate { .. }))
+        .map(ProtocolOperation::id)
+        .collect();
+    let dormant = group
+        .operations
+        .iter()
+        .filter_map(ProtocolOperation::container_id)
+        .filter(|container| *container != ROOT && !created.contains(container))
+        .any(|container| {
+            engine.container(container).activity() != Some(merge::engine::ContainerActivity::Active)
+        });
+    if dormant {
+        Err(StorageError::Inadmissible(Refusal::TargetNotLive))
+    } else {
+        Ok(())
+    }
+}
+
+/// Frame bytes the codec refused, spelled the same way.
+const fn codec(error: &merge::WireError) -> StorageError {
+    StorageError::Inadmissible(error.refusal())
 }
 
 fn engine_error(error: &merge::EngineError) -> StorageError {
@@ -909,6 +1056,231 @@ mod tests {
         .expect("encode group")
     }
 
+    /// A map created and published at the document root's `key` by `actor`'s next group, as the
+    /// operation identity that creates it.
+    fn published_map(field: &mut MergeField, actor: [u8; 16], key: &str) -> [u8; 25] {
+        let counter = field.next_counter(&super::hex(&actor));
+        field
+            .author(
+                MergeFieldKind::Doc,
+                actor,
+                1,
+                &[
+                    AuthoredOperation::ContainerCreate { kind: 3 },
+                    AuthoredOperation::MapAssign {
+                        container: None,
+                        key: key.to_owned(),
+                        value: merge::protocol::CanonicalValue::Container {
+                            container_id: format!("{}:{counter}:0", super::hex(&actor)),
+                            kind: merge::protocol::ContainerKind::Map,
+                        },
+                    },
+                ],
+            )
+            .expect("author the published map");
+        let mut create = [0; 25];
+        create[..16].copy_from_slice(&actor);
+        create[16..24].copy_from_slice(&counter.to_be_bytes());
+        create
+    }
+
+    #[test]
+    fn a_write_into_a_container_its_author_never_saw_is_noncausal() {
+        let mut field = MergeField::default();
+        let map = published_map(&mut field, [1; 16], "page");
+        let stranger = encode_group(
+            &GroupHeader {
+                actor: [2; 16],
+                counter: 0,
+                epoch: 1,
+                context_root: merge::engine::empty_context_root(1),
+                context: Vec::new(),
+            },
+            &[AuthoredOperation::MapAssign {
+                container: Some(map),
+                key: "x".to_owned(),
+                value: merge::protocol::CanonicalValue::Null,
+            }],
+        )
+        .expect("encode the stranger's write");
+        let error = field
+            .admit(MergeFieldKind::Doc, &stranger)
+            .expect_err("a write into an unseen container is refused");
+        assert!(
+            error.to_string().contains("refused noncausalReference"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_edit_into_a_container_its_author_saw_replaced_is_refused_to_author_and_held_inert_on_receipt(
+    ) {
+        let mut field = MergeField::default();
+        let map = published_map(&mut field, [1; 16], "page");
+        field
+            .author(
+                MergeFieldKind::Doc,
+                [1; 16],
+                1,
+                &[AuthoredOperation::MapAssign {
+                    container: None,
+                    key: "page".to_owned(),
+                    value: merge::protocol::CanonicalValue::String {
+                        value: "closed".to_owned(),
+                    },
+                }],
+            )
+            .expect("replace the published map");
+        let edit = [AuthoredOperation::MapAssign {
+            container: Some(map),
+            key: "title".to_owned(),
+            value: merge::protocol::CanonicalValue::Null,
+        }];
+        let error = field
+            .author(MergeFieldKind::Doc, [2; 16], 1, &edit)
+            .expect_err("an author cannot write into a map it saw replaced");
+        assert!(
+            error.to_string().contains("refused targetNotLive"),
+            "{error}"
+        );
+
+        let (context_root, context) = field
+            .author_context(MergeFieldKind::Doc, 1)
+            .expect("the field's clock");
+        let received = encode_group(
+            &GroupHeader {
+                actor: [2; 16],
+                counter: 0,
+                epoch: 1,
+                context_root,
+                context,
+            },
+            &edit,
+        )
+        .expect("encode the edit another replica authored");
+        let before = field.value_json(MergeFieldKind::Doc).expect("read before");
+        field
+            .admit(MergeFieldKind::Doc, &received)
+            .expect("a received edit into a replaced map is admitted");
+        assert_eq!(
+            field.value_json(MergeFieldKind::Doc).expect("read after"),
+            before
+        );
+    }
+
+    #[test]
+    fn a_mark_naming_a_scalar_its_author_never_saw_is_noncausal() {
+        let mut field = MergeField::default();
+        let text = field
+            .author(
+                MergeFieldKind::Text,
+                [1; 16],
+                1,
+                &[AuthoredOperation::TextInsert {
+                    container: None,
+                    after: None,
+                    text: "AB".to_owned(),
+                }],
+            )
+            .expect("author the text");
+        let mut scalar = [0; 27];
+        scalar[..24].copy_from_slice(&text[4..28]);
+        let stranger = encode_group(
+            &GroupHeader {
+                actor: [2; 16],
+                counter: 0,
+                epoch: 1,
+                context_root: merge::engine::empty_context_root(1),
+                context: Vec::new(),
+            },
+            &[AuthoredOperation::TextMarkAssign {
+                container: None,
+                scalars: vec![scalar],
+                key: "bold".to_owned(),
+                value: merge::protocol::CanonicalValue::Boolean { value: true },
+                affinity: merge::protocol::TextMarkAffinity {
+                    start: merge::protocol::MarkBoundaryAffinity::Fixed,
+                    end: merge::protocol::MarkBoundaryAffinity::Fixed,
+                },
+            }],
+        )
+        .expect("encode the stranger's mark");
+        let error = field
+            .admit(MergeFieldKind::Text, &stranger)
+            .expect_err("a mark over unseen text is refused");
+        assert!(
+            error.to_string().contains("refused noncausalReference"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_context_whose_root_its_leaves_do_not_digest_to_is_refused() {
+        let mut field = MergeField::default();
+        field
+            .author(
+                MergeFieldKind::Text,
+                [1; 16],
+                1,
+                &[AuthoredOperation::TextInsert {
+                    container: None,
+                    after: None,
+                    text: "A".to_owned(),
+                }],
+            )
+            .expect("author the text");
+        let (_, leaves) = field
+            .author_context(MergeFieldKind::Text, 1)
+            .expect("the field's clock");
+        let forged = encode_group(
+            &GroupHeader {
+                actor: [2; 16],
+                counter: 0,
+                epoch: 1,
+                context_root: [9; 32],
+                context: leaves,
+            },
+            &[AuthoredOperation::TextInsert {
+                container: None,
+                after: None,
+                text: "B".to_owned(),
+            }],
+        )
+        .expect("encode the forged context");
+        let error = field
+            .admit(MergeFieldKind::Text, &forged)
+            .expect_err("a root its leaves never digest to is refused, not withheld");
+        assert!(
+            error.to_string().contains("refused contextMismatch"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_malformed_frame_is_refused_as_a_frame_not_reparsed_as_a_checkpoint() {
+        let header = GroupHeader {
+            actor: [7; 16],
+            counter: 0,
+            epoch: 0,
+            context_root: [0; 32],
+            context: Vec::new(),
+        };
+        let mut frame = group(&header, "x");
+        frame[70] = 0xff;
+        let admitted = MergeField::default()
+            .admit(MergeFieldKind::Text, &frame)
+            .err()
+            .map(|error| error.to_string());
+        assert!(
+            admitted
+                .as_deref()
+                .is_some_and(|error| error.contains("refused unknownTag")),
+            "{admitted:?}"
+        );
+        let split = crate::field::update_frames(&frame).expect("a frame splits as itself");
+        assert_eq!(split, vec![frame.as_slice()]);
+    }
+
     #[test]
     fn actor_id_requires_nonzero_lowercase_hex() {
         assert!(actor_id_bytes("00000000000000000000000000000001").is_some());
@@ -947,7 +1319,13 @@ mod tests {
         checkpoint.extend(foreign.checkpoint_bytes());
 
         let mut target = MergeField::default();
-        assert!(target.admit_checkpoint(&checkpoint).is_err());
+        let error = target
+            .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
+            .expect_err("a mixed-epoch checkpoint is refused");
+        assert!(
+            error.to_string().contains("refused foreignEpoch"),
+            "{error}"
+        );
         assert!(target.is_empty());
     }
 
@@ -970,7 +1348,9 @@ mod tests {
         target
             .validate_group(MergeFieldKind::Text, &frame)
             .expect("validate first frame");
-        target.admit(&frame).expect("admit first frame");
+        target
+            .admit(MergeFieldKind::Text, &frame)
+            .expect("admit first frame");
         assert_eq!(
             target
                 .value_json(MergeFieldKind::Text)
@@ -991,17 +1371,19 @@ mod tests {
         let first = group(&header, "x");
         let conflicting = group(&header, "y");
         let mut source = MergeField::default();
-        source.admit(&first).expect("admit first frame");
+        source
+            .admit(MergeFieldKind::Text, &first)
+            .expect("admit first frame");
 
         let mut target = MergeField::default();
         target
-            .admit_checkpoint(&source.checkpoint_bytes())
+            .admit_checkpoint(MergeFieldKind::Text, &source.checkpoint_bytes())
             .expect("hydrate checkpoint");
         target
             .validate_group(MergeFieldKind::Text, &conflicting)
             .expect_err("reject conflicting group validation");
         target
-            .admit(&conflicting)
+            .admit(MergeFieldKind::Text, &conflicting)
             .expect_err("reject conflicting group admission");
         assert_eq!(
             target
@@ -1034,7 +1416,7 @@ mod tests {
 
         let mut target = MergeField::default();
         target
-            .admit_checkpoint(&checkpoint)
+            .admit_checkpoint(MergeFieldKind::Text, &checkpoint)
             .expect_err("reject conflicting checkpoint");
         assert!(target.is_empty());
     }
@@ -1051,16 +1433,19 @@ mod tests {
             },
             "x",
         );
+        let error = MergeField::default()
+            .admit(MergeFieldKind::Doc, &frame)
+            .expect_err("reject a text write into a document root");
+        assert!(
+            error.to_string().contains("refused containerKindMismatch"),
+            "{error}"
+        );
         let mut field = MergeField::default();
         field
-            .admit(&frame)
-            .expect("admit text-root frame without field validation");
-
+            .admit(MergeFieldKind::Text, &frame)
+            .expect("admit the text-root frame");
         field
-            .admit_update(MergeFieldKind::Doc, &frame)
-            .expect_err("reject wrong-root replay");
-        field
-            .admit_update(MergeFieldKind::Text, &frame)
+            .admit(MergeFieldKind::Text, &frame)
             .expect("keep valid exact replay idempotent");
         assert_eq!(
             field

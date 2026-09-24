@@ -190,3 +190,109 @@ fn concurrent_tail_deletes_and_appends_merge_the_same_in_every_delivery_order() 
     assert_eq!(replica_a, server, "replica A merged in a different order");
     assert_eq!(replica_b, server, "replica B merged in a different order");
 }
+
+#[test]
+fn a_missing_leaf_does_not_bypass_a_wrong_context_digest() {
+    let a = group(A, 0, None, "A", &[]);
+    let mut b = group(B, 0, None, "B", &[leaf(A, 0, 1)]);
+    b.context_root.as_mut().unwrap()[0] ^= 1;
+    assert_eq!(materialize(&[&a, &b]), "A");
+    assert_eq!(materialize(&[&b, &a]), "A");
+}
+
+#[test]
+fn a_missing_leaf_does_not_bypass_a_wrong_terminal_height() {
+    let a = group(A, 0, None, "A", &[]);
+    let b = group(B, 0, None, "B", &[leaf(A, 0, 9)]);
+    assert_eq!(materialize(&[&a, &b]), "A");
+    assert_eq!(materialize(&[&b, &a]), "A");
+}
+
+#[test]
+fn siblings_released_together_do_not_know_each_other() {
+    use merge::protocol::CanonicalValue;
+
+    let c = [0xcc; 16];
+    let operation = |actor, retract| {
+        let id = format!("{}:0:0", actor_id(actor));
+        let value = CanonicalValue::String {
+            value: "v".to_owned(),
+        };
+        if retract {
+            Operation::SetRetract {
+                id,
+                container_id: "set".to_owned(),
+                value,
+            }
+        } else {
+            Operation::SetAdd {
+                id,
+                container_id: "set".to_owned(),
+                value,
+            }
+        }
+    };
+    let a = authored(A, 0, &[], operation(A, false));
+    let b = authored(B, 0, &[leaf(A, 0, 1)], operation(B, true));
+    let c = authored(c, 0, &[leaf(A, 0, 1)], operation(c, false));
+    let observe = |groups: [&Group; 3]| {
+        let mut engine = Engine::new(
+            "1",
+            &[Container {
+                id: "set".to_owned(),
+                kind: ContainerKind::Set,
+            }],
+        )
+        .unwrap();
+        for group in groups {
+            engine.deliver(group).unwrap();
+        }
+        engine.observe()
+    };
+    assert_eq!(observe([&b, &c, &a]), observe([&a, &b, &c]));
+}
+
+#[test]
+fn admitting_work_does_not_revisit_irreparable_contexts() {
+    use std::time::Instant;
+
+    let measure = |rejected: u64| {
+        let mut engine = Engine::new(
+            "1",
+            &[Container {
+                id: "text".to_owned(),
+                kind: ContainerKind::Text,
+            }],
+        )
+        .unwrap();
+        let mut invalid = group(A, 0, None, "?", &[]);
+        invalid.context_root.as_mut().unwrap()[0] ^= 1;
+        for counter in 0..rejected {
+            invalid.id = format!("{}:{counter}", actor_id(A));
+            invalid.counter = counter.to_string();
+            if let Operation::TextInsert { id, .. } = &mut invalid.operations[0] {
+                *id = format!("{}:0", invalid.id);
+            }
+            engine.deliver(&invalid).unwrap();
+        }
+        let valid = group(B, 0, None, "B", &[]);
+        let mut samples = Vec::new();
+        for _ in 0..64 {
+            let started = Instant::now();
+            let mut transaction = engine.transaction();
+            transaction.deliver(&valid).unwrap();
+            assert!(transaction.engine().applied(&valid.id));
+            transaction.rollback();
+            samples.push(started.elapsed());
+        }
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    };
+    let small = measure(4_000);
+    let large = measure(100_000);
+    eprintln!("withheld_invalid_contexts 4k={small:?} 100k={large:?}");
+    assert!(
+        large < small * 4,
+        "admission revisits withheld contexts: {small:?} -> {large:?}"
+    );
+}

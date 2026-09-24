@@ -189,6 +189,7 @@ export class WorkerRemote {
           generation: eventGeneration,
           nextRunIn,
         });
+        if (remoteCommitIndeterminate(error)) host.reopen?.(error);
       }
     })();
     ready.catch(() => undefined);
@@ -294,6 +295,7 @@ export class WorkerRemote {
     this.startAttempt = attempt;
     if (remoteDeploymentMismatch(error) || remoteCommitIndeterminate(error)) {
       this.emit("error", { error });
+      if (remoteCommitIndeterminate(error)) this.host.reopen?.(error);
       return;
     }
     const nextRunIn = this.schedule();
@@ -769,6 +771,9 @@ export class WorkerRemote {
           if (!remoteDeploymentMismatch(error) && !remoteCommitIndeterminate(error)) return false;
           this.release();
           return true;
+        },
+        ended: (error) => {
+          if (remoteCommitIndeterminate(error)) host.reopen?.(error);
         },
       },
     );

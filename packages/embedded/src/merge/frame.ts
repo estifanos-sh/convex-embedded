@@ -4,6 +4,7 @@ import { concat, hex, unhex } from "./identity.js";
 import type { ContainerKind, Group, MergeScalar, Operation, OwnerPath } from "./model.js";
 import { Authored, CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
 import { refuse } from "./refusal.js";
+import { REQUIREMENT_TAG, Requirement } from "./requirement.js";
 import type { MergeValue } from "./value.js";
 import { base64 } from "../lib/base64";
 
@@ -157,7 +158,7 @@ const optionalOperation = (id: Uint8Array | null): string | null =>
  * and `+0` and `-0` are one number but two values. A container reference carries no kind on the
  * wire; `withDerivedContainers` resolves it after the complete group has been decoded.
  */
-const scalar = (value: MergeValue): MergeScalar => {
+export const scalar = (value: MergeValue): MergeScalar => {
   switch (value.kind) {
     case "null":
       return { type: "null" };
@@ -453,6 +454,8 @@ export type GroupHeader = {
    * operations on the wire so the 70-byte prelude and every zero-leaf frame keep their spelling.
    */
   readonly authorContext?: readonly ContextLeaf[];
+  /** What admission must confirm before the group lands; on the wire they trail the operations. */
+  readonly requirements?: readonly Requirement[];
 };
 
 /**
@@ -480,13 +483,20 @@ export class Frame {
   readonly root: string;
   readonly context: Context;
   readonly operations: readonly AuthoredOperation[];
+  readonly requirements: readonly Requirement[];
   readonly group: Group;
 
   /** `bytes`, when given, are the canonical encoding of exactly this header and these operations. */
   constructor(header: GroupHeader, operations: readonly AuthoredOperation[], bytes?: Uint8Array) {
-    if (operations.length === 0 || operations.length > 256) refuse("limitExceeded");
+    const requirements = header.requirements ?? [];
+    if (operations.length === 0 || operations.length + requirements.length > MAX_OPERATIONS) {
+      refuse("limitExceeded");
+    }
+    const targets = new Set(requirements.map((each) => Requirement.target(each)));
+    if (targets.size !== requirements.length) refuse("nonCanonical");
     this.context = new Context(header.authorContext ?? []);
-    this.bytes = bytes ?? Frame.#encode(header, this.context, operations);
+    this.requirements = requirements;
+    this.bytes = bytes ?? Frame.#encode(header, this.context, operations, requirements);
     this.groupId = header.groupId;
     this.actor = header.groupId.slice(0, ACTOR_BYTES);
     this.counter = u64(header.groupId.subarray(ACTOR_BYTES));
@@ -509,14 +519,28 @@ export class Frame {
   static decode(bytes: Uint8Array): Frame {
     const prelude = Prelude.decode(bytes, bytes.length);
     if (prelude.status === "rejected") {
-      throw new Error(`merge group is not canonical: ${prelude.code}`);
+      refuse(prelude.code);
     }
     const body = bytes.subarray(GROUP_PRELUDE_BYTES);
     if (prelude.operationCount > body.length) refuse("truncated");
     const reader = new ByteReader(body);
     const operations: AuthoredOperation[] = [];
+    const requirements: Requirement[] = [];
+    const targets = new Set<string>();
     for (let ordinal = 0; ordinal < prelude.operationCount; ordinal += 1) {
-      operations.push(Authored.decode(reader));
+      if (reader.rest[0] === REQUIREMENT_TAG) {
+        if (operations.length === 0) refuse("nonCanonical");
+        reader.byte();
+        const requirement = Requirement.decode(reader);
+        const target = Requirement.target(requirement);
+        if (targets.has(target)) refuse("nonCanonical");
+        targets.add(target);
+        requirements.push(requirement);
+      } else if (requirements.length > 0) {
+        refuse("nonCanonical");
+      } else {
+        operations.push(Authored.decode(reader));
+      }
     }
     const context = Context.decode(reader.rest);
     return new Frame(
@@ -525,6 +549,7 @@ export class Frame {
         epoch: BigInt(prelude.epoch),
         authorContextRoot: bytes.subarray(ROOT_AT, ROOT_AT + 32),
         authorContext: context.leaves,
+        requirements,
       },
       operations,
       bytes,
@@ -536,8 +561,12 @@ export class Frame {
     header: GroupHeader,
     context: Context,
     operations: readonly AuthoredOperation[],
+    requirements: readonly Requirement[],
   ): Uint8Array {
-    const body = concat(...operations.map(Authored.encode));
+    const body = concat(
+      ...operations.map(Authored.encode),
+      ...requirements.map((each) => Requirement.encode(each)),
+    );
     const leaves = context.encode();
     const declared = GROUP_PRELUDE_BYTES + body.length + leaves.length;
     return concat(
@@ -545,7 +574,7 @@ export class Frame {
       header.groupId,
       u64be(header.epoch),
       header.authorContextRoot,
-      u16be(operations.length),
+      u16be(operations.length + requirements.length),
       body,
       leaves,
     );
@@ -571,6 +600,7 @@ export class Frame {
         epoch,
         authorContextRoot: root,
         authorContext: this.context.leaves,
+        requirements: this.requirements,
       },
       this.operations,
       out,
@@ -596,10 +626,10 @@ export class Checkpoint {
     const frames: Frame[] = [];
     let at = 0;
     while (at < bytes.length) {
-      if (at + 4 > bytes.length) throw new Error("merge checkpoint is truncated.");
+      if (at + 4 > bytes.length) refuse("truncated");
       const size = length(bytes, at);
       at += 4;
-      if (at + size > bytes.length) throw new Error("merge checkpoint frame runs past its end.");
+      if (at + size > bytes.length) refuse("truncated");
       frames.push(Frame.decode(bytes.subarray(at, at + size)));
       at += size;
     }
@@ -619,7 +649,9 @@ export class Checkpoint {
     return out;
   }
 
+  /** A checkpoint is one field generation's history; frames of two generations rekey as none. */
   rekey(epoch: bigint): Checkpoint {
+    if (new Set(this.frames.map((frame) => frame.group.epoch)).size > 1) refuse("foreignEpoch");
     return new Checkpoint(this.frames.map((frame) => frame.rekey(epoch)));
   }
 }
@@ -633,13 +665,14 @@ export class Checkpoint {
  * losing one of them.
  */
 export const Update = {
+  /**
+   * A frame's first four bytes are its own length; a checkpoint's are its first frame's, four less
+   * than the whole. That prefix alone picks the grammar, so a malformed frame is refused as a frame.
+   */
   decode(bytes: Uint8Array): Frame | Checkpoint {
-    try {
-      return Frame.decode(bytes);
-    } catch {
-      // The checkpoint path owns its own length-delimited validation.
-    }
-    return Checkpoint.decode(bytes);
+    return bytes.length >= 4 && length(bytes, 0) === bytes.length
+      ? Frame.decode(bytes)
+      : Checkpoint.decode(bytes);
   },
 
   frames(update: Frame | Checkpoint): readonly Frame[] {

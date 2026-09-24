@@ -238,7 +238,6 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         super::merge_state::CREATE_MANIFEST,
         super::merge_state::CREATE_CHANGE_VERSIONS,
         super::merge_state::CREATE_EFFECTS,
-        super::merge_state::CREATE_EFFECTS_CURSOR_INDEX,
         super::merge_state::CREATE_CHECKPOINT,
         super::merge_state::CREATE_LOCAL_FIELDS,
         super::projections::CREATE_PROJECTIONS,
@@ -254,6 +253,7 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         super::assets::CREATE_UPLOADS,
         super::replication::CREATE_REMOTE,
         super::replication::CREATE_REMOTE_PAGE_RECEIPTS,
+        super::replication::CREATE_REMOTE_PAGE_ATTEMPTS,
         super::schedules::CREATE_SCHEDULES,
         super::schedules::CREATE_SCHEDULES_STATE_INDEX,
     ]

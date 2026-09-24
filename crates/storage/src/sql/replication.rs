@@ -92,3 +92,33 @@ pub(crate) const DELETE_REMOTE_PAGE_RECEIPT: &str = "\
 DELETE FROM \"__embedded_remote_page_receipts\" WHERE \"identity_key\" = ? AND \"subscription\" = ?";
 pub(crate) const CLEAR_REMOTE_PAGE_RECEIPTS: &str = "\
 DELETE FROM \"__embedded_remote_page_receipts\" WHERE \"identity_key\" = ?";
+pub(crate) const CREATE_REMOTE_PAGE_ATTEMPTS: &str = "\
+CREATE TABLE IF NOT EXISTS \"__embedded_remote_page_attempts\" ( \"identity_key\" TEXT NOT NULL, \
+\"subscription\" TEXT NOT NULL, \"page_id\" TEXT NOT NULL, \"previous_page_id\" TEXT, \
+\"opened_by\" BLOB NOT NULL, \"ready_to_repull\" INTEGER NOT NULL, \
+PRIMARY KEY (\"identity_key\", \"subscription\") ) STRICT";
+pub(crate) const READ_REMOTE_PAGE_ATTEMPT: &str = "\
+SELECT \"subscription\", \"page_id\", \"previous_page_id\", \"opened_by\", \"ready_to_repull\" FROM \"__embedded_remote_page_attempts\" WHERE \
+\"identity_key\" = ? AND \"subscription\" = ?";
+pub(crate) const READ_REMOTE_PAGE_ATTEMPTS: &str = "\
+SELECT \"subscription\", \"page_id\", \"previous_page_id\", \"opened_by\", \"ready_to_repull\" FROM \
+\"__embedded_remote_page_attempts\" WHERE \"identity_key\" = ? AND \"subscription\" > ? ORDER BY \"subscription\" LIMIT ?";
+pub(crate) const READ_UNRESOLVED_REMOTE_PAGE_ATTEMPT: &str = "\
+SELECT a.\"subscription\", a.\"page_id\", a.\"previous_page_id\", a.\"opened_by\", a.\"ready_to_repull\" FROM \
+\"__embedded_remote_page_attempts\" AS a LEFT JOIN \"__embedded_remote_page_receipts\" AS r \
+ON r.\"identity_key\" = a.\"identity_key\" AND r.\"subscription\" = a.\"subscription\" \
+WHERE a.\"identity_key\" = ? AND (r.\"page_id\" IS NULL OR r.\"page_id\" <> a.\"page_id\") \
+ORDER BY a.\"subscription\" LIMIT 1";
+pub(crate) const WRITE_REMOTE_PAGE_ATTEMPT: &str = "\
+INSERT INTO \"__embedded_remote_page_attempts\" (\"identity_key\", \"subscription\", \
+\"page_id\", \"previous_page_id\", \"opened_by\", \"ready_to_repull\") VALUES (?, ?, ?, ?, ?, 0) \
+ON CONFLICT (\"identity_key\", \"subscription\") DO UPDATE SET \
+\"page_id\" = excluded.\"page_id\", \"previous_page_id\" = excluded.\"previous_page_id\", \
+\"opened_by\" = excluded.\"opened_by\", \"ready_to_repull\" = 0";
+pub(crate) const READY_REMOTE_PAGE_ATTEMPT: &str = "\
+UPDATE \"__embedded_remote_page_attempts\" SET \"opened_by\" = ?, \"ready_to_repull\" = 1 \
+WHERE \"identity_key\" = ? AND \"subscription\" = ?";
+pub(crate) const DELETE_REMOTE_PAGE_ATTEMPT: &str = "\
+DELETE FROM \"__embedded_remote_page_attempts\" WHERE \"identity_key\" = ? AND \"subscription\" = ?";
+pub(crate) const CLEAR_REMOTE_PAGE_ATTEMPTS: &str = "\
+DELETE FROM \"__embedded_remote_page_attempts\" WHERE \"identity_key\" = ?";

@@ -126,6 +126,7 @@ impl Identity<'_> {
                     sql::assets::CLEAR_UPLOADS,
                     sql::replication::CLEAR_REMOTE,
                     sql::replication::CLEAR_REMOTE_PAGE_RECEIPTS,
+                    sql::replication::CLEAR_REMOTE_PAGE_ATTEMPTS,
                     sql::schedules::CLEAR_SCHEDULES,
                 ] {
                     txn.driver

@@ -157,7 +157,12 @@ impl Txn<'_> {
         batch: &WriteBatch,
         options: &CommitOptions,
     ) -> Result<(), StorageError> {
-        let Some(mutation_id) = options.mutation_id() else {
+        // A device's pushed insert records its mutation on the push, not as a ledger mutation, and
+        // its collaborative fields need that insert's lineage before any settlement arrives.
+        let Some(mutation_id) = options
+            .mutation_id()
+            .or_else(|| options.push().map(|push| push.mutation_id.as_str()))
+        else {
             return Ok(());
         };
         if !options.is_local() || batch.fresh_ids.is_empty() {

@@ -8,6 +8,7 @@ import {
   snapshotValidator,
 } from "../component/model";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { ADMISSION_CODES, type AdmissionCode } from "../merge/refusal";
 import { canonicalJson, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
@@ -21,12 +22,15 @@ const REPLAY_FAILURE_CODES = [
   "EMBEDDED_REBASE",
   "EMBEDDED_DIVERGENCE",
   "EMBEDDED_REJECTED",
+  "EMBEDDED_INADMISSIBLE",
 ] as const;
 const REPLAY_FAILURE_MESSAGES: Record<ReplayFailureCode, string> = {
   EMBEDDED_CONFLICT: "An authoritative plain read changed after the local mutation ran.",
   EMBEDDED_REBASE: "An authoritative merge dependency advanced after the local mutation ran.",
   EMBEDDED_DIVERGENCE: "The authoritative mutation result diverged from the local mutation result.",
   EMBEDDED_REJECTED: "The authoritative mutation rejected the optimistic local write.",
+  EMBEDDED_INADMISSIBLE:
+    "The authoritative field refused a merge group the local mutation authored.",
 };
 
 export type ReplayRequest = Infer<typeof replayRequestValidator>;
@@ -38,6 +42,8 @@ export type ReplayFailure = {
   code: ReplayFailureCode;
   targets: Array<{ table: string; rowId: string }>;
   reason?: string;
+  /** The admission law an `EMBEDDED_INADMISSIBLE` group broke. */
+  refusal?: AdmissionCode;
 };
 
 export const runtimeRequestValidator = v.object({
@@ -189,6 +195,7 @@ export function replayFailure(
   code: ReplayFailureCode,
   changes: Array<{ table: string; rowId: string }>,
   reason?: string,
+  refusal?: AdmissionCode,
 ): ConvexError<{
   kind: string;
   code: string;
@@ -201,6 +208,7 @@ export function replayFailure(
     message: REPLAY_FAILURE_MESSAGES[code],
     targets: changes.map(({ table, rowId }) => ({ table, rowId })),
     ...(reason === undefined ? {} : { reason }),
+    ...(refusal === undefined ? {} : { refusal }),
   });
 }
 
@@ -219,7 +227,13 @@ export function replayFailureOf(error: unknown, framed: boolean): ReplayFailure 
         return typeof table === "string" && typeof rowId === "string" ? [{ table, rowId }] : [];
       })
     : [];
-  return { code, targets, ...(typeof data.reason === "string" ? { reason: data.reason } : {}) };
+  const refusal = ADMISSION_CODES.find((known) => known === data.refusal);
+  return {
+    code,
+    targets,
+    ...(typeof data.reason === "string" ? { reason: data.reason } : {}),
+    ...(refusal === undefined ? {} : { refusal }),
+  };
 }
 
 export function convexErrorData(error: unknown): Record<string, unknown> | null {

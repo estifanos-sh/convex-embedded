@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Frame } from "../../../src/merge/frame.js";
+import { Frame, Update } from "../../../src/merge/frame.js";
 import type { Operation } from "../../../src/merge/model.js";
 import { Refusal } from "../../../src/merge/refusal.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
@@ -39,12 +39,6 @@ const read = (hex: string): { status: string; code?: string } => {
     return { status: "valid" };
   } catch (error) {
     if (error instanceof Refusal) return { status: "rejected", code: error.code };
-    // A prelude refusal is reported as a message rather than as a `Refusal`, because the prelude
-    // decoder returns its verdict and the frame decoder is the one that has to throw.
-    const prefix = "merge group is not canonical: ";
-    if (error instanceof Error && error.message.startsWith(prefix)) {
-      return { status: "rejected", code: error.message.slice(prefix.length) };
-    }
     throw error;
   }
 };
@@ -109,4 +103,34 @@ describe("the container owner a frame does not carry", () => {
       }
     });
   }
+});
+
+const boundary = readMergeFixture<{
+  cases: { name: string; frameHex: string; expected: { status: string; code?: string } }[];
+}>("production-codec/boundary.json");
+
+describe("every codec boundary", () => {
+  it.each(boundary.cases)("$name", ({ frameHex, expected }) => {
+    expect(read(frameHex)).toEqual(verdict(expected));
+    if (expected.status === "valid")
+      expect(Frame.decode(bytes(frameHex)).bytes).toEqual(bytes(frameHex));
+  });
+});
+
+describe("one update", () => {
+  it("refuses a malformed frame as a frame instead of re-reading it as a checkpoint", () => {
+    const valid = corpus.groupCases.find((vector) => vector.expected.status === "valid");
+    if (valid === undefined) throw new Error("the corpus holds a valid frame");
+    const frame = bytes(valid.fullHex);
+    frame[70] = 0xff;
+    const refused = (() => {
+      try {
+        Update.decode(frame);
+        return undefined;
+      } catch (error) {
+        return error instanceof Refusal ? error.code : String(error);
+      }
+    })();
+    expect(refused).toBe("unknownTag");
+  });
 });

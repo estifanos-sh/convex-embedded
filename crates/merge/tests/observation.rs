@@ -283,9 +283,11 @@ fn both_production_encoders_are_held_to_the_observation_recipe() {
             }],
         )
         .expect("document engine");
-        engine
-            .deliver(&merge::decode_group(&bytes).expect("produced group decodes"))
-            .expect("produced group merges");
+        // The recipe's lone group sits at its scenario counter with no predecessor, so it is
+        // materialized through the readable path rather than admitted as a received group.
+        let mut group = merge::decode_group(&bytes).expect("produced group decodes");
+        group.context_root = None;
+        engine.deliver(&group).expect("produced group merges");
         assert_eq!(
             engine.observe(),
             remap_observation(scenario.expected, &vector.actor_hex),

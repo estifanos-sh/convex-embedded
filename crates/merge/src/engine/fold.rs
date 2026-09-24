@@ -44,7 +44,12 @@ impl Engine {
             if unmet.is_empty() {
                 let verify = !self.trusted.contains(id);
                 let Some(context) = self.context.resolve(&root, &group.context, verify) else {
-                    self.unresolved.push(id.to_owned());
+                    // Every leaf is applied at a height that never moves, so a root they do not
+                    // digest to never will.
+                    self.withheld.remove(id);
+                    self.trusted.remove(id);
+                    self.refused
+                        .insert(id.to_owned(), super::Refusal::ContextMismatch);
                     return;
                 };
                 self.resolved.insert(id.to_owned(), context);
@@ -69,28 +74,33 @@ impl Engine {
                 continue;
             };
             self.admit_group(group);
-            self.resolve_contexts();
-        }
-    }
-
-    /// Release the groups whose context root the clock has now reached.
-    ///
-    /// One pass per admission: a released group advances the clock again, and `drain` calls this
-    /// after each, so a chain held out of order unwinds a group at a time.
-    fn resolve_contexts(&mut self) {
-        for id in std::mem::take(&mut self.unresolved) {
-            self.schedule(&id);
         }
     }
 
     fn admit_group(&mut self, mut group: Group) {
+        // Admission is judged for the whole group before anything folds: a snapshot to restore
+        // would pin every container the group touches and force it to be copied.
+        let chain = (self.chain_intact, self.chain_last.clone());
         let dependencies = std::mem::take(&mut group.dependency_group_ids);
         let operations = std::mem::take(&mut group.operations);
         let record = self.record(&group, dependencies, operations);
+        if group.context_root.is_some() {
+            if let Err(refusal) = self.judge_group(&record) {
+                (self.chain_intact, self.chain_last) = chain;
+                self.refused.insert(group.id.clone(), refusal);
+                return;
+            }
+        }
+        if let Some(identity) = record.identity {
+            let bytes = identity.as_bytes();
+            let counter = identity.counter();
+            self.symbolic_names |=
+                record.id.as_ref() != format!("{}:{counter}", crate::bytes::hex(&bytes[..16]));
+        }
         let changed_visibility = self.apply_controls(&record);
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
         self.actors.insert(Arc::clone(&record.actor));
-        self.order.push(Arc::clone(&record));
+        self.order.push_back(Arc::clone(&record));
         self.context
             .apply(&group.actor_id, &group.counter, record.height as u64);
         for target in &changed_visibility {
@@ -163,7 +173,7 @@ impl Engine {
         // spelling its reachability the oracle's way is placed by dependency labels. `schedule`
         // withholds a root this clock cannot resolve and keeps the resolution of one it can, so
         // a rooted group here always resolves.
-        let trusted = self.trusted.remove(&group.id);
+        let trusted = self.trusted.remove(&group.id).is_some();
         let context = group.context_root.and_then(|root| {
             self.resolved
                 .remove(&group.id)
@@ -172,7 +182,7 @@ impl Engine {
         let (height, prefix_closed) = match context {
             Some(context) => (
                 usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
-                context.prefix_closed,
+                context.prefix_closed && context.applied == self.order.len(),
             ),
             None => (
                 dependencies
@@ -248,7 +258,7 @@ impl Engine {
             unmet.remove(id);
             if unmet.is_empty() {
                 self.blocked.remove(&candidate);
-                self.ready.push(candidate);
+                self.schedule(&candidate);
             }
         }
     }
@@ -463,7 +473,7 @@ pub(super) fn mark_bounds(scalar_ids: &[String]) -> Option<(&str, &str)> {
 }
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.
-fn leaf_group_id(leaf: &crate::checkpoint::ActorClockLeaf) -> String {
+pub(super) fn leaf_group_id(leaf: &crate::checkpoint::ActorClockLeaf) -> String {
     format!(
         "{}:{}",
         crate::bytes::hex(&leaf.actor),
@@ -471,7 +481,7 @@ fn leaf_group_id(leaf: &crate::checkpoint::ActorClockLeaf) -> String {
     )
 }
 
-fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
+pub(super) fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
     if actor.len() != 32 {
         return None;
     }

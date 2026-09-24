@@ -19,6 +19,7 @@ import type {
   FieldStatus,
   FieldValue,
   GroupId,
+  InertEntry,
   Identity,
   MaterializedChange,
   Page,
@@ -27,7 +28,9 @@ import type {
 } from "../merge/binding";
 import * as wire from "../merge/wire";
 import { CONTAINER_KINDS, type ContainerKind } from "../merge/operation";
+import { Observations } from "./observation";
 import { Plan, type PlanGroup, type PlanResult, type ResolvePlanResult } from "../merge/plan";
+import type { Stage } from "./stage";
 import type {
   CountFieldCapability,
   DocFieldCapability,
@@ -343,6 +346,7 @@ export class Field<
     operations: (
       group: PlanGroup<K, RootSetMember>,
     ) => Result extends PromiseLike<unknown> ? never : Result,
+    stage?: Stage<S, ResolvePlanResult<Result>>,
   ): Promise<{ readonly id: GroupId<S>; readonly result: ResolvePlanResult<Result> }> =>
     this.#publish(async () => {
       const plan = new Plan<K, RootSetMember>(ROOT_KINDS[this.address.kind]);
@@ -359,8 +363,7 @@ export class Field<
         this.address.kind,
         JSON.stringify(plan.commands(result)),
       );
-      await this.apply(executed.update.buffer);
-      return Object.freeze({
+      const authored = Object.freeze({
         id: wire.Identity.decode<S, "group">(executed.groupId),
         result: plan.resolve(result, {
           id: wire.Identity.decode(executed.groupId),
@@ -369,6 +372,9 @@ export class Field<
           ),
         }),
       });
+      if (stage === undefined) await this.apply(executed.update.buffer);
+      else await stage.carry({ ...authored, update: executed.update.buffer.slice(0) });
+      return authored;
     });
 
   readonly group = Object.freeze({
@@ -410,6 +416,22 @@ export class Field<
           ? { state }
           : { state, handle: this.#handle(captured.kind, captured) };
     },
+  });
+
+  readonly observation: Observations<S> = new Observations<S>(this);
+
+  /**
+   * Every operation of this field that renders nothing, and why: a reference the render could not
+   * follow, or an edit whose container a concurrent group retired. An author learns whether its own
+   * applied group had any effect by finding that group's operation ids here.
+   */
+  readonly inert = Object.freeze({
+    list: (args: { paginationOpts: PaginationOpts }): Promise<Page<InertEntry<S>>> =>
+      this.read({
+        address: { kind: ROOT_KINDS[this.address.kind], ref: null },
+        method: "inert.list",
+        args,
+      }),
   });
 
   readonly change = Object.freeze({

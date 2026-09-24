@@ -521,16 +521,16 @@ impl PushOutcome {
     }
 }
 
-/// The only public code a terminal rejected replay may carry.
+/// The only public codes a terminal rejected replay may carry.
 ///
 /// Server-provided reasons are deliberately neither accepted nor retained: they are arbitrary
-/// application text and must not cross the durable remote boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// application text and must not cross the durable remote boundary. An inadmissible group carries
+/// the admission law it broke instead, which is a closed code every admitting path shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionCode {
-    #[serde(rename = "EMBEDDED_REJECTED")]
     Rejected,
-    #[serde(rename = "EMBEDDED_DIVERGENCE")]
     Divergence,
+    Inadmissible(storage::Refusal),
 }
 
 impl RejectionCode {
@@ -539,6 +539,7 @@ impl RejectionCode {
         match self {
             Self::Rejected => "EMBEDDED_REJECTED",
             Self::Divergence => "EMBEDDED_DIVERGENCE",
+            Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
         }
     }
 }
@@ -641,6 +642,8 @@ struct PushFailure {
     code: String,
     #[serde(default, deserialize_with = "Present::decode")]
     reason: Option<String>,
+    #[serde(default, deserialize_with = "Present::decode")]
+    refusal: Option<String>,
 }
 
 /// The hosted verdict on one push, as the push endpoint and the replicated mutation return it.
@@ -708,15 +711,29 @@ impl PushResponse {
         let reason = failure
             .reason
             .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
-        let verdict = match (outcome, failure.code.as_str(), &reason) {
-            (PushOutcome::Conflict, "EMBEDDED_CONFLICT", _) => PushVerdict::Conflict,
-            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _) => {
+        let refusal = failure
+            .refusal
+            .as_deref()
+            .map(|code| {
+                storage::Refusal::decode(code).ok_or_else(|| {
+                    RemoteError::Protocol(
+                        "embedded:push settlement names an unknown admission law".to_owned(),
+                    )
+                })
+            })
+            .transpose()?;
+        let verdict = match (outcome, failure.code.as_str(), &reason, refusal) {
+            (PushOutcome::Conflict, "EMBEDDED_CONFLICT", _, None) => PushVerdict::Conflict,
+            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _, None) => {
                 PushVerdict::Rejected(RejectionCode::Rejected)
             }
-            (PushOutcome::Rejected, "EMBEDDED_DIVERGENCE", _) => {
+            (PushOutcome::Rejected, "EMBEDDED_DIVERGENCE", _, None) => {
                 PushVerdict::Rejected(RejectionCode::Divergence)
             }
-            (PushOutcome::Rebase, "EMBEDDED_REBASE", None) => PushVerdict::Rebase,
+            (PushOutcome::Rejected, "EMBEDDED_INADMISSIBLE", _, Some(refusal)) => {
+                PushVerdict::Rejected(RejectionCode::Inadmissible(refusal))
+            }
+            (PushOutcome::Rebase, "EMBEDDED_REBASE", None, None) => PushVerdict::Rebase,
             _ => {
                 return Err(RemoteError::Protocol(
                     "embedded:push settlement error does not match its outcome".to_owned(),
@@ -1051,6 +1068,35 @@ mod tests {
             "authoritative": [],
         }))
         .expect("test response is a Convex value")
+    }
+
+    #[test]
+    fn an_inadmissible_rejection_decodes_with_its_typed_refusal() {
+        let decoded = PushResponse::decode(&failure_response(
+            "rejected",
+            &json!({ "code": "EMBEDDED_INADMISSIBLE", "refusal": "ownerNotUnique", "reason": "x" }),
+        ))
+        .expect("an inadmissible rejection decodes");
+        assert_eq!(
+            decoded.verdict,
+            PushVerdict::Rejected(RejectionCode::Inadmissible(
+                storage::Refusal::OwnerNotUnique
+            ))
+        );
+        assert_eq!(
+            RejectionCode::Inadmissible(storage::Refusal::OwnerNotUnique).as_str(),
+            "EMBEDDED_INADMISSIBLE"
+        );
+        for error in [
+            json!({ "code": "EMBEDDED_INADMISSIBLE" }),
+            json!({ "code": "EMBEDDED_INADMISSIBLE", "refusal": "notALaw" }),
+            json!({ "code": "EMBEDDED_REJECTED", "refusal": "ownerNotUnique" }),
+        ] {
+            assert!(
+                PushResponse::decode(&failure_response("rejected", &error)).is_err(),
+                "{error}"
+            );
+        }
     }
 
     #[test]

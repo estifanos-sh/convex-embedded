@@ -1,5 +1,4 @@
 import type { MergeScalar } from "./model.js";
-import { refuse } from "./refusal.js";
 import type { Observation } from "./state.js";
 
 /** Every active container's observation, keyed by container id. */
@@ -53,13 +52,27 @@ const assignOwn = (object: Record<string, unknown>, key: string, value: unknown)
 };
 
 /**
- * The owner-path bound of the rule, read from the other end.
- *
- * Authoring rejects a sixty-fifth owner level, so no table a conforming peer produces nests deeper
- * than this. A table that does is not one this reader can render, and stopping is what keeps a
- * malformed one from being answered with an unbounded walk.
+ * The deepest a field's value may nest: a row verifies as a Convex value of at most sixteen
+ * levels, and the field sits one level inside its row, so the field's own value counts from one.
+ * Admission refuses a group that would nest a container or a value past it; a render past it (a
+ * tree grown deep by later moves, or history admitted before the law) is inert rather than an
+ * invalid value.
  */
-const OWNER_PATH_LIMIT = 64;
+export const FIELD_DEPTH = 16;
+
+/**
+ * Why a container reference renders as `null`: the groups that produced it are admitted, so a read
+ * renders the rest of the field instead of refusing it. `crates/storage/src/field/project.rs`
+ * gives the same reason for the same reference. `limitExceeded` names the container whose render
+ * would have nested past {@link FIELD_DEPTH}.
+ */
+export type InertReason = "unknownReference" | "ownershipCycle" | "limitExceeded";
+
+/** One container reference a projection rendered as `null`, and why. */
+export interface InertReference {
+  readonly containerId: string;
+  readonly reason: InertReason;
+}
 
 /** Every active container's observation, resolved into the values an application reads. */
 export class Materialized {
@@ -80,16 +93,35 @@ export class Materialized {
 
   /** One container's observation, resolved into the value an application reads. */
   project(id: string): unknown {
-    return this.#container(id, []);
+    return this.#container(id, [], 1, []);
   }
 
-  #container(id: string, path: readonly string[]): unknown {
-    // Ownership is a forest — a fresh reference may be published exactly once — so a cycle is a
-    // table that broke that rule, and it is refused rather than walked until the depth bound
-    // catches it.
-    if (path.includes(id)) refuse("ownershipCycle");
-    if (path.length > OWNER_PATH_LIMIT) refuse("limitExceeded");
-    const view = this.table[id] ?? refuse("unknownReference");
+  /** Every reference `project(id)` renders as `null`, each once, in the order the walk meets it. */
+  inert(id: string): readonly InertReference[] {
+    const inert: InertReference[] = [];
+    this.#container(id, [], 1, inert);
+    return inert;
+  }
+
+  /** `containerId` renders as `null` for `reason`, recorded once. */
+  #inert(inert: InertReference[], containerId: string, reason: InertReason): null {
+    if (!inert.some((seen) => seen.containerId === containerId && seen.reason === reason)) {
+      inert.push(Object.freeze({ containerId, reason }));
+    }
+    return null;
+  }
+
+  /** `id` rendered at `depth`, the nesting level its own array or object would take. */
+  #container(id: string, path: readonly string[], depth: number, inert: InertReference[]): unknown {
+    const view = this.table[id];
+    if (view === undefined) return this.#inert(inert, id, "unknownReference");
+    if (path.includes(id)) return this.#inert(inert, id, "ownershipCycle");
+    const nests =
+      view.kind === "map" ||
+      view.kind === "set" ||
+      view.kind === "sequence" ||
+      view.kind === "tree";
+    if (nests && depth > FIELD_DEPTH) return this.#inert(inert, id, "limitExceeded");
     const owners = [...path, id];
     switch (view.kind) {
       case "text":
@@ -97,26 +129,43 @@ export class Materialized {
       case "count":
         return Number(view.value);
       case "cell":
-        return view.assigned ? this.#scalar(view.value, owners) : null;
+        return view.assigned ? this.#scalar(view.value, owners, depth, inert) : null;
       case "set":
-        return view.values.map((value) => this.#scalar(value, owners));
+        return view.values.map((value) => this.#scalar(value, owners, depth + 1, inert));
       case "map": {
         const object: Record<string, unknown> = {};
         for (const entry of view.entries) {
-          assignOwn(object, entry.key, this.#scalar(entry.value, owners));
+          assignOwn(object, entry.key, this.#scalar(entry.value, owners, depth + 1, inert));
         }
         return object;
       }
       case "sequence":
-        return view.elements.map(({ value }) => this.#scalar(value, owners));
+        return view.elements.map(({ value }) => this.#scalar(value, owners, depth + 1, inert));
       case "tree":
-        return forest(
-          view.roots,
-          (node) => node.id,
-          (node) => node.children,
-          (node) => this.#scalar(node.value, owners),
-        );
+        return this.#nodes(view.roots, id, owners, depth + 1, inert);
     }
+  }
+
+  /**
+   * Tree nodes as `{ id, value, children }` objects at `depth`. A node renders only while its own
+   * `children` array fits under {@link FIELD_DEPTH} too, empty or not; past that it is inert.
+   */
+  #nodes(
+    nodes: readonly TreeNode<MergeScalar>[],
+    tree: string,
+    owners: readonly string[],
+    depth: number,
+    inert: InertReference[],
+  ): unknown[] {
+    return nodes.map((node) =>
+      depth + 1 > FIELD_DEPTH
+        ? this.#inert(inert, tree, "limitExceeded")
+        : {
+            id: node.id,
+            value: this.#scalar(node.value, owners, depth + 1, inert),
+            children: this.#nodes(node.children, tree, owners, depth + 2, inert),
+          },
+    );
   }
 
   /**
@@ -125,16 +174,23 @@ export class Materialized {
    * Dispatch is on the referenced observation's own kind. The reference kind is consistency
    * metadata resolved from its container creation, while the observation is the projection source.
    */
-  #scalar(value: MergeScalar, path: readonly string[]): unknown {
+  #scalar(
+    value: MergeScalar,
+    path: readonly string[],
+    depth: number,
+    inert: InertReference[],
+  ): unknown {
     switch (value.type) {
       case "container":
-        return this.#container(value.containerId, path);
+        return this.#container(value.containerId, path, depth, inert);
       case "array":
-        return value.items.map((item) => this.#scalar(item, path));
+        if (depth > FIELD_DEPTH) return this.#inert(inert, path.at(-1) ?? "", "limitExceeded");
+        return value.items.map((item) => this.#scalar(item, path, depth + 1, inert));
       case "object": {
+        if (depth > FIELD_DEPTH) return this.#inert(inert, path.at(-1) ?? "", "limitExceeded");
         const object: Record<string, unknown> = {};
         for (const entry of value.entries) {
-          assignOwn(object, entry.key, this.#scalar(entry.value, path));
+          assignOwn(object, entry.key, this.#scalar(entry.value, path, depth + 1, inert));
         }
         return object;
       }

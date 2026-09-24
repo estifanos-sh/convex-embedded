@@ -11,11 +11,15 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     fmt,
     sync::Arc,
 };
 
+use imbl::{
+    HashMap as PersistentMap, HashSet as PersistentSet, OrdSet as PersistentOrdSet,
+    Vector as PersistentVector,
+};
 use serde_json::Value;
 
 use crate::protocol::{
@@ -23,6 +27,8 @@ use crate::protocol::{
 };
 use crate::{ContainerId, GroupId, OperationId};
 
+mod admission;
+pub use admission::Refusal;
 mod bind;
 mod change;
 pub use change::{touched_containers, ChangeBaseline, Changes};
@@ -33,22 +39,30 @@ mod fold;
 mod group;
 mod materialized;
 pub use materialized::{
-    Materialized, MaterializedCellEntry, MaterializedMapEntry, MaterializedPositionAnchor,
-    MaterializedSequenceEntry, MaterializedTextMark, MaterializedTextScalar, MaterializedTreeEntry,
+    Discard, Materialized, MaterializedCellEntry, MaterializedDiscard, MaterializedMapEntry,
+    MaterializedPositionAnchor, MaterializedSequenceEntry, MaterializedSetEntry,
+    MaterializedTextMark, MaterializedTextScalar, MaterializedTextSpan, MaterializedTreeEntry,
 };
 mod names;
+mod order;
 mod sequence;
 mod state;
 mod text;
+mod text_cursor;
+mod text_order;
+pub use text_cursor::TextCursor;
+mod transaction;
+pub use transaction::EngineTxn;
 mod tree;
 mod tree_read;
+pub use tree::{TreeList, TreeView};
 pub use tree_read::TreeRead;
 mod view;
 
 use context::ContextClock;
 use sequence::SequenceState;
 use state::{CellState, CountState, MapState, SetState};
-use text::{MarkWindow, TextState};
+use text::{MarkWindow, TextSegment, TextState};
 use tree::TreeState;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -359,6 +373,9 @@ struct CreateRecord {
     kind: ContainerKind,
     owner: String,
     identity: Option<ContainerId>,
+    /// The level the container renders at, fixed by its one publication; `None` when an owner's
+    /// own depth was not known when it was created.
+    depth: Option<usize>,
 }
 
 /// One field's materialized state, extended one group at a time.
@@ -366,42 +383,43 @@ struct CreateRecord {
 pub struct Engine {
     epoch: String,
     roots: Vec<Container>,
-    root_kinds: HashMap<String, ContainerKind>,
-    withheld: HashMap<String, Group>,
-    blocked: HashMap<String, HashSet<String>>,
-    waiters: HashMap<String, Vec<String>>,
-    /// Groups held because their causal-context root names a state this engine has never been in.
-    unresolved: Vec<String>,
+    root_kinds: PersistentMap<String, ContainerKind>,
+    withheld: PersistentMap<String, Group>,
+    blocked: PersistentMap<String, HashSet<String>>,
+    waiters: PersistentMap<String, Vec<String>>,
     /// What a ready group's context root resolved to when it was scheduled, for its promotion.
-    resolved: HashMap<String, context::Context>,
+    resolved: PersistentMap<String, context::Context>,
     /// Withheld groups delivered as trusted, whose roots are not derived when they resolve.
-    trusted: HashSet<String>,
+    trusted: PersistentSet<String>,
     context: ContextClock,
     ready: Vec<String>,
-    reachable: HashMap<String, Arc<GroupRecord>>,
-    order: Vec<Arc<GroupRecord>>,
+    reachable: PersistentMap<String, Arc<GroupRecord>>,
+    order: PersistentVector<Arc<GroupRecord>>,
+    symbolic_names: bool,
     /// The winning `GroupVisibilityAssign` per target group.
-    controls: HashMap<String, (Priority, bool)>,
+    controls: PersistentMap<String, (Priority, bool)>,
     /// Groups whose operations are currently counted.
-    registered: HashSet<String>,
-    coverage: HashMap<String, Vec<String>>,
-    windows: HashMap<String, Arc<MarkWindow>>,
-    slots: HashMap<String, Slot>,
-    creates: HashMap<String, CreateRecord>,
-    op_container: HashMap<String, String>,
-    references: HashMap<String, HashSet<OpKey>>,
-    active: HashSet<String>,
+    registered: PersistentSet<String>,
+    coverage: PersistentMap<String, Vec<String>>,
+    windows: PersistentMap<String, Arc<MarkWindow>>,
+    slots: PersistentMap<String, Slot>,
+    creates: PersistentMap<String, CreateRecord>,
+    op_container: PersistentMap<String, String>,
+    references: PersistentMap<String, PersistentSet<OpKey>>,
+    active: PersistentSet<String>,
     /// The dynamic containers each container's operations publish, by the owner's container. A
     /// container whose create was taken back stays listed: activation reads it as dormant.
-    owned: HashMap<String, HashSet<String>>,
+    owned: PersistentMap<String, HashSet<String>>,
     /// Containers whose operations changed since activation was last brought in line with them.
-    activity_dirty: HashSet<String>,
-    admitted: HashSet<OpKey>,
-    rendered: HashSet<OpKey>,
+    activity_dirty: PersistentSet<String>,
+    admitted: PersistentSet<OpKey>,
+    rendered: PersistentSet<OpKey>,
     chain_intact: bool,
     chain_last: Option<String>,
     /// Every actor with an applied group.
-    actors: BTreeSet<Arc<str>>,
+    actors: PersistentOrdSet<Arc<str>>,
+    /// Groups admission turned away, with why; none of their operations ever folds.
+    refused: PersistentMap<String, Refusal>,
 }
 
 impl Engine {
@@ -414,38 +432,44 @@ impl Engine {
                 .iter()
                 .map(|container| (container.id.clone(), container.kind))
                 .collect(),
-            withheld: HashMap::new(),
-            blocked: HashMap::new(),
-            waiters: HashMap::new(),
-            unresolved: Vec::new(),
-            resolved: HashMap::new(),
-            trusted: HashSet::new(),
+            withheld: PersistentMap::new(),
+            blocked: PersistentMap::new(),
+            waiters: PersistentMap::new(),
+            resolved: PersistentMap::new(),
+            trusted: PersistentSet::new(),
             context: ContextClock::new(epoch.parse().unwrap_or(0)),
             ready: Vec::new(),
-            reachable: HashMap::new(),
-            order: Vec::new(),
-            controls: HashMap::new(),
-            registered: HashSet::new(),
-            coverage: HashMap::new(),
-            windows: HashMap::new(),
-            slots: HashMap::new(),
-            creates: HashMap::new(),
-            op_container: HashMap::new(),
-            references: HashMap::new(),
-            active: HashSet::new(),
-            owned: HashMap::new(),
-            activity_dirty: HashSet::new(),
-            admitted: HashSet::new(),
-            rendered: HashSet::new(),
+            reachable: PersistentMap::new(),
+            order: PersistentVector::new(),
+            symbolic_names: false,
+            controls: PersistentMap::new(),
+            registered: PersistentSet::new(),
+            coverage: PersistentMap::new(),
+            windows: PersistentMap::new(),
+            slots: PersistentMap::new(),
+            creates: PersistentMap::new(),
+            op_container: PersistentMap::new(),
+            references: PersistentMap::new(),
+            active: PersistentSet::new(),
+            owned: PersistentMap::new(),
+            activity_dirty: PersistentSet::new(),
+            admitted: PersistentSet::new(),
+            rendered: PersistentSet::new(),
             chain_intact: true,
             chain_last: None,
-            actors: BTreeSet::new(),
+            actors: PersistentOrdSet::new(),
+            refused: PersistentMap::new(),
         };
         for container in containers {
             engine.ensure_slot(&container.id, container.kind);
             engine.active.insert(container.id.clone());
         }
         Ok(engine)
+    }
+
+    #[must_use]
+    pub fn transaction(&self) -> EngineTxn<'_> {
+        EngineTxn::new(self)
     }
 
     /// The causal-context root a group authored against this engine's state commits to.
@@ -502,22 +526,33 @@ impl Engine {
     /// than a guess: placing a group whose author's view cannot be resolved would order it one way
     /// on this replica and another on one that could resolve it.
     pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
-        self.deliver_as(group, false);
+        self.deliver_as(group, false, &HashSet::new());
         Ok(())
     }
 
     /// Deliver a group whose context root this replica verified when it first held it, so the
     /// root is not derived again: what rebuilding an engine from the frames a field keeps costs.
     pub fn deliver_trusted(&mut self, group: &Group) -> Result<(), EngineError> {
-        self.deliver_as(group, true);
+        self.deliver_as(group, true, &HashSet::new());
         Ok(())
     }
 
-    fn deliver_as(&mut self, group: &Group, trusted: bool) {
+    /// Deliver one group of an update, knowing the groups the update carries after it: a group
+    /// naming one of those names work that cannot precede it.
+    pub fn deliver_in(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
+        self.deliver_as(group, trusted, later);
+    }
+
+    fn deliver_as(&mut self, group: &Group, trusted: bool, later: &HashSet<String>) {
         if group.epoch != self.epoch
             || self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
+            || self.refused.contains_key(&group.id)
         {
+            return;
+        }
+        if let Err(refusal) = self.judge_delivery(group, later) {
+            self.refused.insert(group.id.clone(), refusal);
             return;
         }
         self.enqueue(group, trusted);

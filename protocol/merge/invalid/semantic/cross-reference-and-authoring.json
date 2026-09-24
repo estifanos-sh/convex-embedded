@@ -29,7 +29,10 @@
         ]
       },
       "expected": {
-        "code": "unknownDependency"
+        "code": "unknownDependency",
+        "verdict": {
+          "deferred": true
+        }
       }
     },
     {
@@ -74,7 +77,10 @@
         ]
       },
       "expected": {
-        "code": "actorChain"
+        "code": "actorChain",
+        "verdict": {
+          "refused": "actorChain"
+        }
       }
     },
     {
@@ -122,7 +128,10 @@
         ]
       },
       "expected": {
-        "code": "crossActorVisibility"
+        "code": "crossActorVisibility",
+        "verdict": {
+          "refused": "crossActorVisibility"
+        }
       }
     },
     {
@@ -154,7 +163,11 @@
         ]
       },
       "expected": {
-        "code": "rootOperationAlias"
+        "code": "rootOperationAlias",
+        "verdict": {
+          "admitted": "applicable",
+          "wire": "the wire root has no operation identity: the fixture root the assignment aliases becomes the field's wrapped cell, so on the wire the assignment is an ordinary write to it"
+        }
       }
     },
     {
@@ -183,7 +196,10 @@
         ]
       },
       "expected": {
-        "code": "containerKindMismatch"
+        "code": "containerKindMismatch",
+        "verdict": {
+          "refused": "containerKindMismatch"
+        }
       }
     },
     {
@@ -216,7 +232,10 @@
         ]
       },
       "expected": {
-        "code": "unknownReference"
+        "code": "unknownReference",
+        "verdict": {
+          "refused": "unknownReference"
+        }
       }
     },
     {
@@ -271,7 +290,10 @@
         ]
       },
       "expected": {
-        "code": "noncausalReference"
+        "code": "noncausalReference",
+        "verdict": {
+          "refused": "noncausalReference"
+        }
       }
     },
     {
@@ -370,7 +392,10 @@
         ]
       },
       "expected": {
-        "code": "crossContainerReference"
+        "code": "crossContainerReference",
+        "verdict": {
+          "refused": "crossContainerReference"
+        }
       }
     },
     {
@@ -427,7 +452,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -473,7 +501,10 @@
         ]
       },
       "expected": {
-        "code": "scalarOutOfRange"
+        "code": "scalarOutOfRange",
+        "verdict": {
+          "refused": "scalarOutOfRange"
+        }
       }
     },
     {
@@ -511,7 +542,11 @@
         ]
       },
       "expected": {
-        "code": "ownerInvalid"
+        "code": "ownerInvalid",
+        "verdict": {
+          "refused": "ownerNotUnique",
+          "wire": "the wire derives an owner from the single publication; a create no value publishes is the exactly-once publication law"
+        }
       }
     },
     {
@@ -565,7 +600,11 @@
         ]
       },
       "expected": {
-        "code": "ownerPathMismatch"
+        "code": "ownerPathMismatch",
+        "verdict": {
+          "admitted": "applicable",
+          "wire": "the wire carries no declared owner path; the create has exactly one publication"
+        }
       }
     },
     {
@@ -627,7 +666,10 @@
         ]
       },
       "expected": {
-        "code": "ownerNotUnique"
+        "code": "ownerNotUnique",
+        "verdict": {
+          "refused": "ownerNotUnique"
+        }
       }
     },
     {
@@ -690,7 +732,10 @@
         ]
       },
       "expected": {
-        "code": "ownershipCycle"
+        "code": "ownershipCycle",
+        "verdict": {
+          "refused": "ownershipCycle"
+        }
       }
     },
     {
@@ -786,7 +831,12 @@
         ]
       },
       "expected": {
-        "code": "targetNotLive"
+        "code": "targetNotLive",
+        "verdict": {
+          "admitted": "inert",
+          "reason": "targetNotLive",
+          "note": "the author could see the container was replaced; admission reads no rendered history, rendering holds the edit inert, and the device's author refuses it"
+        }
       }
     },
     {
@@ -854,7 +904,12 @@
         ]
       },
       "expected": {
-        "code": "structuralIdentityNotLive"
+        "code": "structuralIdentityNotLive",
+        "verdict": {
+          "admitted": "inert",
+          "reason": "structuralIdentityNotLive",
+          "note": "judged by rendered history, which admission no longer reads; the device's author still refuses it"
+        }
       }
     },
     {
@@ -909,7 +964,12 @@
         ]
       },
       "expected": {
-        "code": "invalidTextMarkRange"
+        "code": "invalidTextMarkRange",
+        "verdict": {
+          "admitted": "inert",
+          "reason": "invalidTextMarkRange",
+          "note": "judged by rendered history, which admission no longer reads; the device's author still refuses it"
+        }
       }
     },
     {
@@ -974,7 +1034,12 @@
         ]
       },
       "expected": {
-        "code": "authorTreeCycle"
+        "code": "authorTreeCycle",
+        "verdict": {
+          "admitted": "merged",
+          "reason": "treeCycle",
+          "note": "the cycle rule discards the losing placement; judged by rendered history, which admission no longer reads; the device's author still refuses it"
+        }
       }
     },
     {
@@ -1085,7 +1150,10 @@
         ]
       },
       "expected": {
-        "code": "crossContainerReference"
+        "code": "crossContainerReference",
+        "verdict": {
+          "refused": "crossContainerReference"
+        }
       }
     },
     {
@@ -1149,7 +1217,10 @@
         ]
       },
       "expected": {
-        "code": "ownerNotUnique"
+        "code": "ownerNotUnique",
+        "verdict": {
+          "refused": "ownerNotUnique"
+        }
       }
     },
     {
@@ -1230,7 +1301,10 @@
         ]
       },
       "expected": {
-        "code": "crossContainerReference"
+        "code": "crossContainerReference",
+        "verdict": {
+          "refused": "crossContainerReference"
+        }
       }
     },
     {
@@ -1297,7 +1371,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1362,7 +1439,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1433,7 +1513,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1504,7 +1587,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1572,7 +1658,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1635,7 +1724,10 @@
         ]
       },
       "expected": {
-        "code": "unknownReference"
+        "code": "unknownReference",
+        "verdict": {
+          "refused": "unknownReference"
+        }
       }
     },
     {
@@ -1696,7 +1788,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1729,7 +1824,11 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "unknownReference",
+          "wire": "the root has no operation identity: the value names an operation no replica holds, the same wire shape as an owned reference with no creator"
+        }
       }
     },
     {
@@ -1785,7 +1884,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     },
     {
@@ -1840,7 +1942,10 @@
         ]
       },
       "expected": {
-        "code": "referenceKindMismatch"
+        "code": "referenceKindMismatch",
+        "verdict": {
+          "refused": "referenceKindMismatch"
+        }
       }
     }
   ]

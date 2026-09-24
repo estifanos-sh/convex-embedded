@@ -5,9 +5,13 @@
 //! as something else on the peer it was written for, so they are kept adjacent and round-tripped.
 
 use crate::protocol::{CanonicalValue, MarkBoundaryAffinity, TextMarkAffinity};
+use crate::token::{PositionAffinity, PositionAnchor};
 
 const OPERATION_ID_BYTES: usize = 25;
+const SCALAR_ID_BYTES: usize = 27;
 const GROUP_ID_BYTES: usize = 24;
+/// The largest scalar offset one insertion may hold, so an insertion holds at most one more.
+const MAX_INSERTED_SCALARS_MINUS_ONE: u16 = 32_767;
 
 /// One operation, in the order the wire writes it.
 ///
@@ -100,6 +104,65 @@ pub enum AuthoredOperation {
         group: [u8; GROUP_ID_BYTES],
         visible: bool,
     },
+    /// Admission refuses the group unless the selected slot still holds exactly the contribution
+    /// the author observed, or still holds none. It changes no state, so it trails every
+    /// contribution: the ordinals a plan already handed out never shift.
+    Require {
+        container: Option<[u8; OPERATION_ID_BYTES]>,
+        selector: Selector,
+        holds: Holds,
+    },
+}
+
+/// The slot of a container a requirement observed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Selector {
+    Cell,
+    Key(String),
+    /// One member of a set, by the canonical value its adds carry.
+    Member(CanonicalValue),
+    /// A tree node, held by the placement that currently positions it.
+    Node([u8; OPERATION_ID_BYTES]),
+    /// A sequence element, held by the placement that currently positions it.
+    Element([u8; OPERATION_ID_BYTES]),
+    /// The elements of a sequence between two stable gaps anchored on placements.
+    SequenceRange {
+        from: Boundary,
+        to: Boundary,
+    },
+    /// The scalars of a text between two stable gaps anchored on scalars.
+    TextRange {
+        from: Boundary,
+        to: Boundary,
+    },
+}
+
+/// One end of a range: a gap beside an anchor, sticking to the member on its `affinity` side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Boundary {
+    pub affinity: PositionAffinity,
+    pub anchor: PositionAnchor,
+}
+
+/// What must still be true of the observed slot at admission, with the evidence it compares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holds {
+    /// The same contribution, by identity, or none: a value retracted and assigned again does
+    /// not hold.
+    Operation(Option<[u8; OPERATION_ID_BYTES]>),
+    /// Exactly these placements, in order, between a sequence range's gaps.
+    Placements(Vec<[u8; OPERATION_ID_BYTES]>),
+    /// Exactly these scalars, in order, between a text range's gaps.
+    Scalars(Vec<[u8; SCALAR_ID_BYTES]>),
+}
+
+/// A range is observed like a page: the same item bound.
+pub const MAX_RANGE_MEMBERS: usize = 64;
+
+impl AuthoredOperation {
+    const fn requirement(&self) -> bool {
+        matches!(self, Self::Require { .. })
+    }
 }
 
 /// Why an authored group cannot be written.
@@ -118,6 +181,9 @@ pub enum EncodeError {
     InvalidReference,
     InvalidOwnership,
     ScalarOffsetOverflow,
+    /// A requirement before a contribution, two requirements on one slot, or evidence that does
+    /// not fit its selector.
+    NonCanonicalRequirements,
 }
 
 fn vu32(value: u32, out: &mut Vec<u8>) {
@@ -330,6 +396,9 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
             if text.is_empty() {
                 return Err(EncodeError::EmptyText);
             }
+            if text.chars().count() > usize::from(MAX_INSERTED_SCALARS_MINUS_ONE) + 1 {
+                return Err(EncodeError::TooManyScalars);
+            }
             out.push(0x0a);
             address(container.as_ref(), out);
             optional(after.as_ref().map(<[u8; 27]>::as_slice), out);
@@ -371,6 +440,161 @@ fn encode_operation(operation: &AuthoredOperation, out: &mut Vec<u8>) -> Result<
             out.extend_from_slice(group);
             out.push(u8::from(*visible));
         }
+        AuthoredOperation::Require { .. } => encode_requirement(operation, out),
+    }
+    Ok(())
+}
+
+fn encode_requirement(operation: &AuthoredOperation, out: &mut Vec<u8>) {
+    let AuthoredOperation::Require {
+        container,
+        selector,
+        holds,
+    } = operation
+    else {
+        unreachable!("encode_requirement is reached only for requirements");
+    };
+    out.push(0x12);
+    address(container.as_ref(), out);
+    match selector {
+        Selector::Cell => out.push(0x00),
+        Selector::Key(key) => {
+            out.push(0x01);
+            framed(key.as_bytes(), out);
+        }
+        Selector::Member(value) => {
+            out.push(0x02);
+            encode_value(value, out);
+        }
+        Selector::Node(node) => {
+            out.push(0x03);
+            out.extend_from_slice(node);
+        }
+        Selector::Element(element) => {
+            out.push(0x04);
+            out.extend_from_slice(element);
+        }
+        Selector::SequenceRange { from, to } => {
+            out.push(0x05);
+            boundary(*from, out);
+            boundary(*to, out);
+        }
+        Selector::TextRange { from, to } => {
+            out.push(0x06);
+            boundary(*from, out);
+            boundary(*to, out);
+        }
+    }
+    match holds {
+        Holds::Operation(evidence) => {
+            out.push(0x00);
+            optional(
+                evidence.as_ref().map(<[u8; OPERATION_ID_BYTES]>::as_slice),
+                out,
+            );
+        }
+        Holds::Placements(members) => members_body(members, out),
+        Holds::Scalars(members) => members_body(members, out),
+    }
+}
+
+/// `affinity || anchor`: `0x00` left or `0x01` right, then `0x00` start, `0x01` end, or `0x02`
+/// and the placement or scalar the gap sits beside.
+fn boundary(Boundary { affinity, anchor }: Boundary, out: &mut Vec<u8>) {
+    out.push(match affinity {
+        PositionAffinity::Left => 0x00,
+        PositionAffinity::Right => 0x01,
+    });
+    match anchor {
+        PositionAnchor::Start => out.push(0x00),
+        PositionAnchor::End => out.push(0x01),
+        PositionAnchor::Position(placement) => {
+            out.push(0x02);
+            out.extend_from_slice(&placement);
+        }
+        PositionAnchor::Scalar(scalar) => {
+            out.push(0x02);
+            out.extend_from_slice(&scalar);
+        }
+    }
+}
+
+fn members_body<const N: usize>(members: &[[u8; N]], out: &mut Vec<u8>) {
+    out.push(0x01);
+    vu32(u32::try_from(members.len()).expect("member count"), out);
+    for member in members {
+        out.extend_from_slice(member);
+    }
+}
+
+/// At most a page of members, none listed twice.
+fn distinct<T: Eq + std::hash::Hash>(members: &[T]) -> bool {
+    members.len() <= MAX_RANGE_MEMBERS
+        && members
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == members.len()
+}
+
+/// Whether a requirement's evidence fits its selector and is the one spelling the decoder takes:
+/// a point holds by operation; a range holds by at most sixty-four distinct members of its kind,
+/// between canonical gaps anchored on that same kind.
+fn canonical_requirement(selector: &Selector, holds: &Holds) -> bool {
+    let gap = |Boundary { affinity, anchor }: &Boundary, text: bool| match anchor {
+        PositionAnchor::Start => *affinity == PositionAffinity::Left,
+        PositionAnchor::End => *affinity == PositionAffinity::Right,
+        PositionAnchor::Position(_) => !text,
+        PositionAnchor::Scalar(_) => text,
+    };
+    match (selector, holds) {
+        (Selector::SequenceRange { from, to }, Holds::Placements(members)) => {
+            gap(from, false) && gap(to, false) && distinct(members)
+        }
+        (Selector::TextRange { from, to }, Holds::Scalars(members)) => {
+            gap(from, true) && gap(to, true) && distinct(members)
+        }
+        (Selector::SequenceRange { .. } | Selector::TextRange { .. }, _)
+        | (_, Holds::Placements(_) | Holds::Scalars(_)) => false,
+        (_, Holds::Operation(_)) => true,
+    }
+}
+
+/// Requirements trail every contribution, at least one contribution precedes them, and no slot is
+/// required twice: one plan has one spelling.
+fn canonical_requirements(operations: &[AuthoredOperation]) -> Result<(), EncodeError> {
+    let contributions = operations
+        .iter()
+        .take_while(|operation| !operation.requirement())
+        .count();
+    if contributions == 0 {
+        return Err(EncodeError::EmptyGroup);
+    }
+    let mut slots = std::collections::HashSet::new();
+    for operation in &operations[contributions..] {
+        let AuthoredOperation::Require {
+            container,
+            selector,
+            holds,
+        } = operation
+        else {
+            return Err(EncodeError::NonCanonicalRequirements);
+        };
+        if !canonical_requirement(selector, holds) {
+            return Err(EncodeError::NonCanonicalRequirements);
+        }
+        let mut slot = Vec::new();
+        encode_requirement(
+            &AuthoredOperation::Require {
+                container: *container,
+                selector: selector.clone(),
+                holds: Holds::Operation(None),
+            },
+            &mut slot,
+        );
+        if !slots.insert(slot) {
+            return Err(EncodeError::NonCanonicalRequirements);
+        }
     }
     Ok(())
 }
@@ -402,6 +626,7 @@ pub fn encode_group(
     if operations.len() > 256 {
         return Err(EncodeError::TooManyOperations);
     }
+    canonical_requirements(operations)?;
     let mut body = Vec::new();
     for operation in operations {
         encode_operation(operation, &mut body)?;

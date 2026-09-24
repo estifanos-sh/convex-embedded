@@ -147,17 +147,17 @@ export const Value = {
         let previous: Uint8Array | undefined;
         for (let index = 0; index < count; index += 1) {
           const keyBytes = reader.take(reader.vu32());
-          // Ordered and unique by raw UTF-8 bytes, so one object has exactly one encoding.
-          if (previous !== undefined && compareBytes(previous, keyBytes) >= 0) {
-            refuse("nonCanonical");
-          }
-          previous = keyBytes;
           let key: string;
           try {
             key = utf8.decode(keyBytes);
           } catch {
             return refuse("invalidUtf8");
           }
+          // Ordered and unique by raw UTF-8 bytes, so one object has exactly one encoding.
+          if (previous !== undefined && compareBytes(previous, keyBytes) >= 0) {
+            refuse("nonCanonical");
+          }
+          previous = keyBytes;
           entries.push({ key, value: Value.decode(reader, depth + 1) });
         }
         return { kind: "object", entries };

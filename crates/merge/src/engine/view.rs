@@ -6,6 +6,7 @@
 //! view has to be rebuilt from the causal closure, and this module is that path. It is the one
 //! place in the engine whose cost is the history rather than the change.
 
+use imbl::HashMap as PersistentMap;
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -13,7 +14,9 @@ use std::{
 };
 
 use super::{
-    referenced_containers, text::MarkWindow, ContainerKind, Engine, OpRef, Operation, Priority,
+    referenced_containers,
+    text::{EndBound, MarkWindow, StartBound},
+    ContainerKind, Engine, OpRef, Operation, Priority,
 };
 use crate::protocol::TextMarkAffinity;
 
@@ -130,7 +133,7 @@ fn active_containers(engine: &Engine, view: &[OpRef]) -> HashSet<String> {
     }
 }
 
-fn covered(coverage: &HashMap<String, Vec<String>>, ops: &[&OpRef]) -> HashSet<String> {
+fn covered(coverage: &PersistentMap<String, Vec<String>>, ops: &[&OpRef]) -> HashSet<String> {
     ops.iter()
         .filter(|op| {
             matches!(
@@ -147,7 +150,7 @@ fn covered(coverage: &HashMap<String, Vec<String>>, ops: &[&OpRef]) -> HashSet<S
 fn materialized_ids<'a>(
     kind: ContainerKind,
     scoped: &[&'a OpRef],
-    coverage: &HashMap<String, Vec<String>>,
+    coverage: &PersistentMap<String, Vec<String>>,
 ) -> HashSet<&'a str> {
     match kind {
         ContainerKind::Cell => scoped
@@ -244,7 +247,12 @@ pub(super) fn map_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
         .collect()
 }
 
-/// The boundary anchors a mark froze, read off the author's own visible document.
+/// The boundary anchors a mark froze, read off the author's own document.
+///
+/// Each boundary is the scalar the author still held nearest the named end, found by walking out
+/// through what the author had retracted: the same boundaries `TextState::neighbours` freezes,
+/// so a mark's window never depends on which path froze it. A named end the author never held
+/// bounds nothing, and the mark covers only what it names.
 pub(super) fn mark_window(
     engine: &Engine,
     source: &OpRef,
@@ -252,27 +260,34 @@ pub(super) fn mark_window(
     (first, last): (&str, &str),
     affinity: TextMarkAffinity,
 ) -> MarkWindow {
-    let view = author_view(engine, source);
-    let visible = visible_scalars(&view);
-    let before = visible
+    let order = author_scalars(&author_view(engine, source));
+    let named = |id: &str| order.iter().position(|(scalar, _)| scalar == id);
+    let (Some(first_at), Some(last_at)) = (named(first), named(last)) else {
+        return MarkWindow {
+            targets: scalar_ids.iter().cloned().collect(),
+            start: StartBound::At(first.to_owned()),
+            end: EndBound::Through(first.to_owned()),
+        };
+    };
+    let before = order[..first_at]
         .iter()
-        .position(|id| id == first)
-        .and_then(|index| index.checked_sub(1))
-        .map(|index| visible[index].clone());
-    let after = visible
+        .rev()
+        .find(|(_, held)| *held)
+        .map(|(id, _)| id.clone());
+    let after = order[last_at + 1..]
         .iter()
-        .position(|id| id == last)
-        .and_then(|index| visible.get(index + 1))
-        .cloned();
+        .find(|(_, held)| *held)
+        .map(|(id, _)| id.clone());
     MarkWindow::frozen(scalar_ids, (first, last), affinity, (before, after))
 }
 
-/// The author's document: every scalar its view inserted, in order, minus what it retracted.
+/// The author's document: every scalar its view inserted, in order, each with whether the author
+/// still held it rather than having retracted it.
 ///
 /// This deliberately spans containers, because the reference's mark evaluation does. A mark's
 /// boundary anchor is looked up in a topology built from the whole view rather than from the
 /// mark's own container.
-fn visible_scalars(view: &[OpRef]) -> Vec<String> {
+fn author_scalars(view: &[OpRef]) -> Vec<(String, bool)> {
     let mut scalars: Vec<(String, Option<String>, Priority)> = Vec::new();
     for op in view {
         let Operation::TextInsert {
@@ -316,9 +331,7 @@ fn visible_scalars(view: &[OpRef]) -> Vec<String> {
         .unwrap_or_default();
     while let Some(index) = pending.pop() {
         let scalar = &scalars[index];
-        if !removed.contains(scalar.0.as_str()) {
-            output.push(scalar.0.clone());
-        }
+        output.push((scalar.0.clone(), !removed.contains(scalar.0.as_str())));
         if let Some(next) = children.get(&Some(scalar.0.clone())) {
             pending.extend(next.iter().rev().copied());
         }

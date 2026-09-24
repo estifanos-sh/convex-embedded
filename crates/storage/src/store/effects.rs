@@ -93,7 +93,7 @@ impl Txn<'_> {
             ));
         }
         if effect.status == crate::types::MergeEffectStatus::Pending {
-            self.merge_writer_state_persist(&effect.at(), effect.epoch)?;
+            self.merge_writer_state_persist(&effect.at(), effect.epoch, &effect.payload)?;
         }
         let intent = effect
             .intent

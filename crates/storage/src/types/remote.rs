@@ -119,19 +119,90 @@ pub struct RemotePageReceipt {
 
 impl RemotePageReceipt {
     pub(crate) fn decode(&self) -> Result<(), StorageError> {
+        Self::decode_id(&self.page_id)
+    }
+
+    pub(crate) fn decode_id(value: &str) -> Result<(), StorageError> {
         let valid = |value: &str| {
             value.len() == 64
                 && value
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         };
-        if !valid(&self.page_id) {
+        if !valid(value) {
             return Err(StorageError::Unsatisfiable(
                 "remote page receipt requires a lowercase SHA-256 page id".to_owned(),
             ));
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePageAttempt {
+    pub subscription: String,
+    pub page_id: String,
+    pub previous_page_id: Option<String>,
+    pub(crate) opened_by: [u8; 16],
+    pub(crate) ready_to_repull: bool,
+}
+
+impl RemotePageAttempt {
+    pub(crate) fn decode_row(row: Row<'_>) -> Result<Self, StorageError> {
+        let opened_by: [u8; 16] = row.blob(3)?.try_into().map_err(|_| StorageError::Decode {
+            expected: "16-byte store open id",
+            index: 3,
+            got: "wrong byte length".to_owned(),
+        })?;
+        let attempt = Self {
+            subscription: row.text(0)?,
+            page_id: row.text(1)?,
+            previous_page_id: row.optional_text(2)?,
+            opened_by,
+            ready_to_repull: match row.int(4)? {
+                0 => false,
+                1 => true,
+                _ => {
+                    return Err(StorageError::IncompatibleStore(
+                        "invalid remote page attempt state".to_owned(),
+                    ))
+                }
+            },
+        };
+        attempt.decode().map_err(|_| {
+            StorageError::IncompatibleStore("invalid remote page attempt".to_owned())
+        })?;
+        Ok(attempt)
+    }
+
+    pub(crate) fn decode(&self) -> Result<(), StorageError> {
+        if self.subscription.is_empty() {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt subscription must not be empty".to_owned(),
+            ));
+        }
+        RemotePageReceipt::decode_id(&self.page_id)?;
+        if self.opened_by == [0; 16] {
+            return Err(StorageError::Unsatisfiable(
+                "remote page attempt requires a nonzero store open id".to_owned(),
+            ));
+        }
+        if let Some(previous) = &self.previous_page_id {
+            RemotePageReceipt::decode_id(previous)?;
+            if previous == &self.page_id {
+                return Err(StorageError::Unsatisfiable(
+                    "remote page attempt must differ from its previous receipt".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemotePageAttemptResolution {
+    Applied,
+    NotApplied,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

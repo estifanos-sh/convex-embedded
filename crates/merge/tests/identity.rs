@@ -1,21 +1,6 @@
 use merge::checkpoint::{authenticated_identity_key, FieldLineage};
 
 #[test]
-fn manifest_lists_the_exact_identity_vector() {
-    let manifest: serde_json::Value =
-        serde_json::from_slice(include_bytes!("../../../protocol/merge/manifest.json"))
-            .expect("manifest decodes");
-    let [entry] = manifest["identity"]
-        .as_array()
-        .expect("identity manifest is an array")
-        .as_slice()
-    else {
-        panic!("manifest must list exactly one identity vector");
-    };
-    assert_eq!(entry["path"], "identity/vectors.json");
-}
-
-#[test]
 fn field_lineage_constructors_consume_registered_identity_vectors() {
     let corpus: serde_json::Value = serde_json::from_slice(include_bytes!(
         "../../../protocol/merge/identity/vectors.json"

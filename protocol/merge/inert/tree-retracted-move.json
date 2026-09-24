@@ -1,0 +1,110 @@
+{
+  "epoch": "1",
+  "containers": [
+    {
+      "id": "doc",
+      "kind": "map"
+    }
+  ],
+  "name": "a move of a retracted node is held and renders nothing",
+  "groups": [
+    {
+      "id": "t:1",
+      "actorId": "t",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": [],
+      "operations": [
+        {
+          "type": "containerCreate",
+          "id": "t:1:0",
+          "kind": "tree",
+          "owner": {
+            "operationId": "t:1:1",
+            "path": []
+          }
+        },
+        {
+          "type": "mapAssign",
+          "id": "t:1:1",
+          "containerId": "doc",
+          "key": "t",
+          "value": {
+            "type": "container",
+            "containerId": "t:1:0",
+            "kind": "tree"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s:1",
+      "actorId": "s",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["t:1"],
+      "operations": [
+        {
+          "type": "treeInsert",
+          "id": "s:1:0",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:0",
+          "parentNodeId": null,
+          "afterPositionId": null,
+          "value": {
+            "type": "string",
+            "value": "node"
+          }
+        }
+      ]
+    },
+    {
+      "id": "a:1",
+      "actorId": "a",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["s:1"],
+      "operations": [
+        {
+          "type": "treeRetract",
+          "id": "a:1:0",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:0"
+        }
+      ]
+    },
+    {
+      "id": "b:1",
+      "actorId": "b",
+      "counter": "1",
+      "epoch": "1",
+      "dependencyGroupIds": ["a:1"],
+      "operations": [
+        {
+          "type": "treeMove",
+          "id": "b:1:0",
+          "containerId": "t:1:0",
+          "nodeId": "s:1:0",
+          "parentNodeId": null,
+          "afterPositionId": null
+        }
+      ]
+    }
+  ],
+  "deliveries": [
+    ["t:1", "s:1", "a:1", "b:1"],
+    ["t:1", "b:1", "a:1", "s:1"]
+  ],
+  "expected": {
+    "projection": {
+      "t": []
+    },
+    "inert": [],
+    "operations": [
+      {
+        "operationId": "b:1:0",
+        "reason": "structuralIdentityNotLive"
+      }
+    ]
+  }
+}

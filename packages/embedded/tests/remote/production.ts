@@ -11,6 +11,7 @@ import { ConvexEmbeddedClient } from "../../src/node/client";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
+import { seedDocument } from "../testkit/seed";
 import { fixtureAdminKey, fixtureRemoteUrl } from "../testkit/remote";
 import { waitUntil } from "../testkit/runtime";
 import * as documents from "../fixture/convex/documents";
@@ -75,7 +76,7 @@ describe("production pull contract", () => {
   test("derives complete membership from the app-authorized prefix query", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `production-pull-${crypto.randomUUID()}`;
-    const document = await client.mutation(api.documents.write, {
+    const document = await seedDocument({
       slug: prefix,
       title: prefix,
     });
@@ -106,7 +107,7 @@ describe("production pull contract", () => {
       subject: `cut2-${crypto.randomUUID()}`,
     });
     const prefix = `production-auth-${crypto.randomUUID()}`;
-    const document = await anonymous.mutation(api.documents.write, {
+    const document = await seedDocument({
       slug: prefix,
       title: prefix,
     });
@@ -135,7 +136,7 @@ describe("production pull contract", () => {
   test("applies a hosted retained-query transition without a local pull", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const prefix = `production-transition-${crypto.randomUUID()}`;
-    const document = await hosted.mutation(api.documents.write, {
+    const document = await seedDocument({
       slug: prefix,
       title: prefix,
     });
@@ -162,7 +163,7 @@ describe("production pull contract", () => {
       expect(local?.slug).toBe(prefix);
 
       const updatesBeforeUnrelatedWrite = await stableCount(() => updates);
-      const unrelatedDocument = await hosted.mutation(api.documents.write, {
+      const unrelatedDocument = await seedDocument({
         slug: `unrelated-${crypto.randomUUID()}`,
         title: `unrelated-${crypto.randomUUID()}`,
       });
@@ -194,7 +195,7 @@ describe("production pull contract", () => {
   test("returns only the merge payload after the accepted durable head", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const prefix = `production-merge-${crypto.randomUUID()}`;
-    const document = await hosted.mutation(api.documents.write, {
+    const document = await seedDocument({
       slug: prefix,
       title: "abc",
     });
@@ -236,8 +237,11 @@ describe("production pull contract", () => {
       const firstField = first.merge.find(
         (field) => field.field === "title" && field.rowId === document._id,
       );
-      expect(firstField?.checkpoint).toBeDefined();
       if (!firstField) throw new Error("Initial pull did not contain the merge field.");
+      const cursors = (field: { recent?: { effects: Array<{ cursor: string }> } } | undefined) =>
+        (field?.recent?.effects ?? []).map(({ cursor }) => cursor);
+      // A field below its first fold travels as its recent effects rather than a checkpoint.
+      expect(cursors(firstField).at(-1)).toBe(firstField.latestCursor);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -261,8 +265,10 @@ describe("production pull contract", () => {
       );
       expect(beforeRequestField?.checkpoint?.hash).toBe(firstField.checkpoint?.hash);
       expect(beforeRequestField?.latestCursor).not.toBe(firstField.latestCursor);
-
-      expect(beforeRequestField?.checkpoint?.bytes).toBeGreaterThan(0);
+      expect(cursors(beforeRequestField)).toEqual([
+        ...cursors(firstField),
+        beforeRequestField?.latestCursor,
+      ]);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -284,10 +290,11 @@ describe("production pull contract", () => {
       const afterCheckpointField = afterCheckpoint.merge.find(
         (field: any) => field.field === "title" && field.rowId === document._id,
       );
-      expect(afterCheckpointField?.checkpoint?.throughCursor).toBe(
-        beforeRequestField?.latestCursor,
-      );
       expect(afterCheckpointField?.latestCursor).not.toBe(beforeRequestField?.latestCursor);
+      expect(cursors(afterCheckpointField)).toEqual([
+        ...cursors(beforeRequestField),
+        afterCheckpointField?.latestCursor,
+      ]);
     } finally {
       stop();
       await embedded.close();
@@ -299,8 +306,10 @@ describe("production pull contract", () => {
   test("pulls a checkpoint larger than one Convex value into a fresh client", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const prefix = `production-large-${crypto.randomUUID()}`;
-    const text = largeText(350_000);
-    const document = await hosted.mutation(api.documents.write, {
+    // Three UTF-8 bytes per scalar: the checkpoint spans chunks while the text stays within what a
+    // hosted query can materialize (a 350k-scalar text exhausts the 64 MB function heap).
+    const text = "€".repeat(80_000);
+    const document = await seedDocument({
       slug: prefix,
       title: text,
     });
@@ -325,15 +334,21 @@ describe("production pull contract", () => {
         "large checkpoint source pull",
       );
       if (!local) throw new Error("Large checkpoint source document disappeared.");
-      const expectedText = `${text.slice(0, 1)}X${text.slice(1)}`;
-      await first.mutation(api.documents.write, {
-        id: local._id,
-        splices: [{ delete: 0, index: 1, insert: "X" }],
-      });
+      // The deployment folds a checkpoint once a field's history reaches a fold height (every
+      // 32 groups), so the edits run until one lands.
+      const edits = 32;
+      for (let edit = 0; edit < edits; edit += 1) {
+        await first.mutation(api.documents.write, {
+          id: local._id,
+          splices: [{ delete: 0, index: 1, insert: "X" }],
+        });
+      }
+      const expectedText = `${text.slice(0, 1)}${"X".repeat(edits)}${text.slice(1)}`;
       await waitUntil(
         () => hosted.query(api.documents.read, { id: document._id }),
         (value) => value[0]?.title === expectedText,
         "large checkpoint hosted replay",
+        60_000,
       );
       const checkpointBytes = () =>
         pull(hosted, { functionName: "documents:read", args: { prefix }, runtime }).then(
@@ -346,6 +361,7 @@ describe("production pull contract", () => {
           checkpointBytes,
           (bytes) => bytes > BLOB_CHUNK_BYTES,
           "multi-chunk checkpoint",
+          60_000,
         ),
       ).toBeGreaterThan(BLOB_CHUNK_BYTES);
 
@@ -361,6 +377,7 @@ describe("production pull contract", () => {
         () => second!.query(api.documents.read, { slug: prefix }),
         (value) => value[0]?.title === expectedText,
         "multi-chunk checkpoint pull",
+        60_000,
       );
       if (!fresh) throw new Error("Fresh client did not retain the large checkpoint document.");
       expect(fresh.title).toBe(expectedText);
@@ -374,7 +391,7 @@ describe("production pull contract", () => {
         directories.map((directory) => rm(directory, { recursive: true, force: true })),
       );
     }
-  }, 45_000);
+  }, 180_000);
 
   test("resolves an offline pagination boundary before retaining the hosted page", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
@@ -501,17 +518,4 @@ async function stableCount(read: () => number, quietMs = 250, timeoutMs = 2_000)
     }
   }
   throw new Error("Timed out waiting for the retained-query callback baseline.");
-}
-
-/** Seed text for the merge text field, large enough that its checkpoint spans several blob chunks. */
-function largeText(bytes: number): string {
-  const text = new Uint8Array(bytes);
-  let state = 0x9e3779b9;
-  for (let index = 0; index < text.length; index += 1) {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    text[index] = 32 + ((state >>> 0) % 95);
-  }
-  return new TextDecoder().decode(text);
 }

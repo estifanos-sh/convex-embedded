@@ -1,0 +1,132 @@
+import type { Frame } from "../../merge/frame.js";
+import { sha256Sync } from "../../merge/hash.js";
+import { hex } from "../../merge/identity.js";
+import type { ContainerKind, Operation } from "../../merge/model.js";
+import { CONTAINER_KINDS, OPERATION_TYPES } from "../../merge/operation.js";
+
+/**
+ * What admission reads of one operation another group carries: its type and the structure it
+ * names, never a value. A text insertion is known by how many scalars it writes, not their text.
+ */
+export interface Fact {
+  readonly type: Operation["type"];
+  /** The container it writes; absent for a create and a visibility control. */
+  readonly containerId?: string;
+  /** The kind a create makes. */
+  readonly kind?: ContainerKind;
+  /** The parent a tree placement names. */
+  readonly parentNodeId?: string | null;
+  /** The scalars a text insertion writes. */
+  readonly scalars?: number;
+  /** The nesting level a create's container renders at: see `Depth`. */
+  readonly depth?: number;
+}
+
+/** One group as admission reads it: identity, the facts of each operation, and its bytes' digest. */
+export interface Known {
+  readonly id: string;
+  readonly actorId: string;
+  readonly counter: string;
+  readonly operations: readonly Fact[];
+  readonly digest: string;
+}
+
+export const Fact = {
+  /** The fact a stored row spells, or `undefined` when it names no operation type or kind. */
+  decode(input: {
+    readonly type: string;
+    readonly containerId?: string;
+    readonly kind?: string;
+    readonly parentNodeId?: string | null;
+    readonly scalars?: number;
+    readonly depth?: number;
+  }): Fact | undefined {
+    const type = OPERATION_TYPES.find((each) => each === input.type);
+    const kind = CONTAINER_KINDS.find((each) => each === input.kind);
+    if (type === undefined || (input.kind !== undefined && kind === undefined)) return undefined;
+    return {
+      type,
+      ...(input.containerId === undefined ? {} : { containerId: input.containerId }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(input.parentNodeId === undefined ? {} : { parentNodeId: input.parentNodeId }),
+      ...(input.scalars === undefined ? {} : { scalars: input.scalars }),
+      ...(input.depth === undefined ? {} : { depth: input.depth }),
+    };
+  },
+
+  of(operation: Operation): Fact {
+    switch (operation.type) {
+      case "containerCreate":
+        return { type: operation.type, kind: operation.kind };
+      case "groupVisibilityAssign":
+        return { type: operation.type };
+      case "treeInsert":
+      case "treeMove":
+        return {
+          type: operation.type,
+          containerId: operation.containerId,
+          parentNodeId: operation.parentNodeId,
+        };
+      case "textInsert":
+        return {
+          type: operation.type,
+          containerId: operation.containerId,
+          scalars: Array.from(operation.text).length,
+        };
+      default:
+        return { type: operation.type, containerId: operation.containerId };
+    }
+  },
+};
+
+export const Known = {
+  /** A group as admission reads it; `depths` gives each container it creates its render depth. */
+  of(frame: Frame, depths: ReadonlyMap<string, number> = new Map()): Known {
+    const { group } = frame;
+    return {
+      id: group.id,
+      actorId: group.actorId,
+      counter: group.counter,
+      operations: group.operations.map((operation) => {
+        const fact = Fact.of(operation);
+        const depth = depths.get(operation.id);
+        return depth === undefined ? fact : { ...fact, depth };
+      }),
+      digest: hex(sha256Sync(frame.bytes)),
+    };
+  },
+};
+
+/** The group an operation identity belongs to. */
+export const groupOf = (operation: string): string =>
+  operation.slice(0, operation.lastIndexOf(":"));
+
+/** The ordinal an operation id spells, or -1 when it spells none canonically. */
+export const ordinalOf = (operation: string): number => {
+  const text = operation.slice(operation.lastIndexOf(":") + 1);
+  const ordinal = Number(text);
+  return Number.isSafeInteger(ordinal) && ordinal >= 0 && String(ordinal) === text ? ordinal : -1;
+};
+
+/** A group a history holds, and whether it is withheld until its context arrives. */
+export interface Held {
+  readonly known: Known;
+  readonly withheld: boolean;
+}
+
+/**
+ * What admission reads of a field's history: one group at a time, by its identity. A history that
+ * cannot say what a group it holds carries throws {@link Unanswerable}, and the caller asks one
+ * that holds the whole field.
+ */
+export interface History {
+  /** The field generation, or `undefined` while nothing fixes it. */
+  readonly epoch: string | undefined;
+  /** A group this history holds, withheld or placed. */
+  held(groupId: string): Held | undefined;
+  /** The height a placed group stands at; `undefined` for a group not placed. */
+  height(groupId: string): bigint | undefined;
+}
+
+/** Thrown by a history asked for a group it holds but cannot read. */
+export class Unanswerable extends Error {}

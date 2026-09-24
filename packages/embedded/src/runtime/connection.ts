@@ -89,7 +89,7 @@ function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | unde
   }
   const message = errorMessage(error);
   return narrowerCode(
-    /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
+    /^\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
       /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1],
   );
 }

@@ -4,7 +4,12 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Ledger } from "./ledger";
 import { Effects } from "./merge/effect";
-import { Update } from "./merge/engine";
+import { SEED_ACTOR } from "../merge/identity";
+import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
+import { Admission, type Placed } from "./merge/admission";
+import { Rows } from "./merge/rows";
+import { FieldEngine, Update, rootKind } from "./merge/engine";
+import { Frame } from "../merge/frame";
 import { Fields } from "./merge/field";
 import type { commitRequestValidator, mergeEffectValidator, settlementValidator } from "./model";
 import { Revisions } from "./revision";
@@ -12,7 +17,6 @@ import {
   MAX_MATERIALIZE_FIELDS,
   MAX_ROWS,
   MAX_SOURCE_EFFECTS,
-  SEED_ACTOR,
   type Doc,
   type Id,
   type MutationCtx,
@@ -33,6 +37,15 @@ const FOLD_EVERY_HEIGHT = 32n;
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_WITNESS_TAIL = 256;
 const MAX_MERGE_WITNESSES = 8192;
+
+/** The groups an effect's payload carries, or none when it does not decode. */
+const groupIds = (payload: ArrayBuffer): readonly string[] => {
+  try {
+    return Update.frames(Update.decode(new Uint8Array(payload))).map((frame) => frame.group.id);
+  } catch {
+    return [];
+  }
+};
 
 /**
  * One replicated mutation's push: its settlement recorded against the replica's ledger, its
@@ -122,16 +135,25 @@ export class Commit {
       await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
       const folds = new Map<Id<"fields">, { fieldId: Id<"fields">; epoch: number }>();
       const ordinals = new Map<string, number>();
-      for (const effect of request.merge) {
+      const carried = request.merge.map(({ payload }) => groupIds(payload));
+      for (const [index, effect] of request.merge.entries()) {
         const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
         const ordinal = ordinals.get(key) ?? 0;
         ordinals.set(key, ordinal + 1);
+        const following = new Set(
+          request.merge.flatMap((other, at) =>
+            at > index && JSON.stringify([other.table, other.rowId, other.field]) === key
+              ? (carried[at] ?? [])
+              : [],
+          ),
+        );
         const written = await this.#write(
           effect,
           ordinal,
           request.settlement,
           targets,
           (await fields.get(key)) ?? null,
+          following,
         );
         fields.set(key, Promise.resolve(written.field));
         if (written.fold)
@@ -270,9 +292,9 @@ export class Commit {
     if (cursor !== undefined && floor === undefined) {
       throw new Error("merge cursor is not a commit timestamp.");
     }
-    const tail = await this.#effects.tail(field, floor, MAX_WITNESS_TAIL + 1);
-    if (tail.length > MAX_WITNESS_TAIL) return false;
-    return tail.every((effect) => effect.actorId === SEED_ACTOR || authors.has(effect.actorId));
+    const actors = await this.#effects.actors(field, floor, MAX_WITNESS_TAIL);
+    if (actors === undefined) return false;
+    return [...actors].every((actor) => actor === SEED_ACTOR || authors.has(actor));
   }
 
   async #write(
@@ -281,6 +303,7 @@ export class Commit {
     settlement: Request["settlement"],
     targets: readonly Target[],
     found: Field | null,
+    following: ReadonlySet<string>,
   ): Promise<{ fold: boolean; field: Field }> {
     if (
       effect.effectId.length === 0 ||
@@ -314,7 +337,7 @@ export class Commit {
     const [, prior, placement] = await Promise.all([
       this.#fields.lineage(effect, field.epoch, settlement),
       this.#effects.read(field, effect.effectId),
-      this.#place(field, effect, targets).then(
+      this.#place(field, effect, targets, following).then(
         (groups) => ({ groups }),
         (error: unknown) => ({ error }),
       ),
@@ -336,28 +359,55 @@ export class Commit {
   /**
    * Place an effect's groups on the field's clock. An intent-derived group is re-derived against
    * the field's folded state. A structural update — one the application authorized by digest — is
-   * proven by its context alone, one clock row per leaf, and reads no history: whether its
-   * operations apply is the merge's deterministic refusal on every replica, the fold included.
+   * judged by the field's admission against the rows it names, and against the folded field only
+   * when a law must render history.
    */
   async #place(
     field: Field,
     effect: MergeEffect,
     targets: readonly Target[],
-  ): Promise<Array<{ groupId: string; height: bigint }>> {
-    const mismatch = new Error(
-      "merge causal bytes do not match the application-authorized intent.",
-    );
+    following: ReadonlySet<string>,
+  ): Promise<readonly Placed[]> {
     if (effect.intent.op !== "merge") {
+      const stateless = FieldEngine.stateless(effect.kind, effect.intent);
+      if (stateless !== undefined) {
+        // A count or set intent authors the same operations whatever the field holds, so its bytes
+        // are checked against the derivation and placed like any structural group, by the rows
+        // they name rather than the field's history.
+        if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
+        let frame;
+        try {
+          frame = Frame.decode(new Uint8Array(effect.payload));
+        } catch (error) {
+          const code = ADMISSION_CODES.find(
+            (known) => error instanceof Refusal && known === error.code,
+          );
+          if (code === undefined) throw error;
+          throw this.#inadmissible(code);
+        }
+        if (frame.group.actorId !== effect.actorId) throw this.#inadmissible("actorMismatch");
+        if (stateless === null || !FieldEngine.carries(stateless, frame)) {
+          throw this.#inadmissible("intentMismatch");
+        }
+        return await this.#admit(field, effect.kind, [frame], targets, following);
+      }
       const initialize = effect.intent.op === "initialize";
+      // A seeded or initializing intent stands only on an empty field, which one row answers.
+      if (
+        (initialize || ("seed" in effect.intent && effect.intent.seed !== undefined)) &&
+        (await this.#fields.occupied(field))
+      ) {
+        throw this.#inadmissible("intentMismatch");
+      }
       const folded = await this.#fields.fold(field);
       if (initialize && (folded.checkpoint !== undefined || folded.tail !== 0)) {
-        throw new Error("merge initialization requires an empty causal base.");
+        throw this.#inadmissible("intentMismatch");
       }
       const verdict = await folded.engine.verify(
         { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
         effect.payload,
       );
-      if (verdict === "refused") throw mismatch;
+      if (verdict === "refused") throw this.#inadmissible("intentMismatch");
       if (verdict === "deferred") throw this.#deferred(targets);
       const placed = folded.engine.placed();
       if (placed === undefined) {
@@ -365,23 +415,51 @@ export class Commit {
       }
       return [placed];
     }
-    if (effect.intent.updateHash !== effect.hash) throw mismatch;
-    if (effect.actorId === SEED_ACTOR) {
-      throw new Error("merge structural update cannot be authored by the seed actor.");
-    }
+    if (effect.intent.updateHash !== effect.hash) throw this.#inadmissible("intentMismatch");
+    if (effect.actorId === SEED_ACTOR) throw this.#inadmissible("actorMismatch");
     let frames;
     try {
       frames = Update.frames(Update.decode(new Uint8Array(effect.payload)));
-    } catch {
-      throw mismatch;
+    } catch (error) {
+      const code = ADMISSION_CODES.find(
+        (known) => error instanceof Refusal && known === error.code,
+      );
+      if (code === undefined) throw error;
+      throw this.#inadmissible(code);
     }
-    if (frames.length === 0 || frames.some((frame) => frame.group.actorId !== effect.actorId)) {
-      throw mismatch;
+    if (frames.length === 0) throw this.#inadmissible("emptyGroup");
+    if (frames.some((frame) => frame.group.actorId !== effect.actorId)) {
+      throw this.#inadmissible("actorMismatch");
     }
-    const placement = await this.#effects.place(field, frames);
-    if (Array.isArray(placement)) return placement;
-    if ("deferred" in placement) throw this.#deferred(targets);
-    throw new Error(`merge causal bytes do not stand on this field: ${placement.refused}.`);
+    return await this.#admit(field, effect.kind, frames, targets, following);
+  }
+
+  async #admit(
+    field: Field,
+    kind: MergeEffect["kind"],
+    frames: readonly Frame[],
+    targets: readonly Target[],
+    following: ReadonlySet<string>,
+  ): Promise<readonly Placed[]> {
+    // An update without requirements is judged from the rows it names and never reads history;
+    // one with requirements, or naming a group a restore placed, is judged on the folded field.
+    const quick = frames.some((frame) => frame.requirements.length > 0)
+      ? { unknown: true as const }
+      : new Admission(await Rows.open(this.ctx, field, frames), rootKind(kind)).judge(
+          frames,
+          following,
+        );
+    const admitted =
+      "unknown" in quick
+        ? (await this.#fields.fold(field)).engine.admit(kind, frames, following)
+        : quick;
+    if ("deferred" in admitted) throw this.#deferred(targets);
+    if ("refused" in admitted) throw this.#inadmissible(admitted.refused);
+    return admitted.placed;
+  }
+
+  #inadmissible(refusal: AdmissionCode): ConvexError<Value> {
+    return new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal });
   }
 
   #deferred(targets: readonly Target[]): ConvexError<Value> {

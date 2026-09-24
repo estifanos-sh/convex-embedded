@@ -49,6 +49,19 @@ struct ValueCorpus {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct BoundaryVector {
+    name: String,
+    frame_hex: String,
+    expected: Expected,
+}
+
+#[derive(Debug, Deserialize)]
+struct BoundaryCorpus {
+    cases: Vec<BoundaryVector>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct OperationCorpus {
     cases: Vec<Vector>,
     group_cases: Vec<GroupVector>,
@@ -264,6 +277,7 @@ fn shipped_verdict(result: &Result<merge::protocol::Group, WireError>) -> Verdic
             WireError::EmptyGroup => "emptyGroup",
             WireError::UnknownTag => "unknownTag",
             WireError::NonCanonical => "nonCanonical",
+            WireError::InvalidUtf8 => "invalidUtf8",
             WireError::ScalarOffsetOverflow => "scalarOffsetOverflow",
             WireError::LimitExceeded => "limitExceeded",
             WireError::TrailingBytes => "trailingBytes",
@@ -297,34 +311,6 @@ fn fixture_verdict(expected: &Expected) -> Verdict {
     )
 }
 
-/// Where `src/wire.rs` answers something other than what the corpus — and
-/// `packages/embedded/src/merge/value.ts`, the decoder that ships beside it — answers for the same
-/// bytes.
-///
-/// Three of these are acceptances, and each of the three is a value with two encodings: a
-/// noncanonical NaN, an unordered object, a repeated object key. A group carrying one decodes on a
-/// Rust replica and is refused on a TypeScript one, which is the divergence `wire.rs` opens by
-/// saying it exists to prevent. They are listed rather than absorbed by a looser assertion so that
-/// closing one breaks its entry here.
-#[expect(clippy::match_same_arms)]
-fn shipped_divergence(name: &str) -> Option<Verdict> {
-    Some(match name {
-        // `wire.rs` has no `InvalidUtf8`; `read_string` folds a bad string into `NonCanonical`.
-        "invalid UTF-8" => Verdict::Refused("nonCanonical"),
-        // `value.ts` caps a bigint magnitude at thirty-two bytes. `wire.rs` reads the descriptor's
-        // full seven-bit length, so a reserved descriptor is a width it tries to honour and the
-        // frame runs out first. A wider magnitude with the bytes behind it is simply accepted.
-        "bigint reserved descriptor" => Verdict::Refused("truncated"),
-        "noncanonical NaN" | "object keys out of order" | "duplicate object key" => {
-            Verdict::Accepted
-        }
-        // `read_operation` falls through to `read_addressed`, which reads the container address
-        // before it judges the tag, so a short frame runs out before the tag is refused.
-        "unknown operation tag" => Verdict::Refused("truncated"),
-        _ => return None,
-    })
-}
-
 fn assert_shipped_agrees(
     name: &str,
     expected: &Expected,
@@ -333,7 +319,7 @@ fn assert_shipped_agrees(
     let shipped = decode_group(frame);
     assert_eq!(
         shipped_verdict(&shipped),
-        shipped_divergence(name).unwrap_or_else(|| fixture_verdict(expected)),
+        fixture_verdict(expected),
         "{name}"
     );
     shipped.ok()
@@ -508,6 +494,22 @@ fn the_shipped_decoder_agrees_on_every_production_value_and_operation_vector() {
             framed_operation(&body)
         };
         assert_shipped_agrees(&vector.name, &vector.expected, &frame);
+    }
+}
+
+/// Each case is a frame at a codec boundary, or one on which this decoder and `frame.ts` once
+/// disagreed. The first refusal in byte order is the verdict.
+#[test]
+fn the_shipped_decoder_agrees_on_every_boundary_frame() {
+    let corpus: BoundaryCorpus = read("boundary.json");
+    assert!(corpus.cases.len() > 100);
+    for vector in &corpus.cases {
+        assert_eq!(
+            shipped_verdict(&decode_group(&decode_hex(&vector.frame_hex))),
+            fixture_verdict(&vector.expected),
+            "{}",
+            vector.name
+        );
     }
 }
 

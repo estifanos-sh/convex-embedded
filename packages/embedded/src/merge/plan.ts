@@ -1,3 +1,4 @@
+import type { Observation, PointObservation, RangeObservation } from "./binding";
 import { ContainerKind } from "./operation";
 import { base64 } from "../lib/base64";
 
@@ -163,6 +164,17 @@ export interface PlanGroup<
 > {
   /** The declared root container, represented as an ordinary plan target. */
   readonly root: RootContainer<RootKind, RootSetMember>;
+  /**
+   * Admits the group only while the observed slot is still held by the observed contribution, or
+   * still held by none. A value retracted and assigned again is a different contribution, so the
+   * requirement does not hold for it; an edit to any other slot leaves it holding.
+   */
+  require(observation: PointObservation<unknown>, holds: "operation"): void;
+  /**
+   * Admits the group only while exactly the observed members, in order, sit between the range's
+   * two gaps: nothing inserted between them, and none retracted, moved, or reordered.
+   */
+  require(observation: RangeObservation<unknown>, holds: "members"): void;
   readonly cell: (() => PlanContainer<"cell">) & {
     assign(args: { target: PlanTarget<"cell">; value: PlanValue }): PlanSymbol<"operation">;
   };
@@ -340,6 +352,9 @@ const external = (input: unknown): Wire => {
   };
 };
 
+/** The token a requirement names as evidence, or `null` when the slot was observed empty. */
+const evidence = (identity: unknown) => (identity === null ? null : external(identity).token);
+
 const output = (kind: string): string => {
   if (kind.startsWith("container:")) return "container";
   if (kind === "text-write" || kind === "operation") return "operation";
@@ -409,6 +424,12 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     };
     const group = {
       root,
+      require: (observation: Observation<unknown>, holds: "operation" | "members") => {
+        const ranged = observation.kind === "sequenceRange" || observation.kind === "textRange";
+        if (holds !== (ranged ? "members" : "operation"))
+          throw new Error("A range requirement holds by members; any other holds by operation");
+        this.#push(this.#requirement(observation));
+      },
       cell: Object.assign(() => create("cell"), {
         assign: (args: Args<PlanGroup["cell"]["assign"]>) =>
           this.#operation({
@@ -597,6 +618,76 @@ export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
     if (kinds.length > 0 && !kinds.includes(value.kind))
       throw new Error("Plan symbol has the wrong kind");
     return value;
+  }
+
+  #requirement(observation: Observation<unknown>): Wire {
+    const target = observation.target === null ? { type: "root" } : external(observation.target.id);
+    switch (observation.kind) {
+      case "cell":
+        return {
+          type: "cellRequire",
+          target,
+          holds: "operation",
+          evidence: evidence(observation.operationId),
+        };
+      case "map":
+        return {
+          type: "mapRequire",
+          target,
+          key: this.#key(observation.key),
+          holds: "operation",
+          evidence: evidence(observation.operationId),
+        };
+      case "set":
+        return {
+          type: "setRequire",
+          target,
+          value: this.#value(observation.member),
+          holds: "operation",
+          evidence: evidence(observation.operationId),
+        };
+      case "tree":
+        return {
+          type: "treeRequire",
+          target,
+          node: external(observation.node).token,
+          holds: "operation",
+          evidence: evidence(observation.positionId),
+        };
+      case "sequence":
+        return {
+          type: "sequenceRequire",
+          target,
+          element: external(observation.element).token,
+          holds: "operation",
+          evidence: evidence(observation.positionId),
+        };
+      case "sequenceRange":
+        return {
+          type: "sequenceRangeRequire",
+          target,
+          from: external(observation.from).token,
+          to: external(observation.to).token,
+          holds: "members",
+          members: observation.members.map((member) => external(member).token),
+        };
+      case "textRange":
+        return {
+          type: "textRangeRequire",
+          target,
+          from: external(observation.from).token,
+          to: external(observation.to).token,
+          holds: "members",
+          members: observation.members.map(({ operationId, scalarOffset }) => ({
+            operationId: external(operationId).token,
+            scalarOffset,
+          })),
+        };
+      default:
+        throw new Error(
+          "A requirement observes a cell, a map key, a set member, a tree node, a sequence element, or a range",
+        );
+    }
   }
 
   #target(input: unknown, kind: string): Wire {

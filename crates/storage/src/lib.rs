@@ -12,6 +12,7 @@ mod store;
 mod types;
 pub use clock::{wall_ms, wall_ns};
 pub use field::SEED_ACTOR_ID;
+pub use merge::Refusal;
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub use store::testkit;
@@ -37,10 +38,10 @@ pub use types::{
     MergeRemoteWrite, MergeRepositoryIntent, MergeRepositoryIntentKind, MergeRestore, MergeWireOp,
     MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
     OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, RemoteIdMapping, RemoteMember,
-    RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageReceipt,
-    RemotePageWrite, RemotePageWriteResult, RemoteRowTarget, RemoteScheduleMapping,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RetainedRevision, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
-    UploadLeaseWrite, WriteBatch,
+    RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect, RemotePageAttempt,
+    RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
+    RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RowChange, RowChangeOp, RowHead,
+    RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract, StoreSchema,
+    TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };

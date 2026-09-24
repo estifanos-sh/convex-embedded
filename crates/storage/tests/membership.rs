@@ -63,6 +63,194 @@ fn rows(store: &EmbeddedStore) -> Vec<serde_json::Value> {
 }
 
 #[test]
+fn a_failed_second_page_keeps_its_prior_receipt_as_the_expected_baseline() {
+    let path = tmp_path("remote-page-attempt-baseline.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&schema()).unwrap();
+    let first = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "first", 1.0, 1)],
+        "same",
+        1,
+    );
+    let first_id = "a".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &first_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(
+            &first,
+            &RemotePageReceipt {
+                page_id: first_id.clone(),
+            },
+        )
+        .unwrap();
+
+    let second_id = "b".repeat(64);
+    let attempt = store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &second_id)
+        .unwrap();
+    assert_eq!(attempt.previous_page_id.as_deref(), Some(first_id.as_str()));
+    assert_eq!(
+        store.remote().page().attempt().unresolved().read().unwrap(),
+        Some(attempt.clone())
+    );
+    let invalid = snapshot("issues:list", vec![member("other")], vec![], "same", 2);
+    assert!(store
+        .remote()
+        .page()
+        .receipt()
+        .write(
+            &invalid,
+            &RemotePageReceipt {
+                page_id: second_id.clone()
+            }
+        )
+        .is_err());
+    assert!(store
+        .remote()
+        .page()
+        .attempt()
+        .resolve("issues:list")
+        .is_err());
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .read("issues:list")
+            .unwrap(),
+        Some(attempt)
+    );
+    assert!(reopened
+        .remote()
+        .page()
+        .attempt()
+        .unresolved()
+        .read()
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .receipt()
+            .read("issues:list")
+            .unwrap(),
+        Some(RemotePageReceipt {
+            page_id: first_id.clone()
+        })
+    );
+    assert_eq!(
+        reopened
+            .remote()
+            .cursor()
+            .read("issues:list")
+            .unwrap()
+            .as_deref(),
+        Some("same")
+    );
+    assert_eq!(rows(&reopened)[0]["title"], "first");
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
+    assert!(reopened
+        .remote()
+        .page()
+        .receipt()
+        .write(
+            &first,
+            &RemotePageReceipt {
+                page_id: second_id.clone(),
+            }
+        )
+        .is_err());
+    assert!(reopened
+        .remote()
+        .page()
+        .attempt()
+        .resolve("issues:list")
+        .is_err());
+    let replacement = reopened
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &"c".repeat(64))
+        .unwrap();
+    assert_eq!(
+        replacement.previous_page_id.as_deref(),
+        Some(first_id.as_str())
+    );
+    drop(reopened);
+    let reopened_again = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened_again.setup(&schema()).unwrap();
+    assert_eq!(
+        reopened_again
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
+    let recovered = snapshot(
+        "issues:list",
+        vec![member(SERVER_ID)],
+        vec![projection(SERVER_ID, "recovered", 3.0, 3)],
+        "same",
+        3,
+    );
+    let recovered_receipt = RemotePageReceipt {
+        page_id: "d".repeat(64),
+    };
+    reopened_again
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &recovered_receipt.page_id)
+        .unwrap();
+    reopened_again
+        .remote()
+        .page()
+        .receipt()
+        .write(&recovered, &recovered_receipt)
+        .unwrap();
+    drop(reopened_again);
+    let completed = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    completed.setup(&schema()).unwrap();
+    assert_eq!(
+        completed
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::Applied)
+    );
+    assert_eq!(rows(&completed)[0]["title"], "recovered");
+}
+
+#[test]
 fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
     let path = tmp_path("remote-page-receipt.db");
     let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
@@ -80,14 +268,30 @@ fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
     store
         .remote()
         .page()
+        .attempt()
+        .write("issues:list", &first.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
         .receipt()
         .write(&page, &first)
         .unwrap();
+    assert_eq!(
+        store.remote().page().attempt().unresolved().read().unwrap(),
+        None
+    );
     page.projections = vec![projection(SERVER_ID, "second", 2.0, 2)];
     page.received_time = 2;
     let second = RemotePageReceipt {
         page_id: "2".repeat(64),
     };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &second.page_id)
+        .unwrap();
     store
         .remote()
         .page()
@@ -105,9 +309,38 @@ fn page_receipt_distinguishes_payloads_at_the_same_cursor_after_reopen() {
             .receipt()
             .read("issues:list")
             .unwrap(),
-        Some(second)
+        Some(second.clone())
     );
     assert_eq!(rows(&reopened)[0]["title"], "second");
+    let attempt = reopened
+        .remote()
+        .page()
+        .attempt()
+        .read("issues:list")
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.subscription, "issues:list");
+    assert_eq!(attempt.page_id, second.page_id);
+    assert_eq!(attempt.previous_page_id, Some(first.page_id));
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .unresolved()
+            .read()
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::Applied)
+    );
 }
 
 #[test]
@@ -119,6 +352,12 @@ fn page_receipt_is_absent_when_page_effects_roll_back() {
     let receipt = RemotePageReceipt {
         page_id: "3".repeat(64),
     };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &receipt.page_id)
+        .unwrap();
     assert!(store
         .remote()
         .page()
@@ -138,7 +377,27 @@ fn page_receipt_is_absent_when_page_effects_roll_back() {
             .unwrap(),
         None
     );
+    let attempt = reopened
+        .remote()
+        .page()
+        .attempt()
+        .unresolved()
+        .read()
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.subscription, "issues:list");
+    assert_eq!(attempt.page_id, receipt.page_id);
+    assert_eq!(attempt.previous_page_id, None);
     assert!(rows(&reopened).is_empty());
+    assert_eq!(
+        reopened
+            .remote()
+            .page()
+            .attempt()
+            .resolve("issues:list")
+            .unwrap(),
+        Some(RemotePageAttemptResolution::NotApplied)
+    );
 }
 
 #[test]
@@ -156,6 +415,12 @@ fn page_receipt_and_projection_survive_reopen_together() {
     let receipt = RemotePageReceipt {
         page_id: "4".repeat(64),
     };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("issues:list", &receipt.page_id)
+        .unwrap();
     store
         .remote()
         .page()
@@ -196,12 +461,22 @@ fn an_untracked_page_clears_the_previous_receipt() {
     store
         .remote()
         .page()
+        .attempt()
+        .write("issues:list", &receipt.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
         .receipt()
         .write(&page, &receipt)
         .unwrap();
     store.remote().page().write(&page).unwrap();
     assert_eq!(
         store.remote().page().receipt().read("issues:list").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.remote().page().attempt().read("issues:list").unwrap(),
         None
     );
 }
@@ -750,6 +1025,73 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
         .unwrap();
     assert_eq!(manifest.version, 1);
     assert_eq!(manifest.accepted_cursor.as_deref(), Some("cursor:accepted"));
+}
+
+#[test]
+fn a_failed_page_preserves_the_merge_frontier_for_a_fresh_pull() {
+    let checkpoint = text_checkpoint("remote");
+    let path = tmp_path("remote-page-attempt-merge-frontier.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&merge_schema()).unwrap();
+    let first = merge_pull(SERVER_ID, &checkpoint, 1.0);
+    let first_id = "a".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&first.subscription, &first_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&first, &RemotePageReceipt { page_id: first_id })
+        .unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let before = store
+        .merge()
+        .manifest()
+        .read(&FieldAt::new("issues", &local_id, "body"))
+        .unwrap();
+    let cursor_before = store.remote().cursor().read(&first.subscription).unwrap();
+
+    let second_id = "b".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write(&first.subscription, &second_id)
+        .unwrap();
+    let mut invalid = merge_pull(SERVER_ID, &checkpoint, 2.0);
+    invalid.members = vec![member("other")];
+    invalid.projections.clear();
+    invalid.merge.clear();
+    assert!(store
+        .remote()
+        .page()
+        .receipt()
+        .write(&invalid, &RemotePageReceipt { page_id: second_id })
+        .is_err());
+    drop(store);
+
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    reopened.setup(&merge_schema()).unwrap();
+    assert_eq!(
+        reopened
+            .remote()
+            .cursor()
+            .read(&first.subscription)
+            .unwrap(),
+        cursor_before
+    );
+    assert_eq!(
+        reopened
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", &local_id, "body"))
+            .unwrap(),
+        before
+    );
 }
 
 #[test]

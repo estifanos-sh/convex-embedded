@@ -1,14 +1,13 @@
 import type { Infer } from "convex/values";
 
-import type { Frame } from "../../merge/frame";
 import type { mergeEffectValidator } from "../model";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
+import type { Placed } from "./admission";
 
 type Field = Doc<"fields">;
 type Effect = Doc<"effects">;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
-type Placed = { groupId: string; height: bigint };
 
 /**
  * The newest applied effects carried on the pull result. Every subscriber's re-execution reads
@@ -224,71 +223,58 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       appendCursor: this.ctx.db.vars.commitTs,
       ordinal,
     });
-    await this.append(field, effect.effectId, groups);
+    await this.append(field, effect.effectId, groups, this.ctx.db.vars.commitTs);
     return id;
   }
 
+  /** Record placed groups on the field's clock. */
   async append(
     this: Effects<MutationCtx>,
     field: Field,
     effectId: string,
     groups: readonly Placed[],
+    appendCursor?: MutationCtx["db"]["vars"]["commitTs"],
   ): Promise<void> {
-    for (const { groupId, height } of groups) {
+    for (const { groupId, height, known } of groups) {
       await this.ctx.db.insert("groups", {
         fieldId: field._id,
         epoch: field.epoch,
         groupId,
         effectId,
         height,
+        operations: [...known.operations],
+        digest: known.digest,
+        ...(appendCursor === undefined ? {} : { appendCursor }),
       });
     }
   }
 
-  #group(field: Field, groupId: string) {
-    return this.ctx.db
-      .query("groups")
-      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
-        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", groupId),
-      )
-      .unique();
-  }
-
   /**
-   * Place an update's frames on the field's clock by the rows their leaves name; frames later in
-   * the update may stand on frames earlier in it. `deferred` when a leaf names a group the field
-   * has not applied; `refused` says why the update cannot stand on this field.
+   * The actors of up to `limit` effects past `after`, read from their groups rather than their
+   * payloads; `undefined` when more effects than that follow. A group's actor is its id's prefix.
+   * A restored group carries no cursor and sorts below every effect's, so it never follows one.
    */
-  async place(
+  async actors(
     field: Field,
-    frames: readonly Frame[],
-  ): Promise<Placed[] | { deferred: true } | { refused: string }> {
-    const epoch = BigInt(field.epoch);
-    const heights = new Map<string, bigint>();
-    const placed: Placed[] = [];
-    for (const frame of frames) {
-      if (frame.group.epoch !== epoch.toString()) {
-        return { refused: "group epoch differs from the field's" };
-      }
-      const groupId = frame.group.id;
-      if (heights.has(groupId)) return { refused: "group identity repeats" };
-      const leafIds = frame.context.groupIds.filter((id) => !heights.has(id));
-      const [spent, ...leaves] = await Promise.all([
-        this.#group(field, groupId),
-        ...leafIds.map((id) => this.#group(field, id)),
-      ]);
-      if (spent !== null) return { refused: "group identity already spent" };
-      for (const [index, id] of leafIds.entries()) {
-        const leaf = leaves[index];
-        if (leaf === null || leaf === undefined) return { deferred: true };
-        heights.set(id, leaf.height);
-      }
-      const context = frame.context.resolve(epoch, frame.root, (id) => heights.get(id));
-      if (context === undefined) return { refused: "context does not resolve" };
-      heights.set(groupId, context.height);
-      placed.push({ groupId, height: context.height });
+    after: bigint | undefined,
+    limit: number,
+  ): Promise<ReadonlySet<string> | undefined> {
+    const effects = new Set<string>();
+    const actors = new Set<string>();
+    const groups = this.ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
+        const range = q.eq("fieldId", field._id).eq("epoch", field.epoch);
+        return after === undefined
+          ? range.gte("appendCursor", 0n)
+          : range.gt("appendCursor", after);
+      });
+    for await (const group of groups) {
+      effects.add(group.effectId);
+      if (effects.size > limit) return undefined;
+      actors.add(group.groupId.slice(0, group.groupId.indexOf(":")));
     }
-    return placed;
+    return actors;
   }
 
   /** Delete up to `limit` effects of one epoch; `isDone` once the epoch's log is empty. */

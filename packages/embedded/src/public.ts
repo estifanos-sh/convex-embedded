@@ -1,4 +1,6 @@
 export { EmbeddedError } from "./lib/error";
+export { Transaction, type TransactionClient } from "./runtime/transact";
+export type { StagedGroup } from "./runtime/stage";
 export type { EmbeddedErrorCode } from "./lib/error";
 export type {
   CountHandle,

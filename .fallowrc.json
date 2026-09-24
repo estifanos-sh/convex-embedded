@@ -34,9 +34,7 @@
     "packages/embedded/tests/fixture/**/*.ts",
     "packages/embedded/tests/testkit/remote.ts",
     "demos/browser/vite/tests/**/*.ts",
-    "config/lint.ts",
     "packages/embedded/src/expo.ts",
-    "scripts/time.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/tests/browser/demo.setup.ts",
     "packages/embedded/tests/browser/artifact.ts",
@@ -102,149 +100,66 @@
         ]
       },
       {
-        "name": "local-map",
-        "patterns": ["packages/embedded/src/component/local.ts"]
-      },
-      {
         "name": "lib",
         "patterns": ["packages/embedded/src/lib/**"]
-      },
-      {
-        "name": "schema",
-        "patterns": [
-          "packages/embedded/src/schema/**",
-          "packages/embedded/src/schema.ts",
-          "packages/embedded/src/schema/values.ts"
-        ]
       },
       {
         "name": "contract",
         "patterns": ["packages/embedded/src/contract/**"]
       },
       {
-        "name": "local-zone",
-        "patterns": ["packages/embedded/src/local/**", "packages/embedded/src/local.ts"]
-      },
-      {
-        "name": "storage-zone",
-        "patterns": ["packages/embedded/src/storage/**"]
-      },
-      {
-        "name": "runtime-zone",
-        "patterns": ["packages/embedded/src/runtime/**"]
-      },
-      {
-        "name": "server-zone",
-        "patterns": ["packages/embedded/src/server/**"]
-      },
-      {
-        "name": "browser-zone",
-        "patterns": ["packages/embedded/src/browser/**", "packages/embedded/src/browser.ts"]
-      },
-      {
-        "name": "node-zone",
-        "patterns": ["packages/embedded/src/node/**", "packages/embedded/src/node.ts"]
-      },
-      {
-        "name": "bun-zone",
-        "patterns": ["packages/embedded/src/bun/**", "packages/embedded/src/bun.ts"]
-      },
-      {
-        "name": "expo-zone",
-        "patterns": ["packages/embedded/src/expo/**", "packages/embedded/src/expo.ts"]
-      },
-      {
-        "name": "bundler-zone",
-        "patterns": [
-          "packages/embedded/src/bundler/**",
-          "packages/embedded/src/bundler.ts",
-          "packages/embedded/src/bundler/vite.ts",
-          "packages/embedded/src/bundler/metro.ts",
-          "packages/embedded/src/bundler/unplugin.ts"
-        ]
-      },
-      {
-        "name": "devtools-zone",
-        "patterns": ["packages/embedded/src/devtools/**", "packages/embedded/src/devtools.ts"]
-      },
-      {
         "name": "merge",
         "patterns": ["packages/embedded/src/merge/**"]
       },
       {
-        "name": "text",
-        "patterns": ["packages/embedded/src/text.ts"]
+        "name": "component",
+        "patterns": ["packages/embedded/src/component/**"]
+      },
+      {
+        "name": "internals",
+        "patterns": ["packages/embedded/src/*/**"]
+      },
+      {
+        "name": "entrypoints",
+        "patterns": ["packages/embedded/src/*.ts"]
       }
     ],
     "rules": [
       {
         "from": "component-public",
-        "allow": ["lib", "contract", "merge"]
+        "allow": ["lib", "contract", "merge", "component"]
       },
       {
         "from": "component-transport",
-        "allow": ["lib", "contract", "component-public"]
-      },
-      {
-        "from": "local-map",
-        "allow": ["component-public", "runtime-zone"]
-      },
-      {
-        "from": "schema",
-        "allow": ["lib", "storage-zone"]
-      },
-      {
-        "from": "contract",
-        "allow": ["lib", "schema"]
-      },
-      {
-        "from": "local-zone",
-        "allow": ["lib", "schema", "runtime-zone"]
-      },
-      {
-        "from": "storage-zone",
-        "allow": ["lib", "contract", "schema", "runtime-zone"]
-      },
-      {
-        "from": "runtime-zone",
-        "allow": [
-          "lib",
-          "contract",
-          "schema",
-          "storage-zone",
-          "local-zone",
-          "component-public",
-          "component-transport",
-          "local-map",
-          "merge"
-        ]
-      },
-      {
-        "from": "server-zone",
-        "allow": [
-          "lib",
-          "contract",
-          "schema",
-          "storage-zone",
-          "component-public",
-          "component-transport"
-        ]
-      },
-      {
-        "from": "bundler-zone",
-        "allow": ["lib", "schema", "contract", "storage-zone", "expo-zone"]
-      },
-      {
-        "from": "devtools-zone",
-        "allow": ["lib", "schema", "runtime-zone", "storage-zone", "contract"]
+        "allow": ["lib", "contract", "component-public", "component"]
       },
       {
         "from": "merge",
         "allow": ["lib"]
       },
       {
-        "from": "text",
-        "allow": ["lib", "schema"]
+        "from": "internals",
+        "allow": [
+          "component-transport",
+          "component-public",
+          "component",
+          "lib",
+          "contract",
+          "merge",
+          "internals"
+        ]
+      },
+      {
+        "from": "component",
+        "allow": [
+          "component-transport",
+          "component-public",
+          "component",
+          "lib",
+          "contract",
+          "merge",
+          "internals"
+        ]
       }
     ]
   }

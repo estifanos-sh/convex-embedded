@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 
 use crate::token::PositionAffinity;
 
-use super::{MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
+use super::{Discard, MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
 
 #[cfg(test)]
 #[path = "tree_read_tests.rs"]
@@ -34,6 +34,22 @@ mod scale_tests;
 mod cycle;
 use cycle::CycleForest;
 
+#[path = "tree_view.rs"]
+mod view;
+pub use view::{TreeList, TreeView};
+
+#[path = "tree_membership.rs"]
+mod membership;
+pub(in crate::engine) use membership::Mark;
+use membership::{Membership, Parent, Placed, Siblings};
+
+/// One node's entry as it was at a mark and as it is: absent where it did not render.
+pub(in crate::engine) type TreeChange = (
+    String,
+    Option<MaterializedTreeEntry>,
+    Option<MaterializedTreeEntry>,
+);
+
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
@@ -43,207 +59,9 @@ pub(super) struct TreeState {
     /// for per block a reader opens, and each answer is the same walk until the next operation.
     rendered: OnceLock<Arc<TreeRead>>,
     membership: Membership,
-}
-
-/// Which nodes render, kept up to date as operations arrive rather than derived from the whole
-/// topology each time activation asks — a structural group per block would otherwise cost the
-/// document its square while it loads.
-///
-/// The walk in [`TreeState::topology`] decides two things per node: the placement it renders at
-/// (its highest-priority candidate, demoted only to break a cycle) and whether a retraction hides
-/// it or an ancestor. While every operation the container has ever counted is still counted, no
-/// anchor is missing and no placement has lost to a cycle, both are local: a node renders when it
-/// has an insert, is not retracted, and its selected parent renders. The moment that stops being
-/// true — a group hidden, a cycle formed, a placement for a node or anchor this state has never
-/// seen — membership falls back to the topology and stays there.
-#[derive(Default, Clone)]
-struct Membership {
-    fallen: bool,
-    /// Every node named so far, by id, as an index into `records`.
-    nodes: HashMap<String, usize>,
-    records: Vec<Node>,
-    /// The parent each placement operation places under: an anchor is a gap under that parent.
-    placements: HashMap<String, Parent>,
-    /// The insert operations of the rendered nodes.
-    visible: HashSet<Arc<str>>,
-    /// Insert operations whose node's rendering flipped since activation last asked.
-    moved: HashSet<Arc<str>>,
-    /// Once fallen, the rendered inserts the last derivation found.
-    derived: OnceLock<HashSet<Arc<str>>>,
-}
-
-#[derive(Default, Clone)]
-struct Node {
-    insert: Option<Arc<str>>,
-    /// Every placement by priority, each naming the parent it places under.
-    candidates: BTreeMap<Priority, Parent>,
-    /// Where the selected placement puts the node.
-    parent: Parent,
-    children: HashSet<usize>,
-    removed: bool,
-    rendered: bool,
-}
-
-/// Where a placement puts a node: at the top, under another node, or nowhere yet.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Parent {
-    #[default]
-    Unplaced,
-    Root,
-    Node(usize),
-}
-
-impl Membership {
-    /// Leave the incremental answer for the derived one. The first derivation is diffed against
-    /// the last incremental state, so nothing that flipped in between goes unreported.
-    fn fall(&mut self) {
-        if !self.fallen {
-            self.fallen = true;
-            self.derived = OnceLock::from(std::mem::take(&mut self.visible));
-        }
-    }
-
-    fn add(&mut self, op: &OpRef) {
-        if self.fallen {
-            return;
-        }
-        match op.operation() {
-            Operation::TreeInsert {
-                node_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            } => {
-                let Some(parent) =
-                    self.gap(parent_node_id.as_deref(), after_position_id.as_deref())
-                else {
-                    self.fall();
-                    return;
-                };
-                let node = self.node(node_id);
-                if self.records[node].insert.is_some() {
-                    self.fall();
-                    return;
-                }
-                self.records[node].insert = Some(Arc::from(op.id()));
-                self.place(op, node, parent);
-            }
-            Operation::TreeMove {
-                node_id,
-                parent_node_id,
-                after_position_id,
-                ..
-            } => {
-                let Some(parent) =
-                    self.gap(parent_node_id.as_deref(), after_position_id.as_deref())
-                else {
-                    self.fall();
-                    return;
-                };
-                let Some(&node) = self.nodes.get(node_id) else {
-                    self.fall();
-                    return;
-                };
-                if self.records[node].insert.is_none() {
-                    self.fall();
-                    return;
-                }
-                self.place(op, node, parent);
-            }
-            Operation::TreeRetract { node_id, .. } => {
-                let node = self.node(node_id);
-                self.records[node].removed = true;
-                self.settle(node);
-            }
-            _ => {}
-        }
-    }
-
-    fn node(&mut self, id: &str) -> usize {
-        if let Some(&node) = self.nodes.get(id) {
-            return node;
-        }
-        self.records.push(Node::default());
-        let node = self.records.len() - 1;
-        self.nodes.insert(id.to_owned(), node);
-        node
-    }
-
-    /// The gap a placement names, as the parent it is under: `None` when the anchor is not a
-    /// placement this state holds under that same parent.
-    fn gap(&mut self, parent: Option<&str>, anchor: Option<&str>) -> Option<Parent> {
-        let parent = parent.map_or(Parent::Root, |parent| Parent::Node(self.node(parent)));
-        let anchored = anchor.is_none_or(|anchor| {
-            self.placements
-                .get(anchor)
-                .is_some_and(|under| *under == parent)
-        });
-        anchored.then_some(parent)
-    }
-
-    fn place(&mut self, op: &OpRef, node: usize, parent: Parent) {
-        self.placements.insert(op.id().to_owned(), parent);
-        self.records[node].candidates.insert(op.priority(), parent);
-        self.reselect(node);
-        if !self.fallen {
-            self.settle(node);
-        }
-    }
-
-    /// Select the node's highest-priority placement, moving it under that parent; a parent chain
-    /// that leads back to the node is a cycle the topology has to break.
-    fn reselect(&mut self, node: usize) {
-        let Some((_, &parent)) = self.records[node].candidates.last_key_value() else {
-            return;
-        };
-        let current = self.records[node].parent;
-        if current == parent {
-            return;
-        }
-        let mut cursor = parent;
-        while let Parent::Node(ancestor) = cursor {
-            if ancestor == node {
-                self.fall();
-                return;
-            }
-            cursor = self.records[ancestor].parent;
-        }
-        if let Parent::Node(previous) = current {
-            self.records[previous].children.remove(&node);
-        }
-        if let Parent::Node(parent) = parent {
-            self.records[parent].children.insert(node);
-        }
-        self.records[node].parent = parent;
-    }
-
-    /// Recompute whether `node` renders, and everything under it while the answer moves.
-    fn settle(&mut self, node: usize) {
-        let mut pending = vec![node];
-        while let Some(node) = pending.pop() {
-            let record = &self.records[node];
-            let rendered = record.insert.is_some()
-                && !record.removed
-                && match record.parent {
-                    Parent::Unplaced => false,
-                    Parent::Root => true,
-                    Parent::Node(parent) => self.records[parent].rendered,
-                };
-            if rendered == record.rendered {
-                continue;
-            }
-            if let Some(insert) = &record.insert {
-                if rendered {
-                    self.visible.insert(Arc::clone(insert));
-                } else {
-                    self.visible.remove(insert);
-                }
-                self.moved.insert(Arc::clone(insert));
-            }
-            pending.extend(record.children.iter().copied());
-            self.records[node].rendered = rendered;
-        }
-    }
+    /// Placements and nodes a read walked, so cost gates count work rather than time.
+    #[cfg(test)]
+    work: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// One derived view of the container: which placement each node renders at, and the resulting
@@ -260,15 +78,47 @@ impl TreeState {
     pub(super) fn add(&mut self, op: &OpRef) {
         self.operations.insert(op.priority(), op.clone());
         self.rendered = OnceLock::new();
+        if self.recover() {
+            return;
+        }
         self.membership.add(op);
     }
 
     pub(super) fn remove(&mut self, op: &OpRef) {
         self.operations.remove(&op.priority());
         self.rendered = OnceLock::new();
-        // An operation taken back can revive a runner-up placement that is itself an anchor;
-        // the topology is what takes that back exactly.
-        self.membership.fall();
+        self.membership.remove(op);
+        self.recover();
+    }
+
+    /// Rebuild membership from every operation once a visibility change may have taken away
+    /// what made it fall; answers whether it rebuilt. Flips since the last report are carried
+    /// over, so activation misses nothing across the rebuild.
+    fn recover(&mut self) -> bool {
+        if !(self.membership.fallen && self.membership.retry) {
+            return false;
+        }
+        let reported = self
+            .membership
+            .derived
+            .take()
+            .unwrap_or_else(|| self.materialized());
+        let mut rebuilt = Membership::default();
+        for op in self.operations.values() {
+            rebuilt.add(op);
+        }
+        if rebuilt.fallen {
+            self.membership.derived = OnceLock::from(reported);
+            self.membership.retry = false;
+            return false;
+        }
+        rebuilt.moved = reported
+            .symmetric_difference(&rebuilt.visible)
+            .cloned()
+            .collect();
+        rebuilt.journal.continue_from(&self.membership.journal);
+        self.membership = rebuilt;
+        true
     }
 
     /// Whether the insert `id` introduces a node that renders.
@@ -364,7 +214,103 @@ impl TreeState {
     }
 
     pub(super) fn entries(&self) -> Vec<MaterializedTreeEntry> {
-        self.read().entries.clone()
+        let entries = self.read().entries.clone();
+        #[cfg(test)]
+        self.work
+            .fetch_add(entries.len(), std::sync::atomic::Ordering::Relaxed);
+        entries
+    }
+
+    /// Where a change derivation starts reading this tree's journal: `None` while membership
+    /// has fallen, when only a copy of the entries answers.
+    pub(super) fn mark(&self) -> Option<Mark> {
+        (!self.membership.fallen).then(|| self.membership.journal.mark())
+    }
+
+    /// Every node whose entry differs from what it was at `mark`, in id order, as it was and as
+    /// it is; `None` when the journal no longer reaches `mark`.
+    pub(super) fn changes_since(&self, mark: &Mark) -> Option<Vec<TreeChange>> {
+        if self.membership.fallen {
+            return None;
+        }
+        let mut changes: Vec<_> = self
+            .membership
+            .journal
+            .since(mark)?
+            .into_iter()
+            .filter_map(|(node, before)| {
+                let after = self.membership.records[node]
+                    .rendered
+                    .then(|| self.membership.entry(node));
+                (before != after.as_ref()).then(|| {
+                    (
+                        self.membership.records[node].id.to_string(),
+                        before.cloned(),
+                        after,
+                    )
+                })
+            })
+            .collect();
+        #[cfg(test)]
+        self.work
+            .fetch_add(changes.len(), std::sync::atomic::Ordering::Relaxed);
+        changes.sort_by(|left, right| left.0.cmp(&right.0));
+        Some(changes)
+    }
+
+    /// Every tree operation that holds no place: a move of a node retracted or never introduced,
+    /// and a placement the cycle law refused. Read off membership while it stands, else off the
+    /// derived topology, so the two agree with the component's layout either way.
+    pub(super) fn discarded(&self) -> Vec<(&OpRef, Discard)> {
+        let mut inserts = HashSet::<&str>::new();
+        let mut removed = HashSet::<&str>::new();
+        for op in self.operations.values() {
+            match op.operation() {
+                Operation::TreeInsert { node_id, .. } => {
+                    inserts.insert(node_id);
+                }
+                Operation::TreeRetract { node_id, .. } => {
+                    removed.insert(node_id);
+                }
+                _ => {}
+            }
+        }
+        let topology = self.membership.fallen.then(|| self.topology());
+        let selected = |node: &str| -> Option<Option<Priority>> {
+            match &topology {
+                Some(topology) => Some(topology.placements.get(node).map(|op| op.priority())),
+                None => self
+                    .membership
+                    .nodes
+                    .get(node)
+                    .map(|index| self.membership.records[*index].selected.clone()),
+            }
+        };
+        let mut discarded = Vec::new();
+        for op in self.operations.values() {
+            let (node, moves) = match op.operation() {
+                Operation::TreeMove { node_id, .. } => (node_id.as_str(), true),
+                Operation::TreeInsert { node_id, .. } => (node_id.as_str(), false),
+                _ => continue,
+            };
+            if !inserts.contains(node) || removed.contains(node) {
+                if moves {
+                    discarded.push((op, Discard::StructuralIdentityNotLive));
+                }
+                continue;
+            }
+            let Some(selected) = selected(node) else {
+                continue;
+            };
+            if selected.is_none_or(|selected| op.priority() > selected) {
+                discarded.push((op, Discard::TreeCycle));
+            }
+        }
+        discarded
+    }
+
+    pub(super) fn view(&self) -> TreeView<'_> {
+        TreeView { state: self }
     }
 
     pub(super) fn read(&self) -> &TreeRead {
@@ -374,7 +320,11 @@ impl TreeState {
     }
 
     fn derive_read(&self) -> TreeRead {
-        let topology = self.topology();
+        let mut visits = 0;
+        let topology = self.topology_counted(&mut visits);
+        #[cfg(test)]
+        self.work
+            .fetch_add(visits, std::sync::atomic::Ordering::Relaxed);
         let mut entries = Vec::with_capacity(topology.inserts.len());
         let mut pending: Vec<(Option<&str>, &str)> = topology
             .roots
@@ -423,7 +373,7 @@ impl TreeState {
         anchor: &str,
         affinity: PositionAffinity,
     ) -> Option<usize> {
-        self.read().position(parent, anchor, affinity)
+        self.view().position(parent, anchor, affinity)
     }
 
     fn topology(&self) -> Topology<'_> {
@@ -461,6 +411,7 @@ impl TreeState {
             if !nodes.contains(node_id) {
                 continue;
             }
+            *visits += 1;
             candidates.entry(node_id).or_default().push(op);
             by_gap
                 .entry((parent_of(op), after_of(op)))

@@ -1951,6 +1951,63 @@ fn rejected_settlement_keeps_only_its_closed_code() {
     assert!(settlement.retained_revisions.is_empty());
 }
 
+#[test]
+fn an_inadmissible_settlement_reaches_the_host_once_with_its_typed_refusal() {
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let store = test_store("remote-terminal-settlement-inadmissible.db");
+    storage::testkit::envelope_write(&store, "refused", 1, &replay_envelope_json("refused", 1), 1)
+        .unwrap();
+    let envelope = PushEnvelope::decode(&replay_envelope_json("refused", 1)).unwrap();
+    let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
+    let refused = FunctionResult::Value(Value::Object(BTreeMap::from([
+        ("mutationId".to_owned(), Value::String("refused".to_owned())),
+        ("outcome".to_owned(), Value::String("rejected".to_owned())),
+        (
+            "error".to_owned(),
+            Value::Object(BTreeMap::from([
+                (
+                    "code".to_owned(),
+                    Value::String("EMBEDDED_INADMISSIBLE".to_owned()),
+                ),
+                (
+                    "refusal".to_owned(),
+                    Value::String("requirementNotHeld".to_owned()),
+                ),
+            ])),
+        ),
+        ("inserts".to_owned(), Value::Array(Vec::new())),
+        ("schedules".to_owned(), Value::Array(Vec::new())),
+        ("uploads".to_owned(), Value::Array(Vec::new())),
+        ("revisions".to_owned(), Value::Array(Vec::new())),
+        ("merge".to_owned(), Value::Array(Vec::new())),
+        ("authoritative".to_owned(), Value::Array(Vec::new())),
+    ])));
+
+    let (tick, outcome) = driver
+        .pushes
+        .complete(
+            &driver.session,
+            envelope,
+            &refused,
+            RemoteTick::default(),
+            0,
+            None,
+        )
+        .unwrap();
+    assert_eq!(outcome, PushOutcome::Rejected);
+    assert_eq!(tick.settlements.len(), 1);
+    let settlement = &tick.settlements[0];
+    assert_eq!(settlement.outcome.as_str(), "rejected");
+    assert_eq!(settlement.outcome.code(), Some("EMBEDDED_INADMISSIBLE"));
+    assert_eq!(
+        settlement.outcome.refusal(),
+        Some(storage::Refusal::RequirementNotHeld)
+    );
+    let host = serde_json::to_value(&tick).unwrap();
+    assert_eq!(host["settlements"][0]["refusal"], "requirementNotHeld");
+    assert!(store.remote().envelope().list(1).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
@@ -2281,6 +2338,159 @@ async fn an_indeterminate_page_commit_requires_recovery_instead_of_refusal() {
             storage::StorageError::CommitIndeterminate(_)
         ))
     ));
+}
+
+#[test]
+fn a_reopened_driver_resolves_an_absent_page_and_fences_replay_until_repull() {
+    let path = storage::testkit::tmp_path("remote-unresolved-attempt-reopen.db");
+    let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&storage::testkit::schema()).unwrap();
+    let page_id = "a".repeat(64);
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("watch", &page_id)
+        .unwrap();
+    drop(store);
+
+    let reopened = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    reopened.setup(&storage::testkit::schema()).unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let mut driver = test_driver(
+        reopened,
+        TraceTransport {
+            trace: trace.clone(),
+        },
+    );
+    driver.require_attempts_resolved().unwrap();
+    assert!(driver.recovery_pending.contains("watch"));
+    assert_eq!(
+        driver
+            .session
+            .store
+            .read(|store| Ok(store.remote().page().attempt().read("watch")?))
+            .unwrap()
+            .unwrap()
+            .page_id,
+        page_id
+    );
+    assert!(trace.lock().unwrap().sent.is_empty());
+    drop(driver);
+
+    let reopened_again =
+        Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    reopened_again.setup(&storage::testkit::schema()).unwrap();
+    let mut driver = test_driver(
+        reopened_again,
+        TraceTransport {
+            trace: trace.clone(),
+        },
+    );
+    driver.require_attempts_resolved().unwrap();
+    assert!(driver.recovery_pending.contains("watch"));
+    assert!(trace.lock().unwrap().sent.is_empty());
+}
+
+#[test]
+fn a_driver_cannot_resolve_an_attempt_on_its_authoring_store_instance() {
+    let store = test_store("remote-attempt-same-instance.db");
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("watch", &"a".repeat(64))
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace::default()));
+    let mut driver = test_driver(
+        store,
+        TraceTransport {
+            trace: trace.clone(),
+        },
+    );
+    assert!(matches!(
+        driver.require_attempts_resolved(),
+        Err(RemoteError::Storage(storage::StorageError::Unsatisfiable(
+            _
+        )))
+    ));
+    assert!(trace.lock().unwrap().sent.is_empty());
+}
+
+#[test]
+fn a_reopened_driver_accepts_the_exact_committed_page_receipt() {
+    let path = storage::testkit::tmp_path("remote-applied-attempt-reopen.db");
+    let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&storage::testkit::schema()).unwrap();
+    let RemoteWrite::Page(page, receipt) = empty_remote_write("watch") else {
+        panic!("expected a page");
+    };
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("watch", &receipt.page_id)
+        .unwrap();
+    store
+        .remote()
+        .page()
+        .receipt()
+        .write(&page, &receipt)
+        .unwrap();
+    drop(store);
+
+    let reopened = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    reopened.setup(&storage::testkit::schema()).unwrap();
+    let mut driver = test_driver(
+        reopened.clone(),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+    );
+    driver.require_attempts_resolved().unwrap();
+    assert!(driver.recovery_pending.is_empty());
+    assert_eq!(
+        reopened.remote().page().attempt().read("watch").unwrap(),
+        None
+    );
+    assert_eq!(
+        reopened.remote().page().receipt().read("watch").unwrap(),
+        Some(receipt)
+    );
+}
+
+#[test]
+fn a_reopened_driver_schedules_retirement_for_an_unwatched_failed_page() {
+    let path = storage::testkit::tmp_path("remote-unwatched-attempt-reopen.db");
+    let store = storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    store.setup(&storage::testkit::schema()).unwrap();
+    store
+        .remote()
+        .page()
+        .attempt()
+        .write("watch", &"a".repeat(64))
+        .unwrap();
+    drop(store);
+
+    let reopened = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    reopened.setup(&storage::testkit::schema()).unwrap();
+    let mut driver = test_driver(
+        reopened,
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+    );
+    driver
+        .scope_write(RemoteScope {
+            subscriptions: Vec::new(),
+        })
+        .unwrap();
+    driver.require_attempts_resolved().unwrap();
+    assert!(driver
+        .subscriptions
+        .scope_pending_removals
+        .contains("watch"));
+    assert!(driver.recovery_pending.contains("watch"));
 }
 
 #[tokio::test]
@@ -2674,6 +2884,7 @@ async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
 async fn native_actor_waits_for_socket_without_a_pull_command() {
     let path = std::env::temp_dir().join(format!("embedded-remote-{}.db", uuid::Uuid::new_v4()));
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
+    store.setup(&storage::testkit::schema()).unwrap();
     let waited = Arc::new(Notify::new());
     let transport = WaitingTransport {
         waited: Arc::clone(&waited),

@@ -11,6 +11,7 @@ import { ReplicaId } from "../component/ledger";
 import { settlementValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
+import type { AdmissionCode } from "../merge/refusal";
 import type { Embedded } from "./define";
 import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
@@ -148,24 +149,36 @@ export class Push {
               changes,
               this.installation.mergeFields,
             );
-      const settlement = failureSettlement(replay.mutationId, failure.code, failure.reason);
-      return await ctx.runMutation(component.protocol.commit, {
-        request: {
-          kind: "failure",
-          replicaId: args.replicaId,
-          commitSeq: args.commitSeq,
-          consumedSeq: args.consumedSeq,
-          replayId: args.replayId,
-          fingerprint,
-          logicalFingerprint,
-          tokenHash,
-          runtime,
-          ...(identity === null ? {} : { identity }),
-          settlement,
-          changes,
-          revisions,
-        },
-      });
+      const settlement = failureSettlement(
+        replay.mutationId,
+        failure.code,
+        failure.reason,
+        failure.refusal,
+      );
+      try {
+        return await ctx.runMutation(component.protocol.commit, {
+          request: {
+            kind: "failure",
+            replicaId: args.replicaId,
+            commitSeq: args.commitSeq,
+            consumedSeq: args.consumedSeq,
+            replayId: args.replayId,
+            fingerprint,
+            logicalFingerprint,
+            tokenHash,
+            runtime,
+            ...(identity === null ? {} : { identity }),
+            settlement,
+            changes,
+            revisions,
+          },
+        });
+      } catch (error) {
+        // A retried failure was already settled; the ledger answers with what it recorded.
+        const settled = duplicateSettlement(error);
+        if (settled === null) throw error;
+        return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, settled));
+      }
     }
   }
 
@@ -226,14 +239,21 @@ function failureSettlement(
   mutationId: string,
   code: ReplayFailureCode,
   reason?: string,
+  refusal?: AdmissionCode,
 ): FailureSettlementInput {
   const base = { mutationId, inserts: [], schedules: [], uploads: [], revisions: [] };
   if (code === "EMBEDDED_REBASE") return { ...base, outcome: "rebase", error: { code } };
   const bounded = boundedRejectionReason(reason);
   const detail = bounded === undefined ? {} : { reason: bounded };
-  return code === "EMBEDDED_CONFLICT"
-    ? { ...base, outcome: "conflict", error: { code, ...detail } }
-    : { ...base, outcome: "rejected", error: { code, ...detail } };
+  if (code === "EMBEDDED_CONFLICT")
+    return { ...base, outcome: "conflict", error: { code, ...detail } };
+  if (code === "EMBEDDED_INADMISSIBLE") {
+    // A refusal the component did not name is no admission verdict it can stand behind.
+    return refusal === undefined
+      ? { ...base, outcome: "rejected", error: { code: "EMBEDDED_REJECTED", ...detail } }
+      : { ...base, outcome: "rejected", error: { code, refusal } };
+  }
+  return { ...base, outcome: "rejected", error: { code, ...detail } };
 }
 
 function uniqueTargets(
