@@ -9,12 +9,7 @@
 //! per-container state once, and a read renders that state. The reference decides what the answer
 //! is; `tests/engine_differential.rs` is what holds the two together.
 
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-    fmt,
-    sync::Arc,
-};
+use std::{cmp::Ordering, collections::HashSet, fmt, sync::Arc};
 
 use imbl::{
     HashMap as PersistentMap, HashSet as PersistentSet, OrdSet as PersistentOrdSet,
@@ -32,6 +27,7 @@ pub use admission::Refusal;
 mod bind;
 mod change;
 pub use change::{touched_containers, ChangeBaseline, Changes};
+mod clock_tree;
 mod container;
 mod context;
 mod contributions;
@@ -149,7 +145,8 @@ impl PartialOrd for Priority {
 /// author's clock was. Only a group spelling reachability as dependency labels pays for a set.
 enum Closure {
     Prefix,
-    Clock(HashMap<[u8; 16], u64>),
+    /// The author's context, shared with every group authored on the same clock.
+    Clock(clock_tree::ClockTree),
     Explicit(HashSet<Arc<str>>),
 }
 
@@ -186,7 +183,9 @@ impl GroupRecord {
                     .actor_key
                     .zip(other.counter_number)
                     .is_some_and(|(actor, counter)| {
-                        through.get(&actor).is_some_and(|last| counter <= *last)
+                        through
+                            .get(&actor)
+                            .is_some_and(|last| counter <= last.through_counter)
                     })
             }
             Closure::Explicit(ids) => ids.contains(&other.id),
