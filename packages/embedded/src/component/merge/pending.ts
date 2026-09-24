@@ -1,4 +1,4 @@
-import type { Context } from "../../merge/clock.js";
+import type { Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import { type Known, type Held, type History, knownOf } from "./history.js";
 
@@ -45,6 +45,10 @@ export class Pending implements History {
 
   height(groupId: string): bigint | undefined {
     return this.#heights.get(groupId) ?? this.#base.height(groupId);
+  }
+
+  get paths(): Paths | undefined {
+    return this.#base.paths;
   }
 
   get cut(): ((groupId: string) => Context | undefined) | undefined {

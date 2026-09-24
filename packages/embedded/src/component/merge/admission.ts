@@ -241,6 +241,7 @@ export class Admission {
       frame.root,
       (id) => history.height(id),
       history.cut?.bind(history),
+      history.paths,
     );
     if (context === undefined) return { refused: "contextMismatch" };
     const candidate = { ...group, dependencyGroupIds: context.dependencies };

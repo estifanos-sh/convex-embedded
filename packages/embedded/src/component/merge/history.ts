@@ -1,4 +1,4 @@
-import type { Context } from "../../merge/clock.js";
+import type { Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import { sha256Sync } from "../../merge/hash.js";
 import { hex } from "../../merge/identity.js";
@@ -130,6 +130,8 @@ export interface History {
    * holds no cuts leaves closure to the folded field.
    */
   cut?(groupId: string): Context | undefined;
+  /** The leaf paths already hashed, which a context resolved here attaches instead of hashing. */
+  readonly paths?: Paths;
 }
 
 /** Thrown by a history asked for a group it holds but cannot read. */

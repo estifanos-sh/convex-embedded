@@ -1,4 +1,4 @@
-import { Closure, Context } from "../../merge/clock.js";
+import { Closure, Context, Paths } from "../../merge/clock.js";
 import type { Frame } from "../../merge/frame.js";
 import type { Doc, QueryCtx } from "../server";
 import { Admission } from "./admission.js";
@@ -39,6 +39,7 @@ export class Rows implements History {
   readonly #heights: ReadonlyMap<string, bigint | undefined>;
   readonly #held: ReadonlyMap<string, Held | undefined | Unanswerable>;
   readonly #cuts: ReadonlyMap<string, Context | Unanswerable>;
+  readonly paths = new Paths();
 
   private constructor(
     epoch: string,

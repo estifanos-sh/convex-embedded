@@ -22,6 +22,7 @@ const INITIAL = [
  */
 export class Sha256 {
   readonly #words: number[];
+  readonly #schedule = new Uint32Array(64);
   #length: number;
 
   constructor(state?: Uint8Array, length = 0) {
@@ -67,9 +68,10 @@ export class Sha256 {
   }
 
   #block(view: DataView, offset: number): void {
-    const schedule = new Uint32Array(64);
-    for (let index = 0; index < 16; index += 1)
+    const schedule = this.#schedule;
+    for (let index = 0; index < 16; index += 1) {
       schedule[index] = view.getUint32(offset + index * 4);
+    }
     for (let index = 16; index < 64; index += 1) {
       const left = schedule[index - 15] ?? 0;
       const right = schedule[index - 2] ?? 0;
@@ -77,11 +79,19 @@ export class Sha256 {
       const s1 = rotateRight(right, 17) ^ rotateRight(right, 19) ^ (right >>> 10);
       schedule[index] = ((schedule[index - 16] ?? 0) + s0 + (schedule[index - 7] ?? 0) + s1) >>> 0;
     }
-    let [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0] = this.#words;
-    for (const [index, round] of ROUND.entries()) {
+    const words = this.#words;
+    let a = words[0] ?? 0;
+    let b = words[1] ?? 0;
+    let c = words[2] ?? 0;
+    let d = words[3] ?? 0;
+    let e = words[4] ?? 0;
+    let f = words[5] ?? 0;
+    let g = words[6] ?? 0;
+    let h = words[7] ?? 0;
+    for (let index = 0; index < 64; index += 1) {
       const s1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25);
       const choose = (e & f) ^ (~e & g);
-      const first = (h + s1 + choose + round + (schedule[index] ?? 0)) >>> 0;
+      const first = (h + s1 + choose + (ROUND[index] ?? 0) + (schedule[index] ?? 0)) >>> 0;
       const s0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22);
       const majority = (a & b) ^ (a & c) ^ (b & c);
       const second = (s0 + majority) >>> 0;
@@ -94,9 +104,14 @@ export class Sha256 {
       b = a;
       a = (first + second) >>> 0;
     }
-    for (const [index, word] of [a, b, c, d, e, f, g, h].entries()) {
-      this.#words[index] = ((this.#words[index] ?? 0) + word) >>> 0;
-    }
+    words[0] = ((words[0] ?? 0) + a) >>> 0;
+    words[1] = ((words[1] ?? 0) + b) >>> 0;
+    words[2] = ((words[2] ?? 0) + c) >>> 0;
+    words[3] = ((words[3] ?? 0) + d) >>> 0;
+    words[4] = ((words[4] ?? 0) + e) >>> 0;
+    words[5] = ((words[5] ?? 0) + f) >>> 0;
+    words[6] = ((words[6] ?? 0) + g) >>> 0;
+    words[7] = ((words[7] ?? 0) + h) >>> 0;
   }
 }
 

@@ -39,9 +39,9 @@ export function settings(cases: number): Partial<hegel.Settings> {
   };
 }
 
-/** One field kind and a history of it: its frames in authored order. */
-export function history(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[] } {
-  const { kind, frames } = authored(tc);
+/** One field kind and a history of it: its frames in authored order, from exactly `steps` steps. */
+export function history(tc: hegel.TestCase, steps?: number): { kind: Kind; frames: Uint8Array[] } {
+  const { kind, frames } = authored(tc, steps);
   return { kind, frames: frames.map(({ frame }) => frame) };
 }
 
@@ -70,7 +70,10 @@ export function delivery(tc: hegel.TestCase): { kind: Kind; frames: Uint8Array[]
  * key assigned a tree (value 160) or a map (164) the group creates, then retracted, which free
  * draws reach too rarely for the retraction-coverage law to be exercised.
  */
-function authored(tc: hegel.TestCase): {
+function authored(
+  tc: hegel.TestCase,
+  size?: number,
+): {
   kind: Kind;
   frames: { frame: Uint8Array; index: number }[];
 } {
@@ -90,7 +93,7 @@ function authored(tc: hegel.TestCase): {
           ]),
         ),
       ),
-      { minSize: 1, maxSize: GROUPS },
+      { minSize: size ?? 1, maxSize: size ?? GROUPS },
     ),
   );
   const frames = author(kind, JSON.stringify(steps)).flatMap((frame, index) =>

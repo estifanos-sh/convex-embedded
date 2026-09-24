@@ -24,6 +24,7 @@ class Laws(Command):
         "tests/storage/hegel-parity.ts",
         "tests/storage/hegel-closure.ts",
         "tests/storage/hegel-derivation.ts",
+        "tests/storage/clock.ts",
         "tests/storage/envelopes.ts",
     )
     RUST: ClassVar[tuple[str, ...]] = (

@@ -20,6 +20,7 @@ class Suite(StrEnum):
     SIZE = "size"
     FOLD_COST = "fold-cost"
     MERGE = "merge"
+    ENGINE = "engine"
 
 
 class Bench(Command):
@@ -28,7 +29,8 @@ class Bench(Command):
         "Benchmarks: the node runtime suite (run: --smoke, --rows, --iterations, --layer, --out, "
         "--warmups), causal settlement (causal: --rounds, --depths, --writers, --operations, "
         "--budget-ms, ...), the package size report (size: --out, --compare, --json, --no-cargo), "
-        "the fold byte model (fold-cost: --full for 100k groups), or the Rust merge smoke (merge)."
+        "the fold byte model (fold-cost: --full for 100k groups), the Rust merge smoke (merge), or "
+        "the TypeScript engine applying drawn histories of 5, 20 and 100 steps (engine)."
     )
     # Each suite's flags, by destination, and the environment variable a value flag sets.
     FLAGS = MappingProxyType(
@@ -60,6 +62,7 @@ class Bench(Command):
             Suite.SIZE: MappingProxyType(dict.fromkeys(("out", "compare", "json", "no_cargo"), "")),
             Suite.FOLD_COST: MappingProxyType({"full": "EMBEDDED_FOLD_COST_100K"}),
             Suite.MERGE: MappingProxyType({}),
+            Suite.ENGINE: MappingProxyType({}),
         },
     )
     VALUES = (
@@ -148,6 +151,14 @@ class Bench(Command):
                 self.shell.run(
                     self.workspace.bin("tsx"),
                     "tests/bench/fold-cost.ts",
+                    cwd=self.workspace.package,
+                    env=env,
+                )
+            case Suite.ENGINE:
+                Build(self.workspace, self.shell, self.output).native("testkit")
+                self.shell.run(
+                    self.workspace.bin("tsx"),
+                    "tests/bench/engine.ts",
                     cwd=self.workspace.package,
                     env=env,
                 )
