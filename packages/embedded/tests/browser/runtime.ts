@@ -17,6 +17,7 @@ import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
 import { read as readTime } from "../testkit/time";
 import schema from "./convex/schema";
+import { first, keyed, nested } from "./local/clone";
 import { documentCount } from "./local/insights";
 import { documentTitles, scope } from "./local/mixed";
 import { failingSetup, otherSetup, setup } from "./local/setup";
@@ -207,6 +208,32 @@ type CrashMessage =
   | { ok: true; result: { rows: number; rowsAfterWrite: number } };
 
 describe("browser runtime", () => {
+  test("watched query rows cross a real Worker.postMessage round trip intact", async () => {
+    const { convex, created } = await cloneClient("clone-safe");
+    await using echo = new Echo();
+    const shapes: Array<[string, unknown]> = [
+      ["list, body disclosure-hidden", await watched(convex, "list", listDocuments, {})],
+      ["single", await watched(convex, "single", getDocument, { id: created._id })],
+      ["row", await watched(convex, "row", first, {})],
+      ["frozen nested", await watched(convex, "nested", nested, {})],
+    ];
+    for (const [shape, value] of shapes) await echo.check(shape, value);
+    const [, list] = shapes[0] ?? [];
+    for (const row of list as DocumentRow[]) expect(Object.keys(row)).not.toContain("body");
+  });
+
+  test("a watched row whose own keys an object prototype also names crosses a worker as data", async () => {
+    const { convex } = await cloneClient("clone-keys");
+    await using echo = new Echo();
+    const value = await watched(convex, "keyed", keyed, {});
+    await echo.check("prototype-named keys", value);
+    expect(Object.getOwnPropertyNames(value).sort()).toEqual([
+      "__proto__",
+      "constructor",
+      "prototype",
+    ]);
+  });
+
   test("opens through a typed setup action and rejects a distinct failing setup", async () => {
     useIsolatedBrowserStorage("setup-success");
     const { ConvexEmbeddedClient } = await withTimeout(
@@ -1352,5 +1379,128 @@ async function pageFaultPhase<T>(request: PageFaultRequest): Promise<T> {
     return message.result;
   } finally {
     worker.terminate();
+  }
+}
+
+interface CloneClient {
+  mutation(
+    reference: typeof createDocument,
+    args: { slug: string; title: string },
+  ): Promise<DocumentRow>;
+  watch(
+    reference: unknown,
+    args: Record<string, unknown>,
+  ): {
+    localQueryResult(): unknown;
+    onUpdate(onUpdate: () => void, onError?: (error: unknown) => void): () => void;
+  };
+}
+
+/** Every own key at every depth, as `path:key`, sorted: what a clone must carry across. */
+function ownKeys(value: unknown, path = ""): string[] {
+  if (typeof value !== "object" || value === null) return [];
+  return Reflect.ownKeys(value)
+    .flatMap((key) => {
+      const name = String(key);
+      return [`${path}:${name}`, ...ownKeys(Reflect.get(value, key), `${path}/${name}`)];
+    })
+    .sort();
+}
+
+/** The paths of every frozen object in `value`. */
+function frozenPaths(value: unknown, path = ""): string[] {
+  if (typeof value !== "object" || value === null) return [];
+  return [
+    ...(Object.isFrozen(value) ? [path || "/"] : []),
+    ...Reflect.ownKeys(value).flatMap((key) =>
+      frozenPaths(Reflect.get(value, key), `${path}/${String(key)}`),
+    ),
+  ];
+}
+
+async function cloneClient(label: string) {
+  useIsolatedBrowserStorage(label);
+  const { ConvexEmbeddedClient } = await withTimeout(
+    import("@estifanos-sh/convex-embedded/browser"),
+    "browser package import",
+  );
+  const convex = (await openClient(new ConvexEmbeddedClient())) as unknown as CloneClient;
+  const created = await withTimeout(
+    convex.mutation(createDocument, { slug: `${label}-${getTimerTime()}`, title: "first" }),
+    "create document",
+  );
+  await withTimeout(
+    convex.mutation(createDocument, { slug: `${label}-b-${getTimerTime()}`, title: "second" }),
+    "create second document",
+  );
+  return { convex, created };
+}
+
+/** The first non-empty result a watch delivers, or its error. */
+async function watched(
+  convex: CloneClient,
+  name: string,
+  reference: unknown,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  const watch = convex.watch(reference, args);
+  const ready = () => {
+    const value = watch.localQueryResult();
+    return value !== undefined && value !== null && (!Array.isArray(value) || value.length > 0);
+  };
+  await withTimeout(
+    new Promise<void>((resolve, reject) => {
+      if (ready()) return resolve();
+      const stop = watch.onUpdate(
+        () => {
+          if (!ready()) return;
+          stop();
+          resolve();
+        },
+        (error) => {
+          stop();
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    }),
+    `watch ${name}`,
+  );
+  return watch.localQueryResult();
+}
+
+/** A real dedicated worker that posts back whatever it receives. */
+class Echo {
+  readonly #worker = new Worker(
+    URL.createObjectURL(
+      new Blob(["onmessage = (event) => postMessage(event.data);"], { type: "text/javascript" }),
+    ),
+  );
+
+  /**
+   * Send `value` there and back: no `DataCloneError`, the same value and own keys at every depth,
+   * the sender's frozenness untouched, and a clone that arrives unfrozen, for its receiver to own.
+   */
+  async check(shape: string, value: unknown): Promise<void> {
+    const frozen = frozenPaths(value);
+    const arrived = await withTimeout(
+      new Promise<unknown>((resolve, reject) => {
+        this.#worker.onmessage = (event: MessageEvent) => resolve(event.data);
+        this.#worker.onerror = (event) => reject(new Error(event.message));
+        try {
+          this.#worker.postMessage(value);
+        } catch (error) {
+          reject(new Error(`${shape}: ${error instanceof Error ? error.name : "error"}`));
+        }
+      }),
+      `postMessage ${shape}`,
+    );
+    expect(arrived, shape).toEqual(value);
+    expect(ownKeys(arrived), shape).toEqual(ownKeys(value));
+    expect(frozenPaths(value), shape).toEqual(frozen);
+    expect(frozenPaths(arrived), shape).toEqual([]);
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    this.#worker.terminate();
   }
 }
