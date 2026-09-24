@@ -4,13 +4,12 @@
 
 use std::sync::Arc;
 
-use super::{
-    visited, AuthorSequence, AuthorSource, AuthorText, AuthorTree, RawPosition, RawScalar,
-};
-use crate::encode::GroupHeader;
-use crate::identity::EncodedScalarId;
-use crate::protocol::ContainerKind;
-use crate::{Author, ScalarId};
+use merge::protocol::ContainerKind;
+use merge::testkit::visited;
+use merge::testkit::EncodedScalarId;
+use merge::GroupHeader;
+use merge::{Author, ScalarId};
+use merge::{AuthorSequence, AuthorSource, AuthorText, AuthorTree, RawPosition, RawScalar};
 
 const SCALARS_PER_OPERATION: usize = 1_000;
 
@@ -46,7 +45,7 @@ fn operation(index: usize) -> RawPosition {
 fn scalars(count: usize) -> Vec<RawScalar> {
     (0..count)
         .map(|at| {
-            super::raw_scalar_at(
+            merge::raw_scalar_at(
                 &operation(at / SCALARS_PER_OPERATION),
                 at % SCALARS_PER_OPERATION,
             )
@@ -73,7 +72,7 @@ fn author(text: &AuthorText) -> Author {
             actor: [1; 16],
             counter: 0,
             epoch: 1,
-            context_root: crate::engine::empty_context_root(1),
+            context_root: merge::engine::empty_context_root(1),
             context: Vec::new(),
         },
         ContainerKind::Text,
@@ -119,7 +118,7 @@ fn text_visits(count: usize) -> Visits {
                 None,
                 None,
                 (count / 2) as u64,
-                crate::token::PositionAffinity::Right,
+                merge::token::PositionAffinity::Right,
             )
             .expect("capture a middle position");
     });
@@ -215,7 +214,7 @@ fn move_visits(kind: ContainerKind, count: usize) -> usize {
             actor: [1; 16],
             counter: 0,
             epoch: 1,
-            context_root: crate::engine::empty_context_root(1),
+            context_root: merge::engine::empty_context_root(1),
             context: Vec::new(),
         },
         kind,
@@ -227,19 +226,19 @@ fn move_visits(kind: ContainerKind, count: usize) -> usize {
             None,
             None,
             (count / 2) as u64,
-            crate::token::PositionAffinity::Left,
+            merge::token::PositionAffinity::Left,
         )
         .expect("capture a middle gap");
-    let moved = crate::OperationId::decode(&order[0]).expect("operation");
+    let moved = merge::OperationId::decode(&order[0]).expect("operation");
     counted(|| match kind {
         ContainerKind::Sequence => {
             author
-                .sequence_move_at(None, &crate::ElementId::from_operation(moved), &position)
+                .sequence_move_at(None, &merge::ElementId::from_operation(moved), &position)
                 .expect("move an element to the middle");
         }
         _ => {
             author
-                .tree_move_at(None, &crate::NodeId::from_operation(moved), &position)
+                .tree_move_at(None, &merge::NodeId::from_operation(moved), &position)
                 .expect("move a node to the middle");
         }
     })
@@ -270,7 +269,7 @@ fn append_visits(chunks: usize) -> usize {
     let mut spent = 0;
     for chunk in 0..chunks {
         let written: Vec<RawScalar> = (0..CHUNK)
-            .map(|at| super::raw_scalar_at(&operation(chunk), at).expect("scalar offset fits"))
+            .map(|at| merge::raw_scalar_at(&operation(chunk), at).expect("scalar offset fits"))
             .collect();
         spent = counted(|| text.insert(last.as_ref(), written.iter().copied()));
         last = written.last().copied();

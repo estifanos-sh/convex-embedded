@@ -22,14 +22,6 @@ use crate::token::PositionAffinity;
 
 use super::{Discard, MaterializedTreeEntry, OpRef, Operation, Priority, TreeRead};
 
-#[cfg(test)]
-#[path = "tree_read_tests.rs"]
-mod read_tests;
-
-#[cfg(test)]
-#[path = "tree_scale_tests.rs"]
-mod scale_tests;
-
 #[path = "tree_cycle.rs"]
 mod cycle;
 use cycle::CycleForest;
@@ -40,6 +32,8 @@ pub use view::{TreeList, TreeView};
 
 #[path = "tree_membership.rs"]
 mod membership;
+#[cfg(feature = "testkit")]
+pub use membership::CycleWork;
 pub(in crate::engine) use membership::Mark;
 use membership::{Membership, Parent, Placed, Siblings};
 
@@ -53,29 +47,31 @@ pub(in crate::engine) type TreeChange = (
 /// Every placement, insert, and retraction the container holds, keyed by the priority that both
 /// orders siblings and identifies the operation for retraction.
 #[derive(Default, Clone)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TreeState {
-    operations: imbl::OrdMap<Priority, OpRef>,
+    pub operations: imbl::OrdMap<Priority, OpRef>,
     /// The rendered entries, derived once per state: a page of one parent's children is asked
     /// for per block a reader opens, and each answer is the same walk until the next operation.
     rendered: OnceLock<Arc<TreeRead>>,
-    membership: Membership,
+    pub membership: Membership,
     /// Each node's placements, and how many inserts introduce and retractions take out each node.
     nodes: imbl::HashMap<Arc<str>, super::contributions::Contributions>,
     introduced: imbl::HashMap<Arc<str>, usize>,
     retracted: imbl::HashMap<Arc<str>, usize>,
     /// Placements and nodes a read walked, so cost gates count work rather than time.
     #[cfg(any(test, feature = "testkit"))]
-    work: Arc<std::sync::atomic::AtomicUsize>,
+    pub work: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// One derived view of the container: which placement each node renders at, and the resulting
 /// parent-ordered topology.
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct Topology<'a> {
-    roots: Vec<&'a str>,
-    children: HashMap<&'a str, Vec<&'a str>>,
-    inserts: HashMap<&'a str, &'a OpRef>,
-    placements: HashMap<&'a str, &'a OpRef>,
-    placement_order: HashMap<Option<&'a str>, Vec<(&'a str, bool)>>,
+    pub roots: Vec<&'a str>,
+    pub children: HashMap<&'a str, Vec<&'a str>>,
+    pub inserts: HashMap<&'a str, &'a OpRef>,
+    pub placements: HashMap<&'a str, &'a OpRef>,
+    pub placement_order: HashMap<Option<&'a str>, Vec<(&'a str, bool)>>,
 }
 
 impl TreeState {
@@ -84,6 +80,7 @@ impl TreeState {
         self.work.swap(0, std::sync::atomic::Ordering::Relaxed)
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn add(&mut self, op: &OpRef) {
         match op.operation() {
             Operation::TreeInsert { node_id, .. } | Operation::TreeMove { node_id, .. } => {
@@ -162,6 +159,7 @@ impl TreeState {
         })
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn remove(&mut self, op: &OpRef) {
         if self.operations.remove(&op.priority()).is_some() {
             let count = |counts: &mut imbl::HashMap<Arc<str>, usize>, node: &str| {
@@ -408,16 +406,19 @@ impl TreeState {
         discarded
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn view(&self) -> TreeView<'_> {
         TreeView { state: self }
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn read(&self) -> &TreeRead {
         self.rendered
             .get_or_init(|| Arc::new(self.derive_read()))
             .as_ref()
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn derive_read(&self) -> TreeRead {
         let mut visits = 0;
         let topology = self.topology_counted(&mut visits);
@@ -475,10 +476,12 @@ impl TreeState {
         self.view().position(parent, anchor, affinity)
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn topology(&self) -> Topology<'_> {
         self.topology_counted(&mut 0)
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn topology_counted(&self, visits: &mut usize) -> Topology<'_> {
         let mut inserts = HashMap::<&str, &OpRef>::new();
         let mut removed = HashSet::<&str>::new();

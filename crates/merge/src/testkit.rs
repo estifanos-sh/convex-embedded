@@ -9,6 +9,10 @@
 
 use std::sync::Arc;
 
+pub use crate::author::{scalar_bytes, visited};
+pub use crate::engine::testkit::*;
+pub use crate::identity::{ActorId, EncodedScalarId, IdentityError, IdentityErrorCode};
+
 use serde::Deserialize;
 
 use crate::{

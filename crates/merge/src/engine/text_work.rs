@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Work a text read spends, so cost gates count work rather than time.
 #[derive(Default)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TextWork {
     /// Scalars a read examined, hidden or shown.
     visits: AtomicUsize,
@@ -32,6 +33,7 @@ impl TextWork {
     }
 
     /// The work spent since the last take, clearing it.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn take(&self) -> Spent {
         Spent {
             visits: self.visits.swap(0, Ordering::Relaxed),

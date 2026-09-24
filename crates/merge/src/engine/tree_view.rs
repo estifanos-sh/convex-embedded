@@ -106,8 +106,9 @@ impl<'a> TreeView<'a> {
         Some(before + usize::from(affinity == PositionAffinity::Left && visible))
     }
 
-    #[cfg(test)]
-    pub(super) fn work(self) -> &'a std::sync::atomic::AtomicUsize {
+    #[must_use]
+    #[cfg(feature = "testkit")]
+    pub fn work(self) -> &'a std::sync::atomic::AtomicUsize {
         &self.state.work
     }
 }

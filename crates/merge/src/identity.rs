@@ -17,6 +17,7 @@ const MAX_SCALAR_OFFSET: u16 = 0x7fff;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 /// Closed validation categories for fixed-width merge identities.
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) enum IdentityErrorCode {
     InvalidLength,
     InsertOrdinalOverflow,
@@ -30,6 +31,7 @@ pub(crate) enum IdentityErrorCode {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// A rejected identity encoding or exhausted identity source.
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) struct IdentityError {
     code: IdentityErrorCode,
     message: &'static str,
@@ -50,6 +52,7 @@ impl fmt::Display for IdentityError {
 impl std::error::Error for IdentityError {}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) struct ActorId([u8; ACTOR_BYTES]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -61,6 +64,7 @@ pub struct GroupId([u8; GROUP_BYTES]);
 pub struct OperationId([u8; OPERATION_BYTES]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(crate) struct EncodedScalarId([u8; SCALAR_BYTES]);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -92,6 +96,8 @@ pub struct ScalarId {
 pub(crate) struct IdentityKey([u8; IDENTITY_KEY_BYTES]);
 
 impl ContainerId {
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -103,6 +109,8 @@ impl ContainerId {
 }
 
 impl ElementId {
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -114,6 +122,8 @@ impl ElementId {
 }
 
 impl NodeId {
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -125,6 +135,8 @@ impl NodeId {
 }
 
 impl PositionId {
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_operation(operation: OperationId) -> Self {
         Self(operation)
     }
@@ -150,6 +162,7 @@ impl ActorId {
         &self.0
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         let value: [u8; ACTOR_BYTES] = bytes.try_into().map_err(|_| {
             IdentityError::new(
@@ -169,6 +182,7 @@ impl ActorId {
 
 impl GroupId {
     /// Decodes the binding boundary's exact 24-byte representation.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != GROUP_BYTES {
             return Err(IdentityError::new(
@@ -185,6 +199,8 @@ impl GroupId {
         })?))
     }
 
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn from_parts(actor: ActorId, counter: u64) -> Self {
         let mut bytes = [0; GROUP_BYTES];
         bytes[..ACTOR_BYTES].copy_from_slice(&actor.0);
@@ -221,6 +237,7 @@ impl OperationId {
     }
 
     /// Decodes the binding boundary's exact 25-byte representation.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != OPERATION_BYTES {
             return Err(IdentityError::new(
@@ -259,6 +276,7 @@ impl OperationId {
 }
 
 impl EncodedScalarId {
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != SCALAR_BYTES {
             return Err(IdentityError::new(
@@ -292,6 +310,7 @@ impl EncodedScalarId {
     }
 
     #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(crate) fn scalar_id(&self) -> ScalarId {
         let mut operation = [0; OPERATION_BYTES];
         operation.copy_from_slice(&self.0[..OPERATION_BYTES]);

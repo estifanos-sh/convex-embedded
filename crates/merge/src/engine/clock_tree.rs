@@ -117,15 +117,19 @@ fn with(node: Option<&Arc<Node>>, leaf: &ActorClockLeaf, depth: usize) -> Arc<No
 
 /// One version of the trie.
 #[derive(Clone, Default)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct ClockTree(Option<Arc<Node>>);
 
 impl ClockTree {
     /// This trie with `leaf` set for its actor, replacing any leaf that actor held.
     #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn with(&self, leaf: &ActorClockLeaf) -> Self {
         Self(Some(with(self.0.as_ref(), leaf, 0)))
     }
 
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn root(&self) -> ClockRoot {
         ClockRoot {
             hash: digest(self.0.as_ref(), 0),
@@ -134,6 +138,8 @@ impl ClockTree {
     }
 
     /// The leaf `actor` holds here.
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn get(&self, actor: &[u8; 16]) -> Option<&ActorClockLeaf> {
         let mut node = self.0.as_ref()?;
         let mut depth = 0;
@@ -153,11 +159,21 @@ impl ClockTree {
         }
     }
 
+    #[must_use]
+    #[cfg_attr(
+        feature = "testkit",
+        expect(
+            clippy::len_without_is_empty,
+            reason = "public only to tests/ through the testkit feature"
+        )
+    )]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn len(&self) -> usize {
         self.0.as_ref().map_or(0, |node| node.count())
     }
 
     /// Every leaf, ascending by actor.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn leaves(&self) -> impl Iterator<Item = &ActorClockLeaf> {
         let mut stack: Vec<&Arc<Node>> = self.0.iter().collect();
         std::iter::from_fn(move || loop {
@@ -169,43 +185,5 @@ impl ClockTree {
                 }
             }
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ClockTree;
-    use crate::checkpoint::{actor_clock_root, ActorClockLeaf};
-
-    #[test]
-    fn a_tree_built_leaf_by_leaf_has_the_canonical_root_and_leaves() {
-        let mut tree = ClockTree::default();
-        let mut leaves = Vec::new();
-        for step in 0u64..300 {
-            let mut actor = [0u8; 16];
-            actor[0] = u8::try_from(step * 37 % 251).expect("byte");
-            actor[15] = u8::try_from(step % 7).expect("byte");
-            let leaf = ActorClockLeaf {
-                actor,
-                through_counter: step,
-                terminal_height: step * 3 % 17,
-            };
-            leaves.retain(|held: &ActorClockLeaf| held.actor != actor);
-            leaves.push(leaf);
-            tree = tree.with(&leaf);
-            assert_eq!(
-                tree.root(),
-                actor_clock_root(&leaves).expect("clock"),
-                "step {step}"
-            );
-            leaves.sort_by_key(|leaf| leaf.actor);
-            assert!(tree.leaves().eq(leaves.iter()), "step {step}");
-            assert_eq!(tree.len(), leaves.len());
-            assert_eq!(tree.get(&actor), Some(&leaf));
-        }
-        assert_eq!(
-            ClockTree::default().root(),
-            actor_clock_root(&[]).expect("clock")
-        );
     }
 }

@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use super::{AuthorSequence, AuthorSource, AuthorText, AuthorTree};
-use crate::encode::{EncodeError, GroupHeader};
-use crate::protocol::{CanonicalValue, ContainerKind, Operation};
-use crate::token::{PositionAffinity, PositionKind};
-use crate::wire::decode_group;
-use crate::{Author, ContainerId, NodeId, PositionId};
+use merge::decode_group;
+use merge::protocol::{CanonicalValue, ContainerKind, Operation};
+use merge::token::{PositionAffinity, PositionKind};
+use merge::{Author, ContainerId, NodeId, PositionId};
+use merge::{AuthorSequence, AuthorSource, AuthorText, AuthorTree};
+use merge::{EncodeError, GroupHeader};
 
 struct Empty;
 

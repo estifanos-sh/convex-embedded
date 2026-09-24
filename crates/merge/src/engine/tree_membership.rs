@@ -27,8 +27,9 @@ use super::{after_of, CycleForest, MaterializedTreeEntry, OpRef, Operation, Prio
 const JOURNAL_MAX: usize = 8_192;
 
 #[derive(Default, Clone)]
-pub(super) struct Membership {
-    pub(super) fallen: bool,
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
+pub(in crate::engine) struct Membership {
+    pub fallen: bool,
     /// Rebuild from the operations at the next chance: set when a visibility change may have
     /// taken away what made this fall.
     pub(super) retry: bool,
@@ -61,7 +62,7 @@ pub(super) struct Membership {
     pub(super) journal: Journal,
     /// Cycle-law work, so gates count it.
     #[cfg(any(test, feature = "testkit"))]
-    pub(super) cycles: CycleWork,
+    pub cycles: CycleWork,
 }
 
 /// Entry changes in the order they happened, numbered from `start`; a mark before `broken` was
@@ -138,12 +139,13 @@ impl Journal {
 /// reruns with the nodes they covered.
 #[cfg(any(test, feature = "testkit"))]
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct CycleWork {
-    pub(super) searches: usize,
-    pub(super) steps: usize,
-    pub(super) demotions: usize,
-    pub(super) reruns: usize,
-    pub(super) rerun_nodes: usize,
+    pub searches: usize,
+    pub steps: usize,
+    pub demotions: usize,
+    pub reruns: usize,
+    pub rerun_nodes: usize,
 }
 
 /// One gap's placements, highest priority first, each with the node it places.
@@ -1238,9 +1240,13 @@ impl Membership {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "testkit")]
 impl Membership {
-    pub(super) fn unreachable_count(&self) -> usize {
+    pub fn unreachable_count(&self) -> usize {
         self.unreachable.len()
+    }
+
+    pub fn fallback_length(&self) -> usize {
+        self.fallback.order.length()
     }
 }

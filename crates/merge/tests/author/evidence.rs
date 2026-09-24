@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use super::{AuthorSequence, AuthorSource, AuthorText, AuthorTree};
-use crate::encode::{Boundary, EncodeError, GroupHeader};
-use crate::protocol::{CanonicalValue, ContainerKind};
-use crate::token::{PositionAffinity, PositionAnchor};
-use crate::wire::{decode_requirements, Slot};
-use crate::{Author, ContainerId, PositionId};
+use merge::protocol::{CanonicalValue, ContainerKind};
+use merge::token::{PositionAffinity, PositionAnchor};
+use merge::{decode_requirements, Slot};
+use merge::{Author, ContainerId, PositionId};
+use merge::{AuthorSequence, AuthorSource, AuthorText, AuthorTree};
+use merge::{Boundary, EncodeError, GroupHeader};
 
 struct Empty;
 
@@ -156,7 +156,7 @@ fn an_element_requirement_travels_with_the_group() {
         container,
         placed,
     } = sequence();
-    let element = crate::ElementId::from_operation(*placed.operation());
+    let element = merge::ElementId::from_operation(*placed.operation());
     author
         .sequence_require(Some(&container), &element, None)
         .expect("requirement");
@@ -170,7 +170,7 @@ fn placement_evidence_from_its_own_group_is_requirement_not_held() {
         container,
         placed,
     } = sequence();
-    let element = crate::ElementId::from_operation(*placed.operation());
+    let element = merge::ElementId::from_operation(*placed.operation());
     assert_eq!(
         author.sequence_require(Some(&container), &element, Some(&placed)),
         Err(EncodeError::RequirementNotHeld)
@@ -185,7 +185,7 @@ fn placement_evidence_for_an_element_the_container_never_placed_is_refused() {
         ..
     } = sequence();
     let foreign = elsewhere();
-    let element = crate::ElementId::from_operation(*foreign.operation());
+    let element = merge::ElementId::from_operation(*foreign.operation());
     assert_eq!(
         author.sequence_require(Some(&container), &element, Some(&foreign)),
         Err(EncodeError::InvalidReference)
@@ -290,7 +290,7 @@ fn text() -> Text {
     Text { author, container }
 }
 
-fn foreign_scalar() -> crate::ScalarId {
+fn foreign_scalar() -> merge::ScalarId {
     let mut other = author();
     let container = published(&mut other, ContainerKind::Text);
     published(&mut other, ContainerKind::Text);
@@ -303,9 +303,9 @@ fn foreign_scalar() -> crate::ScalarId {
         .scalars[0]
 }
 
-fn scalar_gap(scalar: &crate::ScalarId) -> Boundary {
+fn scalar_gap(scalar: &merge::ScalarId) -> Boundary {
     edge(PositionAnchor::Scalar(
-        super::scalar_bytes(scalar).expect("scalar bytes"),
+        merge::testkit::scalar_bytes(scalar).expect("scalar bytes"),
     ))
 }
 

@@ -207,7 +207,7 @@ impl Engine {
                     .collect(),
             };
             for child in &children {
-                #[cfg(test)]
+                #[cfg(feature = "testkit")]
                 self.activation_visits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let follows = moved.as_ref().is_none_or(|moved| {

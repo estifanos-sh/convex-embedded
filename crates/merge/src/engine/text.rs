@@ -167,6 +167,7 @@ type Children = PersistentOrdMap<Priority, Arc<str>>;
 type AnchoredChildren = PersistentOrdMap<u16, Children>;
 
 #[derive(Clone, Default)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct TextState {
     inserts: PersistentMap<Arc<str>, TextInsert>,
     root_children: Children,
@@ -841,6 +842,7 @@ impl TextState {
     }
 
     /// The visible scalars from rank `start` onward, with their marks.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn marked(&self, start: usize) -> MarkedScalars<'_> {
         let plan = self.plan();
         MarkedScalars {
@@ -876,6 +878,7 @@ impl TextState {
     }
 
     /// One visible scalar with its marks, located by rank rather than by rendering the text.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn marked_scalar(&self, id: &str) -> Option<MaterializedTextScalar> {
         let key = self.key(id)?;
         if !self.shown(&key) {
@@ -904,7 +907,13 @@ impl TextState {
         self.order.scalar(index)
     }
 
+    #[cfg(feature = "testkit")]
+    pub fn examined(&self) -> &std::sync::atomic::AtomicUsize {
+        &self.order.order.examined
+    }
+
     #[cfg(any(test, feature = "testkit"))]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn work(&self) -> &super::text_work::TextWork {
         &self.order.work
     }
@@ -1036,6 +1045,7 @@ impl TextState {
         Some(visible + usize::from(affinity == PositionAffinity::Left && self.shown(&anchor)))
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn length(&self) -> usize {
         self.order.length()
     }
@@ -1057,10 +1067,6 @@ enum ChildBound<'a> {
     Lower(&'a Priority),
     Higher(&'a Priority),
 }
-
-#[cfg(test)]
-#[path = "text_scale_tests.rs"]
-mod scale_tests;
 
 #[cfg(test)]
 mod tests {

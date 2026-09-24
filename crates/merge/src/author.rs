@@ -20,35 +20,23 @@ const MAX_SCALAR_OFFSET: u16 = 32_767;
 /// The scalars one retract or mark may cover: the same bound as one insert may write.
 const MAX_REFERENCED_SCALARS: usize = 32_768;
 
-#[cfg(test)]
-#[path = "author_reference_tests.rs"]
-mod author_reference_tests;
-
-#[cfg(test)]
-#[path = "author_requirement_tests.rs"]
-mod author_requirement_tests;
-
-#[cfg(test)]
-#[path = "author_scale_tests.rs"]
-mod author_scale_tests;
-
-#[cfg(test)]
+#[cfg(feature = "testkit")]
 thread_local! {
     static VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Order entries an author has examined on this thread: the work the scale gate bounds.
-#[cfg(test)]
-fn visited() -> usize {
+#[cfg(feature = "testkit")]
+pub fn visited() -> usize {
     VISITED.with(std::cell::Cell::get)
 }
 
 #[cfg_attr(
-    not(test),
-    expect(unused_variables, reason = "counted only under test")
+    not(feature = "testkit"),
+    expect(unused_variables, reason = "counted only under testkit")
 )]
 pub(crate) fn visit(entries: usize) {
-    #[cfg(test)]
+    #[cfg(feature = "testkit")]
     VISITED.with(|visited| visited.set(visited.get() + entries));
 }
 
@@ -1247,6 +1235,7 @@ fn node_from_raw(raw: &RawPosition) -> Result<NodeId, EncodeError> {
         .map_err(|_| EncodeError::InvalidReference)
 }
 
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 fn scalar_bytes(scalar: &ScalarId) -> Result<[u8; 27], EncodeError> {
     EncodedScalarId::from_scalar_id(scalar)
         .map(|encoded| *encoded.as_bytes())

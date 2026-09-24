@@ -54,15 +54,15 @@ pub(crate) struct Cursor<'a, E> {
 pub(crate) struct Order<E> {
     root: Option<Arc<Node<E>>>,
     /// Chunks and entries a subtree seek examined, so cost gates count work rather than time.
-    #[cfg(test)]
-    pub(super) examined: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(feature = "testkit")]
+    pub(crate) examined: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<E> Clone for Order<E> {
     fn clone(&self) -> Self {
         Self {
             root: self.root.clone(),
-            #[cfg(test)]
+            #[cfg(feature = "testkit")]
             examined: Arc::clone(&self.examined),
         }
     }
@@ -72,7 +72,7 @@ impl<E> Default for Order<E> {
     fn default() -> Self {
         Self {
             root: None,
-            #[cfg(test)]
+            #[cfg(feature = "testkit")]
             examined: Arc::default(),
         }
     }
@@ -281,7 +281,7 @@ impl<E: Item> Order<E> {
     ) -> Option<(u128, usize)> {
         let root = self.root.as_ref()?;
         let chunk = Self::find_in(root, label)?;
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         self.examined
             .fetch_add(chunk.entries.len(), std::sync::atomic::Ordering::Relaxed);
         if let Some(boundary) = chunk.entries[at + 1..]
@@ -292,7 +292,7 @@ impl<E: Item> Order<E> {
         }
         let mut visited = 0;
         let boundary = Self::depth_boundary(Some(root), label, depth, &mut visited);
-        #[cfg(test)]
+        #[cfg(feature = "testkit")]
         self.examined
             .fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
         if let Some(boundary) = boundary {

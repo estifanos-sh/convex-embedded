@@ -3,18 +3,18 @@ use std::{
     time::Instant,
 };
 
-use super::super::{Closure, Engine, GroupRecord, KindState, OpRef};
-use super::TreeState;
-use crate::{
+use merge::engine::Engine;
+use merge::testkit::{Closure, GroupRecord, OpRef, TreeState};
+use merge::{
     protocol::{CanonicalValue, Container, ContainerKind, Group, Operation},
     token::PositionAffinity,
 };
 
 /// A tree history drawn as a collection of steps, so the shrinker removes whole groups.
 #[cfg(feature = "testkit")]
-fn drawn(tc: &hegel::TestCase) -> Vec<crate::testkit::Step> {
-    use crate::testkit::{Edit, Step};
+fn drawn(tc: &hegel::TestCase) -> Vec<merge::testkit::Step> {
     use hegel::{generators as gs, tuples};
+    use merge::testkit::{Edit, Step};
     tc.draw(
         gs::vecs(tuples!(
             gs::integers::<u8>(),
@@ -51,8 +51,8 @@ fn drawn(tc: &hegel::TestCase) -> Vec<crate::testkit::Step> {
 #[cfg(feature = "testkit")]
 #[test]
 fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
-    use crate::testkit::History;
     use hegel::TestCase;
+    use merge::testkit::History;
     hegel::Hegel::new(|tc: TestCase| {
         let steps = drawn(&tc);
         let mut engine = Engine::new(
@@ -69,12 +69,9 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
             .flatten()
         {
             engine
-                .deliver(&crate::decode_group(&frame).unwrap())
+                .deliver(&merge::decode_group(&frame).unwrap())
                 .unwrap();
-            for slot in engine.slots.values() {
-                let KindState::Tree(state) = &slot.out else {
-                    continue;
-                };
+            for state in engine.tree_states() {
                 let topology = state.topology();
                 let read = state.read();
                 for (parent, order) in &topology.placement_order {
@@ -100,7 +97,7 @@ fn indexed_tree_reads_match_topology_at_every_prefix_of_a_drawn_history() {
                     std::iter::once(None).chain(topology.inserts.keys().copied().map(Some))
                 {
                     let expected: Vec<_> = read
-                        .entries
+                        .entries()
                         .iter()
                         .filter(|entry| entry.parent_node_id.as_deref() == parent)
                         .collect();
@@ -322,10 +319,10 @@ fn warm_tree_reads_visit_only_the_requested_entries_at_4k_and_100k() {
     }
 }
 
-fn change_origin(group_id: &str) -> crate::change::ChangeOrigin {
-    crate::change::ChangeOrigin::Ordinary(crate::change::OrdinaryOrigin {
-        source: crate::change::OriginSource::Authoring,
-        group_kind: crate::change::OrdinaryKindTag::Ordinary,
+fn change_origin(group_id: &str) -> merge::change::ChangeOrigin {
+    merge::change::ChangeOrigin::Ordinary(merge::change::OrdinaryOrigin {
+        source: merge::change::OriginSource::Authoring,
+        group_kind: merge::change::OrdinaryKindTag::Ordinary,
         group_id: group_id.into(),
     })
 }
@@ -424,7 +421,7 @@ fn change_work(size: usize) -> (usize, usize) {
         let moved: Vec<_> = items
             .iter()
             .filter_map(|item| match item {
-                crate::change::ChangeItem::Tree(change) => Some((
+                merge::change::ChangeItem::Tree(change) => Some((
                     change.node_id.clone(),
                     change
                         .previous

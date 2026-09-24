@@ -1,10 +1,8 @@
 //! Law: a write to a container re-examines the children whose owners it moved, never every child
 //! the container holds. The gate counts children activation examined; wall time is not asserted.
 
-use std::sync::atomic::Ordering;
-
-use super::Engine;
 use crate::protocol::{CanonicalValue, Container, ContainerKind, ContainerOwner, Group, Operation};
+use merge::engine::Engine;
 
 struct Writer {
     actor: [u8; 16],
@@ -13,11 +11,11 @@ struct Writer {
 
 impl Writer {
     fn group(&mut self, engine: &Engine, operations: impl FnOnce(&str) -> Vec<Operation>) -> Group {
-        let id = format!("{}:{}", crate::bytes::hex(&self.actor), self.counter);
+        let id = format!("{}:{}", merge::bytes::hex(&self.actor), self.counter);
         self.counter += 1;
         Group {
             id: id.clone(),
-            actor_id: crate::bytes::hex(&self.actor),
+            actor_id: merge::bytes::hex(&self.actor),
             counter: (self.counter - 1).to_string(),
             epoch: "1".to_owned(),
             dependency_group_ids: Vec::new(),
@@ -82,9 +80,9 @@ fn visits(blocks: usize) -> usize {
             key: "missing".to_owned(),
         }]
     });
-    let before = engine.activation_visits.load(Ordering::Relaxed);
+    let before = engine.activations();
     engine.deliver(&retract).expect("concurrent retract");
-    engine.activation_visits.load(Ordering::Relaxed) - before
+    engine.activations() - before
 }
 
 #[test]

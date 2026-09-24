@@ -5,7 +5,12 @@ static HEAP: testkit::Heap = testkit::Heap::new();
 #[path = "support/history.rs"]
 mod history;
 
+#[path = "closure/clock.rs"]
+mod clock;
+#[cfg(feature = "testkit")]
 #[path = "closure/laws.rs"]
 mod laws;
 #[path = "closure/memory.rs"]
 mod memory;
+#[path = "closure/scale.rs"]
+mod scale;

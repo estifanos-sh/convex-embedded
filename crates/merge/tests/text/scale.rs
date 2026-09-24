@@ -1,11 +1,10 @@
-use crate::protocol::{
+use merge::protocol::{
     CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, Operation,
     TextMarkAffinity,
 };
 
-use super::super::text_work::Spent;
-use super::super::{Engine, KindState};
-use super::TextState;
+use merge::engine::{Engine, Work as Spent};
+use merge::testkit::TextState;
 
 const SIZES: [usize; 3] = [4_000, 16_000, 100_000];
 
@@ -120,7 +119,7 @@ impl Doc {
     }
 
     fn state(&self) -> &TextState {
-        let KindState::Text(state) = &self.engine.slots.get("text").expect("text slot").out else {
+        let Some(state) = self.engine.text_state("text") else {
             panic!("text state");
         };
         state
@@ -158,7 +157,7 @@ fn page(
     state: &TextState,
     start: usize,
     take: usize,
-) -> (Spent, Vec<super::MaterializedTextScalar>) {
+) -> (Spent, Vec<merge::engine::MaterializedTextScalar>) {
     state.work().take();
     let scalars = state.marked(start).take(take).collect::<Vec<_>>();
     (state.work().take(), scalars)
@@ -276,7 +275,7 @@ fn a_retained_mark_keeps_repeated_appends_and_reads_local() {
 }
 
 /// Every page agrees with the whole marked read and with each scalar's own marked point read.
-fn agree(state: &TextState) -> Vec<super::MaterializedTextScalar> {
+fn agree(state: &TextState) -> Vec<merge::engine::MaterializedTextScalar> {
     let whole = state.marked(0).collect::<Vec<_>>();
     assert_eq!(whole.len(), state.length());
     for start in 0..whole.len() {
@@ -410,7 +409,7 @@ fn rebuilt_marks(size: usize, marks: usize) -> (usize, Engine) {
             .deliver(&group(id, &dependencies, vec![operation]))
             .expect("setup delivers");
     }
-    let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
+    let Some(state) = engine.text_state("text") else {
         panic!("text state");
     };
     state.work().take();
@@ -437,7 +436,7 @@ fn rebuilt_marks(size: usize, marks: usize) -> (usize, Engine) {
             ))
             .expect("mark delivers");
     }
-    let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
+    let Some(state) = engine.text_state("text") else {
         panic!("text state");
     };
     let spent = state.work().take().visits;
@@ -453,7 +452,7 @@ fn rebuilt_mark_boundaries_cost_the_scalars_around_them() {
             spent <= 8 * marks,
             "N={size} M={marks}: examined {spent} scalars"
         );
-        let KindState::Text(state) = &engine.slots.get("text").expect("text slot").out else {
+        let Some(state) = engine.text_state("text") else {
             panic!("text state");
         };
         let marked = state
@@ -479,9 +478,7 @@ fn concurrent_seek(size: usize, anchored: bool) -> usize {
     let state = doc.state();
     state.work().take();
     state
-        .order
-        .order
-        .examined
+        .examined()
         .store(0, std::sync::atomic::Ordering::Relaxed);
     let anchor = anchored.then(|| format!("{}/0", chain[0]));
     doc.engine
@@ -507,13 +504,7 @@ fn concurrent_seek(size: usize, anchored: bool) -> usize {
         text.ends_with('z'),
         "the lower-priority insertion follows the subtree"
     );
-    spent.visits
-        + spent.schedule
-        + state
-            .order
-            .order
-            .examined
-            .load(std::sync::atomic::Ordering::Relaxed)
+    spent.visits + spent.schedule + state.examined().load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[test]

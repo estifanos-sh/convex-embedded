@@ -2,8 +2,9 @@
 //! groups. Every group of a round is authored on the clock the previous round closed, so each
 //! context is an antichain of 4,096 heads that share one cut, and closure joins that cut once.
 
-use super::{context_digest, ActorClockLeaf, ContextClock, Work};
-use crate::checkpoint::actor_clock_root;
+use merge::checkpoint::actor_clock_root;
+use merge::checkpoint::{context_digest, ActorClockLeaf};
+use merge::testkit::{ClosureWork as Work, ContextClock};
 
 const ACTORS: u64 = 4_096;
 const ROUNDS: u64 = 25;
@@ -16,7 +17,7 @@ fn actor(index: u64) -> [u8; 16] {
 }
 
 fn hex(actor: &[u8; 16]) -> String {
-    crate::bytes::hex(actor)
+    merge::bytes::hex(actor)
 }
 
 #[test]
@@ -94,7 +95,7 @@ fn leaf(actor: [u8; 16], counter: u64, height: u64) -> ActorClockLeaf {
 }
 
 fn hashes() -> usize {
-    crate::hashing::HASHES.with(std::cell::Cell::get)
+    merge::hashing::hashes()
 }
 
 /// An author offline for a long run over a wide clock: each of its groups stands on the one

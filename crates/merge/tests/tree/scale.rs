@@ -4,10 +4,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use super::super::{Closure, GroupRecord, OpRef};
-use super::TreeState;
-use crate::protocol::{CanonicalValue, Operation};
-use crate::token::PositionAffinity;
+use merge::protocol::{CanonicalValue, Operation};
+use merge::testkit::{Closure, GroupRecord, OpRef, TreeState};
+use merge::token::PositionAffinity;
 
 fn measure<R>(run: impl FnOnce() -> R) -> (std::time::Duration, R) {
     let started = Instant::now();
@@ -44,7 +43,7 @@ fn retained_tree(nodes: usize, placements: usize) -> TreeState {
         parent_node_id: Some("node:0".into()),
         after_position_id: None,
     });
-    let actor = crate::identity::ActorId::decode(&[1; 16]).unwrap();
+    let actor = merge::testkit::ActorId::decode(&[1; 16]).unwrap();
     let mut state = TreeState::default();
     for (group_index, chunk) in operations.chunks(128).enumerate() {
         let counter = group_index + 1;
@@ -54,7 +53,7 @@ fn retained_tree(nodes: usize, placements: usize) -> TreeState {
             counter: Arc::from(counter.to_string()),
             actor_key: None,
             counter_number: None,
-            identity: Some(crate::GroupId::from_parts(actor, counter as u64)),
+            identity: Some(merge::GroupId::from_parts(actor, counter as u64)),
             height: counter,
             sequence: group_index,
             dependencies: Vec::new(),
@@ -90,7 +89,7 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
         let (cold_time, read) = measure(|| state.read());
         let root_count = read.list(None, 0).len();
         let node = read
-            .entries
+            .entries()
             .iter()
             .find(|entry| entry.node_id == "node:0")
             .unwrap()
@@ -98,31 +97,31 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
             .unwrap();
         let anchor = format!("move:{}", (placements - nodes - 1) / 2);
 
-        read.visits.store(0, Ordering::Relaxed);
+        read.visits().store(0, Ordering::Relaxed);
         let (get_time, ()) = measure(|| {
             for _ in 0..1_024 {
                 black_box(read.get(&node).unwrap());
             }
         });
-        assert_eq!(read.visits.load(Ordering::Relaxed), 1_024);
+        assert_eq!(read.visits().load(Ordering::Relaxed), 1_024);
 
-        read.visits.store(0, Ordering::Relaxed);
+        read.visits().store(0, Ordering::Relaxed);
         let (page_time, ()) = measure(|| {
             for _ in 0..1_024 {
                 black_box(read.list(None, root_count / 2).next().unwrap());
             }
         });
-        assert_eq!(read.visits.load(Ordering::Relaxed), 1_024);
+        assert_eq!(read.visits().load(Ordering::Relaxed), 1_024);
 
-        read.visits.store(0, Ordering::Relaxed);
+        read.visits().store(0, Ordering::Relaxed);
         let (child_page_time, ()) = measure(|| {
             for _ in 0..1_024 {
                 black_box(read.list(Some("node:0"), 0).next().unwrap());
             }
         });
-        assert_eq!(read.visits.load(Ordering::Relaxed), 1_024);
+        assert_eq!(read.visits().load(Ordering::Relaxed), 1_024);
 
-        read.visits.store(0, Ordering::Relaxed);
+        read.visits().store(0, Ordering::Relaxed);
         let (full_time, ()) = measure(|| {
             for offset in (0..root_count).step_by(64) {
                 for entry in read.list(None, offset).take(64) {
@@ -130,7 +129,7 @@ fn retained_tree_placements_bound_cold_and_warm_reads() {
                 }
             }
         });
-        assert_eq!(read.visits.load(Ordering::Relaxed), root_count);
+        assert_eq!(read.visits().load(Ordering::Relaxed), root_count);
 
         assert_eq!(
             read.position(Some("node:0"), "move:keeper", PositionAffinity::Right),
@@ -200,7 +199,7 @@ fn live_op(index: usize, operation: Operation) -> OpRef {
 /// One operation in its own group, at `height` by actor `actor`: a lower height than an earlier
 /// delivery is a concurrent group that sorts below it.
 fn op_at(index: usize, height: usize, actor: u8, operation: Operation) -> OpRef {
-    let identity = crate::identity::ActorId::decode(&[actor; 16]).unwrap();
+    let identity = merge::testkit::ActorId::decode(&[actor; 16]).unwrap();
     let counter = index + 1;
     OpRef {
         group: Arc::new(GroupRecord {
@@ -209,7 +208,7 @@ fn op_at(index: usize, height: usize, actor: u8, operation: Operation) -> OpRef 
             counter: Arc::from(counter.to_string()),
             actor_key: None,
             counter_number: None,
-            identity: Some(crate::GroupId::from_parts(identity, counter as u64)),
+            identity: Some(merge::GroupId::from_parts(identity, counter as u64)),
             height,
             sequence: index,
             dependencies: Vec::new(),
@@ -244,7 +243,7 @@ fn agree(state: &TreeState, nodes: &[String], placements: &[(Option<String>, Str
             }
         }
     }
-    for entry in &derived.entries {
+    for entry in derived.entries() {
         let node = entry.production_node_id.unwrap();
         assert_eq!(view.get(&node).as_deref(), Some(entry), "{at}");
     }
@@ -508,13 +507,13 @@ fn spent(state: &TreeState) -> usize {
 
 fn clear(state: &mut TreeState) {
     state.work.store(0, Ordering::Relaxed);
-    state.membership.cycles = super::membership::CycleWork::default();
+    state.membership.cycles = merge::testkit::CycleWork::default();
 }
 
 /// `nodes` roots, then `cycles` disjoint two-node cycles — each pair moved under the other by two
 /// concurrent authors — then edits and reads in and beside the cycles: their work, and the
 /// cycle-law counters.
-fn work_beside_cycles(nodes: usize, cycles: usize) -> (usize, super::membership::CycleWork) {
+fn work_beside_cycles(nodes: usize, cycles: usize) -> (usize, merge::testkit::CycleWork) {
     let mut state = TreeState::default();
     let mut index = 0;
     let mut push = |state: &mut TreeState, height: usize, actor: u8, operation: Operation| {
@@ -614,7 +613,7 @@ fn work_among_exhausted(exhausted: usize) -> usize {
             movement(&format!("m:{node}"), &upper, Some(&lower), None),
         );
     }
-    assert_eq!(state.membership.fallback.order.length(), exhausted);
+    assert_eq!(state.membership.fallback_length(), exhausted);
     clear(&mut state);
     push(&mut state, insert("edit", None, None));
     let view = state.view();
@@ -701,7 +700,7 @@ fn every_delivery_order_picks_the_same_placements() {
         agree(&state, &nodes, &placements, &format!("{order:?}"));
         let entries: Vec<_> = state
             .derive_read()
-            .entries
+            .entries()
             .iter()
             .map(|entry| {
                 (

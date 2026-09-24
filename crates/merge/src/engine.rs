@@ -60,14 +60,14 @@ mod text_work;
 pub use text_cursor::TextCursor;
 #[cfg(any(test, feature = "testkit"))]
 pub use text_work::Spent as Work;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 mod transaction;
 pub use transaction::EngineTxn;
 mod tree;
 mod tree_read;
 pub use tree::{TreeList, TreeView};
 pub use tree_read::TreeRead;
-#[cfg(test)]
-mod activation_tests;
 mod view;
 
 use context::ContextClock;
@@ -118,6 +118,7 @@ fn canonical_key(value: &CanonicalValue) -> String {
 
 /// The priority order of the rule, spelled in the fixture's decimal fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct Priority {
     height: usize,
     actor: Arc<str>,
@@ -147,6 +148,7 @@ impl PartialOrd for Priority {
 /// promoted earlier", so the common single-writer history needs no per-group set at all. A group
 /// carrying a causal context names its closure as one counter per actor, which is what its
 /// author's clock was. Only a group spelling reachability as dependency labels pays for a set.
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 enum Closure {
     Prefix,
     /// The author's context, shared with every group authored on the same clock.
@@ -154,19 +156,20 @@ enum Closure {
     Explicit(HashSet<Arc<str>>),
 }
 
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct GroupRecord {
-    id: Arc<str>,
-    actor: Arc<str>,
-    counter: Arc<str>,
+    pub id: Arc<str>,
+    pub actor: Arc<str>,
+    pub counter: Arc<str>,
     /// The wire identity behind `actor` and `counter`, when they spell one.
-    actor_key: Option<[u8; 16]>,
-    counter_number: Option<u64>,
-    identity: Option<crate::GroupId>,
-    height: usize,
-    sequence: usize,
-    dependencies: Vec<String>,
-    operations: Vec<Operation>,
-    closure: Closure,
+    pub actor_key: Option<[u8; 16]>,
+    pub counter_number: Option<u64>,
+    pub identity: Option<crate::GroupId>,
+    pub height: usize,
+    pub sequence: usize,
+    pub dependencies: Vec<String>,
+    pub operations: Vec<Operation>,
+    pub closure: Closure,
 }
 
 impl GroupRecord {
@@ -207,9 +210,10 @@ impl GroupRecord {
 type OpKey = (Arc<str>, usize);
 
 #[derive(Clone)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 struct OpRef {
-    group: Arc<GroupRecord>,
-    ordinal: usize,
+    pub group: Arc<GroupRecord>,
+    pub ordinal: usize,
 }
 
 impl OpRef {
@@ -217,6 +221,8 @@ impl OpRef {
         &self.group.operations[self.ordinal]
     }
 
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     fn priority(&self) -> Priority {
         self.group.priority(self.ordinal)
     }
@@ -437,7 +443,7 @@ pub struct Engine {
     /// them, so they go dormant with their create.
     uncreated: PersistentMap<String, PersistentSet<String>>,
     /// Children activation examined, so cost gates count work rather than time.
-    #[cfg(test)]
+    #[cfg(feature = "testkit")]
     activation_visits: Arc<std::sync::atomic::AtomicUsize>,
     /// Containers whose operations changed since activation was last brought in line with them.
     activity_dirty: PersistentSet<String>,
@@ -489,7 +495,7 @@ impl Engine {
             owned: PersistentMap::new(),
             created_by: PersistentMap::new(),
             uncreated: PersistentMap::new(),
-            #[cfg(test)]
+            #[cfg(feature = "testkit")]
             activation_visits: Arc::default(),
             activity_dirty: PersistentSet::new(),
             admitted: PersistentSet::new(),

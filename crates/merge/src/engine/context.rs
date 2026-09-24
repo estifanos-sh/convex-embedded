@@ -29,19 +29,21 @@ use crate::checkpoint::{context_digest, ActorClockLeaf, CausalScope};
 
 /// What a recognized root resolves to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct Context {
     /// The author had applied exactly what this engine has applied.
-    pub(super) prefix_closed: bool,
+    pub prefix_closed: bool,
     /// How many groups the clock had applied when this was resolved: a sibling promoted since
     /// invalidates the full-prefix shortcut.
-    pub(super) applied: usize,
+    pub applied: usize,
     /// The greatest terminal height among the leaves.
-    pub(super) maximum_height: u64,
+    pub maximum_height: u64,
 }
 
 #[derive(Clone)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct ContextClock {
-    scope: CausalScope,
+    pub scope: CausalScope,
     leaves: OrdMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
@@ -68,6 +70,8 @@ pub(super) struct ContextClock {
 }
 
 impl ContextClock {
+    #[must_use]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn new(epoch: u64) -> Self {
         let scope = CausalScope {
             lineage_key: [0u8; 32],
@@ -119,6 +123,7 @@ impl ContextClock {
     /// A resolved context is interned by its root. A root already interned with these leaves is
     /// verified without hashing; a new one is hashed from the trie of its heaviest head's cut,
     /// which the closure law puts below it, so only the leaves that cut lacks are hashed.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn resolve(
         &mut self,
         root: &[u8; 32],
@@ -263,7 +268,8 @@ impl ContextClock {
     }
 
     /// The closure work spent so far, and the cut leaves stored.
-    #[cfg(test)]
+    #[cfg(feature = "testkit")]
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn work(&self) -> Work {
         Work {
             stored: self.contexts.values().map(ClockTree::len).sum(),
@@ -272,6 +278,7 @@ impl ContextClock {
     }
 
     /// Fold one applied group, authored against `claimed` digesting to `root`, into the clock.
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn apply(
         &mut self,
         actor: &str,
@@ -314,11 +321,12 @@ impl ContextClock {
 /// Closure work: contexts checked, distinct head cuts joined, and cut leaves visited; `stored` is
 /// the cut leaves the clock holds.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "testkit", visibility::make(pub))]
 pub(super) struct Work {
-    pub(super) checks: usize,
-    pub(super) heads: usize,
-    pub(super) leaves: usize,
-    pub(super) stored: usize,
+    pub checks: usize,
+    pub heads: usize,
+    pub leaves: usize,
+    pub stored: usize,
 }
 
 /// The root a group authored against an empty clock commits to: what a field's first group, and
@@ -339,7 +347,3 @@ fn actor_bytes(actor: &str) -> Option<[u8; 16]> {
     }
     Some(out)
 }
-
-#[cfg(test)]
-#[path = "closure_scale_tests.rs"]
-mod scale_tests;

@@ -103,6 +103,7 @@ impl TreeRead {
         &self.entries[index]
     }
 
+    #[cfg_attr(feature = "testkit", visibility::make(pub))]
     pub(super) fn position(
         &self,
         parent: Option<&str>,
@@ -115,5 +116,18 @@ impl TreeRead {
         };
         let (before, visible) = positions.get(anchor)?;
         Some(before + usize::from(affinity == PositionAffinity::Left && *visible))
+    }
+}
+
+#[cfg(feature = "testkit")]
+impl TreeRead {
+    #[must_use]
+    pub fn entries(&self) -> &[MaterializedTreeEntry] {
+        &self.entries
+    }
+
+    #[must_use]
+    pub fn visits(&self) -> &std::sync::atomic::AtomicUsize {
+        &self.visits
     }
 }

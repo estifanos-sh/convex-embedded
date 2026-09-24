@@ -13,5 +13,7 @@ mod late;
 mod marks;
 #[path = "text/pages.rs"]
 mod pages;
+#[path = "text/scale.rs"]
+mod scale;
 #[path = "text/slots.rs"]
 mod slots;
