@@ -55,8 +55,10 @@ mod text_mark_index;
 mod text_marks;
 mod text_order;
 mod text_scalars;
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 mod text_work;
+#[cfg(any(test, feature = "testkit"))]
+pub use text_work::Spent as Work;
 pub use text_cursor::TextCursor;
 mod transaction;
 pub use transaction::EngineTxn;
@@ -496,6 +498,21 @@ impl Engine {
     #[must_use]
     pub fn roots_derived(&self) -> usize {
         self.context.digests()
+    }
+
+    /// The read work a text or tree container has spent since last asked, clearing it: what a
+    /// cost gate counts in place of time.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn work(&self, container_id: &str) -> Option<Work> {
+        match &self.slots.get(container_id)?.out {
+            KindState::Text(state) => Some(state.work().take()),
+            KindState::Tree(state) => Some(Work {
+                visits: state.take_work(),
+                ..Work::default()
+            }),
+            _ => None,
+        }
     }
 
     /// The leaves [`Self::context_root`] digests, for the frame that commits to it.

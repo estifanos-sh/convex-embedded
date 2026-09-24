@@ -60,7 +60,7 @@ pub(super) struct Membership {
     /// what changed rather than diffing the tree.
     pub(super) journal: Journal,
     /// Cycle-law work, so gates count it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) cycles: CycleWork,
 }
 
@@ -136,7 +136,7 @@ impl Journal {
 
 /// What the cycle law cost: cycle searches started, chain steps walked, placements demoted, and
 /// reruns with the nodes they covered.
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(super) struct CycleWork {
     pub(super) searches: usize,
@@ -708,7 +708,7 @@ impl Membership {
         };
         self.records[node].insert.as_ref()?;
         while let Parent::Node(above) = self.records[node].parent {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 self.cycles.steps += 1;
             }
@@ -740,7 +740,7 @@ impl Membership {
                         .selected
                         .clone()
                         .expect("a node on a cycle is placed");
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testkit"))]
                     {
                         self.cycles.demotions += 1;
                     }
@@ -781,7 +781,7 @@ impl Membership {
             if self.records[target].insert.is_none() {
                 return Some((priority, None));
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 self.cycles.searches += 1;
             }
@@ -803,7 +803,7 @@ impl Membership {
                     return Some((priority, Some(lowest)));
                 }
                 _ => {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testkit"))]
                     {
                         self.cycles.demotions += 1;
                     }
@@ -818,7 +818,7 @@ impl Membership {
         let mut path = Vec::new();
         let mut cursor = from;
         loop {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 self.cycles.steps += 1;
             }
@@ -842,7 +842,7 @@ impl Membership {
             .collect();
         loop {
             let nodes = self.trees(&roots);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 self.cycles.reruns += 1;
                 self.cycles.rerun_nodes += nodes.len();

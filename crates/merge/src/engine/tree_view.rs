@@ -29,7 +29,7 @@ impl<'a> TreeView<'a> {
             let node = *membership.production.get(node)?;
             membership.records[node].entry.as_ref().map(Cow::Borrowed)
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.state.returned(entry.is_some());
         entry
     }
@@ -40,7 +40,7 @@ impl<'a> TreeView<'a> {
         if membership.fallen {
             let read = self.state.read();
             return TreeList {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testkit"))]
                 state: self.state,
                 source: Source::Read(read, read.children(parent)),
                 next: start,
@@ -51,7 +51,7 @@ impl<'a> TreeView<'a> {
             .filter(|parent| !membership.hidden(*parent))
         else {
             return TreeList {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testkit"))]
                 state: self.state,
                 source: Source::Empty,
                 next: start,
@@ -68,7 +68,7 @@ impl<'a> TreeView<'a> {
             0
         };
         TreeList {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             state: self.state,
             source: Source::Live {
                 state: self.state,
@@ -96,7 +96,7 @@ impl<'a> TreeView<'a> {
         let parent = membership.parent(parent)?;
         let siblings = membership.siblings_of(parent)?;
         let (before, visible) = siblings.before(anchor)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.state
             .work
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -114,7 +114,7 @@ impl<'a> TreeView<'a> {
 
 /// One parent's children from an offset, in order.
 pub struct TreeList<'a> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     state: &'a TreeState,
     source: Source<'a>,
     next: usize,
@@ -148,13 +148,13 @@ impl<'a> Iterator for TreeList<'a> {
             } => {
                 let mut entry = None;
                 if let Some((siblings, cursor)) = walk {
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testkit"))]
                     let examined = cursor.examined;
                     entry = siblings
                         .order
                         .next(cursor)
                         .map(|placed| Cow::Borrowed(state.entry(placed.node)));
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testkit"))]
                     state.work.fetch_add(
                         cursor.examined - examined,
                         std::sync::atomic::Ordering::Relaxed,
@@ -175,7 +175,7 @@ impl<'a> Iterator for TreeList<'a> {
             }
         };
         self.next += usize::from(entry.is_some());
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.state.returned(entry.is_some());
         entry
     }
@@ -193,7 +193,7 @@ impl<'a> Iterator for TreeList<'a> {
 impl ExactSizeIterator for TreeList<'_> {}
 
 impl TreeState {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     fn returned(&self, returned: bool) {
         self.work
             .fetch_add(usize::from(returned), std::sync::atomic::Ordering::Relaxed);

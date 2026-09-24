@@ -60,7 +60,7 @@ pub(super) struct TreeState {
     rendered: OnceLock<Arc<TreeRead>>,
     membership: Membership,
     /// Placements and nodes a read walked, so cost gates count work rather than time.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     work: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -75,6 +75,11 @@ struct Topology<'a> {
 }
 
 impl TreeState {
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn take_work(&self) -> usize {
+        self.work.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(super) fn add(&mut self, op: &OpRef) {
         self.operations.insert(op.priority(), op.clone());
         self.rendered = OnceLock::new();
@@ -215,7 +220,7 @@ impl TreeState {
 
     pub(super) fn entries(&self) -> Vec<MaterializedTreeEntry> {
         let entries = self.read().entries.clone();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.work
             .fetch_add(entries.len(), std::sync::atomic::Ordering::Relaxed);
         entries
@@ -251,7 +256,7 @@ impl TreeState {
                 })
             })
             .collect();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.work
             .fetch_add(changes.len(), std::sync::atomic::Ordering::Relaxed);
         changes.sort_by(|left, right| left.0.cmp(&right.0));
@@ -322,7 +327,7 @@ impl TreeState {
     fn derive_read(&self) -> TreeRead {
         let mut visits = 0;
         let topology = self.topology_counted(&mut visits);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.work
             .fetch_add(visits, std::sync::atomic::Ordering::Relaxed);
         let mut entries = Vec::with_capacity(topology.inserts.len());

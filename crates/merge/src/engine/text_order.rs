@@ -34,7 +34,7 @@ pub(super) type TextOrderPosition<'a> = Cursor<'a, OrderEntry>;
 pub(super) struct TextOrder {
     order: Order<OrderEntry>,
     locations: PersistentMap<Arc<str>, PersistentOrdMap<u16, u128>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) work: Arc<super::text_work::TextWork>,
 }
 
@@ -184,7 +184,12 @@ impl TextOrder {
         &'a self,
         position: &mut TextOrderPosition<'a>,
     ) -> Option<&'a TextSegment> {
-        self.order.next(position).map(|entry| &entry.segment)
+        #[cfg(any(test, feature = "testkit"))]
+        let examined = position.examined;
+        let segment = self.order.next(position).map(|entry| &entry.segment);
+        #[cfg(any(test, feature = "testkit"))]
+        self.work.visit(position.examined - examined);
+        segment
     }
 
     pub(super) fn length(&self) -> usize {

@@ -692,7 +692,7 @@ impl TextState {
         self.order.scalar(index)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) fn work(&self) -> &super::text_work::TextWork {
         &self.order.work
     }
@@ -714,7 +714,7 @@ impl TextState {
             .marks
             .entries()
             .filter_map(|(priority, mark)| {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testkit"))]
                 self.work().schedule(1);
                 let start = match &mark.window.start {
                     StartBound::At(id) => rank(id).map(|(before, _)| before),
@@ -744,7 +744,7 @@ impl TextState {
         covering: impl Iterator<Item = &'s MarkSpan>,
     ) -> Winners<'a> {
         let covering = covering.map(|span| &span.priority);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         let covering = covering.inspect(|_| self.work().predicate(1));
         self.marks
             .covering(&self.inserts[&key.insert].source, covering)
@@ -761,7 +761,7 @@ impl TextState {
         named.peek()?;
         let mut winners = winners.clone();
         for mark in named {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             self.work().predicate(1);
             MarkIndex::offer(&mut winners, mark);
         }

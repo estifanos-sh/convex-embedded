@@ -44,7 +44,7 @@ pub(crate) struct Cursor<'a, E> {
     pub(crate) entry: usize,
     /// How far into `current`'s entry the offset lands.
     pub(crate) skip: usize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(crate) examined: usize,
 }
 
@@ -320,7 +320,7 @@ impl<E: Item> Order<E> {
             current,
             entry,
             skip: start,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             examined: 0,
         }
     }
@@ -332,7 +332,7 @@ impl<E: Item> Order<E> {
             if let Some(chunk) = cursor.current {
                 if let Some(entry) = chunk.entries.get(cursor.entry) {
                     cursor.entry += 1;
-                    #[cfg(test)]
+                    #[cfg(any(test, feature = "testkit"))]
                     {
                         cursor.examined += 1;
                     }
@@ -343,7 +343,7 @@ impl<E: Item> Order<E> {
                 }
             }
             let node = cursor.pending.pop()?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             {
                 cursor.examined += 1;
             }

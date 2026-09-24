@@ -12,10 +12,10 @@ pub(super) struct TextWork {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Spent {
-    pub(super) visits: usize,
-    pub(super) predicates: usize,
-    pub(super) schedule: usize,
+pub struct Spent {
+    pub visits: usize,
+    pub predicates: usize,
+    pub schedule: usize,
 }
 
 impl TextWork {
