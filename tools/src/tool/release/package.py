@@ -48,7 +48,9 @@ class Package:
             return
         if not self.SEMVER.fullmatch(version):
             raise InvalidError(
-                what="the embedded package build version", expected="semver", received=version
+                what="the embedded package build version",
+                expected="semver",
+                received=version,
             )
         manifest.data["version"] = version
         manifest.write(self.path)
@@ -94,7 +96,9 @@ class Package:
                     dependencies[name] = catalog.ranges[name]
                 elif spec.startswith("catalog:"):
                     raise InvalidError(
-                        what=f"{section}.{name}", expected="the default catalog", received=spec
+                        what=f"{section}.{name}",
+                        expected="the default catalog",
+                        received=spec,
                     )
 
     def platforms(self) -> None:
@@ -123,7 +127,8 @@ class Package:
             manifest = Manifest.open(target / "package.json").data
             if manifest.get("name") != platform.name:
                 raise RefusalError(
-                    action=f"publish {manifest.get('name')}", reason=f"expected {platform.name}"
+                    action=f"publish {manifest.get('name')}",
+                    reason=f"expected {platform.name}",
                 )
             if manifest.get("version") != root.version:
                 raise MismatchError(
@@ -170,7 +175,7 @@ class Package:
                     self.directory / "npm" / platform.target,
                     destination,
                     f"convex-embedded-{platform.target}.tgz",
-                )
+                ),
             )
 
     @staticmethod
@@ -178,12 +183,19 @@ class Package:
         destination.mkdir(parents=True, exist_ok=True)
         before = set(destination.iterdir())
         shell.run(
-            "npm", "pack", "--ignore-scripts", "--pack-destination", destination, cwd=directory
+            "npm",
+            "pack",
+            "--ignore-scripts",
+            "--pack-destination",
+            destination,
+            cwd=directory,
         )
         created = [path for path in destination.glob("*.tgz") if path not in before]
         if len(created) != 1:
             raise MismatchError(
-                what=f"the tarballs npm pack created in {directory}", expected=1, found=len(created)
+                what=f"the tarballs npm pack created in {directory}",
+                expected=1,
+                found=len(created),
             )
         return created[0].rename(destination / stable)
 

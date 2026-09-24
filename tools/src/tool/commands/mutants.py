@@ -75,7 +75,7 @@ class Mutants(Command):
                 # workspace crates, so dependencies still come from the cache and a mutant
                 # rebuilds in seconds.
                 "CARGO_BUILD_INCREMENTAL": "true",
-            }
+            },
         )
         # With nothing to mutate in a diff, cargo-mutants prints no JSON at all rather than `[]`.
         listed = mutants.read("cargo", "mutants", "--list", "--json", *scope).strip()
@@ -132,5 +132,7 @@ class Mutants(Command):
             status = 0
         if status != 0:
             raise FailureError(
-                what="cargo mutants", code=status, detail="see target/mutants.out/missed.txt"
+                what="cargo mutants",
+                code=status,
+                detail="see target/mutants.out/missed.txt",
             )

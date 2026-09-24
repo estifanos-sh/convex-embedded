@@ -44,7 +44,7 @@ class Preflight:
                         "unverified."
                     ),
                     "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
-                )
+                ),
             ]
         absent = [target for target in self.sdk.pinned_targets() if target not in installed]
         if not absent:
@@ -56,12 +56,15 @@ class Preflight:
                     "installed."
                 ),
                 f"rustup target add {' '.join(absent)}",
-            )
+            ),
         ]
 
     def xcode(self) -> list[Missing]:
         if sys.platform != "darwin" or self.shell.succeeds(
-            "xcrun", "--sdk", "iphoneos", "--show-sdk-path"
+            "xcrun",
+            "--sdk",
+            "iphoneos",
+            "--show-sdk-path",
         ):
             return []
         app = next((path for path in self.XCODE_APPS if path.exists()), None)
@@ -90,7 +93,7 @@ class Preflight:
                             "Studio, or the Homebrew command-line tools)."
                         ),
                         "brew install --cask android-commandlinetools",
-                    )
+                    ),
                 )
             manager = next(
                 (
@@ -112,7 +115,7 @@ class Preflight:
                 (
                     str(failure),
                     f"cargo install cargo-ndk --version {Sdk.CARGO_NDK_VERSION} --locked --force",
-                )
+                ),
             ]
         return []
 
@@ -122,7 +125,7 @@ class Preflight:
         if not missing:
             self.shell.output.result(
                 "Mobile toolchain ready: every prerequisite the iOS and Android builds pin is "
-                "present."
+                "present.",
             )
             return
         lines = [

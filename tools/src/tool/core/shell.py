@@ -3,9 +3,10 @@ from dataclasses import dataclass, field, replace
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 
-from tool.core.error import FailureError
+from tool.core.error import FailureError, MissingError
 from tool.core.output import Output
 
 type Arg = str | Path
@@ -55,16 +56,32 @@ class Shell:
             with self.log.open("a") as out:
                 out.write(f"{message}\n")
 
+    def argv(self, args: tuple[Arg, ...]) -> list[str]:
+        """Return `args` with the program resolved to an absolute path on this shell's PATH."""
+        program, *rest = (str(arg) for arg in args)
+        found = shutil.which(program, path=self.env.get("PATH"))
+        if found is None:
+            raise MissingError(what=f"`{program}` on PATH")
+        return [found, *rest]
+
     def run(
-        self, *args: Arg, cwd: Path | None = None, env: Env | None = None, check: bool = True
+        self,
+        *args: Arg,
+        cwd: Path | None = None,
+        env: Env | None = None,
+        check: bool = True,
     ) -> int:
-        command = [str(arg) for arg in args]
+        command = self.argv(args)
         where = cwd or self.cwd
         self.say(f"$ {shlex.join(command)}  ({where})")
         environment = self.merge(self.env, env or {})
         if self.log is None:
             code = subprocess.run(
-                command, cwd=where, env=environment, pass_fds=self.keep, check=False
+                command,
+                cwd=where,
+                env=environment,
+                pass_fds=self.keep,
+                check=False,
             ).returncode
         else:
             with self.log.open("a") as out:
@@ -82,7 +99,11 @@ class Shell:
         return code
 
     def read(
-        self, *args: Arg, cwd: Path | None = None, env: Env | None = None, check: bool = True
+        self,
+        *args: Arg,
+        cwd: Path | None = None,
+        env: Env | None = None,
+        check: bool = True,
     ) -> str:
         result = self.capture(*args, cwd=cwd, env=env)
         if check and result.returncode != 0:
@@ -96,7 +117,7 @@ class Shell:
     def capture(self, *args: Arg, cwd: Path | None = None, env: Env | None = None) -> Captured:
         """Run a command to completion; return its exit code and both streams, however it exits."""
         return subprocess.run(
-            [str(arg) for arg in args],
+            self.argv(args),
             cwd=cwd or self.cwd,
             env=self.merge(self.env, env or {}),
             capture_output=True,
@@ -113,7 +134,7 @@ class Shell:
         """
         with log.open("ab") as out:
             return subprocess.Popen(
-                [str(arg) for arg in args],
+                self.argv(args),
                 cwd=self.cwd,
                 env=self.merge(self.env, env or {}),
                 stdin=subprocess.DEVNULL if piped else None,

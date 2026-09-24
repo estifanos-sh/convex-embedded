@@ -62,8 +62,8 @@ class Manifest:
                         "libconvex_embedded_mobile.a",
                     )
                 ),
-            ]
-        )
+            ],
+        ),
     )
 
     data: Json
@@ -97,7 +97,8 @@ class Manifest:
         name, version = self.data.get("name"), self.version or ""
         if name != Platform.PACKAGE:
             raise RefusalError(
-                action=f"publish {name}", reason=f"only {Platform.PACKAGE} is allowed"
+                action=f"publish {name}",
+                reason=f"only {Platform.PACKAGE} is allowed",
             )
         repository = json.dumps(self.data.get("repository"), separators=(",", ":"))
         if Platform.REPOSITORY not in repository:
@@ -115,12 +116,16 @@ class Manifest:
         stable = re.fullmatch(r"\d+\.\d+\.\d+", version) and version != "0.0.0"
         if mode == Mode.RELEASE and not stable:
             raise InvalidError(
-                what="a release version", expected="a nonzero stable x.y.z", received=version
+                what="a release version",
+                expected="a nonzero stable x.y.z",
+                received=version,
             )
         prerelease = re.fullmatch(r"\d+\.\d+\.\d+-[0-9A-Za-z][0-9A-Za-z.-]*", version)
         if mode == Mode.PRERELEASE and not prerelease:
             raise InvalidError(
-                what="a prerelease version", expected="x.y.z-prerelease", received=version
+                what="a prerelease version",
+                expected="x.y.z-prerelease",
+                received=version,
             )
 
     def pinned(self) -> None:
@@ -130,7 +135,9 @@ class Manifest:
             found = optional.get(platform.name)
             if found != self.version:
                 raise MismatchError(
-                    what=f"the {platform.name} dependency", expected=self.version, found=found
+                    what=f"the {platform.name} dependency",
+                    expected=self.version,
+                    found=found,
                 )
 
     def artifact(self, artifact: object) -> None:

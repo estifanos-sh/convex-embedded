@@ -35,7 +35,9 @@ class Setup(Command):
     @classmethod
     def arguments(cls, parser: ArgumentParser) -> None:
         parser.add_argument(
-            "--mobile", action="store_true", help="also report the mobile toolchain"
+            "--mobile",
+            action="store_true",
+            help="also report the mobile toolchain",
         )
         parser.add_argument("--link", action="store_true", help="provision a Convex dev deployment")
         parser.add_argument("--yes", action="store_true", help="never prompt")
@@ -69,7 +71,7 @@ class Setup(Command):
             self.output.warning(
                 "Could not install the Playwright browsers; the browser and webkit lanes will "
                 "report that they ran no tests until `vp exec playwright install chromium webkit` "
-                "succeeds."
+                "succeeds.",
             )
 
     def deployment(self, *, interactive: bool, link: bool) -> None:
@@ -90,14 +92,14 @@ class Setup(Command):
             )
         elif link:
             self.output.result(
-                "Provisioning a Convex dev deployment with `convex dev --once --configure`..."
+                "Provisioning a Convex dev deployment with `convex dev --once --configure`...",
             )
             self.shell.run(self.workspace.vp, "exec", "convex", "dev", "--once", "--configure")
         else:
             while not self.https(
                 answer := input(
-                    "Convex deployment URL from `npx convex dashboard` (https://...): "
-                ).strip()
+                    "Convex deployment URL from `npx convex dashboard` (https://...): ",
+                ).strip(),
             ):
                 self.output.warning("Enter a valid https:// Convex URL, or press Ctrl-C to cancel.")
             self.write("VITE_CONVEX_URL", answer)

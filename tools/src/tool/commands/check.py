@@ -42,7 +42,10 @@ class Check(Command):
     @classmethod
     def arguments(cls, parser: ArgumentParser) -> None:
         parser.add_argument(
-            "only", nargs="*", choices=list(Gate), help=f"run only these gates: {', '.join(Gate)}"
+            "only",
+            nargs="*",
+            choices=list(Gate),
+            help=f"run only these gates: {', '.join(Gate)}",
         )
 
     @override
@@ -90,7 +93,12 @@ class Check(Command):
     def dead(self) -> None:
         for flags in self.DEAD_CODE:
             self.shell.run(
-                self.workspace.vp, "exec", "fallow", "dead-code", *flags, "--fail-on-issues"
+                self.workspace.vp,
+                "exec",
+                "fallow",
+                "dead-code",
+                *flags,
+                "--fail-on-issues",
             )
 
     def rust(self) -> None:

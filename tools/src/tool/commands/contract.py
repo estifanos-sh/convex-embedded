@@ -39,7 +39,9 @@ class Contracts(Command):
     def run(self, args: Namespace) -> None:
         if args.ids is not None:
             contracts = Contract.open(
-                self.workspace, self.shell.logged(Path("/dev/null")), args.ids or None
+                self.workspace,
+                self.shell.logged(Path("/dev/null")),
+                args.ids or None,
             )
             sys.stdout.write(f"{json.dumps([contract.ids for contract in contracts])}\n")
             return

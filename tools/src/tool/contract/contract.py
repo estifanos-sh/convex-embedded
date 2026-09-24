@@ -33,7 +33,10 @@ class Contract:
 
     @classmethod
     def open(
-        cls, workspace: Workspace, shell: Shell, declarations: list[Path] | None = None
+        cls,
+        workspace: Workspace,
+        shell: Shell,
+        declarations: list[Path] | None = None,
     ) -> list[Self]:
         surfaces = Surfaces.open(workspace, shell)
         if not declarations:
@@ -56,7 +59,7 @@ class Contract:
             {
                 "rust": {crate: self.surfaces.rust[crate] for crate, _, _ in Surfaces.CRATES[name]},
                 "typescript": self.surfaces.typescript[name],
-            }
+            },
         )
         data = self.declaration.data
         match name:
@@ -74,7 +77,7 @@ class Contract:
                 "declared": declared,
                 "compiled": Canonical.mask(compiled),
                 "frames": self.surfaces.frames if name == "wire" else None,
-            }
+            },
         )
 
     def id(self, name: str) -> str:

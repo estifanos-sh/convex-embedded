@@ -32,7 +32,9 @@ class Stack(Command):
             help="the revision the stack starts from (default: trunk())",
         )
         parser.add_argument(
-            "--workspace", type=Path, help="the jj workspace (default: this checkout)"
+            "--workspace",
+            type=Path,
+            help="the jj workspace (default: this checkout)",
         )
 
     @override
@@ -54,7 +56,13 @@ class Stack(Command):
         }
         revset = f"{revision}@" if revision in workspaces else revision
         found = self.shell.read(
-            "jj", "log", "-r", revset, "--no-graph", "-T", 'change_id.short() ++ "\\n"'
+            "jj",
+            "log",
+            "-r",
+            revset,
+            "--no-graph",
+            "-T",
+            'change_id.short() ++ "\\n"',
         ).split()
         if len(found) != 1:
             raise InvalidError(what=revision, expected="exactly one change", received=len(found))
@@ -82,7 +90,13 @@ class Stack(Command):
             hand = [path for path in listed if not Conflicts.GENERATED.match(path)]
             if hand:
                 title = self.shell.read(
-                    "jj", "log", "-r", change, "--no-graph", "-T", "description.first_line()"
+                    "jj",
+                    "log",
+                    "-r",
+                    change,
+                    "--no-graph",
+                    "-T",
+                    "description.first_line()",
                 )
                 action = f"regenerate past {change} ({title.strip()})"
                 raise RefusalError(action=action, reason=f"resolve by hand: {' '.join(hand)}")

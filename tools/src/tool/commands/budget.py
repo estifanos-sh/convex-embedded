@@ -29,15 +29,15 @@ class Status(Command):
         self.output.result(f"budget {budget.directory}")
         if owner is None:
             self.output.result(
-                f"jobserver: not running; the next build starts it with {jobserver.tokens} tokens"
+                f"jobserver: not running; the next build starts it with {jobserver.tokens} tokens",
             )
         else:
             self.output.result(
-                f"jobserver: {owner.tokens} tokens at {jobserver.fifo}, owned by pid {owner.pid}"
+                f"jobserver: {owner.tokens} tokens at {jobserver.fifo}, owned by pid {owner.pid}",
             )
         holders = {holder.slot: holder for holder in budget.holders()}
         self.output.result(
-            f"slots: {len(holders)} of {budget.slots} held, {budget.cores} cores each"
+            f"slots: {len(holders)} of {budget.slots} held, {budget.cores} cores each",
         )
         now = time.time()
         for slot in range(budget.slots):
@@ -47,5 +47,5 @@ class Status(Command):
             else:
                 self.output.result(
                     f"  {slot}  {holder.lane:<20} pid {holder.pid:<7} "
-                    f"{now - holder.since:6.0f}s  {holder.command}"
+                    f"{now - holder.since:6.0f}s  {holder.command}",
                 )

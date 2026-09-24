@@ -62,7 +62,9 @@ class Validate(Command):
             help="report directory (default: $TMPDIR/convex-embedded-validate/<name>)",
         )
         parser.add_argument(
-            "--changed", action="store_true", help="only what the working-copy change touches"
+            "--changed",
+            action="store_true",
+            help="only what the working-copy change touches",
         )
         parser.add_argument("--no-deploy", action="store_true", help="skip the deploy step")
         parser.add_argument("--skip", nargs="+", default=[], metavar="STEP")
@@ -89,7 +91,7 @@ class Validate(Command):
         self.output.result(report.summary(), end="")
         self.output.result(f"report: {directory / 'report.json'}")
         return Outcome(
-            problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",)
+            problems=() if report.ok else (f"validation failed; see {directory / 'summary.txt'}",),
         )
 
     def full(self) -> dict[str, Body]:
@@ -162,7 +164,7 @@ class Validate(Command):
     def junit(self, *selection: str) -> Outcome:
         """Run nextest's `ci` profile and read its JUnit report."""
         metadata = json.loads(
-            self.shell.read("cargo", "metadata", "--format-version", "1", "--no-deps")
+            self.shell.read("cargo", "metadata", "--format-version", "1", "--no-deps"),
         )
         junit = Path(metadata["target_directory"]) / "nextest/ci/junit.xml"
         junit.unlink(missing_ok=True)
@@ -182,6 +184,6 @@ class Validate(Command):
         tally = Tally.open(junit)
         if tally is None:
             return Outcome(
-                problems=(f"nextest exited {code} and wrote no JUnit report at {junit}",)
+                problems=(f"nextest exited {code} and wrote no JUnit report at {junit}",),
             )
         return Outcome(tally, () if code == 0 else (f"nextest exited {code}",))

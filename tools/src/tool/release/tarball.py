@@ -58,7 +58,7 @@ class Tarball:
         """
         self.verify(mode)
         convex = (json.loads(self.member("package.json")).get("peerDependencies") or {}).get(
-            "convex"
+            "convex",
         )
         package = Platform.PACKAGE
         with tempfile.TemporaryDirectory(prefix="convex-embedded-tarball-qualification-") as out:
@@ -70,7 +70,7 @@ class Tarball:
                     "private": True,
                     "type": "module",
                     "dependencies": dependencies,
-                }
+                },
             ).write(consumer / "package.json")
             shell.run("npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", cwd=consumer)
             # A bare specifier resolves from the importing file, so the script sits in the consumer.

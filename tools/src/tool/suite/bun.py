@@ -30,11 +30,13 @@ class Bun:
         addon = self.workspace.package / "dist/native" / target / "convex-embedded.node"
         if shutil.which("bun") is None:
             raise MissingError(
-                what="`bun` on PATH for the Bun lane", fix="install it from https://bun.sh"
+                what="`bun` on PATH for the Bun lane",
+                fix="install it from https://bun.sh",
             )
         if not addon.exists():
             raise MissingError(
-                what=f"{addon} for the Bun lane", fix="run `uv run tool build native` first"
+                what=f"{addon} for the Bun lane",
+                fix="run `uv run tool build native` first",
             )
         tally, problem = self.test()
         if problem is not None:
@@ -93,6 +95,6 @@ class Bun:
                 return f"The compiled Bun binary listed {listed!r}."
             size = binary.stat().st_size / self.MEBIBYTE
             self.shell.say(
-                f"Compiled single-file binary: {size:.1f} MB, ran with no addon on disk."
+                f"Compiled single-file binary: {size:.1f} MB, ran with no addon on disk.",
             )
         return None

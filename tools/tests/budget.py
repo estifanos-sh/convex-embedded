@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -78,7 +79,7 @@ def test_settings_come_from_env_then_config_file(tmp_path: Path) -> None:
     budget = Budget.open({"CONVEX_EMBEDDED_BUDGET_DIR": str(directory)})
     assert (budget.slots, budget.cores, budget.jobserver.tokens) == (4, 5, 7)
     budget = Budget.open(
-        {"CONVEX_EMBEDDED_BUDGET_DIR": str(directory), "CONVEX_EMBEDDED_BUDGET_SLOTS": "2"}
+        {"CONVEX_EMBEDDED_BUDGET_DIR": str(directory), "CONVEX_EMBEDDED_BUDGET_SLOTS": "2"},
     )
     assert (budget.slots, budget.cores) == (2, 5)
     (directory / "config.toml").unlink()
@@ -158,7 +159,10 @@ def test_builds_draw_from_one_jobserver(env: dict[str, str], tmp_path: Path) -> 
 def test_a_killed_build_token_is_refilled(env: dict[str, str], tmp_path: Path) -> None:
     budget = Budget.open({**env, "CONVEX_EMBEDDED_BUDGET_TOKENS": "1"})
     killed = _holder(
-        {**env, "CONVEX_EMBEDDED_BUDGET_TOKENS": "1"}, "compile", 600, tmp_path / "x.jsonl"
+        {**env, "CONVEX_EMBEDDED_BUDGET_TOKENS": "1"},
+        "compile",
+        600,
+        tmp_path / "x.jsonl",
     )
     _held(killed)
     killed.kill()
@@ -172,7 +176,11 @@ def test_a_child_inherits_the_build_lock(env: dict[str, str], tmp_path: Path) ->
     """A build's descendants keep the owner from refilling while they may hold tokens."""
     budget = Budget.open(env)
     with budget.jobserver.acquire(Shell(tmp_path, env)) as built:
-        child = subprocess.Popen(["sleep", "600"], pass_fds=built.keep, start_new_session=True)
+        child = subprocess.Popen(
+            [shutil.which("sleep") or "/bin/sleep", "600"],
+            pass_fds=built.keep,
+            start_new_session=True,
+        )
     try:
         probe = Lock.open(budget.directory / "users.lock", block=False)
         if probe is not None:

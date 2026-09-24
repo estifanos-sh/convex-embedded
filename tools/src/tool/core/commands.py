@@ -15,7 +15,9 @@ class Commands:
         self.parsers = self.parser.add_subparsers(required=True, metavar="<command>")
         for command in commands:
             parser = self.parsers.add_parser(
-                command.name, help=command.summary, description=command.summary
+                command.name,
+                help=command.summary,
+                description=command.summary,
             )
             parser.set_defaults(command=command)
             command.arguments(parser)

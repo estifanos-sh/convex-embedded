@@ -27,7 +27,7 @@ RUSTUP_INSTALLERS = MappingProxyType(
         "x86_64-unknown-linux-gnu": (
             "20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c"
         ),
-    }
+    },
 )
 ANDROID_TARGETS = MappingProxyType(
     {
@@ -35,7 +35,7 @@ ANDROID_TARGETS = MappingProxyType(
         "armeabi-v7a": "armv7-linux-androideabi",
         "x86": "i686-linux-android",
         "x86_64": "x86_64-linux-android",
-    }
+    },
 )
 JAVA_HOMES = (
     "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
@@ -182,12 +182,13 @@ class Toolchain:
                 self.shell.output.result(f"+ sdkmanager 'ndk;{Sdk.ANDROID_NDK_VERSION}'")
                 return
             raise MissingError(
-                what="the Android SDK", fix="point ANDROID_HOME or ANDROID_SDK_ROOT at it"
+                what="the Android SDK",
+                fix="point ANDROID_HOME or ANDROID_SDK_ROOT at it",
             )
         tools = sdk / "cmdline-tools"
         if tools.exists():
             self._path(
-                *(str(entry / "bin") for entry in tools.iterdir() if (entry / "bin").exists())
+                *(str(entry / "bin") for entry in tools.iterdir() if (entry / "bin").exists()),
             )
         self.run("sdkmanager", "--install", f"ndk;{Sdk.ANDROID_NDK_VERSION}")
         if not self.dry_run and not self.sdk.pinned(pinned):

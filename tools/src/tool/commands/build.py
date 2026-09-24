@@ -43,10 +43,10 @@ class Build(Command):
     summary = "Build a Rust artifact of the package."
 
     ARCHES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
-        {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"}
+        {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64"},
     )
     LIBRARIES: ClassVar[MappingProxyType[str, str]] = MappingProxyType(
-        {"darwin": "libnode.dylib", "win32": "node.dll"}
+        {"darwin": "libnode.dylib", "win32": "node.dll"},
     )
     PROBE: ClassVar[Path] = Path(__file__).parents[1] / "node/probe.mts"
     MOBILE: ClassVar[frozenset[str]] = frozenset({Target.IOS, Target.ANDROID})
@@ -67,7 +67,9 @@ class Build(Command):
             help="native only: cargo features (default: $CONVEX_EMBEDDED_NATIVE_FEATURES)",
         )
         parser.add_argument(
-            "--testkit", action="store_true", help="wasm only: the memory gates' artifact"
+            "--testkit",
+            action="store_true",
+            help="wasm only: the memory gates' artifact",
         )
         parser.add_argument(
             "--prepare",
@@ -78,13 +80,16 @@ class Build(Command):
             ),
         )
         parser.add_argument(
-            "--dry-run", action="store_true", help="mobile --prepare: print, do not run"
+            "--dry-run",
+            action="store_true",
+            help="mobile --prepare: print, do not run",
         )
 
     @override
     def run(self, args: Namespace) -> None:
         with Budget.open(self.shell.env).jobserver.acquire(
-            self.shell, f"build {args.artifact}"
+            self.shell,
+            f"build {args.artifact}",
         ) as built:
             build = Build(self.workspace, built, self.output)
             match args.artifact:
@@ -132,7 +137,8 @@ class Build(Command):
         source = target_dir / "release" / self.LIBRARIES.get(sys.platform, "libnode.so")
         if not source.exists():
             raise FailureError(
-                what="native build", detail=f"produced no release artifact at {source}"
+                what="native build",
+                detail=f"produced no release artifact at {source}",
             )
         destination = (
             self.workspace.package / "dist/native" / self.target() / "convex-embedded.node"
@@ -150,7 +156,8 @@ class Build(Command):
                 self.PROBE,
                 probe,
                 self.workspace.contract(
-                    "src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID"
+                    "src/storage/contract.ts",
+                    "CURRENT_STORAGE_BINDING_CONTRACT_ID",
                 ),
                 self.workspace.contract("src/contract/generated.ts", "CURRENT_WIRE_CONTRACT_ID"),
                 destination,
@@ -201,7 +208,7 @@ class Build(Command):
         (output / "index.d.ts").unlink(missing_ok=True)
         pages = Wasm(artifact.read_bytes()).memory()
         (output / "memory.json").write_text(
-            json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n"
+            json.dumps({"initialMemoryPages": pages}, separators=(",", ":")) + "\n",
         )
         self.shell.say(f"Built WASM artifact: {artifact}")
         return artifact
@@ -244,7 +251,9 @@ class Build(Command):
         if prepare:
             if target not in self.MOBILE:
                 raise InvalidError(
-                    what="--prepare", expected="ios, android or eas", received=target
+                    what="--prepare",
+                    expected="ios, android or eas",
+                    received=target,
                 )
             shell = Toolchain(self.workspace, shell, dry_run=dry_run).prepare(target)
             if dry_run:

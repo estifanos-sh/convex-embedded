@@ -51,7 +51,15 @@ class Fuzz(Command):
         # Each drawn history is admissible: its frames seed the decoders, and its checkpoint seeds
         # the targets that read pages and publications.
         drawn = shell.read(
-            "cargo", "run", "-q", "-p", "merge", "--features", "testkit", "--example", "drawn"
+            "cargo",
+            "run",
+            "-q",
+            "-p",
+            "merge",
+            "--features",
+            "testkit",
+            "--example",
+            "drawn",
         )
         histories: list[bytes] = []
         for line in drawn.splitlines():

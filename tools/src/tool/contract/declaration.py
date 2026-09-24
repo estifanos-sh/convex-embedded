@@ -27,7 +27,7 @@ class Declaration:
     PATH: ClassVar[str] = "packages/embedded/src/contract/declaration.ts"
     EVALUATE: ClassVar[Path] = Path(__file__).parents[1] / "node/declaration.mts"
     ENDPOINTS: ClassVar[Mapping[str, str]] = MappingProxyType(
-        {"pull": "embedded:pull", "push": "embedded:push", "upload": "embedded:upload"}
+        {"pull": "embedded:pull", "push": "embedded:push", "upload": "embedded:upload"},
     )
     VALIDATORS = (
         "pullArgs",

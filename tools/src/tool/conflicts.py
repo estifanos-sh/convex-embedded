@@ -16,7 +16,7 @@ class Conflicts:
         r"^(crates/storage/src/contract\.rs|crates/mobile/src/dispatch\.rs"
         r"|packages/embedded/src/(contract/generated|expo/contract|storage/contract"
         r"|browser/coordinator/contract)\.ts|packages/embedded/src/component/_generated/.*"
-        r"|Cargo\.lock|pnpm-lock\.yaml)$"
+        r"|Cargo\.lock|pnpm-lock\.yaml)$",
     )
 
     def __init__(self, workspace: Workspace, shell: Shell) -> None:

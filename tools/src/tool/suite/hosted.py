@@ -51,7 +51,9 @@ class Hosted:
     def identity(self, host: str, origin: str, contract: str) -> str | None:
         """Return the contract the deployment at `host` answers an identity pull with."""
         answer = self.query(
-            host, "embedded:pull", {"request": {"kind": "identity", "contractIds": [contract]}}
+            host,
+            "embedded:pull",
+            {"request": {"kind": "identity", "contractIds": [contract]}},
         )
         if answer.get("status") == "success":
             return (answer.get("value") or {}).get("contractId")

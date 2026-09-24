@@ -31,13 +31,15 @@ class Sdk:
         if len(chosen) != len(selected):
             expected = f"distinct slices from {', '.join(every)}"
             raise InvalidError(
-                what="CONVEX_EMBEDDED_MOBILE_SLICES", expected=expected, received=requested
+                what="CONVEX_EMBEDDED_MOBILE_SLICES",
+                expected=expected,
+                received=requested,
             )
         return chosen
 
     def android_sdk_candidates(self) -> list[Path]:
         configured = self.workspace.value("ANDROID_HOME") or self.workspace.value(
-            "ANDROID_SDK_ROOT"
+            "ANDROID_SDK_ROOT",
         )
         return [
             *([Path(configured)] if configured else []),
@@ -62,7 +64,7 @@ class Sdk:
 
     def android_ndk(self) -> Path:
         configured = self.workspace.value("ANDROID_NDK_HOME") or self.workspace.value(
-            "ANDROID_NDK_ROOT"
+            "ANDROID_NDK_ROOT",
         )
         if configured:
             return Path(configured)
@@ -80,7 +82,9 @@ class Sdk:
             raise MissingError(what=f"cargo-ndk {self.CARGO_NDK_VERSION}") from None
         if self.CARGO_NDK_VERSION not in version:
             raise MismatchError(
-                what="cargo-ndk", expected=self.CARGO_NDK_VERSION, found=version.strip()
+                what="cargo-ndk",
+                expected=self.CARGO_NDK_VERSION,
+                found=version.strip(),
             )
 
     def verify_ndk(self, ndk: Path) -> None:
@@ -92,7 +96,9 @@ class Sdk:
         if revision is None or revision.group(1) != self.ANDROID_NDK_VERSION:
             found = revision.group(1) if revision else "an unknown revision"
             raise MismatchError(
-                what=f"the NDK at {ndk}", expected=self.ANDROID_NDK_VERSION, found=found
+                what=f"the NDK at {ndk}",
+                expected=self.ANDROID_NDK_VERSION,
+                found=found,
             )
 
     def pinned(self, ndk: Path | None) -> bool:
@@ -101,7 +107,7 @@ class Sdk:
         return bool(
             properties
             and properties.exists()
-            and f"Pkg.Revision = {self.ANDROID_NDK_VERSION}" in properties.read_text()
+            and f"Pkg.Revision = {self.ANDROID_NDK_VERSION}" in properties.read_text(),
         )
 
     def pinned_targets(self) -> list[str]:

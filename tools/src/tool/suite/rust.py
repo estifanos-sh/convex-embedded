@@ -75,7 +75,8 @@ class Rust:
         if left:
             listed = "\n".join(left[: self.LISTED])
             raise FailureError(
-                what="tests", detail=f"left {len(left)} entries in TMPDIR:\n{listed}"
+                what="tests",
+                detail=f"left {len(left)} entries in TMPDIR:\n{listed}",
             )
         self.shell.say("tests left no entries in TMPDIR")
         if code != 0:

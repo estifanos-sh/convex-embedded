@@ -28,7 +28,7 @@ class Artifacts:
             "armeabi-v7a": "ARM",
             "x86": "Intel 80386",
             "x86_64": "Advanced Micro Devices X86-64",
-        }
+        },
     )
     # Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
     PAGE_ALIGNMENT: ClassVar[int] = 0x4000
@@ -110,7 +110,7 @@ class Artifacts:
         headers.mkdir(parents=True)
         shutil.copyfile(self.header, headers / "convex_embedded_mobile.h")
         (headers / "module.modulemap").write_text(
-            'module ConvexEmbeddedMobile { header "convex_embedded_mobile.h" export * }\n'
+            'module ConvexEmbeddedMobile { header "convex_embedded_mobile.h" export * }\n',
         )
         libraries: list[str] = []
         for entry in chosen:
@@ -196,12 +196,19 @@ class Artifacts:
                 what = f"the Apple XCFramework's {wanted.identifier} declaration"
                 raise InvalidError(what=what, expected=f"an ios arm64 {self.LIBRARY}.a slice")
             library = self.apple_files(
-                framework, wanted.identifier, entry["LibraryPath"], entry["HeadersPath"]
+                framework,
+                wanted.identifier,
+                entry["LibraryPath"],
+                entry["HeadersPath"],
             )
             self.apple_symbols(library)
 
     def apple_files(
-        self, root: Path, identifier: str, library_path: str, headers_path: str
+        self,
+        root: Path,
+        identifier: str,
+        library_path: str,
+        headers_path: str,
     ) -> Path:
         library = root / identifier / library_path
         headers = root / identifier / headers_path
@@ -213,7 +220,8 @@ class Artifacts:
         self.require(module_map)
         if 'header "convex_embedded_mobile.h"' not in module_map.read_text():
             raise InvalidError(
-                what=f"the {identifier} module map", expected="one naming its header"
+                what=f"the {identifier} module map",
+                expected="one naming its header",
             )
         text = header.read_text()
         for symbol in self.C_SYMBOLS:
@@ -225,7 +233,9 @@ class Artifacts:
         architecture = self.shell.read("xcrun", "lipo", "-archs", library).strip()
         if architecture != "arm64":
             raise MismatchError(
-                what=f"{library}'s architecture", expected="arm64", found=architecture
+                what=f"{library}'s architecture",
+                expected="arm64",
+                found=architecture,
             )
         with tempfile.TemporaryDirectory(prefix="convex-embedded-mobile-") as scratch:
             work = Path(scratch)
@@ -268,7 +278,8 @@ class Artifacts:
             ]
             if not alignments or any(alignment < self.PAGE_ALIGNMENT for alignment in alignments):
                 raise InvalidError(
-                    what=f"the {abi} Android artifact", expected="16 KiB page aligned"
+                    what=f"the {abi} Android artifact",
+                    expected="16 KiB page aligned",
                 )
             symbols = self.shell.read(nm, "-D", "--defined-only", "--just-symbol-name", library)
             self.require_symbols(symbols, self.JNI_SYMBOLS, abi)

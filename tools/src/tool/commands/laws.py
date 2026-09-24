@@ -51,7 +51,9 @@ class Laws(Command):
         )
         parser.add_argument("--cases", type=int, default=cls.CASES, help="long: cases per worker")
         parser.add_argument(
-            "--no-build", action="store_true", help="reuse the testkit native artifact"
+            "--no-build",
+            action="store_true",
+            help="reuse the testkit native artifact",
         )
 
     @property
@@ -94,7 +96,7 @@ class Laws(Command):
                     "HEGEL_SEED": str(base + index),
                     "HEGEL_CASES": str(cases),
                     "HEGEL_DB": str(root / "db"),
-                }
+                },
             ]
             for name, argv, cwd in (
                 ("rust", self.rust, self.workspace.root),

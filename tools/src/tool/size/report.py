@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 class Sizes:
     ARTIFACT = re.compile(r"\.(?:wasm|node|mjs|js|d\.mts)$")
     UNSHIPPED = frozenset(
-        {"dist/node.mjs", "dist/node.d.mts", "dist/native.mjs", "dist/native.d.mts"}
+        {"dist/node.mjs", "dist/node.d.mts", "dist/native.mjs", "dist/native.d.mts"},
     )
     TOTALS = MappingProxyType(
         {
@@ -28,11 +28,11 @@ class Sizes:
             "native": ("dist/native/",),
             "js": (".mjs", ".js"),
             "types": (".d.mts",),
-        }
+        },
     )
     DEPENDENCY = re.compile(
         r"""(?:\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?|import\(\s*|new URL\(\s*)"""
-        r"""["'](\./[^"']+)["']"""
+        r"""["'](\./[^"']+)["']""",
     )
     PROFILES = ("browser-runtime", "install-payload")
     LARGEST = 12
@@ -53,7 +53,14 @@ class Sizes:
             evidence = {
                 "duplicates": self.cargo("tree", "-p", "node", *wasm, "-d"),
                 "turso": self.cargo(
-                    "tree", "-p", "storage", *wasm, "-i", "turso_core", "-e", "features"
+                    "tree",
+                    "-p",
+                    "storage",
+                    *wasm,
+                    "-i",
+                    "turso_core",
+                    "-e",
+                    "features",
                 ),
             }
         browser = self.closure(package, ["dist/browser.mjs"], by_path)
@@ -76,7 +83,7 @@ class Sizes:
                     Entry.total(
                         [entry for entry in entries if not matchers or entry.matches(matchers)],
                         name,
-                    )
+                    ),
                 )
                 for name, matchers in self.TOTALS.items()
             },
@@ -122,7 +129,10 @@ class Sizes:
 
     @classmethod
     def render(
-        cls, value: dict[str, Any], previous: dict[str, Any] | None, compare: str | None
+        cls,
+        value: dict[str, Any],
+        previous: dict[str, Any] | None,
+        compare: str | None,
     ) -> str:
         def entry(data: dict[str, Any]) -> str:
             return Entry(**data).line()

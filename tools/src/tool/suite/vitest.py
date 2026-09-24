@@ -52,7 +52,7 @@ class Vitest:
         """Judge a lane: it passes only by running a test, failing none, and skipping none."""
         if tally is None:
             return Outcome(
-                problems=(f"The {lane} lane wrote no JSON report, so nothing shows it ran.",)
+                problems=(f"The {lane} lane wrote no JSON report, so nothing shows it ran.",),
             )
         if tally.executed == 0:
             return Outcome(tally, (f"The {lane} lane executed no tests.",))

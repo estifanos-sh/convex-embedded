@@ -37,23 +37,18 @@ ignore = [
   "D107",
   # No per-file copyright header; the license is the repository's.
   "CPY001",
-  # They conflict with `ruff format`, per ruff's documentation.
-  "COM812",
-  "ISC001",
   # `tool` and its subpackages are implicit namespace packages, deliberately.
   "INP001",
-  # Running tools as subprocesses, found on PATH, is this package's job.
-  "S603",
-  "S607",
 ]
 
 [tool.ruff.lint.per-file-ignores]
 # Each escape hatch banned below has one owner, which alone may use it.
-"src/tool/core/shell.py" = ["TID251"]
+# `Shell` builds every argument inside `tool`; no command line comes from untrusted input.
+"src/tool/core/shell.py" = ["TID251", "S603"]
 "src/tool/core/output.py" = ["T201", "TID251"]
 "src/tool/cli.py" = ["TID251"]
 # pytest's assertions are `assert`; the budget tests drive child processes from outside `tool`.
-"tests/**" = ["S101", "TID251"]
+"tests/**" = ["S101", "TID251", "S603"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

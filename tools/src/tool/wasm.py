@@ -30,7 +30,8 @@ class Wasm:
         while True:
             if self.offset >= len(self.data) or shift > self.MAX_SHIFT:
                 raise InvalidError(
-                    what="a WASM unsigned LEB", expected="at most 5 bytes inside the module"
+                    what="a WASM unsigned LEB",
+                    expected="at most 5 bytes inside the module",
                 )
             byte = self.byte()
             value |= (byte & self.PAYLOAD) << shift
@@ -76,6 +77,7 @@ class Wasm:
                     self.offset += 2
                 case _:
                     raise InvalidError(
-                        what="a WASM import kind", expected="function, table, memory or global"
+                        what="a WASM import kind",
+                        expected="function, table, memory or global",
                     )
         raise MissingError(what="a memory import in the WASM artifact")

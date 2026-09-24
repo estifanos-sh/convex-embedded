@@ -19,7 +19,13 @@ class Worker:
 
     @classmethod
     def open(
-        cls, log: Path, name: str, argv: list[str], *, cwd: Path, env: dict[str, str]
+        cls,
+        log: Path,
+        name: str,
+        argv: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
     ) -> Worker:
         log.write_bytes(b"")
         process = Shell(cwd, env).spawn(*argv, log=log)

@@ -65,7 +65,9 @@ class Test(Command):
         parser.add_argument("lane", nargs="?", type=Lane, choices=list(Lane))
         parser.add_argument("platform", nargs="?", choices=["ios", "android"])
         parser.add_argument(
-            "--changed", action="store_true", help="rust: only the crates the change touches"
+            "--changed",
+            action="store_true",
+            help="rust: only the crates the change touches",
         )
         parser.add_argument("--cost", action="store_true", help="rust: the release cost gates")
         parser.add_argument(
@@ -81,7 +83,9 @@ class Test(Command):
         if args.args and args.lane is not Lane.RUST:
             received = " ".join(args.args)
             raise InvalidError(
-                what="extra arguments", expected="for the rust lane", received=received
+                what="extra arguments",
+                expected="for the rust lane",
+                received=received,
             )
         what = f"test {args.lane or 'default'}"
         with (
@@ -98,7 +102,8 @@ class Test(Command):
                 case Lane.MOBILE:
                     if args.platform is None:
                         raise MissingError(
-                            what="`tool test mobile` platform", fix="name ios or android"
+                            what="`tool test mobile` platform",
+                            fix="name ios or android",
                         )
                     Expo(self.workspace, built).compile(args.platform)
                     return None
@@ -123,7 +128,10 @@ class Test(Command):
         """Run one vitest lane and judge it by its report."""
         if name == Lane.DEMO:
             self.shell.run(
-                "pnpm", "--filter", "@estifanos-sh/convex-embedded-demo-browser-vite", "build"
+                "pnpm",
+                "--filter",
+                "@estifanos-sh/convex-embedded-demo-browser-vite",
+                "build",
             )
         extra = ("--maxWorkers=1",) if name == Lane.RUNTIME else ()
         tally = Vitest(self.workspace, self.shell).run(name, *extra, *filters)
@@ -162,7 +170,7 @@ class Test(Command):
         if unhosted is not None and outcome.tally is not None:
             self.shell.say(
                 f"{outcome.tally.skipped} hosted browser tests did not run: {unhosted} Set "
-                f"VITE_CONVEX_URL to a deployment at contract {hosted.contract} to run them."
+                f"VITE_CONVEX_URL to a deployment at contract {hosted.contract} to run them.",
             )
         return outcome
 

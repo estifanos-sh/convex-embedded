@@ -59,7 +59,7 @@ class Surfaces:
             "OperationId",
             "PositionId",
             "ScalarId",
-        }
+        },
     )
     # The crates whose API is each boundary; whether private items count (the mobile crate is the
     # bridge itself, so its private model types and handlers cross it); and, for a crate only part
@@ -70,7 +70,7 @@ class Surfaces:
             "storage": (("node", False, None), ("storage", False, None)),
             "mobile": (("mobile", True, None),),
             "browser": (),
-        }
+        },
     )
     DECLARATIONS: ClassVar[Mapping[str, tuple[str, ...]]] = MappingProxyType(
         {
@@ -86,11 +86,11 @@ class Surfaces:
                 "src/browser/protocol.ts",
                 "src/browser/identity.ts",
             ),
-        }
+        },
     )
     # This command's own outputs; a surface that read them would derive an identity from itself.
     GENERATED: ClassVar[re.Pattern[str]] = re.compile(
-        r"(^|/)(_generated/|contract/generated\.d\.ts$|contract\.d\.ts$)"
+        r"(^|/)(_generated/|contract/generated\.d\.ts$|contract\.d\.ts$)",
     )
     # The fixed drawn set of histories, generated at run time and never stored.
     DRAWN = ("run", "-q", "--locked", "-p", "merge", "--features", "testkit", "--example", "drawn")

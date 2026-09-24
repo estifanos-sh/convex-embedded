@@ -39,5 +39,6 @@ class Deployment:
             ):
                 what = f"{current}'s iOS target {version.group(1)}"
                 raise InvalidError(
-                    what=what, expected=f"at most the package minimum {self.minimum}"
+                    what=what,
+                    expected=f"at most the package minimum {self.minimum}",
                 )

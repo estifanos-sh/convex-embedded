@@ -41,7 +41,7 @@ class Bench(Command):
                     "layer": "EMBEDDED_BENCH_LAYER",
                     "out": "EMBEDDED_BENCH_OUT",
                     "warmups": "EMBEDDED_BENCH_WARMUPS",
-                }
+                },
             ),
             Suite.CAUSAL: MappingProxyType(
                 {
@@ -55,12 +55,12 @@ class Bench(Command):
                     "target_ms": "EMBEDDED_CAUSAL_BENCH_TARGET_MS",
                     "timeout_ms": "EMBEDDED_CAUSAL_BENCH_TIMEOUT_MS",
                     "writers": "EMBEDDED_CAUSAL_BENCH_WRITERS",
-                }
+                },
             ),
             Suite.SIZE: MappingProxyType(dict.fromkeys(("out", "compare", "json", "no_cargo"), "")),
             Suite.FOLD_COST: MappingProxyType({"full": "EMBEDDED_FOLD_COST_100K"}),
             Suite.MERGE: MappingProxyType({}),
-        }
+        },
     )
     VALUES = (
         ("--rows", "run"),
@@ -128,7 +128,9 @@ class Bench(Command):
         if stray:
             listed = ", ".join(f"--{name.replace('_', '-')}" for name in sorted(set(stray)))
             raise InvalidError(
-                what=f"bench {args.suite} flags", expected="its own", received=listed
+                what=f"bench {args.suite} flags",
+                expected="its own",
+                received=listed,
             )
         env = {
             variable: "1" if value is True else str(value)
@@ -220,5 +222,5 @@ class Bench(Command):
             return
         previous = json.loads(args.compare.read_text()) if args.compare else None
         self.output.result(
-            Sizes.render(value, previous, str(args.compare) if args.compare else None)
+            Sizes.render(value, previous, str(args.compare) if args.compare else None),
         )

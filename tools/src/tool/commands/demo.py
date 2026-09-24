@@ -43,7 +43,9 @@ class Demo(Command):
         parser.add_argument("action", choices=list(Action))
         parser.add_argument("demo", nargs="?", choices=list(App))
         parser.add_argument(
-            "--optimized", action="store_true", help="expo dev: the optimized bundle"
+            "--optimized",
+            action="store_true",
+            help="expo dev: the optimized bundle",
         )
 
     @override
@@ -63,7 +65,12 @@ class Demo(Command):
                 self.shell.run("pnpm", "--filter", self.EXPO, action, env=self.expo())
             case Action.UPLOAD, App.BROWSER:
                 self.shell.run(
-                    self.workspace.vp, "exec", "static-hosting", "upload", "--dist", self.DIST
+                    self.workspace.vp,
+                    "exec",
+                    "static-hosting",
+                    "upload",
+                    "--dist",
+                    self.DIST,
                 )
             case Action.DEPLOY, App.BROWSER:
                 self.deploy()

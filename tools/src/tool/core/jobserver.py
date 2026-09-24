@@ -150,7 +150,7 @@ class Jobserver:
                         "MAKEFLAGS": f"-j --jobserver-auth=fifo:{self.fifo}",
                         "CARGO_MAKEFLAGS": None,
                         "CARGO_BUILD_JOBS": None,
-                    }
+                    },
                 )
             finally:
                 os.write(pipe, TOKEN)

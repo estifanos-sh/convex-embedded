@@ -24,7 +24,9 @@ class Lane(Command):
     def arguments(cls, parser: ArgumentParser) -> None:
         parser.add_argument("name")
         parser.add_argument(
-            "--base", default="@", help="the revision the lane starts from (default: @)"
+            "--base",
+            default="@",
+            help="the revision the lane starts from (default: @)",
         )
         parser.add_argument(
             "--path",

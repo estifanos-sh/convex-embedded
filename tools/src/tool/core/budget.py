@@ -158,7 +158,11 @@ class Budget:
 
     @contextlib.contextmanager
     def acquire(
-        self, shell: Shell, what: str = "this step", *, whole: bool = False
+        self,
+        shell: Shell,
+        what: str = "this step",
+        *,
+        whole: bool = False,
     ) -> Iterator[Shell]:
         """Hold one slot, or with `whole` every slot; the shell it yields sizes nextest to them."""
         if Lease.decode(shell.env) is not None:
@@ -175,7 +179,7 @@ class Budget:
                         "lane": shell.env.get("CONVEX_EMBEDDED_BUDGET_LANE") or shell.cwd.name,
                         "command": shell.env.get(COMMAND) or " ".join(sys.argv[1:]),
                         "since": time.time(),
-                    }
+                    },
                 )
             cores = str(self.cores * len(locks))
             yield shell.with_env({LEASE: cores, "NEXTEST_TEST_THREADS": cores})

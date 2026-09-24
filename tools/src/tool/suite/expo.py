@@ -37,7 +37,14 @@ class Expo:
             self.scaffold(work)
             self.shell.run("pnpm", "install", "--ignore-workspace", cwd=work)
             self.shell.run(
-                "pnpm", "exec", "expo", "prebuild", "--platform", platform, "--no-install", cwd=work
+                "pnpm",
+                "exec",
+                "expo",
+                "prebuild",
+                "--platform",
+                platform,
+                "--no-install",
+                cwd=work,
             )
             if platform == "ios":
                 self.ios(work / "ios")
@@ -65,7 +72,7 @@ class Expo:
                 "version": "0.0.0",
                 "ios": {"bundleIdentifier": self.BUNDLE},
                 "android": {"package": self.BUNDLE},
-            }
+            },
         }
         (work / "package.json").write_text(json.dumps(manifest, indent=2) + "\n")
         (work / "app.json").write_text(json.dumps(app, indent=2) + "\n")
@@ -109,12 +116,13 @@ class Expo:
         }
         if not symbols >= self.SYMBOLS:
             raise MissingError(
-                what="Convex Embedded native storage symbols in the compiled Expo app"
+                what="Convex Embedded native storage symbols in the compiled Expo app",
             )
 
     def android(self, android: Path) -> None:
         jdk = os.environ.get("JAVA_HOME") or next(
-            (path for path in self.JAVA_HOMES if Path(path).exists()), None
+            (path for path in self.JAVA_HOMES if Path(path).exists()),
+            None,
         )
         sdk = Sdk(self.workspace)
         home = sdk.android_sdk()

@@ -94,7 +94,7 @@ class Rustdoc:
                 continue
             if impl["trait"] is None:
                 found.append(
-                    {"generics": self.clean(impl["generics"]), "items": self.items(impl["items"])}
+                    {"generics": self.clean(impl["generics"]), "items": self.items(impl["items"])},
                 )
             else:
                 found.append({"trait": self.clean(impl["trait"]), "negative": impl["is_negative"]})
@@ -107,7 +107,7 @@ class Rustdoc:
         if shape == "tuple":
             return {"tuple": [None if key is None else self.item(str(key)) for key in body]}
         return {
-            shape: {"fields": self.items(body["fields"]), "stripped": body["has_stripped_fields"]}
+            shape: {"fields": self.items(body["fields"]), "stripped": body["has_stripped_fields"]},
         }
 
     def clean(self, value: object) -> object:
