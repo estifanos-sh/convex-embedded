@@ -43,8 +43,13 @@ const schema: StoreSchema = {
 const rowId = "sheets|00000000000040008000000000000001";
 const hosted = "sheets:s1";
 const row = branded("sheets", rowId);
-/** Rows or cells per seed group, under the 256-operation group bound. */
-const CHUNK = 200;
+/**
+ * Rows or cells per seed group, under the 256-operation group bound. An operation's host reads
+ * include the groups it names (its anchor's, its container's) and its actor's previous group, so
+ * the seed keeps the same group size at every sheet size: the cost compared is the sheet's, not
+ * the seed's chunking.
+ */
+const CHUNK = 50;
 /** Cell shards: a Convex object holds at most 1024 fields. */
 const SHARDS = 64;
 const shard = (label: string) => `c${Number(label.slice(1)) % SHARDS}`;
@@ -596,16 +601,16 @@ describe("spreadsheet workload", () => {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);
     }
-    // Findings, pinned so a regression past them or a fix under them is seen. What an edit and an
-    // insert read grows by about half from 100 to 8k rows, and a move's by more than double,
-    // though the documents they read do not; a formula carries requirements, and a requirement is
-    // judged on the folded field, so what it reads follows the sheet (the requirement finding).
-    const bounds = { edit: [2, 1.6], insert: [2, 1.6], move: [2, 3], formula: [32, 64] } as const;
-    for (const [operation, [documents, bytes]] of Object.entries(bounds)) {
+    for (const operation of ["edit", "insert", "move"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
-      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + documents);
-      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead * bytes);
+      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
+      expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
     }
+    // A formula carries requirements, and a requirement is judged on the folded field, so what it
+    // reads follows the sheet (the requirement finding). Pinned so a fix under it is seen.
+    const [s, l] = [small.formula ?? fail(), large.formula ?? fail()];
+    expect(l.documentsRead, "formula").toBeLessThanOrEqual(s.documentsRead + 32);
+    expect(l.bytesRead, "formula").toBeLessThanOrEqual(s.bytesRead * 64);
     const [readSmall, readLarge] = [reads[100] ?? fail(), reads[8_000] ?? fail()];
     expect(readLarge.calls).toBe(readSmall.calls);
     expect(readLarge.bytes).toBeLessThanOrEqual(readSmall.bytes * 1.25);

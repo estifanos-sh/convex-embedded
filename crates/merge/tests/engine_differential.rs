@@ -207,20 +207,6 @@ fn concurrent_tree_placement_scenario() -> Scenario {
     }
 }
 
-/// Whether every container kind a scenario can reach — declared or created — is one the engine
-/// implements.
-fn permutations(values: &mut [String], start: usize, output: &mut Vec<Vec<String>>) {
-    if start == values.len() {
-        output.push(values.to_vec());
-        return;
-    }
-    for index in start..values.len() {
-        values.swap(start, index);
-        permutations(values, start + 1, output);
-        values.swap(start, index);
-    }
-}
-
 #[test]
 fn the_engine_reaches_the_expected_state_on_every_declared_delivery() {
     let mut compared = 0_usize;
@@ -325,24 +311,42 @@ fn the_engine_converges_for_reverse_delivered_concurrent_tree_placements() {
     );
 }
 
+/// Every complete delivery order, walked as the tree of orders so each prefix is delivered once,
+/// onto a clone of its parent prefix's engine; every leaf must expose the case's expected state.
 #[test]
 fn the_engine_converges_under_every_delivery_order() {
     for (path, scenario) in cases() {
-        let mut ids: Vec<_> = scenario
-            .groups
-            .iter()
-            .map(|group| group.id.clone())
-            .collect();
-        let mut orders = Vec::new();
-        permutations(&mut ids, 0, &mut orders);
-        for delivery in orders {
-            let engine = protocol::evaluate(&scenario, &delivery)
-                .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
-            assert_eq!(
-                engine, scenario.expected,
-                "case {path} did not converge under order {delivery:?}"
-            );
-        }
+        let empty = merge::Engine::new(&scenario.epoch, &scenario.containers)
+            .unwrap_or_else(|error| panic!("case {path} refused: {error}"));
+        let walk = Prefixes {
+            path: &path,
+            scenario: &scenario,
+        };
+        let orders = if scenario.groups.len() < 2 {
+            walk.complete(&empty, &mut Vec::new())
+        } else {
+            // Each first delivery roots an independent subtree of orders.
+            std::thread::scope(|scope| {
+                let subtrees: Vec<_> = (0..scenario.groups.len())
+                    .map(|first| {
+                        let (walk, empty) = (&walk, empty.clone());
+                        scope.spawn(move || {
+                            let engine = walk.deliver(&empty, first);
+                            walk.complete(&engine, &mut vec![first])
+                        })
+                    })
+                    .collect();
+                subtrees
+                    .into_iter()
+                    .map(|subtree| subtree.join().expect("an order subtree completes"))
+                    .sum()
+            })
+        };
+        let every: usize = (1..=scenario.groups.len()).product();
+        assert_eq!(
+            orders, every,
+            "case {path} walked {orders} of its {every} orders"
+        );
     }
 }
 
@@ -388,6 +392,34 @@ impl Prefixes<'_> {
         next.deliver(&self.scenario.groups[group])
             .unwrap_or_else(|error| panic!("case {} refused: {error}", self.path));
         next
+    }
+
+    /// Every order extending `delivery`, each complete one checked against the expected state.
+    fn complete(&self, engine: &merge::Engine, delivery: &mut Vec<usize>) -> usize {
+        if delivery.len() == self.scenario.groups.len() {
+            assert_eq!(
+                engine.observe(),
+                self.scenario.expected,
+                "case {} did not converge under order {:?}",
+                self.path,
+                delivery
+                    .iter()
+                    .map(|group| self.scenario.groups[*group].id.as_str())
+                    .collect::<Vec<_>>()
+            );
+            return 1;
+        }
+        let mut orders = 0;
+        for group in 0..self.scenario.groups.len() {
+            if delivery.contains(&group) {
+                continue;
+            }
+            let next = self.deliver(engine, group);
+            delivery.push(group);
+            orders += self.complete(&next, delivery);
+            delivery.pop();
+        }
+        orders
     }
 
     fn walk(
