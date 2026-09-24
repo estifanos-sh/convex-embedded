@@ -167,7 +167,7 @@ async function stored(host: Host, at: Address, epoch = 0) {
         q.eq("fieldId", fieldId).eq("epoch", epoch),
       )
       .collect();
-    const canonical = new FieldEngine(0n);
+    const canonical = new FieldEngine(BigInt(epoch));
     for (const effect of effects) canonical.replay(effect.bytes);
     const root = await ctx.db
       .query("arenaRoots")

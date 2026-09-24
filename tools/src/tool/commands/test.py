@@ -82,11 +82,11 @@ def evidenced(lane: str, tally: Tally | None, skips: bool = False) -> Outcome:
     return Outcome(tally)
 
 
-def lane(workspace: Workspace, shell: Shell, name: str) -> Outcome:
+def lane(workspace: Workspace, shell: Shell, name: str, *files: str) -> Outcome:
     if name == "demo":
         shell.run("pnpm", "--filter", "@estifanos-sh/convex-embedded-demo-browser-vite", "build")
     extra = ("--maxWorkers=1",) if name == "runtime" else ()
-    tally = vitest(workspace, shell, name, *extra)
+    tally = vitest(workspace, shell, name, *extra, *files)
     if name in PLAIN:
         failed = tally is None or tally.failed > 0
         return Outcome(tally, (f"The {name} lane failed.",) if failed else ())
@@ -354,7 +354,11 @@ SPECIAL = ("browser", "bun", "smoke", "stress", "mobile")
 
 
 def run_lane(
-    workspace: Workspace, shell: Shell, name: str, platform: str | None = None
+    workspace: Workspace,
+    shell: Shell,
+    name: str,
+    platform: str | None = None,
+    files: tuple[str, ...] = (),
 ) -> Outcome | None:
     match name:
         case "default":
@@ -374,7 +378,7 @@ def run_lane(
         case _:
             if name not in (*EVIDENCE, *PLAIN):
                 raise Failure(f"unknown lane {name!r}")
-            return lane(workspace, shell, name)
+            return lane(workspace, shell, name, *files)
 
 
 def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcome | None:
@@ -382,7 +386,8 @@ def _run(args: argparse.Namespace, workspace: Workspace, shell: Shell) -> Outcom
         Budget.open(shell.env).acquire(shell, f"test {args.lane}") as leased,
         Budget.open(leased.env).jobserver.acquire(leased) as built,
     ):
-        return run_lane(workspace, built, args.lane, args.platform)
+        filters = (*args.file, *(("-t", args.name) if args.name else ()))
+        return run_lane(workspace, built, args.lane, args.platform, filters)
 
 
 def register(commands: Commands) -> None:
@@ -396,3 +401,10 @@ def register(commands: Commands) -> None:
     )
     parser.add_argument("lane", nargs="?", default="default")
     parser.add_argument("platform", nargs="?", choices=["ios", "android"])
+    parser.add_argument(
+        "--file",
+        action="append",
+        default=[],
+        help="a vitest lane: run only test files matching this filter (repeatable)",
+    )
+    parser.add_argument("--name", help="a vitest lane: run only tests whose name matches")

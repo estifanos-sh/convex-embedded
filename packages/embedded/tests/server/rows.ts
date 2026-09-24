@@ -159,7 +159,10 @@ describe("row deletion against live references", () => {
 
   test("hosted counted cost of a link and a delete does not follow the number of rows", async () => {
     const costs: Record<number, { link: Cost; delete: Cost }> = {};
-    for (const size of [100, 10_000]) {
+    // convex-test answers every index range by scanning every stored document, so seeding is
+    // quadratic in wall time while the counted cost per push stays flat; 2,000 rows keep the gate
+    // twentyfold apart without spending the lane's time in the harness.
+    for (const size of [100, 2_000]) {
       const host = new Host();
       await seed(
         host,
@@ -176,11 +179,11 @@ describe("row deletion against live references", () => {
     );
     for (const operation of ["link", "delete"] as const) {
       const small = costs[100]?.[operation];
-      const large = costs[10_000]?.[operation];
+      const large = costs[2_000]?.[operation];
       if (small === undefined || large === undefined) throw new Error("missing measurement");
       expect(large.documentsRead, operation).toBeLessThanOrEqual(small.documentsRead + 2);
       expect(large.documentsWritten, operation).toBe(small.documentsWritten);
       expect(large.bytesRead, operation).toBeLessThanOrEqual(small.bytesRead + 1_024);
     }
-  }, 900_000);
+  }, 300_000);
 });
