@@ -112,7 +112,7 @@ const bundles = readMergeFixture<{
  * exactly the stated width, split across two byte-valued operations.
  */
 const boundaryFrame = (groupBytes: number, counter: bigint): Uint8Array => {
-  const payload = groupBytes - 70 - 12;
+  const payload = groupBytes - GROUP_PRELUDE_BYTES - 12;
   const left = Math.floor(payload / 2);
   const vu32 = (value: number): Uint8Array => {
     const out: number[] = [];
@@ -127,13 +127,19 @@ const boundaryFrame = (groupBytes: number, counter: bigint): Uint8Array => {
   const operation = (length: number): Uint8Array =>
     Uint8Array.from([1, 0, 6, ...vu32(length), ...new Uint8Array(length)]);
   const body = Uint8Array.from([...operation(left), ...operation(payload - left)]);
-  const group = new Uint8Array(70 + body.length);
-  new DataView(group.buffer).setUint32(0, group.length);
-  group[19] = 1;
-  new DataView(group.buffer).setBigUint64(20, counter);
-  group.fill(0x42, 36, 68);
-  new DataView(group.buffer).setUint16(68, 2);
-  group.set(body, 70);
+  const groupId = new Uint8Array(24);
+  groupId[15] = 1;
+  new DataView(groupId.buffer).setBigUint64(16, counter);
+  const group = Uint8Array.from([
+    ...Prelude.encode({
+      declaredBytes: GROUP_PRELUDE_BYTES + body.length,
+      groupId,
+      epoch: 0n,
+      authorContextRoot: new Uint8Array(32).fill(0x42),
+      operationCount: 2,
+    }),
+    ...body,
+  ]);
   const member = Uint8Array.from([
     1,
     ...new Uint8Array(32),

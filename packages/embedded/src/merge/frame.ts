@@ -56,7 +56,27 @@ export type PreludeResult =
 
 const rejected = (code: PreludeRejection): PreludeResult => ({ status: "rejected", code });
 
+/** The parts a prelude is written from; `declaredBytes` is the length of the whole frame. */
+export type PreludeParts = {
+  readonly declaredBytes: number;
+  readonly groupId: Uint8Array;
+  readonly epoch: bigint;
+  readonly authorContextRoot: Uint8Array;
+  readonly operationCount: number;
+};
+
 export const Prelude = {
+  /** The prelude's bytes, in wire order; the one place this language writes its layout. */
+  encode(parts: PreludeParts): Uint8Array {
+    return concat(
+      u32be(parts.declaredBytes),
+      parts.groupId,
+      u64be(parts.epoch),
+      parts.authorContextRoot,
+      u16be(parts.operationCount),
+    );
+  },
+
   /**
    * The order of the checks is itself the contract, not an implementation detail: the corpus pins
    * a zero actor ahead of both a truncated epoch and a declared-length mismatch, and that mismatch
@@ -568,13 +588,14 @@ export class Frame {
       ...requirements.map((each) => Requirement.encode(each)),
     );
     const leaves = context.encode();
-    const declared = GROUP_PRELUDE_BYTES + body.length + leaves.length;
     return concat(
-      u32be(declared),
-      header.groupId,
-      u64be(header.epoch),
-      header.authorContextRoot,
-      u16be(operations.length + requirements.length),
+      Prelude.encode({
+        declaredBytes: GROUP_PRELUDE_BYTES + body.length + leaves.length,
+        groupId: header.groupId,
+        epoch: header.epoch,
+        authorContextRoot: header.authorContextRoot,
+        operationCount: operations.length + requirements.length,
+      }),
       body,
       leaves,
     );
