@@ -11,7 +11,7 @@ pub struct TreeRead {
     children: HashMap<String, Vec<usize>>,
     root_positions: HashMap<String, (usize, bool)>,
     positions: HashMap<String, HashMap<String, (usize, bool)>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) visits: std::sync::atomic::AtomicUsize,
 }
 
@@ -55,14 +55,14 @@ impl TreeRead {
             children,
             root_positions,
             positions,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testkit"))]
             visits: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     #[must_use]
     pub fn get(&self, node: &crate::NodeId) -> Option<&MaterializedTreeEntry> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.visits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.nodes.get(node).map(|index| &self.entries[*index])
@@ -82,7 +82,7 @@ impl TreeRead {
             .unwrap_or_default()
             .iter()
             .map(|index| {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "testkit"))]
                 self.visits
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 &self.entries[*index]
@@ -97,7 +97,7 @@ impl TreeRead {
     }
 
     pub(super) fn entry(&self, index: usize) -> &MaterializedTreeEntry {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         self.visits
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         &self.entries[index]

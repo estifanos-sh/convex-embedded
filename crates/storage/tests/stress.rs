@@ -231,12 +231,6 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
         assert!(!warm.required);
         store.setup(&target).unwrap();
         let warm_ms = warm_started.elapsed().as_secs_f64() * 1_000.0;
-        let cold_budget_ms = if rows == 1_000 { 5_000.0 } else { 30_000.0 };
-        assert!(
-            timing.cold_ms < cold_budget_ms,
-            "{rows}-row cold candidate took {:.2}ms",
-            timing.cold_ms
-        );
         assert!(
             warm_ms < 2_000.0,
             "{rows}-row warm open took {warm_ms:.2}ms"

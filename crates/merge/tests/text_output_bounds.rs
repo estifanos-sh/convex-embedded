@@ -1,7 +1,4 @@
-use std::{
-    hint::black_box,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use merge::{
     decode_group, encode_group,
@@ -119,6 +116,7 @@ fn symbolic_fixture_names_keep_their_wire_identity_lookup() {
 }
 
 #[test]
+#[cfg(feature = "testkit")]
 fn two_visible_scalars_skip_a_growing_retracted_interior() {
     let measure = |size: u64| {
         let (mut text, operations) = chain(size);
@@ -136,7 +134,7 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
                 }],
             );
         }
-        let elapsed = median(|| {
+        let page = || {
             let value = text
                 .materialized()
                 .text_cursor("", 0)
@@ -144,8 +142,12 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
                 .map(|span| span.text)
                 .collect::<String>();
             assert_eq!(value, "AB");
-            black_box(value);
-        });
+            std::hint::black_box(value);
+        };
+        text.work("").expect("text work");
+        page();
+        let spent = text.work("").expect("text work");
+        let work = spent.visits + spent.predicates + spent.schedule;
         assert_eq!(
             text.materialized()
                 .text_cursor("", 1)
@@ -155,12 +157,17 @@ fn two_visible_scalars_skip_a_growing_retracted_interior() {
                 .text,
             "B"
         );
-        elapsed
+        work
     };
     let small = measure(1_000);
     let large = measure(16_000);
-    println!("two scalar page: 1k hidden={small:?}, 16k hidden={large:?}");
-    assert!(large < small * 4, "page traversed hidden retained history");
+    println!(
+        "cost matrix: two-scalar page text hidden=1000 work={small} | hidden=16000 work={large}"
+    );
+    assert!(
+        large < small.max(1) * 4,
+        "page traversed hidden retained history: {small} at 1k, {large} at 16k"
+    );
 }
 
 #[test]

@@ -87,6 +87,12 @@ fn median(mut read: impl FnMut()) -> Duration {
     samples[4]
 }
 
+/// Bytes one point read allocates once the container's derived state is warm.
+fn point(mut read: impl FnMut()) -> usize {
+    read();
+    allocated(read)
+}
+
 const BATCH: usize = 200;
 
 fn map_of(size: usize) -> Engine {
@@ -189,29 +195,32 @@ fn whole_container_reads_grow_with_the_container() {
 
 #[test]
 fn point_reads_cost_the_same_in_a_container_sixteen_times_larger() {
-    let flat = |label: &str, measure: &dyn Fn(usize) -> Duration| {
+    let flat = |label: &str, measure: &dyn Fn(usize) -> usize| {
         let small = measure(1_000);
         let large = measure(16_000);
-        println!("{label}: 1k={small:?} 16k={large:?}");
-        assert!(large < small * 4, "{label} read traversed the container");
+        println!("cost matrix: point read {label} n=1000 bytes={small} | n=16000 bytes={large}");
+        assert!(
+            large < small.max(64) * 4,
+            "{label} read traversed the container: {small} bytes at 1k, {large} at 16k"
+        );
     };
     flat("map key", &|size| {
         let map = map_of(size);
         let key = format!("k{:08}", size / 2);
-        median(|| {
+        point(|| {
             black_box(map.materialized().map_entry("", &key).unwrap().unwrap());
         })
     });
     flat("set member", &|size| {
         let set = set_of(size);
         let member = text(format!("m{:08}", size / 2));
-        median(|| {
+        point(|| {
             assert!(set.materialized().set_contains("", &member).unwrap());
         })
     });
     flat("sequence element", &|size| {
         let (sequence, first) = sequence_of(size);
-        median(|| {
+        point(|| {
             black_box(
                 sequence
                     .materialized()
