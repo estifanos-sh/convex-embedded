@@ -58,6 +58,13 @@ integrate with hand-written merge scripts or file copies.
   and records conflicts in the commit; resolve with `jj resolve`. Drop the remote after
   (`jj git remote remove <name>`).
 - Inspect with `jj log`, `jj diff -r <change>`, `jj evolog`; undo any step with `jj op undo`.
+- Parallel lanes are jj workspaces of the one repo: `jj workspace add --name <lane> <path> -r <base>`,
+  then copy the untracked `.env.local` files and `pnpm install --offline`. A workspace whose change
+  others build on keeps a fresh empty change on top (`jj new`) before running anything that rewrites
+  tracked files (`vp run bindings`, `convex dev --once`), so the rewrite never amends a shared
+  ancestor and strands the other workspaces as stale or divergent.
+- Only the integration workspace deploys to the shared dev and fixture deployments. A lane that
+  deploys rotates the contract under every other lane's hosted tests.
 - Nothing is pushed unless asked.
 
 --- project-doc ---
