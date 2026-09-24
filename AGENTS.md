@@ -278,6 +278,13 @@ member outside the field's declared member validator is refused as `memberSchema
 device store and by the hosted mutation before its update reaches the component. The hosted
 mutation is the enforcement point: it alone holds the application schema, and it is the component's
 only caller, so the component judges causal and structural law and never application schema. A
+field projects into its row as a Convex value, so its projection alone holds at most 1024 fields
+per object, 8192 items per array, and 1 MiB of JSON; an update that would cross one is refused as
+`limitExceeded` by the component, and lands nothing. The component bounds
+the projection from its slot rows and measures it exactly only when the bounds cannot clear it; a
+field whose epoch predates slot rows is not bounded yet. A map or cell requirement is
+judged from the slot rows it names; any other requirement, or a slot a retraction or a nested
+container reached, is judged on the folded field. A
 write's `Disposition` is its durable lifecycle after any restart: `absent`, `failed`, `queued`
 (committed, its envelope replayed under its `replayId`), `committed` (applied or never
 replicated), or `rejected` with its closed `Rejection` code, which a same-id retry answers instead

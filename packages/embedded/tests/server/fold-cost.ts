@@ -22,7 +22,7 @@ const sizes = [
 vi.setConfig({ testTimeout: 1_800_000 });
 afterEach(() => vi.restoreAllMocks());
 
-/** One device appending a map key per group, as the product fold cost bench authors it. */
+/** One device assigning a map key per group, as the product fold cost bench authors it. */
 class Author {
   readonly #actor: Uint8Array;
   readonly #clock = new Clock(0n);
@@ -52,7 +52,8 @@ class Author {
         {
           type: "mapAssign",
           address: null,
-          key: new TextEncoder().encode(`key-${this.#counter}`),
+          // A field projects into its row, whose objects hold at most 1024 keys.
+          key: new TextEncoder().encode(`key-${this.#counter % 1_000n}`),
           value: { kind: "string", value: this.value },
         },
       ],

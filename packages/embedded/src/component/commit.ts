@@ -8,6 +8,8 @@ import { HostedActor, SEED_ACTOR, unhex } from "../merge/identity";
 import { ADMISSION_CODES, Refusal, type AdmissionCode } from "../merge/refusal";
 import { Admission, type Placed } from "./merge/admission";
 import { Rows } from "./merge/rows";
+import { Slots } from "./merge/slots";
+import { fits } from "../merge/limits";
 import { FieldEngine, Update, rootKind } from "./merge/engine";
 import { Frame } from "../merge/frame";
 import { Fields } from "./merge/field";
@@ -413,7 +415,12 @@ export class Commit {
     if (found?.detached) throw this.#inadmissible("targetNotLive");
     const field =
       found ??
-      (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0));
+      (await this.#fields.create(
+        effect,
+        effect.kind,
+        (await this.#fields.epoch(effect)) ?? 0,
+        true,
+      ));
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
@@ -435,7 +442,17 @@ export class Commit {
       return { fold: false, field };
     }
     if (!("groups" in placement)) throw placement.error;
+    const slots = await Slots.plan(this.ctx, field, effect.payload, placement.groups);
+    // Rows bound the projection from above; only a field they cannot clear is measured exactly.
+    if (slots instanceof Slots && !slots.within) {
+      const folded = await this.#fields.fold(field);
+      folded.engine.replay(effect.payload);
+      if (!fits(folded.engine.materialize(effect.kind))) throw this.#inadmissible("limitExceeded");
+    }
     await this.#effects.write(field, effect, ordinal, placement.groups);
+    if (slots === "unrecorded")
+      await this.ctx.db.patch("fields", field._id, { slotsEpoch: undefined });
+    else await slots?.write(this.ctx);
     return {
       fold: placement.groups.some((group) => group.height % FOLD_EVERY_HEIGHT === 0n),
       field,
@@ -527,16 +544,25 @@ export class Commit {
     targets: readonly Target[],
     following: ReadonlySet<string>,
   ): Promise<readonly Placed[]> {
-    // An update without requirements is judged from the rows it names and never reads history;
-    // one with requirements, or naming a group a restore placed, is judged on the folded field.
-    const quick = frames.some((frame) => frame.requirements.length > 0)
-      ? { unknown: true as const }
-      : new Admission(await Rows.open(this.ctx, field, frames), rootKind(kind)).judge(
-          frames,
-          following,
-        );
+    // An update is judged from the rows it names and never reads history: its structure from the
+    // group rows, and a map or cell requirement from the slot rows. What rows cannot answer — a
+    // requirement they do not index, or a group a restore placed — is judged on the folded field.
+    const required = frames.some((frame) => frame.requirements.length > 0);
+    const slots = new Slots(this.ctx, field);
+    const quick =
+      required && !slots.answerable
+        ? { unknown: true as const }
+        : new Admission(await Rows.open(this.ctx, field, frames), rootKind(kind)).judge(
+            frames,
+            following,
+          );
+    if (required && "placed" in quick) {
+      const verdict = await slots.judge(rootKind(kind), frames, quick.placed);
+      if (verdict === "notHeld") throw this.#inadmissible("requirementNotHeld");
+      if (verdict === "held") return quick.placed;
+    }
     const admitted =
-      "unknown" in quick
+      "unknown" in quick || required
         ? (await this.#fields.fold(field)).engine.admit(kind, frames, following)
         : quick;
     if ("deferred" in admitted) throw this.#deferred(targets);

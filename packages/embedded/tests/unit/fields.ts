@@ -1276,7 +1276,7 @@ describe("merge verification engine", () => {
     ["places", true],
     ["refuses", false],
   ] as const)(
-    "%s a structural update by its requirement, judged once on the folded field",
+    "%s a structural update by its map requirement, judged from slot rows and never the folded field",
     async (_verdict, holding) => {
       const store = database({});
       const ctx = commitContext(store);
@@ -1317,7 +1317,7 @@ describe("merge verification engine", () => {
         );
         expect(store.table("groups")).toHaveLength(1);
       }
-      expect(engines.created).toEqual(["field"]);
+      expect(engines.created).toEqual([]);
     },
   );
 

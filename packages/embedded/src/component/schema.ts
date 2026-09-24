@@ -75,7 +75,55 @@ export default defineSchema({
     detached: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
+    /**
+     * The epoch whose every placed group is recorded in `slots`, so a map or cell requirement is
+     * judged from those rows; absent, or another epoch, and requirements fold.
+     */
+    slotsEpoch: v.optional(v.number()),
   }).index("by_table_and_rowid_and_field", ["table", "rowId", "field"]),
+
+  /**
+   * What a map key or cell holds for requirement judgment: its highest-priority assignment, and for
+   * a container the map key that published it. `unanswerable` once a retraction or a nested
+   * container reaches it, after which its requirements fold.
+   */
+  slots: defineTable({
+    fieldId: v.id("fields"),
+    epoch: v.number(),
+    container: v.string(),
+    key: v.string(),
+    unanswerable: v.boolean(),
+    best: v.optional(
+      v.object({
+        operationId: v.string(),
+        height: v.int64(),
+        actorId: v.string(),
+        counter: v.int64(),
+        ordinal: v.int64(),
+        container: v.optional(v.string()),
+        bytes: v.optional(v.number()),
+      }),
+    ),
+    count: v.optional(v.int64()),
+    owner: v.optional(
+      v.union(
+        v.object({
+          container: v.string(),
+          key: v.string(),
+          kind: v.union(
+            v.literal("cell"),
+            v.literal("count"),
+            v.literal("set"),
+            v.literal("map"),
+            v.literal("sequence"),
+            v.literal("text"),
+            v.literal("tree"),
+          ),
+        }),
+        v.literal("elsewhere"),
+      ),
+    ),
+  }).index("by_fieldid_and_epoch_and_container_and_key", ["fieldId", "epoch", "container", "key"]),
 
   effects: defineTable({
     fieldId: v.id("fields"),

@@ -54,8 +54,8 @@ const KIND = { todo: "doc", done: "doc", board: "doc", notes: "text" } as const;
 const rowId = "projects|00000000000040008000000000000001";
 const hosted = "projects:p1";
 const row = branded("projects", rowId);
-/** Seed operations per group: under the 256-operation group bound with room to spare. */
-const CHUNK = 200;
+/** Tasks per seed group: every project size seeds groups of the same size, so a cost compared across sizes is the field's and not a group's. */
+const CHUNK = 100;
 
 type Forwarded = Partial<Record<FieldName, ArrayBuffer>>;
 const move = makeFunctionReference<"mutation", Forwarded, null>("projects:move");
@@ -538,21 +538,11 @@ describe("workflow/project workload", () => {
     );
     const small = costs[100] ?? fail();
     const large = costs[10_000] ?? fail();
-    for (const operation of ["assign", "comment"]) {
+    for (const operation of ["assign", "comment", "transition", "move"]) {
       const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
       expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 2);
       expect(l.bytesRead, operation).toBeLessThanOrEqual(s.bytesRead + 1_024);
       expect(l.documentsWritten, operation).toBe(s.documentsWritten);
-    }
-    // A requirement is judged on the folded field, its checkpoint and tail (the admission law in
-    // admission-cost.ts), so what a transition reads follows the board's size. That is a finding
-    // against the per-operation bound this workload asks for; the gate pins today's shape so a
-    // regression past it, or a fix under it, is seen.
-    for (const operation of ["transition", "move"]) {
-      const [s, l] = [small[operation] ?? fail(), large[operation] ?? fail()];
-      expect(l.documentsWritten, operation).toBe(s.documentsWritten);
-      expect(l.documentsRead, operation).toBeLessThanOrEqual(s.documentsRead + 32);
-      expect(l.bytesRead, operation).toBeLessThanOrEqual(1_048_576);
     }
   }, 900_000);
 });

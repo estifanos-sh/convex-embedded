@@ -336,6 +336,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     at: Address,
     kind: MergeKind,
     epoch: number,
+    slots = false,
   ): Promise<Field> {
     const id = await this.ctx.db.insert("fields", {
       table: at.table,
@@ -344,6 +345,7 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
       kind,
       epoch,
       detached: false,
+      ...(slots ? { slotsEpoch: epoch } : {}),
       createdAt: readTime(),
       updatedAt: readTime(),
     });
