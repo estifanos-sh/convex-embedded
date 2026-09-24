@@ -1,12 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
-const git = (...args: string[]) =>
-  execFileSync("git", args, { encoding: "utf8" }).split("\n").filter(Boolean);
-const changed = [
-  ...git("diff", "--name-only", "HEAD"),
-  ...git("ls-files", "--others", "--exclude-standard"),
-];
+const changed = execFileSync("jj", ["diff", "--name-only"], { encoding: "utf8" })
+  .split("\n")
+  .filter(Boolean);
 
 const crates = new Set<string>();
 for (const path of changed) {
@@ -27,7 +24,7 @@ for (const path of changed) {
 }
 
 if (crates.size === 0) {
-  console.log("No Rust crate changed since HEAD.");
+  console.log("No Rust crate changed in the working-copy change.");
   process.exit(0);
 }
 const filter = crates.has("*")

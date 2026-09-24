@@ -42,3 +42,12 @@ opt-level = "z"
 [patch.crates-io]
 convex = { path = "vendor/convex" }
 turso_core = { path = "vendor/turso-core" }
+
+# Tests run on the dev profile. The merge and storage suites are compute-bound property and
+# counted-cost tests, so optimized code runs them about 3x faster for less build time than it saves.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
