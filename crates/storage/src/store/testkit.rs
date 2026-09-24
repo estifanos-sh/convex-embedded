@@ -181,3 +181,11 @@ pub fn intent_write(
     })?;
     Ok(effect.payload)
 }
+
+impl EmbeddedStore {
+    /// SQL virtual-machine instructions this store's connection has executed.
+    #[must_use]
+    pub fn vm_steps(&self) -> u64 {
+        self.driver.vm_steps()
+    }
+}

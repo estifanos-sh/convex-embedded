@@ -427,6 +427,17 @@ impl<'a> Materialized<'a> {
             .is_some_and(|state| state.renders_scalar(scalar))
     }
 
+    /// The visible scalars with their marks across the span `scalars` names in `container_id`.
+    pub(super) fn text_marked_span(
+        self,
+        container_id: &str,
+        scalars: &[String],
+    ) -> Vec<MaterializedTextScalar> {
+        self.text_state(container_id)
+            .map(|state| state.marked_span(scalars))
+            .unwrap_or_default()
+    }
+
     /// The rendered scalars either side of the run `first..=last` in `container_id`, or `None`
     /// when the run is not in the order.
     pub(super) fn text_visible_neighbours(

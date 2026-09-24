@@ -29,10 +29,14 @@ enum KeptValue {
     Map(Vec<MaterializedMapEntry>),
     Sequence(Vec<MaterializedSequenceEntry>),
     Text(Arc<Vec<MaterializedTextScalar>>),
-    /// A text the delivery only inserts into and retracts from: the change is read off the
-    /// delivery, and all the baseline keeps is which of the scalars it retracts were rendered —
-    /// the whole text would cost the keystroke the length of the document.
-    TextEdits(HashSet<String>),
+    /// A text the delivery only inserts into, retracts from, and marks: the change is read off
+    /// the delivery, and all the baseline keeps is which of the scalars it retracts were
+    /// rendered and the marked spans as they read — the whole text would cost the keystroke the
+    /// length of the document.
+    TextEdits {
+        visible: HashSet<String>,
+        marked: Vec<MaterializedTextScalar>,
+    },
     Tree(Vec<MaterializedTreeEntry>),
     /// Where the tree's journal stood: a tree change is read off it rather than diffed.
     TreeMark(super::tree::Mark),
@@ -48,13 +52,33 @@ fn text_edits<'a>(groups: &'a [Group], container: &str) -> Option<Vec<&'a Operat
         }
         if !matches!(
             operation,
-            Operation::TextInsert { .. } | Operation::TextRetract { .. }
+            Operation::TextInsert { .. }
+                | Operation::TextRetract { .. }
+                | Operation::TextMarkAssign { .. }
+                | Operation::TextMarkRetract { .. }
         ) {
             return None;
         }
         edits.push(operation);
     }
     (!edits.is_empty()).then_some(edits)
+}
+
+/// The visible scalars, with their marks, across the span each mark in `edits` names.
+fn marked_spans(
+    materialized: super::Materialized<'_>,
+    container: &str,
+    edits: &[&Operation],
+) -> Vec<MaterializedTextScalar> {
+    edits
+        .iter()
+        .filter_map(|operation| match operation {
+            Operation::TextMarkAssign { scalar_ids, .. }
+            | Operation::TextMarkRetract { scalar_ids, .. } => Some(scalar_ids),
+            _ => None,
+        })
+        .flat_map(|scalar_ids| materialized.text_marked_span(container, scalar_ids))
+        .collect()
 }
 
 /// What a change derivation reads of the engine as it stood before a delivery, kept instead of
@@ -254,8 +278,8 @@ impl ChangeBaseline {
                     KeptValue::Sequence(materialized.sequence(&id).unwrap_or_default())
                 }
                 ContainerKind::Text => match text_edits(&self.delivery, &id) {
-                    Some(edits) => KeptValue::TextEdits(
-                        edits
+                    Some(edits) => KeptValue::TextEdits {
+                        visible: edits
                             .iter()
                             .filter_map(|operation| match operation {
                                 Operation::TextRetract { scalar_ids, .. } => Some(scalar_ids),
@@ -265,7 +289,8 @@ impl ChangeBaseline {
                             .filter(|scalar| materialized.text_scalar_visible(&id, scalar))
                             .cloned()
                             .collect(),
-                    ),
+                        marked: marked_spans(materialized, &id, &edits),
+                    },
                     None => KeptValue::Text(materialized.text(&id).unwrap_or_default()),
                 },
                 ContainerKind::Tree => match materialized.tree_mark(&id) {
@@ -620,8 +645,11 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) -> Result<(), String> {
-        if let Some(KeptValue::TextEdits(visible)) = self.before.values.get(id) {
-            return self.derive_text_edits(id, visible, container, owners, items);
+        if let Some(KeptValue::TextEdits { visible, marked }) = self.before.values.get(id) {
+            self.derive_text_edits(id, visible, container, owners, items)?;
+            let edits = text_edits(&self.before.delivery, id).unwrap_or_default();
+            let after = marked_spans(self.after.materialized(), id, &edits);
+            return derive_marks(self, container, owners, marked, &after, items);
         }
         let before = self.before.text(id);
         let after = self.after.materialized().text(id).unwrap_or_default();
@@ -1315,7 +1343,7 @@ mod tests {
             .expect("baseline");
         assert!(matches!(
             baseline.values.get("field"),
-            Some(KeptValue::TextEdits(visible)) if visible.len() == 1
+            Some(KeptValue::TextEdits { visible, .. }) if visible.len() == 1
         ));
         let mut after = before.clone();
         after.deliver(&keystroke).expect("keystroke");
@@ -1329,6 +1357,78 @@ mod tests {
         apply_text(&items, &mut scalars);
         assert_eq!(scalars, rendered_ids(&after));
         assert!(item_is_last(items.last().expect("last item")));
+    }
+
+    /// A mark toggle over sixteen scalars, derived against a kept baseline: its items, the
+    /// same items a whole-engine comparison derives, and the text read work both took.
+    fn mark_toggle(size: usize) -> (usize, String, String) {
+        let mut before = engine(ContainerKind::Text);
+        let seed = group(
+            ACTOR,
+            1,
+            Vec::new(),
+            vec![Operation::TextInsert {
+                id: format!("{ACTOR}:1:0"),
+                container_id: "field".to_owned(),
+                after_scalar_id: None,
+                text: "x".repeat(size),
+            }],
+        );
+        before.deliver(&seed).expect("seed");
+        let mark = group(
+            ACTOR,
+            2,
+            vec![seed.id.clone()],
+            vec![Operation::TextMarkAssign {
+                id: format!("{ACTOR}:2:0"),
+                container_id: "field".to_owned(),
+                scalar_ids: (size / 2..size / 2 + 16)
+                    .map(|offset| format!("{ACTOR}:1:0/{offset}"))
+                    .collect(),
+                key: "strong".to_owned(),
+                value: CanonicalValue::Boolean { value: true },
+                affinity: Some(TextMarkAffinity {
+                    start: crate::protocol::MarkBoundaryAffinity::Fixed,
+                    end: crate::protocol::MarkBoundaryAffinity::Fixed,
+                }),
+            }],
+        );
+        before.materialized().text("field").expect("text");
+        before.work("field").expect("text work");
+        let baseline = before
+            .changes()
+            .baseline(std::slice::from_ref(&mark))
+            .expect("baseline");
+        let kept = before.work("field").expect("text work");
+        let mut after = before.clone();
+        after.deliver(&mark).expect("mark");
+        after.work("field").expect("text work");
+        let touched = touched_containers(&mark);
+        let items = after
+            .changes()
+            .since(&baseline, ordinary(2), 7, Some(&touched))
+            .expect("derived change");
+        let derived = after.work("field").expect("text work");
+        let whole = derive(&before, &after, ordinary(2));
+        (
+            kept.visits + derived.visits,
+            serde_json::to_string(&items).expect("items"),
+            serde_json::to_string(&whole).expect("whole items"),
+        )
+    }
+
+    /// Law: deriving a mark toggle's change reads the marked range by rank, not the text.
+    #[test]
+    fn a_mark_toggle_derives_its_range_not_the_text() {
+        let (small, items, whole) = mark_toggle(1_000);
+        assert_eq!(items, whole);
+        let (large, items, whole) = mark_toggle(16_000);
+        assert_eq!(items, whole);
+        println!("cost matrix: mark toggle change text scalars=1000 visits={small} | scalars=16000 visits={large}");
+        assert!(
+            large < small.max(1) * 2,
+            "a mark toggle's change read the text: {small} visits at 1k, {large} at 16k"
+        );
     }
 
     #[test]

@@ -34,6 +34,10 @@ pub(crate) struct Driver {
     /// out, avoiding a key allocation on every hot statement execution. Failed statements are left as
     /// empty slots and re-prepared on the next run.
     stmts: Guarded<FxHashMap<Box<str>, Option<Statement>>>,
+    /// Virtual-machine instructions every statement on this connection has executed: the SQL
+    /// work a cost gate counts in place of time.
+    #[cfg(feature = "testkit")]
+    vm_steps: std::sync::atomic::AtomicU64,
 }
 
 impl Driver {
@@ -85,6 +89,8 @@ impl Driver {
             conn,
             generation: AtomicI64::new(0),
             stmts: Guarded::new(FxHashMap::default()),
+            #[cfg(feature = "testkit")]
+            vm_steps: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -246,7 +252,30 @@ impl Driver {
         Ok(())
     }
 
+    #[cfg(feature = "testkit")]
+    pub(crate) fn vm_steps(&self) -> u64 {
+        self.vm_steps.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn step_rows(
+        &self,
+        stmt: &mut Statement,
+        sql: &str,
+        on_row: &mut impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
+    ) -> Result<(), StorageError> {
+        #[cfg(feature = "testkit")]
+        let before = stmt.stmt_status(turso_core::StatementStatusCounter::VmStep);
+        let stepped = self.step_rows_counted(stmt, sql, on_row);
+        #[cfg(feature = "testkit")]
+        self.vm_steps.fetch_add(
+            stmt.stmt_status(turso_core::StatementStatusCounter::VmStep)
+                .saturating_sub(before),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        stepped
+    }
+
+    fn step_rows_counted(
         &self,
         stmt: &mut Statement,
         sql: &str,

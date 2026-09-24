@@ -763,6 +763,50 @@ mod tests {
         }
     }
 
+    /// An entry that is shown or hidden, numbered so a walk can say which it reached.
+    #[derive(Clone)]
+    struct Shown(usize, bool);
+
+    impl Item for Shown {
+        fn weight(&self) -> usize {
+            usize::from(self.1)
+        }
+
+        fn depth(&self) -> usize {
+            0
+        }
+    }
+
+    /// Law: from any visible rank, `next` yields the next shown entry in order and skips every
+    /// hidden chunk and subtree by its weight: the entries examined are bounded by a chunk on
+    /// each side, whatever the hidden history between two shown entries.
+    #[test]
+    fn the_visible_successor_skips_hidden_history_by_weight() {
+        for hidden in [1_000, 64_000] {
+            let entries: Vec<Shown> = (0..hidden + 4)
+                .map(|at| Shown(at, at < 2 || at >= hidden + 2))
+                .collect();
+            let mut order = Order::<Shown>::default();
+            order.replace(&entries, &mut |_| {});
+            assert_eq!(order.length(), 4);
+            for (rank, expected) in [(0, 0), (1, 1), (2, hidden + 2), (3, hidden + 3)] {
+                let mut cursor = order.position(rank);
+                let entry = order.next(&mut cursor).expect("a shown successor");
+                assert_eq!(entry.0, expected, "rank {rank}");
+                assert!(entry.1);
+            }
+            let mut cursor = order.position(1);
+            let walked: Vec<usize> =
+                std::iter::from_fn(|| order.next(&mut cursor).map(|entry| entry.0)).collect();
+            assert_eq!(walked, vec![1, hidden + 2, hidden + 3]);
+            assert!(
+                cursor.examined <= super::CHUNK_MAX * 2 + 64,
+                "{hidden} hidden entries: the walk examined {}",
+                cursor.examined
+            );
+        }
+    }
+
     enum Gap {
         /// Every entry in front of the first.
         Front,

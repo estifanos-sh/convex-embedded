@@ -253,9 +253,8 @@ fn siblings_released_together_do_not_know_each_other() {
 }
 
 #[test]
+#[cfg(feature = "testkit")]
 fn admitting_work_does_not_revisit_irreparable_contexts() {
-    use std::time::Instant;
-
     let measure = |rejected: u64| {
         let mut engine = Engine::new(
             "1",
@@ -276,23 +275,19 @@ fn admitting_work_does_not_revisit_irreparable_contexts() {
             engine.deliver(&invalid).unwrap();
         }
         let valid = group(B, 0, None, "B", &[]);
-        let mut samples = Vec::new();
-        for _ in 0..64 {
-            let started = Instant::now();
-            let mut transaction = engine.transaction();
-            transaction.deliver(&valid).unwrap();
-            assert!(transaction.engine().applied(&valid.id));
-            transaction.rollback();
-            samples.push(started.elapsed());
-        }
-        samples.sort_unstable();
-        samples[samples.len() / 2]
+        let before = engine.contexts_resolved();
+        let mut transaction = engine.transaction();
+        transaction.deliver(&valid).unwrap();
+        assert!(transaction.engine().applied(&valid.id));
+        transaction.engine().contexts_resolved() - before
     };
     let small = measure(4_000);
     let large = measure(100_000);
-    eprintln!("withheld_invalid_contexts 4k={small:?} 100k={large:?}");
+    eprintln!(
+        "cost matrix: admit past irreparable contexts rejected=4000 resolved={small} | rejected=100000 resolved={large}"
+    );
     assert!(
-        large < small * 4,
+        large < small.max(1) * 4,
         "admission revisits withheld contexts: {small:?} -> {large:?}"
     );
 }

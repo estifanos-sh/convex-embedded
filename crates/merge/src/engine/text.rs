@@ -439,6 +439,22 @@ impl TextState {
         self.key(id).is_some_and(|key| self.shown(&key))
     }
 
+    /// The visible scalars, with their marks, from the first to the last rank `scalars` span:
+    /// what a mark over them can change, read by rank rather than by rendering the text.
+    pub(super) fn marked_span(&self, scalars: &[String]) -> Vec<MaterializedTextScalar> {
+        let ranks = scalars.iter().filter_map(|scalar| {
+            let key = self.key(scalar)?;
+            let rank = self.order.visible_before(&key)?;
+            Some((rank, rank + usize::from(self.shown(&key))))
+        });
+        let Some((start, end)) =
+            ranks.reduce(|(start, end), (from, to)| (start.min(from), end.max(to)))
+        else {
+            return Vec::new();
+        };
+        self.marked(start).take(end.saturating_sub(start)).collect()
+    }
+
     pub(super) fn visible_neighbours(
         &self,
         first: &str,
@@ -636,6 +652,8 @@ impl TextState {
                     continue;
                 }
                 for offset in segment.first..=segment.last {
+                    #[cfg(any(test, feature = "testkit"))]
+                    self.work().visit(1);
                     let key = ScalarKey {
                         insert: Arc::clone(&segment.insert),
                         offset,
