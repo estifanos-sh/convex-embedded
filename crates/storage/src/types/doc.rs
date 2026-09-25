@@ -1207,10 +1207,6 @@ impl TableDef {
     /// The physical indexes this table's layout declares, by lowercase name.
     pub(crate) fn physical_indexes(&self) -> FxHashMap<String, Vec<String>> {
         let mut indexes = FxHashMap::default();
-        indexes.insert(
-            "by_id".to_owned(),
-            vec!["identity_key".to_owned(), "id".to_owned()],
-        );
         for index in &self.indexes {
             if index.built_in() {
                 continue;
@@ -1229,7 +1225,7 @@ impl IndexDef {
         self.columns.as_ref().unwrap_or(&self.fields)
     }
 
-    /// The store's own `by_id` index, which every table has without declaring it.
+    /// The `by_id` index every table declares, which its primary key serves.
     pub(crate) fn built_in(&self) -> bool {
         self.name == "by_id" && matches!(self.keys(), [id] if id == "id")
     }

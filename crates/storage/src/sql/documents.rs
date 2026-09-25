@@ -7,6 +7,7 @@ const IDENTITY_KEY: &str = "identity_key";
 const CREATION_TIME: &str = "creation_time_ms";
 const DATA: &str = "data";
 const BY_CREATION_TIME: &str = "by_creation_time";
+const BY_ID: &str = "by_id";
 
 pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 
@@ -272,7 +273,17 @@ fn doc_table(table: &str) -> String {
 }
 
 fn index_name(table: &str, index: &str) -> String {
+    if index == BY_ID {
+        return primary_key(table);
+    }
     format!("ix__{table}__{index}")
+}
+
+/// The index the table's `PRIMARY KEY (identity_key, id)` builds, which `by_id` reads name. Point
+/// statements pin it: the planner would otherwise seek only `identity_key` through a secondary
+/// index that shares it and filter the whole partition for the id.
+fn primary_key(table: &str) -> String {
+    format!("sqlite_autoindex_{}_1", doc_table(table))
 }
 
 pub(crate) fn drop_table(table: &str) -> String {

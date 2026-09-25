@@ -6,11 +6,10 @@
 //! residual-filters the remaining key columns across the whole `identity_key` partition — an O(rows)
 //! scan on the hottest paths.
 //!
-//! Two fixes share one mechanism (`INDEXED BY`). Doc tables (`by_v`, the always-present
-//! `by_creation_time`, …) build an explicit `by_id` index that `read_doc` pins — storage format 18.
-//! Internal tables with overlapping secondary indexes pin the PK auto-index
-//! `sqlite_autoindex_<table>_1` directly, with no schema change. These tests prepare the exact SQL
-//! and assert the plan seeks every constrained key column and never falls back to the wrong index.
+//! Every such statement pins the PK auto-index `sqlite_autoindex_<table>_1` with `INDEXED BY`:
+//! doc tables (whose `by_v`, the always-present `by_creation_time`, … share `identity_key`) and
+//! internal tables alike. These tests prepare the exact SQL and assert the plan seeks every
+//! constrained key column and never falls back to the wrong index.
 //!
 //! Run with: `cargo test -p storage --test sql plans -- --nocapture`
 
@@ -158,7 +157,7 @@ fn plan(io: &Arc<dyn IO>, conn: &Arc<Connection>, sql: &str) -> String {
 }
 
 #[test]
-fn point_read_seeks_by_id_index() {
+fn point_read_seeks_the_primary_key() {
     let path = db_path("point");
     let store = seeded(&path, 5_000);
     assert!(store.doc().read("vals", "r00002500").unwrap().is_some());
@@ -189,6 +188,35 @@ fn point_read_seeks_by_id_index() {
     assert!(
         !lower.contains("scan doc__vals"),
         "point read fell back to a table scan: {point}"
+    );
+}
+
+/// Every document write maintains every index, so one that repeats the primary key's columns costs
+/// a second B-tree insert per row and buys no plan.
+#[test]
+fn no_document_index_duplicates_the_primary_key() {
+    let path = db_path("duplicate-key");
+    let _store = seeded(&path, 10);
+    let (io, _db, conn) = raw_conn(&path);
+    let table = generation_sql("doc__vals");
+    let duplicates: Vec<String> = rows(
+        &io,
+        &conn,
+        &format!("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{table}'"),
+    )
+    .into_iter()
+    .map(|row| row[0].clone())
+    .filter(|name| {
+        !name.starts_with("sqlite_autoindex")
+            && rows(&io, &conn, &format!("PRAGMA index_info(\"{name}\")"))
+                .into_iter()
+                .map(|row| row[2].clone())
+                .eq(["identity_key", "id"])
+    })
+    .collect();
+    assert!(
+        duplicates.is_empty(),
+        "{table} keeps indexes that duplicate its primary key: {duplicates:?}"
     );
 }
 
@@ -357,7 +385,7 @@ fn page_adoption_statements_seek_their_row_index() {
         (
             "DELETE_DOC",
             generation_sql(&sql::documents::delete_doc("vals")),
-            generation_sql("ix__vals__by_id"),
+            generation_sql("sqlite_autoindex_doc__vals_1"),
             "id=?",
         ),
     ];

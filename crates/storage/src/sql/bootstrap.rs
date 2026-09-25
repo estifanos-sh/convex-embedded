@@ -287,6 +287,12 @@ pub(crate) fn generation_sql(input: &str, generation: i64) -> Cow<'_, str> {
                 output.push_str("embedded_");
                 output.push_str(table);
                 changed = true;
+            } else if let Some(table) = token.strip_prefix("sqlite_autoindex_doc__") {
+                output.push_str("sqlite_autoindex_");
+                output.push_str(&prefix);
+                output.push_str("doc__");
+                output.push_str(table);
+                changed = true;
             } else if is_generation_scoped_identifier(token) {
                 output.push_str(&prefix);
                 output.push_str(token.strip_prefix("__").unwrap_or(token));
@@ -403,8 +409,15 @@ mod generation_tests {
             "SELECT * FROM g7__embedded_mutations"
         );
         assert_eq!(
-            generation_sql("SELECT * FROM doc__issues INDEXED BY ix__issues__by_id", 7),
-            "SELECT * FROM g7__doc__issues INDEXED BY g7__ix__issues__by_id"
+            generation_sql("SELECT * FROM doc__issues INDEXED BY ix__issues__by_state", 7),
+            "SELECT * FROM g7__doc__issues INDEXED BY g7__ix__issues__by_state"
+        );
+        assert_eq!(
+            generation_sql(
+                "SELECT * FROM doc__issues INDEXED BY sqlite_autoindex_doc__issues_1",
+                7,
+            ),
+            "SELECT * FROM g7__doc__issues INDEXED BY sqlite_autoindex_g7__doc__issues_1"
         );
         assert_eq!(
             generation_sql(

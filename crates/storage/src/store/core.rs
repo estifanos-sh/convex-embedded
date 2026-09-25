@@ -618,10 +618,6 @@ impl Txn<'_> {
     }
 
     pub(super) fn write_doc_indexes(&self, table: &TableDef) -> Result<(), StorageError> {
-        self.driver.execute(
-            &sql::documents::create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
-            Vec::new(),
-        )?;
         for index in &table.indexes {
             if index.built_in() {
                 continue;
