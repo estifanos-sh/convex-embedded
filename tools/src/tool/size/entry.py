@@ -22,11 +22,14 @@ class Entry:
 
     @classmethod
     def open(cls, package: Path, file: Path) -> Entry:
-        data = file.read_bytes()
+        return cls.measure(file.relative_to(package).as_posix(), file.read_bytes())
+
+    @classmethod
+    def measure(cls, path: str, data: bytes) -> Entry:
         return cls(
             brotli=len(brotli.compress(data, quality=11)),
             gzip=len(gzip.compress(data, compresslevel=9, mtime=0)),
-            path=file.relative_to(package).as_posix(),
+            path=path,
             raw=len(data),
         )
 

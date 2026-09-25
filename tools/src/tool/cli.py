@@ -13,6 +13,7 @@ from tool.commands.laws import Laws
 from tool.commands.mutants import Mutants
 from tool.commands.release import Release
 from tool.commands.setup import Setup
+from tool.commands.size import Size
 from tool.commands.stack import Stack
 from tool.commands.test import Test
 from tool.commands.update import Update
@@ -39,6 +40,7 @@ def main(argv: list[str] | None = None) -> None:
         Fuzz,
         Mutants,
         Bench,
+        Size,
         Demo,
         Validate,
         Stack,
