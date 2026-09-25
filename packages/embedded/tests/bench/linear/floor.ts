@@ -73,7 +73,9 @@ export class FloorSubject implements Subject {
   }
 
   size(): Promise<number | undefined> {
-    return opfsBytes(["issues", "labels", "comments", "index"].map((file) => `${this.file}.${file}`));
+    return opfsBytes(
+      ["issues", "labels", "comments", "index"].map((file) => `${this.file}.${file}`),
+    );
   }
 
   async io(): Promise<IoCount | undefined> {
