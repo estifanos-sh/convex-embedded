@@ -1,4 +1,9 @@
-use std::{future::Future, pin::Pin};
+use std::{
+    any::Any,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex},
+};
 
 use storage::{EmbeddedStore, StorageError};
 
@@ -48,34 +53,64 @@ fn terminated() -> StorageError {
     StorageError::Unsatisfiable("store job did not run".to_owned())
 }
 
-type JobResult<T, E> = std::sync::mpsc::Receiver<Result<T, E>>;
+type Erased = Box<dyn Any + Send>;
+type Slot = Arc<Mutex<Option<Erased>>>;
+type Work = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Erased) + Send>;
 
-fn job<T, E, F>(write: bool, work: F) -> (StoreJob, JobResult<T, E>)
+/// The one non-generic job: every call site's work reaches the port as a boxed closure whose
+/// result crosses back as `dyn Any`, so the channel and dispatch plumbing is emitted once rather
+/// than once per result type.
+fn job(write: bool, work: Work) -> (StoreJob, Slot) {
+    let slot: Slot = Arc::default();
+    let filled = Arc::clone(&slot);
+    let run = Box::new(move |store: &EmbeddedStore| {
+        let (ok, result) = work(store);
+        if let Ok(mut filled) = filled.lock() {
+            *filled = Some(result);
+        }
+        ok
+    });
+    (StoreJob { write, run }, slot)
+}
+
+fn take(slot: &Slot) -> Option<Erased> {
+    slot.lock().ok().and_then(|mut result| result.take())
+}
+
+fn erase<T, E, F>(work: F) -> Work
 where
     T: Send + 'static,
     E: Send + 'static,
     F: FnOnce(&EmbeddedStore) -> Result<T, E> + Send + 'static,
 {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let run = Box::new(move |store: &EmbeddedStore| {
+    Box::new(move |store| {
         let result = work(store);
-        let ok = result.is_ok();
-        tx.send(result).ok();
-        ok
-    });
-    (StoreJob { write, run }, rx)
+        (result.is_ok(), Box::new(result))
+    })
+}
+
+fn result<T: 'static, E: From<StorageError> + 'static>(erased: Option<Erased>) -> Result<T, E> {
+    match erased.map(<Box<dyn Any + Send>>::downcast::<Result<T, E>>) {
+        Some(Ok(result)) => *result,
+        _ => Err(terminated().into()),
+    }
 }
 
 impl dyn RemoteStore + Send {
+    #[inline(never)]
+    fn run_erased(&self, write: bool, work: Work) -> Result<Option<Erased>, StorageError> {
+        let (job, slot) = job(write, work);
+        self.run(job)?;
+        Ok(take(&slot))
+    }
+
     /// Run one read on the store; the job may also refuse what it finds there.
     pub fn read<T, F>(&self, work: F) -> RemoteResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
     {
-        let (job, rx) = job(false, work);
-        self.run(job)?;
-        rx.try_recv().map_err(|_| terminated())?
+        result(self.run_erased(false, erase(work))?)
     }
 
     pub fn write<T, F>(&self, work: F) -> RemoteResult<T>
@@ -83,9 +118,17 @@ impl dyn RemoteStore + Send {
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
     {
-        let (job, rx) = job(true, work);
-        self.run(job)?;
-        rx.try_recv().map_err(|_| terminated())?
+        result(self.run_erased(true, erase(work))?)
+    }
+
+    #[inline(never)]
+    fn queue_erased(&self, work: Work) -> RemoteStoreFuture<Option<Erased>> {
+        let (job, slot) = job(true, work);
+        let queued = self.queue(job);
+        Box::pin(async move {
+            queued.await?;
+            Ok(take(&slot))
+        })
     }
 
     /// Queue a durable write; the future resolves to what it returned once it has run.
@@ -94,12 +137,8 @@ impl dyn RemoteStore + Send {
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
     {
-        let (job, rx) = job(true, work);
-        let queued = self.queue(job);
-        Box::pin(async move {
-            queued.await?;
-            rx.try_recv().map_err(|_| terminated())?
-        })
+        let queued = self.queue_erased(erase(work));
+        Box::pin(async move { result(queued.await?) })
     }
 }
 
