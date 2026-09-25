@@ -77,10 +77,16 @@ export type BaseVersion =
       version: number;
     });
 
+/** A scan's leading equality: only a row whose `field` holds `value` can match it. */
+export interface ScanPoint {
+  field: string;
+  value: unknown;
+}
+
 export interface ReadTracker {
   doc?(table: string, id: string): void;
   table(table: string): void;
-  scan?(table: string, match: (doc: StoredDoc) => boolean): void;
+  scan?(table: string, match: (doc: StoredDoc) => boolean, point?: ScanPoint): void;
   range?(
     range: ReadRange,
     members: string[],
@@ -668,7 +674,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       this.tracker.table(this.def.name);
       return;
     }
-    this.tracker.scan(this.def.name, (doc) => this.matchesBounds(doc));
+    const [first] = this.bounds;
+    const field = this.indexFields[0];
+    this.tracker.scan(
+      this.def.name,
+      (doc) => this.matchesBounds(doc),
+      first?.kind === "eq" && field !== undefined ? { field, value: first.value } : undefined,
+    );
   }
 
   private matchesBounds(doc: StoredDoc): boolean {

@@ -1,0 +1,103 @@
+import { fieldValue } from "../schema/field";
+import type { Change } from "./change";
+import type { InvalidationKey } from "./core";
+import type { Reads } from "./reads";
+
+/**
+ * The readers of each table, row and scan equality, so a change reaches the readers whose read
+ * set can intersect its write set without visiting any other. A reader reached is only a
+ * candidate: its own read set decides whether the change hits it.
+ */
+export class Readers<T> {
+  private readonly tables = new Map<InvalidationKey, Set<T>>();
+  private readonly whole = new Map<InvalidationKey, Set<T>>();
+  private readonly rows = new Map<InvalidationKey, Map<string, Set<T>>>();
+  private readonly points = new Map<InvalidationKey, Map<string, Map<string, Set<T>>>>();
+
+  /**
+   * An equality value's identity: equal keys exactly when `Value.compare` finds the values
+   * equal. Only values whose equality is their primitive identity are keyed; a scan on any other
+   * is read as a range.
+   */
+  private static key(value: unknown): string | undefined {
+    switch (typeof value) {
+      case "string":
+        return `s${value}`;
+      case "boolean":
+        return `b${value}`;
+      case "bigint":
+        return `i${value}`;
+      default:
+        return value === null ? "n" : undefined;
+    }
+  }
+
+  add(reader: T, reads: Reads): void {
+    this.visit(reads, (map, key) => {
+      let readers = map.get(key);
+      if (!readers) {
+        readers = new Set();
+        map.set(key, readers);
+      }
+      readers.add(reader);
+    });
+  }
+
+  delete(reader: T, reads: Reads): void {
+    this.visit(reads, (map, key) => {
+      const readers = map.get(key);
+      readers?.delete(reader);
+      if (readers?.size === 0) map.delete(key);
+    });
+  }
+
+  /** Adds to `into` every reader whose read set may intersect `change`. */
+  reach(change: Change, into: Set<T>): void {
+    for (const key of change.tables)
+      for (const reader of this.tables.get(key) ?? []) into.add(reader);
+    for (const [key, rows] of change.rows) {
+      if (change.tables.has(key)) continue;
+      for (const reader of this.whole.get(key) ?? []) into.add(reader);
+      const held = this.rows.get(key);
+      const points = this.points.get(key);
+      for (const [id, doc] of rows) {
+        for (const reader of held?.get(id) ?? []) into.add(reader);
+        if (doc === undefined || points === undefined) continue;
+        for (const [field, values] of points) {
+          const value = Readers.key(fieldValue(doc, field));
+          if (value === undefined) continue;
+          for (const reader of values.get(value) ?? []) into.add(reader);
+        }
+      }
+    }
+  }
+
+  /**
+   * Calls `step` with every index entry `reads` belongs in, pruning each nested map it empties;
+   * `add` and `delete` walk the same entries, so a reader leaves every entry it entered.
+   */
+  private visit(reads: Reads, step: (map: Map<string, Set<T>>, key: string) => void): void {
+    for (const table of reads.tables) step(this.tables, table);
+    for (const table of reads.whole) step(this.whole, table);
+    for (const table of reads.ranges) step(this.whole, table);
+    for (const [table, ids] of reads.docs) {
+      const rows = this.rows.get(table) ?? new Map<string, Set<T>>();
+      for (const id of ids) step(rows, id);
+      if (rows.size === 0) this.rows.delete(table);
+      else this.rows.set(table, rows);
+    }
+    for (const [table, points] of reads.points) {
+      const fields = this.points.get(table) ?? new Map<string, Map<string, Set<T>>>();
+      for (const { field, value } of points) {
+        const key = Readers.key(value);
+        const values = fields.get(field) ?? new Map<string, Set<T>>();
+        if (key === undefined) step(this.whole, table);
+        else step(values, key);
+        if (values.size === 0) fields.delete(field);
+        else fields.set(field, values);
+      }
+      if (fields.size === 0) this.points.delete(table);
+      else this.points.set(table, fields);
+    }
+  }
+}
