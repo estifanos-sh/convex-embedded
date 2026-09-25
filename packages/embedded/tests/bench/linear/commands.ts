@@ -8,6 +8,8 @@ const CATEGORIES = [
   "v8.execute",
   "disabled-by-default-devtools.timeline",
   "disabled-by-default-v8.cpu_profiler",
+  // Samples every 100 µs instead of every millisecond, so a stage of one small operation shows.
+  "disabled-by-default-v8.cpu_profiler.hires",
 ];
 
 /** The bench's node-side commands: its report, and a Chromium trace around one workload. */
