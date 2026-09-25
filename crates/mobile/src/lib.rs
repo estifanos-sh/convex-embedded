@@ -1199,7 +1199,7 @@ mod tests {
         let path = storage::testkit::Scratch::path("mobile-idle-checkpoint.db");
         let path_string = path.to_string_lossy().into_owned();
         let handle = host::open_with_idle(
-            path_string.clone(),
+            path_string,
             None,
             None,
             std::time::Duration::from_millis(100),

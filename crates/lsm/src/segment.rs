@@ -15,9 +15,9 @@ use crate::range::Ranges;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
-/// Bytes a scan's first read of uncached blocks takes; each later read doubles it, up to
-/// `READAHEAD_MAX`.
-const READAHEAD: usize = 64 * 1024;
+/// Bytes a scan's first read of uncached blocks takes: one block, so a short scan reads about
+/// what it returns. Each later read of the same scan doubles it, up to `READAHEAD_MAX`.
+const READAHEAD: usize = BLOCK;
 const READAHEAD_MAX: usize = 512 * 1024;
 /// Blocks a scan caches like a point read's before it caches the rest cold: a short scan repeats
 /// like a point read, and a long one must not evict the working set.
@@ -44,65 +44,186 @@ pub(crate) struct Segment {
     pub(crate) size: u64,
 }
 
-struct Writer<'a> {
-    file: &'a dyn File,
+/// A segment being written, one entry at a time, so a merge can write it across many calls. Its
+/// file becomes a segment only when `finish` syncs it.
+pub(crate) struct Builder {
+    id: u64,
+    file: Arc<dyn File>,
     at: u64,
     out: Vec<u8>,
     index: Vec<Place>,
+    block: Vec<u8>,
+    first: Option<Vec<u8>>,
+    hashes: Vec<u64>,
+    /// Bytes written when the file last synced.
+    synced: u64,
+    /// The index table and footer once every entry is in, and how much of it is written.
+    tail: Option<Tail>,
 }
 
-impl Writer<'_> {
-    fn seal(&mut self, block: &mut Vec<u8>, first: Option<Vec<u8>>) -> Result<(), Error> {
-        let Some(first) = first else {
+struct Tail {
+    bytes: Vec<u8>,
+    written: usize,
+    ranges: Ranges,
+    filter: Filter,
+}
+
+/// Block bytes a builder writes between syncs, so the sync that finishes a large segment covers
+/// only its tail.
+const SYNC_EVERY: u64 = 8 * 1024 * 1024;
+
+impl Builder {
+    pub(crate) fn open(io: &dyn Io, base: &str, id: u64) -> Result<Self, Error> {
+        let file = io.open(&Segment::name(base, id))?;
+        file.truncate(0)?;
+        Ok(Self {
+            id,
+            file,
+            at: 0,
+            out: Vec::with_capacity(BLOCK * 4),
+            index: Vec::new(),
+            block: Vec::with_capacity(BLOCK + 1024),
+            first: None,
+            hashes: Vec::new(),
+            synced: 0,
+            tail: None,
+        })
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Appends an entry; entries come sorted and unique by key. Answers the bytes it adds.
+    pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<usize, Error> {
+        self.hashes.push(filter::hash(key));
+        if self.first.is_none() {
+            self.first = Some(key.to_vec());
+        }
+        let before = self.block.len();
+        self.block
+            .extend_from_slice(&length(key.len()).to_le_bytes());
+        self.block.extend_from_slice(key);
+        match value {
+            Some(value) => {
+                self.block.push(1);
+                self.block
+                    .extend_from_slice(&length(value.len()).to_le_bytes());
+                self.block.extend_from_slice(value);
+            }
+            None => self.block.push(0),
+        }
+        let added = self.block.len() - before;
+        if self.block.len() >= BLOCK {
+            self.close_block()?;
+        }
+        Ok(added)
+    }
+
+    fn close_block(&mut self) -> Result<(), Error> {
+        let Some(first) = self.first.take() else {
             return Ok(());
         };
         self.index.push(Place {
             first,
             at: self.at + self.out.len() as u64,
-            size: length(block.len() + 8),
+            size: length(self.block.len() + 8),
         });
         self.out
-            .extend_from_slice(&length(block.len()).to_le_bytes());
+            .extend_from_slice(&length(self.block.len()).to_le_bytes());
         self.out
-            .extend_from_slice(&crc32c::crc32c(block).to_le_bytes());
-        self.out.extend_from_slice(block);
-        block.clear();
+            .extend_from_slice(&crc32c::crc32c(&self.block).to_le_bytes());
+        self.out.extend_from_slice(&self.block);
+        self.block.clear();
         if self.out.len() >= BLOCK * 4 {
-            self.file.write(self.at, &self.out)?;
-            self.at += self.out.len() as u64;
-            self.out.clear();
+            self.flush()?;
         }
         Ok(())
     }
 
-    fn finish(mut self, ranges: &Ranges, filter: &Filter) -> Result<Vec<Place>, Error> {
-        let mut table = Vec::new();
-        table.extend_from_slice(&length(self.index.len()).to_le_bytes());
-        for place in &self.index {
-            table.extend_from_slice(&place.at.to_le_bytes());
-            table.extend_from_slice(&place.size.to_le_bytes());
-            table.extend_from_slice(&length(place.first.len()).to_le_bytes());
-            table.extend_from_slice(&place.first);
-        }
-        table.extend_from_slice(&length(ranges.iter().count()).to_le_bytes());
-        for (lower, upper) in ranges.iter() {
-            for bound in [lower, upper] {
-                table.extend_from_slice(&length(bound.len()).to_le_bytes());
-                table.extend_from_slice(bound);
-            }
-        }
-        table.extend_from_slice(&length(filter.as_bytes().len()).to_le_bytes());
-        table.extend_from_slice(filter.as_bytes());
-        let table_at = self.at + self.out.len() as u64;
-        self.out.extend_from_slice(&table);
-        self.out.extend_from_slice(&table_at.to_le_bytes());
-        self.out
-            .extend_from_slice(&length(table.len()).to_le_bytes());
-        self.out
-            .extend_from_slice(&crc32c::crc32c(&table).to_le_bytes());
-        self.out.extend_from_slice(&MAGIC.to_le_bytes());
+    fn flush(&mut self) -> Result<(), Error> {
         self.file.write(self.at, &self.out)?;
-        Ok(self.index)
+        self.at += self.out.len() as u64;
+        self.out.clear();
+        if self.at - self.synced >= SYNC_EVERY {
+            self.file.sync()?;
+            self.synced = self.at;
+        }
+        Ok(())
+    }
+
+    /// Writes up to `budget` bytes of the index table, range deletions, filter and footer that
+    /// follow the last entry, syncing the file once all are written; answers the bytes written
+    /// and whether the segment is whole. A large segment's table goes out across many calls.
+    pub(crate) fn seal(&mut self, ranges: &Ranges, budget: usize) -> Result<(usize, bool), Error> {
+        if self.tail.is_none() {
+            self.close_block()?;
+            self.flush()?;
+            let filter = Filter::new(&self.hashes);
+            self.hashes = Vec::new();
+            let mut table = Vec::new();
+            table.extend_from_slice(&length(self.index.len()).to_le_bytes());
+            for place in &self.index {
+                table.extend_from_slice(&place.at.to_le_bytes());
+                table.extend_from_slice(&place.size.to_le_bytes());
+                table.extend_from_slice(&length(place.first.len()).to_le_bytes());
+                table.extend_from_slice(&place.first);
+            }
+            table.extend_from_slice(&length(ranges.iter().count()).to_le_bytes());
+            for (lower, upper) in ranges.iter() {
+                for bound in [lower, upper] {
+                    table.extend_from_slice(&length(bound.len()).to_le_bytes());
+                    table.extend_from_slice(bound);
+                }
+            }
+            table.extend_from_slice(&length(filter.as_bytes().len()).to_le_bytes());
+            table.extend_from_slice(filter.as_bytes());
+            let mut bytes = Vec::with_capacity(table.len() + FOOTER);
+            bytes.extend_from_slice(&table);
+            bytes.extend_from_slice(&self.at.to_le_bytes());
+            bytes.extend_from_slice(&length(table.len()).to_le_bytes());
+            bytes.extend_from_slice(&crc32c::crc32c(&table).to_le_bytes());
+            bytes.extend_from_slice(&MAGIC.to_le_bytes());
+            self.tail = Some(Tail {
+                bytes,
+                written: 0,
+                ranges: ranges.clone(),
+                filter,
+            });
+        }
+        let Some(tail) = self.tail.as_mut() else {
+            return Ok((0, false));
+        };
+        let end = tail
+            .bytes
+            .len()
+            .min(tail.written.saturating_add(budget.max(1)));
+        let chunk = &tail.bytes[tail.written..end];
+        self.file.write(self.at + tail.written as u64, chunk)?;
+        let written = chunk.len();
+        tail.written = end;
+        if tail.written < tail.bytes.len() {
+            return Ok((written, false));
+        }
+        self.file.sync().map_err(|_| Error::Indeterminate)?;
+        Ok((written, true))
+    }
+
+    /// The segment a sealed builder wrote.
+    pub(crate) fn finish(self, cache: &Arc<Cache>) -> Result<Segment, Error> {
+        let tail = self
+            .tail
+            .filter(|tail| tail.written == tail.bytes.len())
+            .ok_or_else(|| Error::corrupt("segment", "finished before it was sealed"))?;
+        Ok(Segment {
+            id: self.id,
+            size: self.file.size()?,
+            file: self.file,
+            index: self.index,
+            ranges: tail.ranges,
+            filter: tail.filter,
+            cache: Arc::clone(cache),
+        })
     }
 }
 
@@ -210,53 +331,15 @@ impl Segment {
         id: u64,
         cache: &Arc<Cache>,
         entries: &mut dyn Iterator<Item = Result<Entry, Error>>,
-        ranges: Ranges,
+        ranges: &Ranges,
     ) -> Result<Self, Error> {
-        let file = io.open(&Self::name(base, id))?;
-        file.truncate(0)?;
-        let mut writer = Writer {
-            file: file.as_ref(),
-            at: 0,
-            out: Vec::with_capacity(BLOCK * 4),
-            index: Vec::new(),
-        };
-        let mut block = Vec::with_capacity(BLOCK + 1024);
-        let mut first: Option<Vec<u8>> = None;
-        let mut hashes = Vec::new();
+        let mut builder = Builder::open(io, base, id)?;
         for entry in entries {
             let (key, value) = entry?;
-            hashes.push(filter::hash(&key));
-            if first.is_none() {
-                first = Some(key.clone());
-            }
-            block.extend_from_slice(&length(key.len()).to_le_bytes());
-            block.extend_from_slice(&key);
-            match value {
-                Some(value) => {
-                    block.push(1);
-                    block.extend_from_slice(&length(value.len()).to_le_bytes());
-                    block.extend_from_slice(&value);
-                }
-                None => block.push(0),
-            }
-            if block.len() >= BLOCK {
-                writer.seal(&mut block, first.take())?;
-            }
+            builder.push(&key, value.as_deref())?;
         }
-        writer.seal(&mut block, first.take())?;
-        let filter = Filter::new(&hashes);
-        drop(hashes);
-        let index = writer.finish(&ranges, &filter)?;
-        file.sync().map_err(|_| Error::Indeterminate)?;
-        Ok(Self {
-            id,
-            size: file.size()?,
-            file,
-            index,
-            ranges,
-            filter,
-            cache: Arc::clone(cache),
-        })
+        builder.seal(ranges, usize::MAX)?;
+        builder.finish(cache)
     }
 
     pub(crate) fn open(

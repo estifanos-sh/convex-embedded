@@ -1,0 +1,234 @@
+//! Merges run in bounded slices off the commit path: no commit writes more than a fold and a
+//! slice, whatever the store's size, and a power cut inside a sliced merge loses nothing.
+
+use std::collections::BTreeMap;
+use std::ops::Bound;
+use std::sync::Arc;
+
+use lsm::{Batch, Cut, Engine, MemoryIo, Options, Order};
+
+const KIB: usize = 1024;
+
+/// A fold bound far below the store, so a load makes hundreds of folds and merges; and no file
+/// bound, which a directory or memory does not need, so no fold finishes merges early.
+fn options() -> Options {
+    Options {
+        backlog: 64 * KIB as u64,
+        files: usize::MAX,
+        ..Options::default()
+    }
+}
+
+fn batch(commit: u32) -> Batch {
+    let mut batch = Batch::new();
+    for row in 0..4 {
+        batch.write(
+            format!("k{:08x}", (commit * 4 + row).wrapping_mul(2_654_435_761)).into_bytes(),
+            vec![b'v'; KIB],
+        );
+    }
+    batch
+}
+
+fn segments(io: &MemoryIo) -> usize {
+    io.names()
+        .iter()
+        .filter(|name| name.contains(".segment."))
+        .count()
+}
+
+fn content(engine: &Engine) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    engine
+        .scan(Bound::Unbounded, Bound::Unbounded, Order::Asc, usize::MAX)
+        .expect("scan")
+        .into_iter()
+        .collect()
+}
+
+/// A fold writes the backlog and its table; the slice a commit pays for is eight times its own
+/// bytes. Neither grows with the store.
+const BOUND: usize = 2 * 64 * KIB;
+
+#[test]
+fn no_commit_writes_more_than_a_fold_and_a_slice_at_any_size() {
+    let mut worst = Vec::new();
+    for commits in [1_000u32, 10_000] {
+        let io = Arc::new(MemoryIo::new());
+        let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+        let mut most = 0;
+        for commit in 0..commits {
+            let before = io.written();
+            engine.commit(batch(commit), false).expect("commit");
+            most = most.max(io.written() - before);
+        }
+        eprintln!("SLICE {commits} commits: at most {most} bytes written by one commit");
+        assert!(
+            most <= BOUND,
+            "{commits} commits: one commit wrote {most} bytes"
+        );
+        worst.push(most);
+        // Twice the tiering bound, log3(folds) + 2, for the outputs of merges under way.
+        let folds = commits as usize * 4 * KIB / (64 * KIB);
+        let bound = 2 * (folds.ilog(3) as usize + 2);
+        let segments = segments(&io);
+        eprintln!("SLICE {commits} commits: {segments} segment files, bound {bound}");
+        assert!(
+            segments <= bound,
+            "{commits} commits: sliced merges alone left {segments} segment files"
+        );
+        engine.checkpoint().expect("checkpoint");
+        assert_eq!(content(&engine).len(), commits as usize * 4);
+        let files = engine.files().expect("files").len();
+        assert!(
+            files <= 12,
+            "{commits} commits left {files} files after a checkpoint"
+        );
+    }
+    assert!(
+        worst[1] * 4 <= worst[0] * 5,
+        "the most one commit wrote grew from {} to {} bytes with a store ten times larger",
+        worst[0],
+        worst[1]
+    );
+}
+
+#[test]
+fn every_cut_inside_sliced_merges_reopens_to_a_fenced_commit_prefix() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+    let mut states = vec![BTreeMap::new()];
+    let mut marks = vec![(io.operations(), 0)];
+    for commit in 0..160 {
+        let durable = commit % 16 == 15;
+        engine.commit(batch(commit), durable).expect("commit");
+        states.push(content(&engine));
+        let fenced = if durable {
+            states.len() - 1
+        } else {
+            marks.last().map_or(0, |mark| mark.1)
+        };
+        marks.push((io.operations(), fenced));
+    }
+    for at in (0..=io.operations()).step_by(7) {
+        let fenced = marks
+            .iter()
+            .filter(|mark| mark.0 <= at)
+            .map(|mark| mark.1)
+            .max()
+            .unwrap_or(0);
+        for cut in [Cut::None, Cut::All, Cut::Lost(0), Cut::Torn(1)] {
+            let image = Arc::new(io.image(at, |_, _| cut));
+            let reopened = Engine::open_with(image as _, "store", options())
+                .unwrap_or_else(|error| panic!("reopen after {at} operations: {error}"));
+            let found = content(&reopened);
+            let prefix = states
+                .iter()
+                .rposition(|state| *state == found)
+                .unwrap_or_else(|| panic!("after {at} operations the image is no commit prefix"));
+            assert!(
+                prefix >= fenced,
+                "after {at} operations the image holds {prefix} commits, {fenced} were fenced"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_small_commit_pays_merge_work_in_proportion_to_its_bytes() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+    let mut most = 0;
+    for commit in 0..400 {
+        engine.commit(batch(commit), false).expect("commit");
+        if commit % 10 != 9 {
+            continue;
+        }
+        let backlog = engine.backlog().expect("backlog");
+        let (read, written) = (io.read(), io.written());
+        for row in 0..20u32 {
+            let mut small = Batch::new();
+            small.write(
+                format!("small{commit:04}{row:04}").into_bytes(),
+                vec![b's'; 48],
+            );
+            engine.commit(small, false).expect("commit");
+        }
+        // A window whose commits fold the log pays the fold, which the gate above bounds.
+        if engine.backlog().expect("backlog") < backlog {
+            continue;
+        }
+        most = most.max(io.read() - read + io.written() - written);
+    }
+    eprintln!("SLICE 20 small commits: at most {most} bytes read and written");
+    assert!(
+        most <= 64 * KIB,
+        "20 commits of 57 bytes each read and wrote {most} bytes"
+    );
+}
+
+#[test]
+fn steps_finish_every_merge_under_way_and_then_answer_none_remains() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+    let mut commits = 0;
+    while io.names().len() <= engine.files().expect("files").len() {
+        engine.commit(batch(commits), false).expect("commit");
+        commits += 1;
+        assert!(commits < 400, "no merge was under way while committing");
+    }
+    let before = io.written();
+    let mut steps = 0;
+    while engine.step(16 * KIB).expect("step") {
+        steps += 1;
+        assert!(steps < 10_000, "steps never finished the merges");
+    }
+    assert!(io.written() > before, "the steps wrote no merge");
+    assert!(!engine.step(16 * KIB).expect("step"));
+    let after = io.written();
+    let mut small = Batch::new();
+    small.write(b"small".to_vec(), vec![b's'; 48]);
+    engine.commit(small, false).expect("commit");
+    assert!(
+        io.written() - after < KIB,
+        "a commit after every merge finished still merged"
+    );
+    assert_eq!(content(&engine).len(), commits as usize * 4 + 1);
+}
+
+#[test]
+fn close_leaves_only_the_files_the_engine_names() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options()).expect("open");
+    let mut commits = 0;
+    while io.names().len() <= engine.files().expect("files").len() {
+        engine.commit(batch(commits), false).expect("commit");
+        commits += 1;
+        assert!(commits < 400, "no merge was under way while committing");
+    }
+    engine.close().expect("close");
+    let mut named = engine.files().expect("files");
+    let mut held = io.names();
+    named.sort();
+    held.sort();
+    assert_eq!(held, named, "close left a merge's output behind");
+}
+
+#[test]
+fn a_fold_past_the_file_bound_finishes_the_merges_first() {
+    let io = Arc::new(MemoryIo::new());
+    let options = Options {
+        files: 4,
+        ..options()
+    };
+    let engine = Engine::open_with(Arc::clone(&io) as _, "store", options).expect("open");
+    let mut most = 0;
+    for commit in 0..400 {
+        engine.commit(batch(commit), false).expect("commit");
+        most = most.max(io.names().len());
+    }
+    assert!(
+        most <= 4 + 4,
+        "{most} files with a bound of four segments and merges"
+    );
+    assert_eq!(content(&engine).len(), 1_600);
+}

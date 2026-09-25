@@ -3,7 +3,7 @@
 use std::ops::Bound;
 use std::sync::Arc;
 
-use lsm::{Batch, Engine, MemoryIo, Order};
+use lsm::{Batch, Engine, MemoryIo, Options, Order};
 
 fn key(index: u32) -> Vec<u8> {
     format!("k{:08x}", index.wrapping_mul(2_654_435_761)).into_bytes()
@@ -102,5 +102,92 @@ fn reads_and_scans_of_small_recent_values_read_no_file() {
             .expect("read")
             .map(|value| value.len()),
         Some(4_096)
+    );
+}
+
+#[test]
+fn a_short_scan_reads_about_the_blocks_it_returns_at_any_size() {
+    let mut per = Vec::new();
+    for rows in [8_000u32, 80_000] {
+        let (io, engine) = store(rows, 48);
+        let segments = engine
+            .files()
+            .expect("files")
+            .iter()
+            .filter(|name| name.contains("segment"))
+            .count();
+        let middle = key(rows / 2);
+        let before = io.read();
+        let found = engine
+            .scan(Bound::Included(&middle), Bound::Unbounded, Order::Asc, 10)
+            .expect("scan");
+        assert_eq!(found.len(), 10);
+        let later = key(rows / 3);
+        let descending = engine
+            .scan(Bound::Unbounded, Bound::Included(&later), Order::Desc, 10)
+            .expect("scan");
+        assert_eq!(descending.len(), 10);
+        let read = (io.read() - before) / 2;
+        eprintln!("SCAN 10 rows of {rows}: {read} bytes read a scan over {segments} segments");
+        assert!(
+            read <= segments.max(1) * 2 * 4_096 + 4_096,
+            "{rows} rows: a 10-row scan read {read} bytes over {segments} segments"
+        );
+        per.push(read);
+    }
+    assert!(
+        per[1] <= per[0] * 2 + 8_192,
+        "a 10-row scan grew with the store: {per:?}"
+    );
+}
+
+#[test]
+fn a_full_descending_scan_reads_runs_of_blocks_per_call_at_any_size() {
+    for rows in [8_000, 80_000] {
+        let (io, engine) = store(rows, 48);
+        let blocks = rows as usize * 64 / 4_096;
+        let before = io.reads();
+        let found = engine
+            .scan(Bound::Unbounded, Bound::Unbounded, Order::Desc, usize::MAX)
+            .expect("scan");
+        assert_eq!(found.len(), rows as usize);
+        assert!(found.windows(2).all(|pair| pair[0].0 > pair[1].0));
+        let reads = io.reads() - before;
+        eprintln!("SCAN {rows} rows descending: {reads} reads for about {blocks} blocks");
+        assert!(
+            reads * 8 <= blocks,
+            "{rows} rows: a descending scan read {reads} times for about {blocks} blocks"
+        );
+    }
+}
+
+#[test]
+fn the_cache_holds_at_most_its_budget_of_decoded_blocks() {
+    let io = Arc::new(MemoryIo::new());
+    let budget = 256 * 1_024;
+    let engine = Engine::open_with(
+        Arc::clone(&io) as _,
+        "store",
+        Options {
+            cache: budget,
+            ..Options::default()
+        },
+    )
+    .expect("open");
+    let mut batch = Batch::new();
+    for index in 0..40_000 {
+        batch.write(key(index), vec![b'v'; 48]);
+    }
+    engine.commit(batch, false).expect("commit");
+    engine.checkpoint().expect("checkpoint");
+    for index in (0..40_000).step_by(97) {
+        engine.read(&key(index)).expect("read");
+    }
+    let cached = engine.memory().expect("memory").cache;
+    eprintln!("SCAN cache after 413 point reads: {cached} bytes of {budget}");
+    assert!(cached > budget / 2, "the cache holds only {cached} bytes");
+    assert!(
+        cached <= budget,
+        "the cache holds {cached} bytes past {budget}"
     );
 }

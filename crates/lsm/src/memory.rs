@@ -20,6 +20,7 @@ struct Journal {
     /// Writes and truncates left before every later one fails; `None` never fails.
     writes: Option<usize>,
     reads: usize,
+    read: usize,
     written: usize,
 }
 
@@ -107,6 +108,12 @@ impl MemoryIo {
     #[must_use]
     pub fn reads(&self) -> usize {
         lock(&self.inner).reads
+    }
+
+    /// Bytes read so far.
+    #[must_use]
+    pub fn read(&self) -> usize {
+        lock(&self.inner).read
     }
 
     /// Bytes written so far.
@@ -223,6 +230,7 @@ impl MemoryIo {
                 syncs: None,
                 writes: None,
                 reads: 0,
+                read: 0,
                 written: 0,
             })),
         }
@@ -327,6 +335,7 @@ impl File for MemoryFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         let mut journal = lock(&self.journal);
         journal.reads += 1;
+        journal.read += buffer.len();
         let bytes = journal
             .files
             .get(&self.name)

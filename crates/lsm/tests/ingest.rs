@@ -113,3 +113,33 @@ fn every_cut_inside_an_ingest_reopens_to_the_store_before_or_after_it() {
         }
     }
 }
+
+#[test]
+fn an_ingest_survives_a_reopen_and_later_folds() {
+    let io = Arc::new(MemoryIo::new());
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("open");
+    let mut before = Batch::new();
+    before.write(key(0), b"old".to_vec());
+    engine.commit(before, true).expect("commit");
+    engine.checkpoint().expect("checkpoint");
+    engine
+        .ingest((0..100).map(|index| (key(index), b"ingested".to_vec())))
+        .expect("ingest");
+    drop(engine);
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
+    assert_eq!(
+        engine.read(&key(0)).expect("read"),
+        Some(b"ingested".to_vec())
+    );
+    let mut after = Batch::new();
+    after.write(key(200), b"later".to_vec());
+    engine.commit(after, true).expect("commit");
+    engine.checkpoint().expect("checkpoint");
+    drop(engine);
+    let engine = Engine::open(Arc::clone(&io) as _, "store").expect("reopen");
+    assert_eq!(content(&engine).len(), 101);
+    assert_eq!(
+        engine.read(&key(0)).expect("read"),
+        Some(b"ingested".to_vec())
+    );
+}

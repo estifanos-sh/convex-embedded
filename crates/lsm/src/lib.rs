@@ -23,7 +23,7 @@ mod segment;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
-pub use engine::{Batch, Engine, Memory, Order, Row, Transaction};
+pub use engine::{Batch, Engine, Memory, Options, Order, Row, Transaction};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;
