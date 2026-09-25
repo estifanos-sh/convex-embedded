@@ -6,6 +6,7 @@ const ID: &str = "id";
 const IDENTITY_KEY: &str = "identity_key";
 const CREATION_TIME: &str = "creation_time_ms";
 const DATA: &str = "data";
+const BY_CREATION_TIME: &str = "by_creation_time";
 
 pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 
@@ -418,10 +419,17 @@ pub(crate) fn doc_watermark(table: &str) -> String {
     )
 }
 
-/// `FROM <table>` pinned to the scan's index when one is named.
+/// `FROM <table>` pinned to the scan's index when one is named, else to the creation-order index
+/// when the table declares it: a default-order scan resumed past a cursor otherwise sorts the whole
+/// partition for every page.
 fn from_clause(spec_index: Option<&str>, table: &TableDef) -> Result<String, StorageError> {
     let doc = quoted(&doc_table(&table.name));
-    match spec_index {
+    let creation = table
+        .indexes
+        .iter()
+        .any(|index| index.name == BY_CREATION_TIME)
+        .then_some(BY_CREATION_TIME);
+    match spec_index.or(creation) {
         None => Ok(doc),
         Some(index) => {
             Ident::decode(index)?;

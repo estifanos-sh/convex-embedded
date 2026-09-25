@@ -13,6 +13,8 @@ mod memory;
 mod paged;
 #[path = "cost/pull.rs"]
 mod pull;
+#[path = "cost/scan.rs"]
+mod scan;
 #[path = "cost/sequence.rs"]
 mod sequence;
 #[path = "cost/stress.rs"]
