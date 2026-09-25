@@ -2,14 +2,21 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::cache::Cache;
 use crate::frame::{Entry, Source};
 use crate::log::Log;
 use crate::manifest::{Manifest, Slots};
 use crate::segment::{Hit, Segment};
 use crate::{Error, Io};
 
-/// Segments a checkpoint lets accumulate before it merges them all into one.
+/// Segments of about one size a checkpoint lets accumulate before it merges them into one.
 const FAN_IN: usize = 4;
+/// How much larger than the smallest segment of a run the largest may be and still merge with it.
+const TIER: u64 = 4;
+/// Log bytes past which a commit folds the log into a segment, bounding replay and the memtable.
+const BACKLOG: u64 = 8 * 1024 * 1024;
+/// Bytes of decoded segment blocks the engine keeps.
+const CACHE: usize = 32 * 1024 * 1024;
 
 /// A live key and its value.
 pub type Row = (Vec<u8>, Vec<u8>);
@@ -49,6 +56,7 @@ pub enum Order {
 pub struct Engine {
     io: Arc<dyn Io>,
     name: String,
+    cache: Arc<Cache>,
     state: Mutex<State>,
 }
 
@@ -67,10 +75,11 @@ impl Engine {
     /// prefix of its log.
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
         let (slots, manifest) = Slots::open(io.as_ref(), name)?;
+        let cache = Arc::new(Cache::new(CACHE));
         let segments = manifest
             .segments
             .iter()
-            .map(|id| Segment::open(io.as_ref(), name, *id))
+            .map(|id| Segment::open(io.as_ref(), name, *id, &cache))
             .collect::<Result<Vec<_>, _>>()?;
         let (log, frames) = Log::open(
             io.as_ref(),
@@ -83,6 +92,7 @@ impl Engine {
         }
         Ok(Self {
             name: name.to_owned(),
+            cache,
             state: Mutex::new(State {
                 memtable,
                 segments,
@@ -167,6 +177,13 @@ impl Engine {
             return Err(error);
         }
         state.memtable.extend(batch.entries);
+        if state.log.size() > BACKLOG {
+            let folded = self.fold(&mut state);
+            if folded == Err(Error::Indeterminate) {
+                state.ended = true;
+            }
+            folded?;
+        }
         Ok(())
     }
 
@@ -206,43 +223,17 @@ impl Engine {
     fn fold(&self, state: &mut State) -> Result<(), Error> {
         let io = self.io.as_ref();
         state.log.sync()?;
-        let id = state
-            .manifest
-            .segments
-            .iter()
-            .max()
-            .map_or(1, |newest| newest + 1);
-        let merging = state.segments.len() + 1 >= FAN_IN;
-        let segment = if merging {
-            let memtable = state
+        let id = Self::next_segment(&state.manifest);
+        let segment = Segment::write(
+            io,
+            &self.name,
+            id,
+            &self.cache,
+            state
                 .memtable
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), value.clone())));
-            let mut sources: Vec<Source<'_>> = vec![Box::new(memtable)];
-            sources.extend(
-                state
-                    .segments
-                    .iter()
-                    .map(|segment| segment.range(Bound::Unbounded, Bound::Unbounded, false)),
-            );
-            let merged = Merge::new(sources, false).collect::<Result<Vec<_>, _>>()?;
-            Segment::write(
-                io,
-                &self.name,
-                id,
-                merged.into_iter().filter(|(_, value)| value.is_some()),
-            )?
-        } else {
-            Segment::write(
-                io,
-                &self.name,
-                id,
-                state
-                    .memtable
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            )?
-        };
+                .map(|(key, value)| (key.clone(), value.clone())),
+        )?;
         let generation = state.manifest.generation + 1;
         let log_name = Log::name(&self.name, generation);
         // A crash after an earlier fold wrote this generation but before it published leaves the
@@ -254,29 +245,74 @@ impl Engine {
             version: state.manifest.version + 1,
             generation,
             first: state.log.next(),
-            segments: if merging {
-                vec![id]
-            } else {
-                std::iter::once(id)
-                    .chain(state.manifest.segments.iter().copied())
-                    .collect()
-            },
+            segments: std::iter::once(id)
+                .chain(state.manifest.segments.iter().copied())
+                .collect(),
         };
         state.slots.publish(&next)?;
         let (log, _) = Log::open(io, &log_name, next.first)?;
         let retired = std::mem::replace(&mut state.manifest, next);
         state.log = log;
         state.memtable.clear();
-        if merging {
-            state.segments = vec![segment];
-        } else {
-            state.segments.insert(0, segment);
-        }
+        state.segments.insert(0, segment);
         io.delete(&Log::name(&self.name, retired.generation))?;
-        for old in retired.segments {
-            if !state.manifest.segments.contains(&old) {
-                io.delete(&Segment::name(&self.name, old))?;
-            }
+        while let Some(run) = Self::tier(&state.segments) {
+            self.merge(state, run)?;
+        }
+        Ok(())
+    }
+
+    fn next_segment(manifest: &Manifest) -> u64 {
+        manifest
+            .segments
+            .iter()
+            .max()
+            .map_or(1, |newest| newest + 1)
+    }
+
+    /// The newest run of `FAN_IN` adjacent segments of about one size, if there is one.
+    fn tier(segments: &[Segment]) -> Option<std::ops::Range<usize>> {
+        (0..=segments.len().checked_sub(FAN_IN)?).find_map(|start| {
+            let run = &segments[start..start + FAN_IN];
+            let smallest = run.iter().map(|segment| segment.size).min()?;
+            let largest = run.iter().map(|segment| segment.size).max()?;
+            (largest <= smallest.saturating_mul(TIER)).then_some(start..start + FAN_IN)
+        })
+    }
+
+    /// Merges a run of segments into one in their place; a run that reaches the oldest segment
+    /// drops the deletions, which nothing older can hold a value under.
+    fn merge(&self, state: &mut State, run: std::ops::Range<usize>) -> Result<(), Error> {
+        let io = self.io.as_ref();
+        let id = Self::next_segment(&state.manifest);
+        let oldest = run.end == state.segments.len();
+        let sources: Vec<Source<'_>> = state.segments[run.clone()]
+            .iter()
+            .map(|segment| segment.range(Bound::Unbounded, Bound::Unbounded, false))
+            .collect();
+        let merged = Merge::new(sources, false).collect::<Result<Vec<_>, _>>()?;
+        let segment = Segment::write(
+            io,
+            &self.name,
+            id,
+            &self.cache,
+            merged
+                .into_iter()
+                .filter(|(_, value)| !oldest || value.is_some()),
+        )?;
+        let mut segments = state.manifest.segments.clone();
+        segments.splice(run.clone(), std::iter::once(id));
+        let next = Manifest {
+            version: state.manifest.version + 1,
+            generation: state.manifest.generation,
+            first: state.manifest.first,
+            segments,
+        };
+        state.slots.publish(&next)?;
+        state.manifest = next;
+        for replaced in state.segments.splice(run, std::iter::once(segment)) {
+            io.delete(&Segment::name(&self.name, replaced.id))?;
+            self.cache.delete(replaced.id);
         }
         Ok(())
     }

@@ -3,18 +3,16 @@
 //! an index of every block's first key and place; then a footer
 //! `[index offset u64][index length u32][index crc32c u32][magic u32]`.
 
-use std::collections::HashMap;
 use std::ops::Bound;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
+use crate::cache::Cache;
 use crate::frame::{length, take, Entry, Source};
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
 const FOOTER: usize = 20;
 const MAGIC: u32 = 0x4c53_4d31;
-/// Blocks a segment keeps decoded; past it, the oldest decoded block is dropped.
-const CACHE: usize = 4096;
 
 /// A key a segment holds: its value, or its deletion.
 pub(crate) enum Hit {
@@ -23,9 +21,12 @@ pub(crate) enum Hit {
 }
 
 pub(crate) struct Segment {
+    pub(crate) id: u64,
     file: Arc<dyn File>,
     index: Vec<Place>,
-    cache: Mutex<Cache>,
+    cache: Arc<Cache>,
+    /// Bytes the file holds.
+    pub(crate) size: u64,
 }
 
 struct Writer<'a> {
@@ -82,7 +83,7 @@ impl Writer<'_> {
 }
 
 /// One block's bytes and where each entry's key and value sit in them.
-struct Block {
+pub(crate) struct Block {
     bytes: Vec<u8>,
     slots: Vec<Slot>,
 }
@@ -136,6 +137,11 @@ impl Block {
         self.slots.len()
     }
 
+    /// The bytes a decoded block holds, as the cache counts them.
+    pub(crate) fn size(&self) -> usize {
+        self.bytes.len() + self.slots.len() * std::mem::size_of::<Slot>()
+    }
+
     fn key(&self, at: usize) -> &[u8] {
         let (start, size) = self.slots[at].key;
         &self.bytes[start as usize..(start + size) as usize]
@@ -167,12 +173,6 @@ struct Place {
     size: u32,
 }
 
-#[derive(Default)]
-struct Cache {
-    blocks: HashMap<usize, Arc<Block>>,
-    order: std::collections::VecDeque<usize>,
-}
-
 impl Segment {
     pub(crate) fn name(base: &str, id: u64) -> String {
         format!("{base}.segment.{id}")
@@ -183,6 +183,7 @@ impl Segment {
         io: &dyn Io,
         base: &str,
         id: u64,
+        cache: &Arc<Cache>,
         entries: impl Iterator<Item = Entry>,
     ) -> Result<Self, Error> {
         let file = io.open(&Self::name(base, id))?;
@@ -217,13 +218,20 @@ impl Segment {
         let index = writer.finish()?;
         file.sync().map_err(|_| Error::Indeterminate)?;
         Ok(Self {
+            id,
+            size: file.size()?,
             file,
             index,
-            cache: Mutex::default(),
+            cache: Arc::clone(cache),
         })
     }
 
-    pub(crate) fn open(io: &dyn Io, base: &str, id: u64) -> Result<Self, Error> {
+    pub(crate) fn open(
+        io: &dyn Io,
+        base: &str,
+        id: u64,
+        cache: &Arc<Cache>,
+    ) -> Result<Self, Error> {
         let name = Self::name(base, id);
         if !io.has(&name)? {
             return Err(Error::corrupt("segment", format!("{name} is missing")));
@@ -278,9 +286,11 @@ impl Segment {
             rest = next;
         }
         Ok(Self {
+            id,
+            size,
             file,
             index,
-            cache: Mutex::default(),
+            cache: Arc::clone(cache),
         })
     }
 
@@ -305,24 +315,14 @@ impl Segment {
     }
 
     fn block(&self, number: usize) -> Result<Arc<Block>, Error> {
-        {
-            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(block) = cache.blocks.get(&number) {
-                return Ok(Arc::clone(block));
-            }
+        if let Some(block) = self.cache.read(self.id, number) {
+            return Ok(block);
         }
         let place = &self.index[number];
         let mut bytes = vec![0; place.size as usize];
         self.file.read(place.at, &mut bytes)?;
         let block = Arc::new(Block::decode(bytes)?);
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if cache.order.len() >= CACHE {
-            if let Some(oldest) = cache.order.pop_front() {
-                cache.blocks.remove(&oldest);
-            }
-        }
-        cache.order.push_back(number);
-        cache.blocks.insert(number, Arc::clone(&block));
+        self.cache.write(self.id, number, &block);
         Ok(block)
     }
 

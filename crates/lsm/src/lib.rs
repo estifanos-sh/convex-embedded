@@ -6,6 +6,7 @@
 //! deletes what the old manifest named. Recovery reads the newest valid manifest slot and replays
 //! the checksum-valid prefix of its log.
 
+mod cache;
 mod engine;
 mod error;
 mod frame;
