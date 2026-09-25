@@ -390,11 +390,9 @@ export class Commit {
     found: Field | null,
     following: ReadonlySet<string>,
   ): Promise<{ fold: boolean; field: Field }> {
-    if (
-      effect.effectId.length === 0 ||
-      effect.payload.byteLength === 0 ||
-      effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES
-    ) {
+    // Empty bytes are an update with no frame: `truncated`, as every other ingest path answers.
+    if (effect.payload.byteLength === 0) throw this.#inadmissible("truncated");
+    if (effect.effectId.length === 0 || effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES) {
       throw new Error(`merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`);
     }
     if (effect.hash !== (await bytesHash(effect.payload))) {

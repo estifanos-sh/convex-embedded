@@ -525,9 +525,25 @@ impl MergeField {
         if checkpoint.frames().is_empty() {
             return Ok(());
         }
-        for frame in checkpoint.frames() {
-            let group = decode_group(frame).map_err(|error| codec(&error))?;
-            merge::checkpoint::verify_context_root(&group).map_err(StorageError::Inadmissible)?;
+        let groups = checkpoint
+            .frames()
+            .iter()
+            .map(|frame| decode_group(frame).map_err(|error| codec(&error)))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The root is judged where `admit_frame` would reach it, so every path agrees on the code:
+        // epoch, then field, then a held identity, and only then the context.
+        if groups.windows(2).any(|pair| pair[0].epoch != pair[1].epoch) {
+            return Err(StorageError::Inadmissible(Refusal::ForeignEpoch));
+        }
+        for (group, frame) in groups.iter().zip(checkpoint.frames()) {
+            self.validate_epoch(group)?;
+            if group.lineage != self.lineage {
+                return Err(StorageError::Inadmissible(Refusal::ForeignField));
+            }
+            if !self.held_frame_matches(&group.id, frame)? {
+                merge::checkpoint::verify_context_root(group)
+                    .map_err(StorageError::Inadmissible)?;
+            }
         }
         self.admit_update(kind, bytes, true)
     }

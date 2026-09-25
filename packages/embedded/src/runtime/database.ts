@@ -687,7 +687,6 @@ export class Writer<DM extends GenericDataModel>
     const current = await this.read(table, id, "none", false);
     if (!current) throw new Error(`field.merge: document not found: ${id}`);
     const bytes = new Uint8Array(change.update);
-    if (bytes.byteLength === 0) throw new Error(`field.merge: update must not be empty`);
     const update = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     const paged = pagedMerge(def, field);
     // An undisclosed field with a manifest never renders here: its seed is ignored once the field
