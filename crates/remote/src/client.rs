@@ -16,9 +16,11 @@ use crate::{
 
 /// The native replication client: the resident actor on a thread of its own, addressed through
 /// its command handle. The thread is joined once, by whichever caller first finds it finished.
+/// Its runtime is the only one: a synchronous host waits on it through `block_on`.
 #[derive(Clone)]
 pub struct RemoteClient {
     handle: RemoteHandle,
+    runtime: tokio::runtime::Handle,
     actor: Arc<Mutex<Option<JoinHandle<RemoteResult<()>>>>>,
 }
 
@@ -44,13 +46,14 @@ impl RemoteClient {
             uploader,
         );
         let handle = driver.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| RemoteError::Join(error.to_string()))?;
+        let shared = runtime.handle().clone();
         let actor = std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|error| RemoteError::Join(error.to_string()))?;
                 let result = runtime.block_on(driver.run(observe));
                 exit(result.as_ref().err().map(ToString::to_string));
                 result
@@ -58,8 +61,15 @@ impl RemoteClient {
             .map_err(|error| RemoteError::Join(error.to_string()))?;
         Ok(Self {
             handle,
+            runtime: shared,
             actor: Arc::new(Mutex::new(Some(actor))),
         })
+    }
+
+    /// Run `future` to completion on the actor's runtime from a thread outside it, for a host
+    /// whose bridge calls are synchronous. The actor thread drives the I/O; the caller only waits.
+    pub fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        self.runtime.block_on(future)
     }
 
     pub async fn close(&self) -> RemoteResult<()> {

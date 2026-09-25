@@ -18,8 +18,6 @@ use tokio::sync::oneshot;
 
 use crate::{host::Job, BridgeError, BridgeResult};
 
-const EVENT_CAPACITY: usize = 64;
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StartOptions {
@@ -73,13 +71,6 @@ impl RemoteEvents {
                 let (tx, rx) = oneshot::channel();
                 {
                     let mut state = lock(&events.inner.state);
-                    while state.events.len() >= EVENT_CAPACITY && !state.closed {
-                        state = events
-                            .inner
-                            .changed
-                            .wait(state)
-                            .unwrap_or_else(PoisonError::into_inner);
-                    }
                     if state.closed {
                         return Err(anyhow::anyhow!("mobile remote is closed"));
                     }
@@ -118,15 +109,11 @@ impl RemoteEvents {
         });
     }
 
+    /// Queue an event for the device. The actor calls this from inside its runtime, so it never
+    /// waits: a full queue would park the actor thread and stall its sockets. The queue is
+    /// unbounded like Node's non-blocking callback queue, and the device drains it in batches.
     fn push(&self, event: serde_json::Value) {
         let mut state = lock(&self.inner.state);
-        while state.events.len() >= EVENT_CAPACITY && !state.closed {
-            state = self
-                .inner
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
         if state.closed {
             return;
         }
@@ -143,9 +130,7 @@ impl RemoteEvents {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        let events = state.events.drain(..).collect();
-        self.inner.changed.notify_all();
-        events
+        state.events.drain(..).collect()
     }
 
     pub(crate) fn auth_write(
@@ -226,35 +211,31 @@ impl RemoteHost {
     }
 
     pub(crate) fn pull(&self) -> BridgeResult<serde_json::Value> {
-        block_on(self.client.pull()).map(|tick| serde_json::json!(tick))
+        self.client
+            .block_on(self.client.pull())
+            .map(|tick| serde_json::json!(tick))
+            .map_err(remote_error)
     }
 
     pub(crate) fn identity(&self) -> BridgeResult<String> {
-        block_on(self.client.identity())
+        self.client
+            .block_on(self.client.identity())
+            .map_err(remote_error)
     }
 
     pub(crate) fn scope_write(&self, json: &str) -> BridgeResult<()> {
         let scope = RemoteScope::decode(json).map_err(remote_error)?;
-        block_on(self.client.scope_write(scope))
+        self.client
+            .block_on(self.client.scope_write(scope))
+            .map_err(remote_error)
     }
 
     pub(crate) fn close(self) -> BridgeResult<()> {
         self.events.cancel();
-        block_on(self.client.close())
+        self.client
+            .block_on(self.client.close())
+            .map_err(remote_error)
     }
-}
-
-fn block_on<T>(
-    future: impl std::future::Future<Output = remote::RemoteResult<T>>,
-) -> BridgeResult<T> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| {
-            BridgeError::Host(format!("failed to create mobile remote runtime: {error}"))
-        })?
-        .block_on(future)
-        .map_err(remote_error)
 }
 
 fn remote_error(error: remote::RemoteError) -> BridgeError {
@@ -540,6 +521,27 @@ mod tests {
 
         assert!(error.to_string().contains("closed"));
         assert!(events.next().is_empty());
+    }
+
+    #[test]
+    fn an_undrained_event_queue_never_blocks_the_actor() {
+        let events = super::RemoteEvents::new();
+        let producer = events.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            for sent in 0..1_000 {
+                producer.notify(&remote::RemoteTick {
+                    sent,
+                    ..remote::RemoteTick::default()
+                });
+            }
+            done.send(()).ok();
+        });
+
+        finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("pushing events nobody drains must not block the actor");
+        assert_eq!(events.next().len(), 1_000);
     }
 
     #[test]
