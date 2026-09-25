@@ -21,6 +21,37 @@ pub(crate) enum Op {
     Range(Vec<u8>, Vec<u8>),
 }
 
+/// Where one value sits in the log: its offset and length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) at: u64,
+    pub(crate) len: u32,
+}
+
+/// Where each write's value sits in the frame that encodes `ops`, relative to the frame's start;
+/// `None` for an operation that holds no value.
+pub(crate) fn places(ops: &[Op]) -> impl Iterator<Item = Option<(usize, u32)>> + '_ {
+    let mut at = HEADER;
+    ops.iter().map(move |op| {
+        at += 5;
+        match op {
+            Op::Write(key, value) => {
+                let place = (at + key.len() + 4, length(value.len()));
+                at += key.len() + 4 + value.len();
+                Some(place)
+            }
+            Op::Range(lower, upper) => {
+                at += lower.len() + 4 + upper.len();
+                None
+            }
+            Op::Delete(key) => {
+                at += key.len();
+                None
+            }
+        }
+    })
+}
+
 /// Entries in key order, from one place the engine keeps them.
 pub(crate) type Source<'a> = Box<dyn Iterator<Item = Result<Entry, Error>> + 'a>;
 

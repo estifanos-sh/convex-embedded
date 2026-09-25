@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-use crate::frame::{Entry, Op};
+use crate::frame::Op;
 
 /// Deleted key ranges `[lower, upper)`, disjoint and coalesced.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -62,47 +62,53 @@ impl Ranges {
     }
 }
 
-/// Writes and deletions at one level of recency: the transaction overlay or the memtable. Every
-/// point entry is newer than any of the layer's ranges that covers it, since a range deletion
-/// drops the points it covers.
-#[derive(Default)]
-pub(crate) struct Layer {
-    pub(crate) points: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+/// Writes and deletions at one level of recency: the transaction overlay, which holds values, or
+/// the memtable, which holds where in the log each value sits. Every point entry is newer than any
+/// of the layer's ranges that covers it, since a range deletion drops the points it covers.
+pub(crate) struct Layer<V = Vec<u8>> {
+    pub(crate) points: BTreeMap<Vec<u8>, Option<V>>,
     pub(crate) ranges: Ranges,
 }
 
-impl Layer {
-    pub(crate) fn apply(&mut self, op: Op) {
-        match op {
-            Op::Write(key, value) => {
-                self.points.insert(key, Some(value));
-            }
-            Op::Delete(key) => {
-                self.points.insert(key, None);
-            }
-            Op::Range(lower, upper) => {
-                if lower >= upper {
-                    return;
-                }
-                let covered: Vec<Vec<u8>> = self
-                    .points
-                    .range::<[u8], _>((
-                        Bound::Included(lower.as_slice()),
-                        Bound::Excluded(upper.as_slice()),
-                    ))
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in covered {
-                    self.points.remove(&key);
-                }
-                self.ranges.insert(lower, upper);
-            }
+impl<V> Default for Layer<V> {
+    fn default() -> Self {
+        Self {
+            points: BTreeMap::new(),
+            ranges: Ranges::default(),
         }
+    }
+}
+
+impl<V: Clone> Layer<V> {
+    pub(crate) fn write(&mut self, key: Vec<u8>, value: V) {
+        self.points.insert(key, Some(value));
+    }
+
+    pub(crate) fn delete(&mut self, key: Vec<u8>) {
+        self.points.insert(key, None);
+    }
+
+    pub(crate) fn delete_range(&mut self, lower: Vec<u8>, upper: Vec<u8>) {
+        if lower >= upper {
+            return;
+        }
+        let covered: Vec<Vec<u8>> = self
+            .points
+            .range::<[u8], _>((
+                Bound::Included(lower.as_slice()),
+                Bound::Excluded(upper.as_slice()),
+            ))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in covered {
+            self.points.remove(&key);
+        }
+        self.ranges.insert(lower, upper);
     }
 
     /// What the layer holds for `key`: `Some(None)` when it deletes it, `None` when it says
     /// nothing.
-    pub(crate) fn read(&self, key: &[u8]) -> Option<Option<Vec<u8>>> {
+    pub(crate) fn read(&self, key: &[u8]) -> Option<Option<V>> {
         if let Some(value) = self.points.get(key) {
             return Some(value.clone());
         }
@@ -111,6 +117,34 @@ impl Layer {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.points.is_empty() && self.ranges.is_empty()
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.points.clear();
+        self.ranges = Ranges::default();
+    }
+
+    /// The bytes the layer's keys and ranges hold, with `value` bytes for each value.
+    pub(crate) fn bytes(&self, value: impl Fn(&V) -> usize) -> usize {
+        self.points
+            .iter()
+            .map(|(key, held)| key.len() + held.as_ref().map_or(0, &value))
+            .sum::<usize>()
+            + self
+                .ranges
+                .iter()
+                .map(|(lower, upper)| lower.len() + upper.len())
+                .sum::<usize>()
+    }
+}
+
+impl Layer {
+    pub(crate) fn apply(&mut self, op: Op) {
+        match op {
+            Op::Write(key, value) => self.write(key, value),
+            Op::Delete(key) => self.delete(key),
+            Op::Range(lower, upper) => self.delete_range(lower, upper),
+        }
     }
 
     /// The layer as operations that rebuild it: its ranges, then its points.
@@ -124,16 +158,5 @@ impl Layer {
                 None => Op::Delete(key),
             }))
             .collect()
-    }
-
-    pub(crate) fn entries(&self) -> impl Iterator<Item = Entry> + '_ {
-        self.points
-            .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.points.clear();
-        self.ranges = Ranges::default();
     }
 }

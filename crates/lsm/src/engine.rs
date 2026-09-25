@@ -3,7 +3,7 @@ use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
-use crate::frame::{Entry, Op, Source};
+use crate::frame::{Entry, Op, Place, Source};
 use crate::log::Log;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
@@ -44,6 +44,15 @@ impl Batch {
     }
 }
 
+/// Bytes the engine holds in memory: its memtable's keys and values, the decoded segment blocks
+/// it caches, and its segments' block indexes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Memory {
+    pub memtable: usize,
+    pub cache: usize,
+    pub indexes: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Asc,
@@ -58,7 +67,8 @@ pub struct Engine {
 }
 
 struct State {
-    memtable: Layer,
+    /// Where in the current log each key's newest value sits.
+    memtable: Layer<Place>,
     /// Newest first.
     segments: Vec<Segment>,
     log: Log,
@@ -78,15 +88,11 @@ impl Engine {
             .iter()
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache))
             .collect::<Result<Vec<_>, _>>()?;
-        let (log, frames) = Log::open(
+        let (log, memtable) = Log::open(
             io.as_ref(),
             &Log::name(name, manifest.generation),
             manifest.first,
         )?;
-        let mut memtable = Layer::default();
-        for op in frames.into_iter().flatten() {
-            memtable.apply(op);
-        }
         Ok(Self {
             name: name.to_owned(),
             cache,
@@ -112,8 +118,8 @@ impl Engine {
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         let state = self.state()?;
-        if let Some(value) = state.memtable.read(key) {
-            return Ok(value);
+        if let Some(place) = state.memtable.read(key) {
+            return place.map(|place| state.log.read(place)).transpose();
         }
         for segment in &state.segments {
             match segment.read(key)? {
@@ -150,7 +156,7 @@ impl Engine {
         let descending = order == Order::Desc;
         let mut sources = vec![
             Self::ordered(&overlay.points, lower, upper, descending),
-            Self::ordered(&state.memtable.points, lower, upper, descending),
+            Self::logged(&state.memtable.points, &state.log, lower, upper, descending),
         ];
         let mut ranges = vec![&overlay.ranges, &state.memtable.ranges];
         for segment in &state.segments {
@@ -167,6 +173,26 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// The memtable's entries within the bounds, each value read from the log.
+    fn logged<'a>(
+        entries: &'a BTreeMap<Vec<u8>, Option<Place>>,
+        log: &'a Log,
+        lower: Bound<&'a [u8]>,
+        upper: Bound<&'a [u8]>,
+        descending: bool,
+    ) -> Source<'a> {
+        let range = entries
+            .range::<[u8], _>((lower, upper))
+            .map(move |(key, place)| {
+                Ok((key.clone(), place.map(|place| log.read(place)).transpose()?))
+            });
+        if descending {
+            Box::new(range.rev())
+        } else {
+            Box::new(range)
+        }
     }
 
     fn ordered<'a>(
@@ -197,14 +223,12 @@ impl Engine {
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let mut state = self.state()?;
-        if let Err(error) = state.log.append(&batch.ops, durable) {
+        let State { log, memtable, .. } = &mut *state;
+        if let Err(error) = log.append(batch.ops, memtable, durable) {
             if error == Error::Indeterminate {
                 state.ended = true;
             }
             return Err(error);
-        }
-        for op in batch.ops {
-            state.memtable.apply(op);
         }
         if state.log.size() > BACKLOG {
             let folded = self.fold(&mut state);
@@ -224,6 +248,16 @@ impl Engine {
             state.ended = true;
         }
         synced
+    }
+
+    /// What the engine holds in memory.
+    pub fn memory(&self) -> Result<Memory, Error> {
+        let state = self.state()?;
+        Ok(Memory {
+            memtable: state.memtable.bytes(|_| std::mem::size_of::<Place>()),
+            cache: self.cache.bytes(),
+            indexes: state.segments.iter().map(Segment::index_bytes).sum(),
+        })
     }
 
     /// Bytes the current log holds: what a checkpoint would fold into a segment.
@@ -258,7 +292,12 @@ impl Engine {
             &self.name,
             id,
             &self.cache,
-            state.memtable.entries(),
+            state.memtable.points.iter().map(|(key, place)| {
+                Ok((
+                    key.clone(),
+                    place.map(|place| state.log.read(place)).transpose()?,
+                ))
+            }),
             state.memtable.ranges.clone(),
         )?;
         let generation = state.manifest.generation + 1;
@@ -325,7 +364,7 @@ impl Engine {
             .map(|segment| segment.range(Bound::Unbounded, Bound::Unbounded, false))
             .collect();
         let shadows = members.iter().map(|segment| &segment.ranges).collect();
-        let merged = Merge::new(sources, shadows, false).collect::<Result<Vec<_>, _>>()?;
+        let merged = Merge::new(sources, shadows, false);
         let mut ranges = Ranges::default();
         if !oldest {
             for segment in members {
@@ -337,9 +376,9 @@ impl Engine {
             &self.name,
             id,
             &self.cache,
-            merged
-                .into_iter()
-                .filter(|(_, value)| !oldest || value.is_some()),
+            merged.filter(|entry| {
+                !oldest || entry.as_ref().map_or(true, |(_, value)| value.is_some())
+            }),
             ranges,
         )?;
         let mut segments = state.manifest.segments.clone();

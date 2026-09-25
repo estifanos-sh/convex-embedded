@@ -50,6 +50,13 @@ impl Cache {
         }
     }
 
+    pub(crate) fn bytes(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bytes
+    }
+
     /// Drops every block of a segment the engine no longer keeps.
     pub(crate) fn delete(&self, segment: u64) {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);

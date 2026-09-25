@@ -196,7 +196,7 @@ impl Segment {
         base: &str,
         id: u64,
         cache: &Arc<Cache>,
-        entries: impl Iterator<Item = Entry>,
+        entries: impl Iterator<Item = Result<Entry, Error>>,
         ranges: Ranges,
     ) -> Result<Self, Error> {
         let file = io.open(&Self::name(base, id))?;
@@ -209,7 +209,8 @@ impl Segment {
         };
         let mut block = Vec::with_capacity(BLOCK + 1024);
         let mut first: Option<Vec<u8>> = None;
-        for (key, value) in entries {
+        for entry in entries {
+            let (key, value) = entry?;
             if first.is_none() {
                 first = Some(key.clone());
             }
@@ -321,6 +322,14 @@ impl Segment {
             ranges,
             cache: Arc::clone(cache),
         })
+    }
+
+    /// The bytes the segment's block index holds in memory.
+    pub(crate) fn index_bytes(&self) -> usize {
+        self.index
+            .iter()
+            .map(|place| place.first.len() + std::mem::size_of::<Place>())
+            .sum()
     }
 
     /// What the segment holds for `key`, if anything.
