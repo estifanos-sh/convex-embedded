@@ -409,7 +409,10 @@ mod generation_tests {
             "SELECT * FROM g7__embedded_mutations"
         );
         assert_eq!(
-            generation_sql("SELECT * FROM doc__issues INDEXED BY ix__issues__by_state", 7),
+            generation_sql(
+                "SELECT * FROM doc__issues INDEXED BY ix__issues__by_state",
+                7
+            ),
             "SELECT * FROM g7__doc__issues INDEXED BY g7__ix__issues__by_state"
         );
         assert_eq!(

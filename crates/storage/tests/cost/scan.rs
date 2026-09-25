@@ -43,7 +43,10 @@ fn seeded(rows: usize) -> EmbeddedStore {
     let path = storage::testkit::Scratch::path(&format!("default_scan_{rows}.db"));
     let store = EmbeddedStore::open(path.to_str().expect("path"), "", "").expect("open");
     store.setup(&schema()).expect("setup");
-    for chunk in (0..u32::try_from(rows).expect("rows")).collect::<Vec<_>>().chunks(1_000) {
+    for chunk in (0..u32::try_from(rows).expect("rows"))
+        .collect::<Vec<_>>()
+        .chunks(1_000)
+    {
         let writes = chunk
             .iter()
             .map(|row| DocWrite {

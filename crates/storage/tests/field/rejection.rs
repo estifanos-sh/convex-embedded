@@ -135,7 +135,7 @@ fn listing(store: &EmbeddedStore) -> Value {
     read(
         store,
         "operation.list",
-        json!({ "key": "title", "paginationOpts": { "numItems": 64, "cursor": null } }),
+        &json!({ "key": "title", "paginationOpts": { "numItems": 64, "cursor": null } }),
     )
 }
 
@@ -143,7 +143,7 @@ fn conflict(store: &EmbeddedStore) -> Value {
     read(
         store,
         "operation.list",
-        json!({ "key": "title", "maximal": true, "paginationOpts": { "numItems": 64, "cursor": null } }),
+        &json!({ "key": "title", "maximal": true, "paginationOpts": { "numItems": 64, "cursor": null } }),
     )
 }
 
@@ -151,11 +151,11 @@ fn replacers(store: &EmbeddedStore, id: &Value) -> Value {
     read(
         store,
         "operation.replacement.list",
-        json!({ "id": id, "paginationOpts": { "numItems": 64, "cursor": null } }),
+        &json!({ "id": id, "paginationOpts": { "numItems": 64, "cursor": null } }),
     )
 }
 
-fn read(store: &EmbeddedStore, method: &str, args: Value) -> Value {
+fn read(store: &EmbeddedStore, method: &str, args: &Value) -> Value {
     let request = MergeMaterializedReadRequest::from_json(
         &json!({
             "address": { "kind": "map", "ref": null },
@@ -202,7 +202,7 @@ fn a_rejected_groups_contributions_leave_every_listing() {
     assert_eq!(groups(&conflict(&store)), vec![refused.clone()]);
     assert_eq!(groups(&replacers(&store, &kept_id)), vec![refused]);
     assert_eq!(
-        read(&store, "operation.get", json!({ "id": refused_id }))["disposition"],
+        read(&store, "operation.get", &json!({ "id": refused_id }))["disposition"],
         "current"
     );
 
@@ -231,7 +231,7 @@ fn a_rejected_groups_contributions_leave_every_listing() {
     assert_eq!(after_conflict["total"], "1");
     assert_ne!(after_conflict["basis"], conflict_before);
     assert_eq!(
-        read(&store, "operation.get", json!({ "id": refused_id })),
+        read(&store, "operation.get", &json!({ "id": refused_id })),
         Value::Null
     );
     let links = replacers(&store, &kept_id);

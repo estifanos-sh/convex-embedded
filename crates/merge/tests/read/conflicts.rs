@@ -95,7 +95,6 @@ fn listing(materialized: Materialized<'_>, named: &Named) -> Option<Listing> {
 fn production(entry: &MaterializedContribution) -> merge::OperationId {
     entry
         .production_operation_id
-        .clone()
         .expect("an applied contribution has production bytes")
 }
 
@@ -180,27 +179,33 @@ fn lawful(engine: &Engine, named: &Named, pages: usize) {
         }
     }
     rendered(engine, named, current.first().copied());
+    concatenated(engine, named, pages);
+}
+
+/// Pages of `pages` entries concatenate to the whole listing, maximal or not.
+fn concatenated(engine: &Engine, named: &Named, pages: usize) {
+    let materialized = engine.materialized();
     for maximal_only in [false, true] {
         let (total, whole) = materialized
             .contributions(named.container(), named.name(), maximal_only, 0, usize::MAX)
             .expect("listed");
-        let mut paged = Vec::new();
-        while paged.len() < total {
+        let mut listed = Vec::new();
+        while listed.len() < total {
             let (again, page) = materialized
                 .contributions(
                     named.container(),
                     named.name(),
                     maximal_only,
-                    paged.len(),
+                    listed.len(),
                     pages,
                 )
                 .expect("listed");
             assert_eq!(again, total);
             assert!(!page.is_empty() && page.len() <= pages);
-            paged.extend(page);
+            listed.extend(page);
         }
         assert_eq!(
-            paged, whole,
+            listed, whole,
             "{named:?}: pages of {pages} concatenate to the listing"
         );
     }

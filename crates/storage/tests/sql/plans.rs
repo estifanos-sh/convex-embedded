@@ -220,7 +220,7 @@ fn no_document_index_duplicates_the_primary_key() {
     );
 }
 
-/// The store writes a document's data as serde_json already wrote it, so a column type that
+/// The store writes a document's data as `serde_json` already wrote it, so a column type that
 /// re-encodes it would parse and reserialise every row on every write.
 #[test]
 fn document_data_is_plain_text() {
@@ -232,7 +232,11 @@ fn document_data_is_plain_text() {
         .into_iter()
         .find(|row| row[1] == "data")
         .map(|row| row[2].clone());
-    assert_eq!(data.as_deref(), Some("TEXT"), "{table}.data is not plain text");
+    assert_eq!(
+        data.as_deref(),
+        Some("TEXT"),
+        "{table}.data is not plain text"
+    );
 }
 
 #[test]

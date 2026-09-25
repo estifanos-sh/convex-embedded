@@ -87,10 +87,8 @@ impl Engine {
                 }
                 Operation::MapAssign {
                     container_id, key, ..
-                } => {
-                    named.insert(ListedSlot::Key(container_id.clone(), key.clone()));
                 }
-                Operation::SequenceInsert {
+                | Operation::SequenceInsert {
                     container_id,
                     element_id: key,
                     ..

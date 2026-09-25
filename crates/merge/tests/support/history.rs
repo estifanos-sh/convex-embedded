@@ -51,12 +51,13 @@ pub(crate) fn settings(cases: u64) -> Settings {
 }
 
 /// A history drawn as a collection of steps, so the shrinker removes whole groups and edits.
-///
+type Drawn = (u8, u8, u8, u8, u8);
+
 /// Three groups that close a tree cycle by concurrency alone: the first publishes a tree (value
 /// 160) and places two nodes at its top, then two other authors who learned only it each move one
 /// node under the other. Authoring refuses a cycle its author can see, so free draws reach a
 /// concurrent one too rarely for the cycle law to be exercised.
-const CYCLE: [(u8, u8, &[(u8, u8, u8, u8, u8)]); 3] = [
+const CYCLE: [(u8, u8, &[Drawn]); 3] = [
     (0, 0, &[(0, 0, 0, 0, 160), (1, 0, 0, 0, 0), (1, 0, 0, 0, 8)]),
     (1, 0, &[(1, 1, 2, 0, 0)]),
     (2, 0, &[(1, 1, 1, 1, 0)]),
