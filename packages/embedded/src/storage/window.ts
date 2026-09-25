@@ -1,0 +1,155 @@
+import { base64 } from "../lib/base64";
+import { extractColEntries } from "../runtime/doc";
+import { encodeColKeys } from "./keys";
+import { pendingColumn } from "./types";
+import type { Bound, ColValue, StoredDoc, TableDef } from "./types";
+
+const CREATION_TIME_COLUMN = "creation_time_ms";
+
+const ID_COLUMN = "id";
+
+/** The store's own byte collation of one index value. */
+function encoded(value: ColValue): Uint8Array {
+  return encodeColKeys([["", value]]).subarray(8);
+}
+
+function compare(left: Uint8Array, right: Uint8Array): number {
+  for (const [index, byte] of left.entries()) {
+    const other = right[index];
+    if (other === undefined) break;
+    if (byte !== other) return byte - other;
+  }
+  return left.length - right.length;
+}
+
+function compareKeys(left: readonly Uint8Array[], right: readonly Uint8Array[]): number {
+  for (const [index, key] of left.entries()) {
+    const other = right[index];
+    if (other === undefined) break;
+    const difference = compare(key, other);
+    if (difference !== 0) return difference;
+  }
+  return 0;
+}
+
+function orderable(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function outside(bound: Bound, value: Uint8Array): boolean {
+  if (bound.kind === "eq") return compare(value, encoded(bound.value)) !== 0;
+  if (bound.lower !== undefined) {
+    const against = compare(value, encoded(bound.lower));
+    if (against < 0 || (against === 0 && bound.lowerInclusive === false)) return true;
+  }
+  if (bound.upper !== undefined) {
+    const against = compare(value, encoded(bound.upper));
+    if (against > 0 || (against === 0 && bound.upperInclusive === false)) return true;
+  }
+  return false;
+}
+
+/**
+ * A cached page's place in its index order, so a written row can be proven absent from it: a
+ * row outside the scan's bounds, or past the last row of a page that filled and closed.
+ */
+export class Window {
+  readonly last: Uint8Array[] | undefined;
+  /**
+   * The encoded value of a leading equality bound: a row whose first index column encodes to
+   * anything else is outside the window, so pages are reached by it without testing each.
+   */
+  readonly point: string | undefined;
+
+  private constructor(
+    readonly table: TableDef,
+    readonly columns: readonly string[],
+    readonly bounds: readonly Bound[],
+    readonly order: "asc" | "desc",
+    readonly closed: boolean,
+    last: StoredDoc | undefined,
+  ) {
+    this.last = last === undefined ? undefined : this.key(last);
+    const [first] = bounds;
+    this.point = first?.kind === "eq" ? base64(encoded(first.value)) : undefined;
+  }
+
+  /** The window of a page read by `index` within `bounds`, or `undefined` when none can be proven. */
+  static decode(
+    table: TableDef,
+    index: string | undefined,
+    bounds: readonly Bound[],
+    order: "asc" | "desc",
+    closed: boolean,
+    last: StoredDoc | undefined,
+  ): Window | undefined {
+    const columns = Window.columns(table, index);
+    if (!columns) return undefined;
+    if ((index === undefined && bounds.length > 0) || bounds.length > columns.length)
+      return undefined;
+    for (const [position, bound] of bounds.entries()) {
+      const edges = bound.kind === "eq" ? [bound.value] : [bound.lower, bound.upper];
+      if (edges.some((edge) => pendingColumn(edge))) return undefined;
+      if (
+        columns[position] === CREATION_TIME_COLUMN &&
+        !edges.every((edge) => edge === undefined || orderable(edge))
+      )
+        return undefined;
+    }
+    return new Window(table, columns, bounds, order, closed, last);
+  }
+
+  private static columns(table: TableDef, index: string | undefined): string[] | undefined {
+    if (table.columns.some(({ name }) => name === CREATION_TIME_COLUMN || name === ID_COLUMN))
+      return undefined;
+    if (index === undefined) return [CREATION_TIME_COLUMN];
+    const def = table.indexes.find((entry) => entry.name === index);
+    if (!def) return undefined;
+    if (!def.columns && def.fields.some((field) => field.startsWith("_"))) return undefined;
+    const columns = def.columns ?? def.fields;
+    if (columns.includes(ID_COLUMN)) return undefined;
+    return columns.includes(CREATION_TIME_COLUMN)
+      ? [...columns]
+      : [...columns, CREATION_TIME_COLUMN];
+  }
+
+  /** The encoded first column of `doc`, comparable with `point`; `undefined` when unknown. */
+  head(doc: StoredDoc): string | undefined {
+    const first = this.key(doc, 1)?.[0];
+    return first === undefined ? undefined : base64(first);
+  }
+
+  /** Whether `doc`, a row the page does not hold, provably cannot appear in it. */
+  misses(doc: StoredDoc): boolean {
+    const key = this.key(doc);
+    if (!key) return false;
+    for (const [index, bound] of this.bounds.entries()) {
+      const value = key[index];
+      if (value !== undefined && outside(bound, value)) return true;
+    }
+    if (!this.closed || !this.last) return false;
+    const against = compareKeys(key, this.last);
+    return this.order === "asc" ? against > 0 : against < 0;
+  }
+
+  private key(doc: StoredDoc, length = this.columns.length): Uint8Array[] | undefined {
+    let entries;
+    try {
+      entries = new Map(extractColEntries(this.table, doc));
+    } catch {
+      return undefined;
+    }
+    const key: Uint8Array[] = [];
+    for (const column of this.columns.slice(0, length)) {
+      if (column === CREATION_TIME_COLUMN) {
+        if (!orderable(doc._creationTime)) return undefined;
+        key.push(encoded(doc._creationTime));
+        continue;
+      }
+      const value = entries.get(column);
+      if (!entries.has(column) || pendingColumn(value)) return undefined;
+      key.push(encoded(value));
+    }
+    return key;
+  }
+}

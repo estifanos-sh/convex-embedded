@@ -1,19 +1,9 @@
 import { Value } from "../runtime/value";
 import type { Change } from "../runtime/change";
-import { extractColEntries } from "../runtime/doc";
 import { fieldValue } from "../schema/field";
-import { encodeColKeys } from "./keys";
-import { pendingColumn } from "./types";
-import type {
-  Bound,
-  ColValue,
-  CountSpec,
-  DocPage,
-  ReadSpec,
-  StoreSchema,
-  StoredDoc,
-  TableDef,
-} from "./types";
+import { PageIndex } from "./pages";
+import type { CountSpec, DocPage, ReadSpec, StoreSchema, StoredDoc } from "./types";
+import { Window } from "./window";
 
 type ReadCacheKind = "count" | "doc" | "page";
 
@@ -27,11 +17,7 @@ export interface ReadCacheStats {
 
 const READ_CACHE_LIMIT_BYTES = 64 * 1024 * 1024;
 
-const CREATION_TIME_COLUMN = "creation_time_ms";
-
-const ID_COLUMN = "id";
-
-interface CachedValue<T> {
+export interface CachedValue<T> {
   bytes: number;
   shareable: boolean;
   table: string;
@@ -40,19 +26,6 @@ interface CachedValue<T> {
 }
 
 type CacheLookup<T> = { found: true; value: T } | { found: false };
-
-/**
- * A cached page's place in its index order, so a written row can be proven absent from it: a
- * row outside the scan's bounds, or past the last row of a page that filled and closed.
- */
-interface Window {
-  bounds: Bound[];
-  closed: boolean;
-  columns: string[];
-  last: Uint8Array[] | undefined;
-  order: "asc" | "desc";
-  table: TableDef;
-}
 
 /** A read slot: the table's epoch when the read began, so a read that raced a commit is not kept. */
 interface CacheSlot {
@@ -69,96 +42,18 @@ function cacheKey(value: unknown): string {
   );
 }
 
-/** The store's own byte collation of one index value. */
-function encoded(value: ColValue): Uint8Array {
-  return encodeColKeys([["", value]]).subarray(8);
-}
-
-function compare(left: Uint8Array, right: Uint8Array): number {
-  for (const [index, byte] of left.entries()) {
-    const other = right[index];
-    if (other === undefined) break;
-    if (byte !== other) return byte - other;
-  }
-  return left.length - right.length;
-}
-
-function compareKeys(left: readonly Uint8Array[], right: readonly Uint8Array[]): number {
-  for (const [index, key] of left.entries()) {
-    const other = right[index];
-    if (other === undefined) break;
-    const difference = compare(key, other);
-    if (difference !== 0) return difference;
-  }
-  return 0;
-}
-
-function orderable(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function windowColumns(table: TableDef, index: string | undefined): string[] | undefined {
-  if (table.columns.some(({ name }) => name === CREATION_TIME_COLUMN || name === ID_COLUMN))
-    return undefined;
-  if (index === undefined) return [CREATION_TIME_COLUMN];
-  const def = table.indexes.find((entry) => entry.name === index);
-  if (!def) return undefined;
-  if (!def.columns && def.fields.some((field) => field.startsWith("_"))) return undefined;
-  const columns = def.columns ?? def.fields;
-  if (columns.includes(ID_COLUMN)) return undefined;
-  return columns.includes(CREATION_TIME_COLUMN) ? [...columns] : [...columns, CREATION_TIME_COLUMN];
-}
-
-function orderKey(window: Window, doc: StoredDoc): Uint8Array[] | undefined {
-  let entries;
-  try {
-    entries = new Map(extractColEntries(window.table, doc));
-  } catch {
-    return undefined;
-  }
-  const key: Uint8Array[] = [];
-  for (const column of window.columns) {
-    if (column === CREATION_TIME_COLUMN) {
-      if (!orderable(doc._creationTime)) return undefined;
-      key.push(encoded(doc._creationTime));
-      continue;
-    }
-    const value = entries.get(column);
-    if (!entries.has(column) || pendingColumn(value)) return undefined;
-    key.push(encoded(value));
-  }
-  return key;
-}
-
-function outside(bound: Bound, value: Uint8Array): boolean {
-  if (bound.kind === "eq") return compare(value, encoded(bound.value)) !== 0;
-  if (bound.lower !== undefined) {
-    const against = compare(value, encoded(bound.lower));
-    if (against < 0 || (against === 0 && bound.lowerInclusive === false)) return true;
-  }
-  if (bound.upper !== undefined) {
-    const against = compare(value, encoded(bound.upper));
-    if (against > 0 || (against === 0 && bound.upperInclusive === false)) return true;
-  }
-  return false;
-}
-
-/** Whether `doc`, a row the page does not hold, provably cannot appear in it. */
-function misses(window: Window, doc: StoredDoc): boolean {
-  const key = orderKey(window, doc);
-  if (!key) return false;
-  for (const [index, bound] of window.bounds.entries()) {
-    const value = key[index];
-    if (value !== undefined && outside(bound, value)) return true;
-  }
-  if (!window.closed || !window.last) return false;
-  const against = compareKeys(key, window.last);
-  return window.order === "asc" ? against > 0 : against < 0;
+/** What a store keeps beside its entries to find them by more than their key. */
+interface CacheIndex<T> {
+  add(key: string, entry: CachedValue<T>): void;
+  drop(key: string): void;
+  clear(): void;
 }
 
 class CacheStore<T> {
   private readonly entries = new Map<string, CachedValue<T>>();
   private readonly byTable = new Map<string, Map<string, CachedValue<T>>>();
+
+  constructor(private readonly index?: CacheIndex<T>) {}
 
   get size(): number {
     return this.entries.size;
@@ -166,6 +61,7 @@ class CacheStore<T> {
 
   add(key: string, entry: CachedValue<T>): void {
     this.entries.set(key, entry);
+    this.index?.add(key, entry);
     const table = this.byTable.get(entry.table);
     if (table) table.set(key, entry);
     else this.byTable.set(entry.table, new Map([[key, entry]]));
@@ -174,12 +70,14 @@ class CacheStore<T> {
   clear(): void {
     this.entries.clear();
     this.byTable.clear();
+    this.index?.clear();
   }
 
   drop(key: string): CachedValue<T> | undefined {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     this.entries.delete(key);
+    this.index?.drop(key);
     const table = this.byTable.get(entry.table);
     if (!table) return entry;
     table.delete(key);
@@ -216,7 +114,8 @@ export class ReadCache {
   private bytes = 0;
   private readonly count = new CacheStore<number | null>();
   private readonly doc = new CacheStore<StoredDoc | undefined>();
-  private readonly page = new CacheStore<DocPage>();
+  private readonly pages = new PageIndex();
+  private readonly page = new CacheStore<DocPage>(this.pages);
   private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, page: 0 };
   private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, page: 0 };
   private schema: StoreSchema | undefined;
@@ -276,14 +175,9 @@ export class ReadCache {
       if (change.tables.has(table)) continue;
       this.epochs.set(table, this.epoch(table) + 1);
       this.dropTable(this.count, table);
-      for (const [key, entry] of [...(this.page.in(table) ?? [])]) {
-        const survives = [...rows].every(
-          ([id, doc]) =>
-            !entry.value.docs.some((held) => held._id === id) &&
-            (doc === undefined || (entry.window !== undefined && misses(entry.window, doc))),
-        );
-        if (!survives) this.delete(this.page, key);
-      }
+      const reached = new Set<string>();
+      for (const [id, doc] of rows) this.pages.reach(table, id, doc, reached);
+      for (const key of reached) this.delete(this.page, key);
       const merge = this.schema?.tables.find((def) => def.name === table)?.mergeFields ?? [];
       const paged = merge.some((field) => field.kind === "doc" && field.paged === true);
       for (const [id, doc] of rows) {
@@ -326,31 +220,14 @@ export class ReadCache {
   private window(spec: ReadSpec, page: DocPage): Window | undefined {
     const table = this.schema?.tables.find((def) => def.name === spec.table);
     if (!table) return undefined;
-    const columns = windowColumns(table, spec.index);
-    if (!columns) return undefined;
-    const bounds = spec.bounds ?? [];
-    if ((spec.index === undefined && bounds.length > 0) || bounds.length > columns.length)
-      return undefined;
-    for (const [index, bound] of bounds.entries()) {
-      const edges = bound.kind === "eq" ? [bound.value] : [bound.lower, bound.upper];
-      if (edges.some((edge) => pendingColumn(edge))) return undefined;
-      if (
-        columns[index] === CREATION_TIME_COLUMN &&
-        !edges.every((edge) => edge === undefined || orderable(edge))
-      )
-        return undefined;
-    }
-    const window: Window = {
-      bounds,
-      closed:
-        spec.pageSize !== undefined && page.docs.length >= spec.pageSize && page.cursor !== null,
-      columns,
-      last: undefined,
-      order: spec.order,
+    return Window.decode(
       table,
-    };
-    const last = page.docs.at(-1);
-    return { ...window, last: last === undefined ? undefined : orderKey(window, last) };
+      spec.index,
+      spec.bounds ?? [],
+      spec.order,
+      spec.pageSize !== undefined && page.docs.length >= spec.pageSize && page.cursor !== null,
+      page.docs.at(-1),
+    );
   }
 
   private slot(kind: ReadCacheKind, table: string, key: string): CacheSlot {
