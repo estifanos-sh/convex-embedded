@@ -60,11 +60,19 @@ const digestOf = (bytes: Uint8Array): string => {
   return hex(sha256Digest(out));
 };
 
-/** A key's hash as a string of bits: a leaf's position is a prefix of every key it holds. */
-const bits = (key: string): string =>
-  Array.from(sha256Digest(encoder.encode(key)), (byte) => byte.toString(2).padStart(8, "0")).join(
-    "",
-  );
+/**
+ * A key's hash as a string of bits, a leaf's position being a prefix of every key it holds. One
+ * update or read hashes each key it touches once: `paths` holds what it has hashed.
+ */
+const bits = (key: string, paths: Map<string, string>): string => {
+  const held = paths.get(key);
+  if (held !== undefined) return held;
+  const path = Array.from(sha256Digest(encoder.encode(key)), (byte) =>
+    byte.toString(2).padStart(8, "0"),
+  ).join("");
+  paths.set(key, path);
+  return path;
+};
 
 const sizeOf = (key: string, payload: string): number =>
   encoder.encode(key).length + encoder.encode(payload).length;
@@ -191,7 +199,11 @@ export class Tree {
   }
 
   /** A leaf's entries, checked against the node entry that names it. */
-  static #entries(bytes: ArrayBuffer | undefined, named: Named): Map<string, string> {
+  static #entries(
+    bytes: ArrayBuffer | undefined,
+    named: Named,
+    paths: Map<string, string>,
+  ): Map<string, string> {
     if (bytes === undefined) throw new Finding(`arena leaf ${named.position} is missing`);
     const view = new Uint8Array(bytes);
     if (digestOf(view) !== named.digest) {
@@ -207,7 +219,7 @@ export class Tree {
       if (typeof key !== "string" || typeof payload !== "string") {
         throw new Finding("arena entry is malformed");
       }
-      if (!bits(key).startsWith(named.position)) {
+      if (!bits(key, paths).startsWith(named.position)) {
         throw new Finding(`arena entry ${key} sits outside its leaf`);
       }
       if (previous !== undefined && previous >= key) {
@@ -270,7 +282,8 @@ export class Tree {
         ),
       );
     // Each round reads the nodes one stride further down every changed key's path.
-    const hashed = [...changes.keys()].map((key) => ({ key, bits: bits(key) }));
+    const paths = new Map<string, string>();
+    const hashed = [...changes.keys()].map((key) => ({ key, bits: bits(key, paths) }));
     for (;;) {
       const wanted = new Map<string, string>();
       for (const { bits: path } of hashed) {
@@ -313,7 +326,9 @@ export class Tree {
       const pages = await read(Tree.ranges(order, missing));
       for (const position of missing) {
         const held = named.get(position);
-        if (held !== undefined) loaded.set(position, Tree.#entries(pages.get(position), held));
+        if (held !== undefined) {
+          loaded.set(position, Tree.#entries(pages.get(position), held, paths));
+        }
       }
     };
     /** Read every node beneath `prefix`, so its whole subtree is leaves this update knows. */
@@ -364,7 +379,7 @@ export class Tree {
       }
       const halves = [new Map<string, string>(), new Map<string, string>()] as const;
       for (const [key, payload] of entries) {
-        halves[bits(key)[position.length] === "0" ? 0 : 1].set(key, payload);
+        halves[bits(key, paths)[position.length] === "0" ? 0 : 1].set(key, payload);
       }
       place(`${position}0`, halves[0]);
       place(`${position}1`, halves[1]);
@@ -521,20 +536,29 @@ export class Tree {
         } else leaves.push(entry);
       }
     }
+    // Every prefix's subtree totals, summed once from the leaves beneath it.
+    const subtrees = new Map<string, { count: number; size: number }>();
+    for (const held of leaves) {
+      for (let depth = 0; depth < held.position.length; depth += 1) {
+        const prefix = held.position.slice(0, depth);
+        const totals = subtrees.get(prefix) ?? { count: 0, size: 0 };
+        totals.count += held.count;
+        totals.size += held.size;
+        subtrees.set(prefix, totals);
+      }
+    }
+    const paths = new Map<string, string>();
     const out: [string, string][] = [];
     for (const held of leaves) {
       named.add(held.position);
       if (!fits(held.count, held.size)) {
         throw new Finding(`arena leaf ${held.position} is past its bounds`);
       }
-      if (held.position !== "") {
-        const parent = held.position.slice(0, -1);
-        const under = leaves.filter((other) => other.position.startsWith(parent));
-        const count = under.reduce((total, other) => total + other.count, 0);
-        const size = under.reduce((total, other) => total + other.size, 0);
-        if (fits(count, size)) throw new Finding(`arena leaf ${held.position} should merge`);
+      const parent = subtrees.get(held.position.slice(0, -1));
+      if (held.position !== "" && parent !== undefined && fits(parent.count, parent.size)) {
+        throw new Finding(`arena leaf ${held.position} should merge`);
       }
-      out.push(...Tree.#entries(pages.get(held.position), held));
+      out.push(...Tree.#entries(pages.get(held.position), held, paths));
     }
     const stray = [...pages.keys()].find((position) => !named.has(position));
     if (stray !== undefined) throw new Finding(`arena page ${stray} is named by no node`);

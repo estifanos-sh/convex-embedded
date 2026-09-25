@@ -199,6 +199,21 @@ async function stored(host: Host, at: Address, epoch = 0) {
   return { ...held, arena };
 }
 
+/** The blob the field's newest checkpoint names, or `""` before its first fold. */
+async function blobOf(host: Host, at: Address): Promise<string> {
+  const fieldId = await host.fieldId(at);
+  return await host.convex.run(async (ctx) => {
+    const [checkpoint] = await ctx.db
+      .query("checkpoints")
+      .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
+        q.eq("fieldId", fieldId).eq("epoch", 0),
+      )
+      .order("desc")
+      .take(1);
+    return checkpoint?.blobId ?? "";
+  });
+}
+
 /** A deterministic interleaving of each author's groups, each author's own order kept. */
 function interleave(lengths: readonly number[], seed: number): number[] {
   const left = [...lengths];
@@ -250,7 +265,7 @@ test.each([1, 2, 3])(
       }
       expect((await host.push(effects)).result.outcome).toBe("applied");
       await host.folds();
-      blobs.add((await stored(host, at).catch(() => undefined))?.blob?._id ?? "");
+      blobs.add(await blobOf(host, at));
     }
     // A tail short of a fold, then the fold that lands it.
     const [, , last] = authors;
